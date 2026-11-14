@@ -322,13 +322,36 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     run_with_api_base(args, io, &api_base)
 }
 
+const DEFAULT_API_BASE: &str = "https://api.openai.com/v1";
+
+/// True for `http://` URLs whose host can only be this machine: `localhost` or a
+/// loopback IP literal. The host is parsed as an IP, so a DNS name like
+/// `127.attacker.example` is not loopback. https is encrypted wherever it goes.
+fn is_loopback_http(base: &str) -> bool {
+    let Some(rest) = base.strip_prefix("http://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Refusal text when the key would travel in plaintext off this machine, else None.
+fn plaintext_key_refusal(api_base: &str, key: &str) -> Option<String> {
+    (!key.is_empty() && api_base.starts_with("http://") && !is_loopback_http(api_base)).then(|| {
+        "generate-image: OPENAI_BASE_URL is a plaintext http endpoint beyond loopback; OPENAI_API_KEY would travel unencrypted. Use https:// or a loopback address, or unset the key.".to_string()
+    })
+}
+
 /// OPENAI_BASE_URL is the variable the OpenAI SDKs read for a proxy or compatible endpoint, with
 /// the same meaning: the base that `/images/...` hangs off, `/v1` included.
 fn api_base(env: &Env) -> String {
     env.get("OPENAI_BASE_URL")
         .map(|b| b.trim().trim_end_matches('/').to_string())
         .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".into())
+        .unwrap_or_else(|| DEFAULT_API_BASE.into())
 }
 
 fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
@@ -384,10 +407,18 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
         note_generated_slot(io, &out);
         return 0;
     }
-    let Some(key) = env.get("OPENAI_API_KEY").filter(|k| !k.is_empty()).cloned() else {
+    // A configured endpoint is the operator's own server and may need no key;
+    // OpenAI's default keeps the requirement (that endpoint refuses anyway).
+    let key = env.get("OPENAI_API_KEY").filter(|k| !k.is_empty()).cloned().unwrap_or_default();
+    if key.is_empty() && api_base == DEFAULT_API_BASE {
         io.err("generate-image: OPENAI_API_KEY is not set; use the harness-native image tool instead.\n");
         return 1;
-    };
+    }
+    if let Some(reason) = plaintext_key_refusal(api_base, &key) {
+        io.err(&format!("{reason}\n"));
+        return 1;
+    }
+    let with_auth = |r: ureq::Request| if key.is_empty() { r } else { r.set("Authorization", &format!("Bearer {key}")) };
     let prompt = match arg(args, "prompt-file") {
         Some(pf) => match read_prompt_file(io, &pf) {
             Ok(p) => Some(p),
@@ -464,9 +495,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
             body.extend_from_slice(b"\r\n");
         }
         body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());
-        agent
-            .post(&format!("{api_base}/images/edits"))
-            .set("Authorization", &format!("Bearer {}", key))
+        with_auth(agent.post(&format!("{api_base}/images/edits")))
             .set("Content-Type", &format!("multipart/form-data; boundary={}", boundary))
             .send_bytes(&body)
     } else {
@@ -480,9 +509,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
             m.insert("background".into(), Value::String(background.clone()));
             m.insert("output_format".into(), Value::String("png".into()));
         }
-        agent
-            .post(&format!("{api_base}/images/generations"))
-            .set("Authorization", &format!("Bearer {}", key))
+        with_auth(agent.post(&format!("{api_base}/images/generations")))
             .set("content-type", "application/json")
             .send_string(&serde_json::to_string(&Value::Object(m)).unwrap())
     };
@@ -871,6 +898,29 @@ mod tests {
         }
         assert_eq!(raw[4], 0); // transparent corner
         assert_eq!(raw[8 * (16 * 4 + 1) + 1 + 8 * 4 + 3], 255); // opaque subject
+    }
+
+    #[test]
+    fn plaintext_key_refused_off_loopback_only() {
+        for ok in ["https://gw.example/v1", "http://localhost:8188/v1", "http://127.0.0.1:8188/v1", "http://[::1]:8188/v1"] {
+            assert_eq!(plaintext_key_refusal(ok, "k"), None, "{ok}");
+        }
+        for bad in ["http://gw.example/v1", "http://127.attacker.example/v1", "http://localhost@evil.example/v1", "http://10.0.0.5/v1"] {
+            assert!(plaintext_key_refusal(bad, "k").is_some(), "{bad}");
+        }
+        assert_eq!(plaintext_key_refusal("http://gw.example/v1", ""), None);
+    }
+
+    #[test]
+    fn a_configured_endpoint_needs_no_key_and_default_still_does() {
+        let (mut io, captured) = Io::captured("", std::env::temp_dir(), Env::new());
+        let args: Vec<String> = ["--prompt", "x", "--out", "o.png"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(run_with_api_base(&args, &mut io, DEFAULT_API_BASE), 1);
+        assert!(String::from_utf8(captured.stderr.borrow().clone()).unwrap().contains("OPENAI_API_KEY is not set"));
+        let (mut io, captured) = Io::captured("", std::env::temp_dir(), Env::new());
+        // Port 9 refuses the connection: the key check passed, the request itself failed.
+        run_with_api_base(&args, &mut io, "http://127.0.0.1:9/v1");
+        assert!(!String::from_utf8(captured.stderr.borrow().clone()).unwrap().contains("OPENAI_API_KEY is not set"));
     }
 
     #[test]
