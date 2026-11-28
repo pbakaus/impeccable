@@ -252,6 +252,7 @@ pub(crate) fn send(
     started: Instant,
     (account, state): &(Account, crate::store::State),
     path: &str,
+    kind: crate::uploads::Kind,
     body: Value,
     quiet: bool,
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
@@ -311,7 +312,7 @@ pub(crate) fn send(
         return Err(Stop::Busy);
     };
     // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
-    if !enabled(io) || !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, None) {
+    if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
         return Err(Stop::Silent);
     }
     if !has_scope(&session.state) {
@@ -386,7 +387,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     }
     let critique_id = body["critiqueId"].as_str().unwrap_or("").to_string();
     let label = body["title"].as_str().unwrap_or("").to_string();
-    let (answer, login) = match send(io, started, &signed_in, "/cli/v1/critiques", body, quiet) {
+    let (answer, login) = match send(io, started, &signed_in, "/cli/v1/critiques", crate::uploads::Kind::Critiques, body, quiet) {
         Ok(sent) => sent,
         Err(stop) => return stopped(stop),
     };

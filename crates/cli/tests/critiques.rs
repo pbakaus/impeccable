@@ -994,6 +994,8 @@ fn an_accepted_variant_records_the_prototype_once_and_never_when_opted_out() {
     )
     .unwrap();
     let accept = || impeccable(&env, root, &["live-accept", "--id", id, "--variant", "1"]).output().unwrap();
+    // Prototypes go under their own switch, with the critiques upload switch off.
+    assert!(impeccable(&env, root, &["uploads", "off", "critiques"]).output().unwrap().status.success());
     // The accept's stdout stays one JSON result and nothing is said on stderr.
     let first = accept();
     assert!(first.status.success());
