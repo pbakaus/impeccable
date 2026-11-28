@@ -925,6 +925,14 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
 });
 
+// Catches Scan only opening the detector, as it did until 28 Nov: Paul pressed Scan and nothing was scanned.
+test('Scan scans: pressing it on the home starts a scan of the front tab', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [], 'nothing scans before the press');
+  await h.press('scan');
+  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'scan')], ['scan', [{ action: 'scan', tabId: 1 }]]);
+});
+
 test('Scan opens again after going back: its box stays in the page between visits', async () => {
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
   for (let visit = 0; visit < 2; visit += 1) {
