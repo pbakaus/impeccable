@@ -92,8 +92,10 @@ pub fn seed(account: &Account, kinds: &[Kind]) {
     save(account, &now).expect("uploads.json");
 }
 
-/// Every switch off: a sign-out's, so the next sign-in chooses again.
+/// Every switch off: a sign-out's, so the next sign-in chooses again. Under the uploads lock, so a change already
+/// reading the switches can't write them back after this. A lock that never frees still clears.
 pub fn clear(account: &Account) {
+    let _lock = crate::store::Store::uploads_lock_for(&account.home, std::time::Duration::from_secs(3));
     let _ = std::fs::remove_file(path(account));
 }
 

@@ -187,7 +187,7 @@ pub fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
         crate::uploads::skipped(io, crate::uploads::Kind::Health, quiet);
         return Synced::default();
     }
-    upload(io, scan, quiet)
+    upload(io, scan, crate::uploads::Kind::Health, quiet)
 }
 
 /// The uploads for the one scan a sign-in makes of its repository, under its
@@ -198,20 +198,20 @@ pub fn after_sign_in_scan(io: &mut Io, scan: &Scan) -> Synced {
     if !crate::uploads::allowed(io, crate::uploads::Kind::Scan, Some(Path::new(&scan.root))) {
         return Synced::default();
     }
-    let (synced, urls) = crate::receipt::capture(|| upload(io, scan, true));
+    let (synced, urls) = crate::receipt::capture(|| upload(io, scan, crate::uploads::Kind::Scan, true));
     for url in urls { crate::receipt::saved(io, Some(url), false); }
     synced
 }
 
-fn upload(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
-    let synced = upload_inner(io, scan, quiet);
+fn upload(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: bool) -> Synced {
+    let synced = upload_inner(io, scan, kind, quiet);
     if synced.recorded() {
         mark_first_scan(&io.env, &scan.root);
     }
     synced
 }
 
-fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
+fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: bool) -> Synced {
     let mut synced = Synced::default();
     let Ok(account) = Account::from_env(&io.env) else {
         return synced;
@@ -238,8 +238,11 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
     };
     // The one-time notice and hint belong to this sign-in on this service.
     let marker = format!("{} {}", account.issuer, session.state.login);
-    // `off` or `forget` may have run while the scan did.
-    if !Local::read(&io.env).is_some_and(|l| l.sync()) {
+    // `off`, `forget` or `uploads off` may have run while the scan did.
+    let still_on = |io: &Io| {
+        Local::read(&io.env).is_some_and(|l| l.sync()) && crate::uploads::allowed(io, kind, Some(Path::new(&scan.root)))
+    };
+    if !still_on(io) {
         return synced;
     }
     if !session.state.taste && !impeccable_context::taste::disabled(&io.env) {
@@ -254,7 +257,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
     }
     // Its own request and consent: a switched-off route (404) or any other
     // failure is reported and never prevents the health upload.
-    if session.state.foundations {
+    if session.state.foundations && still_on(io) {
         let mut foundation_body = json!({
             "version": 1,
             "scanId": body["scanId"],
@@ -292,8 +295,8 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
         );
     }
     // The foundations request may have been in flight when another
-    // terminal saved `off` or `forget`. Do not start a second upload then.
-    if !Local::read(&io.env).is_some_and(|l| l.sync()) {
+    // terminal saved `off`, `forget` or `uploads off`. Do not start a second upload then.
+    if !still_on(io) {
         return synced;
     }
     // One request, one deadline, no retry: a 401 waits for the next scan.

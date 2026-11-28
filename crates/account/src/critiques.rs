@@ -310,7 +310,8 @@ pub(crate) fn send(
     else {
         return Err(Stop::Busy);
     };
-    if !enabled(io) {
+    // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
+    if !enabled(io) || !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, None) {
         return Err(Stop::Silent);
     }
     if !has_scope(&session.state) {
