@@ -65,7 +65,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 const MAX_RULES: usize = 300;
 const MAX_FINGERPRINTS: usize = 5000;
 const MAX_LABEL: usize = 100;
-const MAX_PLACE: usize = 60;
 const SCANS: &str = "/cli/v1/health/scans";
 const FORGET: &str = "/cli/v1/health/forget";
 
@@ -264,7 +263,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
             "productType": null,
             "items": scan.foundations,
         });
-        name_body(&mut foundation_body, repo.label.as_deref(), repo.place.as_deref());
+        name_body(&mut foundation_body, repo.label.as_deref());
         let foundation_result = Client::with_deadline(&account, Duration::from_secs(2))
             .post_json(
                 &format!("{}/cli/v1/foundations", account.issuer),
@@ -672,7 +671,6 @@ struct Repo {
     key: String,
     stream: String,
     label: Option<String>,
-    place: Option<String>,
 }
 
 impl Repo {
@@ -699,8 +697,7 @@ impl Repo {
             .or_else(|| git(root, &["rev-parse", "--abbrev-ref", "HEAD"]))?;
         let stream = hex(&hash(&[&key, &branch]));
         let label = repo_name(&top, configured.is_some(), remote.as_deref());
-        let place = configured.is_none().then(|| place(&top, env)).flatten();
-        Some(Repo { key, stream, label, place })
+        Some(Repo { key, stream, label })
     }
 }
 
@@ -729,7 +726,6 @@ pub(crate) struct CritiqueRepo {
     pub top: String,
     pub key: String,
     pub label: Option<String>,
-    pub place: Option<String>,
     /// `HEAD`'s commit, once the repository has one.
     pub head_sha: Option<String>,
     /// The checked-out branch's short name; `None` when HEAD is detached.
@@ -756,7 +752,7 @@ pub(crate) fn critique_repo_at(
         None => (git_with_timeout(root, &["rev-parse", "--show-toplevel"], short)?, None, None),
     };
     let remote = git_run(root, &["config", "--get", "remote.origin.url"], short);
-    repo_identity(&top, remote, env).map(|(key, label, place)| CritiqueRepo { top, key, label, place, head_sha, branch })
+    repo_identity(&top, remote, env).map(|(key, label)| CritiqueRepo { top, key, label, head_sha, branch })
 }
 
 /// GitHub owner/name using the same bounded origin read and resolver as uploads.
@@ -786,37 +782,19 @@ fn repo_identity(
     top: &str,
     remote: Result<Option<String>, ()>,
     env: &std::collections::HashMap<String, String>,
-) -> Option<(String, Option<String>, Option<String>)> {
+) -> Option<(String, Option<String>)> {
     let configured = remote.ok()?;
     let remote = configured.as_deref().and_then(resolve_remote);
     let label = repo_name(top, configured.is_some(), remote.as_deref());
-    let place = configured.is_none().then(|| place(top, env)).flatten();
     let identity = remote.or_else(|| local_repo_id(top, env))?;
-    Some((hex(&Sha256::digest(identity.as_bytes())), label, place))
+    Some((hex(&Sha256::digest(identity.as_bytes())), label))
 }
 
-/// Where a repository with no remote lives: its parent folder's name only, so
-/// two clones with one name can be told apart (REN-2313). Never a path, and nothing
-/// when the parent is the home folder, whose name is usually the person's login.
-fn place(top: &str, env: &std::collections::HashMap<String, String>) -> Option<String> {
-    let parent = Path::new(top).parent()?;
-    let same = |home: &String| match (Path::new(home).canonicalize(), parent.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => Path::new(home) == parent,
-    };
-    if ["HOME", "USERPROFILE"].iter().filter_map(|k| env.get(*k)).any(same) {
-        return None;
-    }
-    label(parent.file_name()?.to_str()?).filter(|p| p.chars().count() <= MAX_PLACE)
-}
-
-/// A repository's name and place on an upload body, each only when known.
-pub(crate) fn name_body(body: &mut Value, label: Option<&str>, place: Option<&str>) {
+/// A repository's name on an upload body, only when known. Never the folder
+/// it sits in (REN-2530).
+pub(crate) fn name_body(body: &mut Value, label: Option<&str>) {
     if let Some(label) = label {
         body["label"] = label.into();
-    }
-    if let Some(place) = place {
-        body["place"] = place.into();
     }
 }
 
@@ -1058,7 +1036,7 @@ fn payload(scan: &Scan, repo: &Repo, scan_id: &str, fingerprint_version: u32) ->
         "rules": rules.iter().map(|(id, (f, a))| (id.to_string(), json!({ "findings": f, "advisory": a }))).collect::<Map<_, _>>(),
         "fingerprints": prints,
     });
-    name_body(&mut body, repo.label.as_deref(), repo.place.as_deref());
+    name_body(&mut body, repo.label.as_deref());
     if prints.len() > MAX_FINGERPRINTS || body.to_string().len() > MAX_BYTES {
         body["fingerprints"] = Value::Null;
         body["truncated"] = true.into();
@@ -1218,7 +1196,6 @@ mod tests {
             key: "a".repeat(64),
             stream: "b".repeat(64),
             label: Some("repo".into()),
-            place: None,
         }
     }
 
@@ -1314,7 +1291,7 @@ mod tests {
                 [
                     "version", "scanId", "repoKey", "streamKey", "scannedAt", "coverage",
                     "rulesetId", "fingerprintVersion", "engineVersion", "filesScanned",
-                    "findings", "advisory", "rules", "fingerprints", "truncated", "label", "place"
+                    "findings", "advisory", "rules", "fingerprints", "truncated", "label"
                 ]
                 .contains(k),
                 "{k}"
@@ -1521,18 +1498,6 @@ mod repo_identity_tests {
         let remote = repo_identity(&top, Ok(Some("git@github.com:ada/pristine.git".into())), &env).unwrap();
         assert_ne!(remote.0, local.0);
         assert!(remote.1.is_some());
-        // Only a remote-less repo names its place: the parent folder, never the home folder (REN-2313).
-        assert_eq!(local.2, home.file_name().and_then(|n| n.to_str()).map(String::from));
-        assert_eq!(remote.2, None);
-        // A parent name the service would refuse is never sent.
-        for parent in ["me:host", &"p".repeat(61)] {
-            let top = home.join(parent).join("repo");
-            assert_eq!(place(&top.to_string_lossy(), &env), None, "{parent}");
-        }
-        assert_eq!(place(&home.join(&"p".repeat(60)).join("repo").to_string_lossy(), &env).map(|p| p.len()), Some(60));
-        let mut at_home = env.clone();
-        at_home.insert("HOME".into(), home.display().to_string());
-        assert_eq!(repo_identity(&top, Ok(None), &at_home).expect("local id").2, None);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

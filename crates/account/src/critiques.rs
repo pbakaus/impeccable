@@ -366,7 +366,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     if let Some(root) = root {
         if let Some(repo) = crate::health::critique_repo_at(&root.to_string_lossy(), &io.env) {
             body["repoKey"] = repo.key.into();
-            crate::health::name_body(&mut body, repo.label.as_deref(), repo.place.as_deref());
+            crate::health::name_body(&mut body, repo.label.as_deref());
             // Where it ran, so a critique of a pull request's checkout files under it (REN-2377).
             if let Some(sha) = repo.head_sha {
                 body["headSha"] = sha.into();
