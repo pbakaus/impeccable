@@ -2046,3 +2046,27 @@ fn disconnect_puts_back_the_entry_a_journal_owned_server_replaced() {
     let mcp: serde_json::Value = serde_json::from_slice(&fs::read(root.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(mcp["mcpServers"]["impeccable"]["args"], serde_json::json!(["mcp"]));
 }
+
+#[test]
+fn codex_installed_but_never_run_still_connects() {
+    // Catches: connect passing a CODEX_HOME that doesn't exist yet, which Codex refuses.
+    let b = Box::new("codex-fresh");
+    b.install_loop();
+    let _ = fs::remove_dir_all(b.home().join(".codex"));
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+[ -d "$CODEX_HOME" ] || { echo "no CODEX_HOME" >&2; exit 1; }
+f="$CODEX_HOME/config.toml"
+case "$2" in
+add) printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = ["mcp"]\n\n[mcp_servers.%s.env]\n%s\n' "$3" "$7" "$3" "$(echo "$5" | sed 's/=/ = "/; s/$/"/')" >> "$f";;
+esac
+exit 0
+"#,
+    );
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+    assert_eq!(v["agents"][0]["result"], "connected", "{v} {}", text(&out));
+    assert!(b.home().join(".codex").is_dir());
+}
