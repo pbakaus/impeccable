@@ -13,7 +13,7 @@ export const COPY = {
   command: 'npx @impeccable/reviews walk',
 
   /** No account to start from here (the store build): the terminal. */
-  idle: { line: 'No journey running.', how: 'Start one from your terminal:' },
+  idle: { how: 'Start a journey from your terminal:' },
   copy: { action: 'Copy command', done: 'Copied' },
 
   /** Signed in, and the server says the account has no Impeccable Pro. */
@@ -51,17 +51,37 @@ export const COPY = {
     /** The width a journey runs at: the group, and each choice. */
     width: 'Screen',
     widths: { desktop: 'Desktop', tablet: 'Tablet', phone: 'Phone' },
-    /** How the persona sees the page on this journey (../sight.js): the group, each choice, and what it means (its hover label). */
+    /** How the persona sees the page on this journey (../sight.js): the group, each choice, and what it means (the plan's line). */
     sight: 'Sees',
-    sights: { normal: 'Normal eyes', older: 'Older eyes', 'colour-blind': 'Colour-blind' },
-    sees: { normal: 'Normal eyes: the page as it is', older: 'Older eyes: blurry and low contrast', 'colour-blind': 'Colour-blind: red and green look alike' },
+    sights: { normal: 'Normal eyes', older: 'Blurry, low-contrast vision', 'colour-blind': 'Colour-blind' },
+    sees: { normal: 'Normal eyes: the page as it is', older: 'Blurry, low-contrast vision', 'colour-blind': 'Colour-blind: red and green look alike' },
+    /**
+     * Under each choice's name on hover: how common it is (panel.js `COMMON`). `share` reads "About 5 in 10"; `who` is
+     * the persona's name when its card gives an age, else nothing and the figure is a general one. Colour-blind takes
+     * `men` and `women`, each as 1 in so many.
+     */
+    common: {
+      normal: (share, who) => `${share} ${who ? `people in the US ${who}’s age` : 'adults in the US'} wear glasses or contacts.`,
+      older: (share, who) => `${share} ${who ? `people in the US ${who}’s age` : 'people in the US over 40'} have a cataract.`,
+      'colour-blind': (men, women) => `About 1 in ${men} men and 1 in ${women} women of Northern European descent have red-green colour blindness.`,
+    },
+    share: { about: (n, of) => `About ${n} in ${of}`, fewer: (of) => `Fewer than 1 in ${of}` },
   },
+  /** Create a persona's intro: these lines play above the box, one after another, and it stays on the last. */
+  intro: ['Imagine you’re the persona.', 'How do you use the web each day?', 'What drives you mad in apps?', 'And what makes you smile?', 'Now tell us who you are.'],
   /** Make a persona: one description makes one (account/worker.js `create`). A refusal keys on the worker's reason. */
   make: {
-    name: 'Your persona',
-    about: 'Who they are, in a line.',
-    describe: 'Tell us about your persona, and what to call them.',
+    describe: 'Who are you, and what do you love or hate in apps?',
     action: 'Create',
+    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line. */
+    device: 'Preferred device',
+    disability: 'Disability',
+    disabilities: {
+      none: ['None', ''],
+      'low-vision': ['Low vision', 'blurry, low contrast'],
+      blind: ['Blind', 'uses a screen reader'],
+      'colour-blind': ['Colour-blind', 'red and green look alike'],
+    },
     /** On the + once the person has as many of their own as the server allows. */
     full: (max) => `You can make up to ${max || 3} personas for now`,
     making: 'Making your persona…',
@@ -138,6 +158,8 @@ export const COPY = {
    * look while it is paused; no screenshots are taken while it is paused.
    */
   signIn: 'Sign in yourself, then press I’ve signed in. While it’s paused, we don’t look at the page and take no screenshots.',
+  /** The same, once the sign-in page was pictured, every field blank, as the walk paused (control.js `stillAtSignIn`): that one picture said first. */
+  signInPictured: 'We kept one picture of the sign-in page, every field blank. Sign in yourself, then press I’ve signed in. While you do, we don’t look or take pictures.',
   /** At that sign-in, once the tab sent something the pause held back: a sign-in with no press or key in the tab (a passkey, a phone, another site's frame). */
   signInHeld: 'Signing in another way? Press Stop, sign in, then start the journey again.',
   /** Continue or Hand back refused (control.js `attempt`), by why; `go` is the button's own name. */
@@ -153,11 +175,37 @@ export const COPY = {
     go: (name, host) => `Let ${name || 'your persona'} go to ${host}?`,
     yes: 'Yes',
     no: 'No',
+    /** The person's own agent asks for a site (agent.js). */
+    site: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
+    once: 'Allow once',
+    always: 'Always allow',
+    notNow: 'Not now',
+  },
+  /** The person's own agent driving their browser (agent.js): its line, and each step in the live log. */
+  yourAgent: {
+    line: (name) => `${name || 'Your agent'} is using your browser`,
+    wants: (name) => `${name || 'Your agent'} wants to use your browser`,
+    /** Chrome's notice while a site question waits: the panel is where it's answered. */
+    notice: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
+    noticeHow: 'Open the Impeccable side panel to answer.',
+    first: (name) => `${name || 'Your agent'} is looking at the page.`,
+    opened: (where) => `Opened ${where}`,
+    back: 'Went back',
+    viewport: (width, height) => `Set the page to ${width} × ${height}`,
+    clicked: (what) => `Clicked “${what}”`,
+    clickedAt: (x, y) => `Clicked at ${x}, ${y}`,
+    typed: (what, into) => `Typed “${what}”${into ? ` into “${into}”` : ''}`,
+    pressed: (key) => `Pressed ${key}`,
+    scrolled: 'Scrolled',
   },
   takeover: { line: (name) => `Your turn. ${name || 'Your persona'} picks up where you leave off.` },
 
   end: {
     done: (name) => `${name || 'Your persona'}’s done.`,
+    // The web's outcome words (src/app-rpc/walk-outcome.ts), REN-2331.
+    through: (name) => `${name || 'Your persona'} got through.`,
+    friction: (name) => `${name || 'Your persona'} got through, with friction.`,
+    partway: (name) => `${name || 'Your persona'} got partway.`,
     stopped: (name) => `You stopped ${name || 'the journey'}.`,
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
@@ -213,15 +261,15 @@ export const COPY = {
   tabGroup: (name) => `Impeccable · ${name}`,
 
   /** The corner of every picture on a journey whose persona sees differently (../sight.js). */
-  seenAs: { older: 'As seen with older eyes', 'colour-blind': 'As seen with colour blindness' },
+  seenAs: { older: 'As seen with blurry, low-contrast vision', 'colour-blind': 'As seen with colour blindness' },
 
-  /** The first time the panel is signed in: two screens, then the home. `points`: [icon, the fact, the fine print]. */
+  /** The first time the panel is signed in: two screens, then the home. `points`: [icon, the fact, the fine print, a link after it: [words, url]]. */
   firstRun: {
     before: {
       title: 'Before you start',
       points: [
         ['cursor', 'It acts in your browser, signed in as you.', 'What it clicks and types counts as you.'],
-        ['camera', 'It takes screenshots of the pages it visits.', 'Keep it off private sites, like banking or health.'],
+        ['camera', 'It records the pages it visits.', 'Screenshots, video and steps go to Impeccable and its AI provider, and are kept for the replay. Keep it off private sites, like banking or health.', ['Privacy policy', 'https://impeccable.style/privacy']],
         ['warn', 'Pages can hide instructions.', 'Text you can’t see can try to steer it somewhere you didn’t ask.'],
         ['shield', 'You approve the plan first.', 'Steps that can’t be undone are marked !. Anything risky that isn’t on the plan is skipped.'],
       ],

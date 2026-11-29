@@ -300,20 +300,43 @@ fn append_subagent_authorization_directive(parts: &mut Parts) {
     ].join(" "));
 }
 
+const HOOK_EVIDENCE_WINDOW_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+
+/// A plugin or app-bundled hook leaves no manifest in reach, but every hook era
+/// records its sessions in `.impeccable/hook.cache.json`: a session updated in the
+/// last 7 days counts as an installed hook, a removed one included (#1392).
+/// The first root is the active project, whose own config turns the hook off
+/// for it even when an enclosing root's cache is recent.
+fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
+    let now = now_ms();
+    roots.first().is_some_and(|active| hook_enabled_at(active, env)) && roots.iter().any(|root| {
+        hook_enabled_at(root, env)
+            && read_json(&jsp::join(&[root, ".impeccable", "hook.cache.json"])).is_some_and(|cache| {
+                cache.get("sessions").and_then(Value::as_object).is_some_and(|sessions| sessions.values().any(|session| {
+                    session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| now - at <= HOOK_EVIDENCE_WINDOW_MS)
+                }))
+            })
+    })
+}
+
 fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> bool {
     let provider_dir = match provider.id.as_str() {
         "claude-code" => ".claude", "codex" | "agents" => ".agents",
         "cursor" => ".cursor", "grok" => ".grok", "github" => ".github",
+        // A plugin install resolves to `source`, so its hook shows only in the cache.
+        "source" => return hook_ran_recently(&hook_manifest_search_roots(ctx, cwd, env), env),
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
     };
     let target = crate::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == provider_dir).unwrap();
     let expected = (target.manifest)();
+    let roots = hook_manifest_search_roots(ctx, cwd, env);
     automatic_hook_mode(ctx, cwd, env, provider) != "none" &&
-        (hook_manifest_search_roots(ctx, cwd, env).iter().any(|root|
+        (roots.iter().any(|root|
             hook_enabled_at(root, env) && hook_manifests_for(&provider.id).iter().any(|rel|
                 crate::hook_wiring::manifest_is_wired(&jsp::join(&[root, rel]), &expected)))
         || user_hook_manifest(&provider.id, cwd, env).is_some_and(|path|
             crate::hook_wiring::manifest_is_wired(&path, &expected)))
+        || hook_ran_recently(&roots, env)
 }
 
 fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) {
@@ -435,7 +458,7 @@ fn hook_consent_declined_at(root: &str) -> bool {
 /// directive and doctor so both report the same state.
 pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> Vec<Finding> {
     let manifests = hook_manifests_for(&provider.id);
-    if manifests.is_empty() || is_native(ctx.platform.as_deref()) {
+    if manifests.is_empty() || is_native(ctx.declared_platform.as_deref()) {
         return vec![];
     }
     let active_root = jsp::resolve(if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &[]);
@@ -453,7 +476,7 @@ pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Prov
             .map(|hooks| crate::staleness::js_truthy(&hooks) && crate::hook_markers::value_has_impeccable_hook_marker(&hooks))
             .unwrap_or(false)
     });
-    if installed {
+    if installed || hook_ran_recently(&roots, env) {
         return vec![];
     }
     // `hooks on` writes a manifest only beside a skill folder in the directory
@@ -778,11 +801,11 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
 }
 
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<String> {
+pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telemetry_off: bool) -> Option<String> {
     if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) {
         return None;
     }
-    if update_check_disabled_by_config(cwd) {
+    if update_check_disabled_by_config(cwd) || telemetry_off {
         return None;
     }
     let local = read_local_skill_version(provider)?;
@@ -857,6 +880,19 @@ pub fn run_with_hook_repair(
     args: &[String], io: &mut Io,
     repair: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
 ) -> i32 {
+    if args.iter().enumerate().any(|(i, a)| matches!(a.as_str(), "--help" | "-h")
+        && (i == 0 || !matches!(args[i - 1].as_str(), "--target" | "-t" | "--command" | "--focus"))) {
+        io.out("Usage: impeccable context [--target <path>] [--command <verb>] [--focus web|slides|motion]\nRead project context and cached taste for the surface; --command animate selects motion taste.\n");
+        return 0;
+    }
+    if let Err(message) = crate::taste::explicit_focus(args) {
+        io.err(&format!("{message}\n"));
+        return 1;
+    }
+    if args.iter().enumerate().any(|(i, a)| a == "--command" && args.get(i + 1).is_none_or(|v| v.is_empty() || v.starts_with('-')) || a == "--command=") {
+        io.err("--command requires a verb.\n");
+        return 1;
+    }
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
     let provider = crate::provider::detect(&env, &cwd);
@@ -892,7 +928,7 @@ pub fn run_with_hook_repair(
         None => options.clone(),
     };
     let ctx = load_context(&cwd, &load_options, &env);
-    if !is_native(ctx.platform.as_deref()) && hook_enabled_at(&ctx.project_root, &env) {
+    if !is_native(ctx.declared_platform.as_deref()) && hook_enabled_at(&ctx.project_root, &env) {
         let mut notices = Vec::new();
         for root in hook_manifest_search_roots(&ctx, &cwd, &env) {
             match repair(&root) {
@@ -905,7 +941,10 @@ pub fn run_with_hook_repair(
             io.out(&format!("{}\n", notices.join(" ")));
         }
     }
-    let update_directive = compute_update_directive(&cwd, &env, &provider);
+    // An opt-out where context runs, or in the workspace `--target` selects.
+    let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
+    let update_directive = compute_update_directive(&cwd, &env, &provider, telemetry_off);
+    let telemetry_directive = crate::telemetry::notice_directive(&env, telemetry_off, &provider.verb_cmd("telemetry"));
     let cmd = &provider.command;
 
     if !ctx.has_product {
@@ -935,7 +974,7 @@ pub fn run_with_hook_repair(
         };
         let mut parts = Parts(lines.into_iter().map(Part::Text).collect());
         if ctx.has_design {
-            append_design(&mut parts, &ctx);
+            append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
         }
         append_seeded_world_directive(&mut parts, &ctx);
         append_surface_brief_context(&mut parts, &ctx, &provider);
@@ -953,14 +992,17 @@ pub fn run_with_hook_repair(
         if let Some(u) = update_directive {
             parts.push(u);
         }
-        append_taste(&mut parts, &env);
+        if let Some(t) = telemetry_directive {
+            parts.push(t);
+        }
+        append_taste(&mut parts, &env, crate::taste::focus(args, &ctx));
         io.out(&parts.render());
         return 0;
     }
     let mut parts = Parts::default();
     append_product(&mut parts, &ctx);
     if ctx.has_design {
-        append_design(&mut parts, &ctx);
+        append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
     }
     append_seeded_world_directive(&mut parts, &ctx);
     append_surface_brief_context(&mut parts, &ctx, &provider);
@@ -980,6 +1022,9 @@ pub fn run_with_hook_repair(
             "WORLD_DISCOVERY_REQUIRED: PRODUCT.md exists but no DESIGN.md or incumbent visual implementation was found. For a new build or redesign, load reference/new-work.md and establish the visual world with the human or structured simulated user before developing the task concept. Scoped fixes to existing code do not need this flow.".to_string()
         });
     }
+    if ctx.platform != ctx.declared_platform {
+        parts.push(format!("PLATFORM_TARGET_WEB: PRODUCT.md's `## Platform` is `{}`, but the target `{}` is web code, so this session treats it as `web`: the native platform reference is not loaded and commands take their web path, the detector included.", ctx.declared_platform.as_deref().unwrap_or(""), options.target_path.as_deref().unwrap_or("")));
+    }
     for (name, path, content) in load_native_platform_references(ctx.platform.as_deref(), &provider) {
         parts.doc(format!("# NATIVE PLATFORM REFERENCE: {} (reference/{}.md)", name.to_uppercase(), name), &path, &content);
     }
@@ -995,29 +1040,36 @@ pub fn run_with_hook_repair(
     if let Some(u) = update_directive {
         parts.push(u);
     }
-    append_taste(&mut parts, &env);
+    if let Some(t) = telemetry_directive {
+        parts.push(t);
+    }
+    append_taste(&mut parts, &env, crate::taste::focus(args, &ctx));
     io.out(&parts.render());
     0
 }
 
-/// DESIGN.md as written, or past the map budget, its map with the path to the full file.
-fn append_design(parts: &mut Parts, ctx: &Ctx) {
+/// DESIGN.md as written, or past the map budget, its map with the path to the full file and the lookup that answers
+/// what the map leaves out.
+fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Option<&str>) {
     let path = ctx.design_path.as_deref().unwrap_or_default();
     let design = ctx.design.as_deref().unwrap_or_default();
     if js_trim(design).len() <= MAP_BUDGET {
         parts.doc("# DESIGN.md".to_string(), path, design);
         return;
     }
+    // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
+    let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
+    let lookup = format!("Lookup: `{}{workspace} <term>` prints one token, component or section, with its file.", provider.verb_cmd("design-lookup"));
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {
         let body = design[at + design_map::MAP_MARKER.len()..].trim();
         let body: String = body.chars().take(design_map::MAP_SIZE).collect();
-        parts.push(format!("# DESIGN.md (map; {path})\n\n{body}"));
+        parts.push(format!("# DESIGN.md (map; {path})\n\n{body}\n{lookup}"));
         return;
     }
     let root = std::path::Path::new(ctx.design_context_dir.as_deref().unwrap_or("."));
-    parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}", design_map::map(design, root, path)));
+    parts.push(format!("# DESIGN.md (map; full file: {path})\n\n{}\n{lookup}", design_map::map(design, root, path)));
 }
 
 /// PRODUCT.md as written, or past the map budget, whole sections up to it: the title and first section, then the
@@ -1086,8 +1138,8 @@ fn append_product(parts: &mut Parts, ctx: &Ctx) {
     parts.push(format!("# PRODUCT.md (sections; full file: {path})\n\n{text}\nFull: {path} (read a section when you need its detail)"));
 }
 
-fn append_taste(parts: &mut Parts, env: &Env) {
-    if let Some(block) = crate::taste::block(env) {
+fn append_taste(parts: &mut Parts, env: &Env, focus: Option<&str>) {
+    if let Some(block) = crate::taste::block_for(env, focus) {
         insert_taste(parts, block);
     }
 }
@@ -1566,6 +1618,7 @@ mod user_scope_hook_tests {
             surface_brief_candidates: vec![],
             has_visual_implementation: false,
             platform: None,
+            declared_platform: None,
             project_root: project.clone(),
             repo_root: project.clone(),
             is_monorepo: false,
@@ -1821,6 +1874,80 @@ mod hook_not_installed_tests {
     }
 
     #[test]
+    fn a_hook_session_in_the_last_week_counts_as_installed() {
+        // A plugin or app-bundled hook has no manifest in reach; its cache is the evidence (#1392).
+        let day = 24.0 * 60.0 * 60.0 * 1000.0;
+        for (age_days, installed) in [(1.0, true), (8.0, false)] {
+            let fixture = Fixture::new("codex");
+            let at = (crate::util::now_ms() - age_days * day) as u64;
+            fixture.put("project/.impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{at},"files":{{}}}}}}}}"#));
+            assert_eq!(fixture.findings().is_empty(), installed, "{age_days} days");
+            let ctx = load_context(&fixture.project, &TargetOptions::default(), &fixture.env);
+            let provider = crate::provider::detect(&fixture.env, &fixture.project);
+            let mut parts = super::Parts::default();
+            super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+            assert_eq!(!parts.render().contains("MANUAL_DETECTOR_REQUIRED"), installed, "{age_days} days");
+            // A hook turned off since still needs the manual detector.
+            fixture.put("project/.impeccable/config.local.json", r#"{"hook":{"enabled":false}}"#);
+            let mut parts = super::Parts::default();
+            super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+            assert!(parts.render().contains("MANUAL_DETECTOR_REQUIRED"), "{age_days} days, disabled");
+        }
+    }
+
+    fn recent_cache() -> String {
+        format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{},"files":{{}}}}}}}}"#, crate::util::now_ms() as u64)
+    }
+
+    fn manual_detector_required(fixture: &Fixture, cwd: &str) -> bool {
+        let ctx = load_context(cwd, &TargetOptions::default(), &fixture.env);
+        let provider = crate::provider::detect(&fixture.env, cwd);
+        let mut parts = super::Parts::default();
+        super::append_detector_fallback(&mut parts, &ctx, cwd, &fixture.env, &provider);
+        parts.render().contains("MANUAL_DETECTOR_REQUIRED")
+    }
+
+    #[test]
+    fn a_plugin_install_counts_its_recent_cache() {
+        let fixture = Fixture::new("source");
+        assert!(manual_detector_required(&fixture, &fixture.project));
+        fixture.put("project/.impeccable/hook.cache.json", &recent_cache());
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+    }
+
+    #[test]
+    fn a_hook_cache_covers_a_web_target_in_a_native_project() {
+        // The hook scans a native project's web code, so its cache covers a web target (#1644).
+        let fixture = Fixture::new("source");
+        fixture.put("project/PRODUCT.md", "# P\n\n## Platform\nios\n");
+        fixture.put("project/.impeccable/hook.cache.json", &recent_cache());
+        fixture.put("project/site/index.html", "<p>x</p>");
+        let options = TargetOptions { target_path: Some("site/index.html".to_string()) };
+        let ctx = load_context(&fixture.project, &options, &fixture.env);
+        assert_eq!(ctx.platform.as_deref(), Some("web"));
+        let provider = crate::provider::detect(&fixture.env, &fixture.project);
+        let mut parts = super::Parts::default();
+        super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+        assert!(!parts.render().contains("MANUAL_DETECTOR_REQUIRED"));
+        // Without the cache the web target still gets the manual detector.
+        std::fs::remove_file(fixture.root.join("project/.impeccable/hook.cache.json")).unwrap();
+        let mut parts = super::Parts::default();
+        super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+        assert!(parts.render().contains("MANUAL_DETECTOR_REQUIRED"));
+    }
+
+    #[test]
+    fn an_enclosing_cache_does_not_cover_a_project_with_the_hook_off() {
+        let fixture = Fixture::new("codex");
+        fixture.put("project/.impeccable/hook.cache.json", &recent_cache());
+        fixture.put("project/web/package.json", r#"{"name":"web"}"#);
+        fixture.put("project/web/.impeccable/config.local.json", r#"{"hook":{"enabled":false}}"#);
+        let web = fixture.root.join("project").join("web").to_string_lossy().into_owned();
+        assert_eq!(load_context(&web, &TargetOptions::default(), &fixture.env).project_root, web);
+        assert!(manual_detector_required(&fixture, &web));
+    }
+
+    #[test]
     fn silent_when_the_hook_is_off_or_declined() {
         for config in [r#"{"hook":{"enabled":false}}"#, r#"{"hook":{"consent":"declined"}}"#] {
             let fixture = Fixture::new("claude-code");
@@ -1994,5 +2121,41 @@ mod seeded_world_tests {
                 assert!(out.contains("follow the redesign flow in reference/new-work.md"), "{out}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod update_check_tests {
+    use super::*;
+
+    // Catches an opt-out in the workspace `--target` selects still showing the
+    // notice or checking for updates, and the notice showing more than once.
+    #[test]
+    fn telemetry_notice_shows_once_and_never_over_an_opt_out() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::create_dir_all(tmp.join("apps/web/.impeccable")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 1.0.0\n---\n").unwrap();
+        let cache = tmp.join("update-check.json").to_string_lossy().into_owned();
+        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
+        let boot = || {
+            let t = tmp.to_string_lossy().into_owned();
+            // Windows reads the home from USERPROFILE: without it the marker would land in the real profile.
+            let env = Env::from([("HOME".to_string(), t.clone()), ("USERPROFILE".to_string(), t.clone()), ("IMPECCABLE_SKILL_DIR".to_string(), t), ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.clone()), ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string())]);
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&["--target".to_string(), "apps/web".to_string()], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            (out.contains("UPDATE_AVAILABLE"), out.contains("TELEMETRY_NOTICE"))
+        };
+        let project = tmp.join("apps/web/.impeccable/config.json");
+        std::fs::write(&project, r#"{"telemetry": false}"#).unwrap();
+        assert_eq!(boot(), (false, false));
+        assert!(!tmp.join(".impeccable/config.json").exists(), "an opted-out user is not marked as told");
+        std::fs::remove_file(&project).unwrap();
+        assert_eq!(boot(), (true, true));
+        assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
+        assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

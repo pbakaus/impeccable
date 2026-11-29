@@ -146,7 +146,7 @@ export const SUITES = {
     commands: [
       {
         runner: 'node',
-        files: ['tests/extension-build.test.mjs', 'tests/extension-devtools.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs'],
+        files: ['tests/extension-build.test.mjs', 'tests/extension-devtools.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs', 'tests/extension-agent.test.mjs'],
       },
     ],
   },
@@ -358,6 +358,8 @@ export const SUITES = {
         wallClockMs: 3_600_000,
         files: ['tests/skill-workflow/full-build.test.mjs'],
       },
+      // REN-1952's seed walk: skips unless SEED_WALK_SEED and SEED_WALK_OUT are set, and caps its own spend.
+      { runner: 'node', timeoutMs: 2_000_000, wallClockMs: 2_400_000, files: ['tests/skill-workflow/seed-walk.test.mjs'] },
     ],
   },
   'live-svelte-adapter-deepseek': {

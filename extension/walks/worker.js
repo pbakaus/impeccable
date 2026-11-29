@@ -10,10 +10,10 @@ const SUBPROTOCOL = 'impeccable-outing';
 const PART_CHARS = 256 * 1024;
 /**
  * What this extension can do beyond the protocol: walk the person's own tab, ask the person before a deed, go to
- * another site on their Yes, attach a plain picture, and hold every write the tab sends until the server opens them
- * (driver.js `holding`).
+ * another site on their Yes, attach a plain picture, hold every write the tab sends until the server opens them
+ * (driver.js `holding`), and read and act on the page with its own helpers only, named by the server (page-helpers.js).
  */
-const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask'];
+const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover'];
 /** Made once each time this worker starts: a different one mid-outing tells the other end the worker was restarted. */
 const BOOT = crypto.randomUUID();
 
@@ -50,8 +50,10 @@ import { fail, hushed, ops, speak, walk } from './driver.js';
 import { needsNoTab } from './control.js';
 import { dial, linked, unlinked, whereTo } from './link.js';
 import { isStartPage } from './handoff.js';
+import { HASH as HELPERS } from './page-helpers.js';
 import './toolbar.js';
 import './net-hold.js';
+import './agent.js';
 
 // What the driver tells of the tab goes out the way a reply does.
 speak((message) => say(message));
@@ -69,6 +71,8 @@ async function handle(data, from) {
     const run = Object.hasOwn(ops, req.op) ? ops[req.op] : null;
     if (!run) throw fail('NotSupported', `unknown op ${String(req.op).slice(0, 40)}`);
     if (req.op !== 'open' && req.op !== 'close' && !needsNoTab(req.op) && !walk) throw fail('OutingClosed', 'no tab is open');
+    // The person's own agent has the browser (agent.js): nothing on the socket reaches its tab.
+    if (walk?.agent) throw fail('NotSupported', 'the browser is in use');
     reply = { id: req.id, ok: true, ...(await run(req)) };
   } catch (err) {
     reply = { id: req.id, ok: false, error: { name: err?.name || 'Error', message: String(err?.message ?? err).slice(0, 500) } };
@@ -86,7 +90,7 @@ async function connect() {
   const ws = new WebSocket(to.socket, to.ticket ? [SUBPROTOCOL, to.ticket] : []);
   socket = ws;
   let opened = false;
-  ws.onopen = () => { opened = true; say({ hello: { protocol: PROTOCOL, boot: BOOT, agent: navigator.userAgent, can: CAN, version: chrome.runtime.getManifest().version } }); void linked(); };
+  ws.onopen = () => { opened = true; say({ hello: { protocol: PROTOCOL, boot: BOOT, agent: navigator.userAgent, can: CAN, helpers: HELPERS, version: chrome.runtime.getManifest().version } }); void linked(); };
   ws.onmessage = (event) => { void handle(event.data, ws); };
   ws.onclose = (event) => {
     if (socket !== ws) return;
@@ -94,7 +98,7 @@ async function connect() {
     // First, while the walk is still as the socket left it; then nobody is left to ask anything of the tab, and the
     // debugger does not stay on it.
     unlinked({ opened, reason: event.reason });
-    void ops.close();
+    if (!walk?.agent) void ops.close();
   };
 }
 

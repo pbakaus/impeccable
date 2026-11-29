@@ -7330,6 +7330,16 @@ content, with CRLF normalized to LF. Read-only checks do not stamp sidecars.
   stamping, a timestamp-only checkout, and changed source with an old timestamp.
   The last two prove current versus stale after a real stamp.
 
+## Recorded 2026-10-19: one media environment for static HTML (#988)
+
+Static scans consider only styles that apply in the default desktop browser.
+The JSON and text fixture goldens record these changes:
+
+- `linked-url-patterns.html` loses the contrast finding on `div.inactive-media-stripes` inside `(max-width: 1px)`. The `@supports` case still reports.
+- `pattern-walk-inactive-at-rules.html` reports the active cyan glow and halo candidates instead of the magenta ones inside `(min-width: 4000px)`.
+- `static-media-environment.html` and `negative-media-dimensions.html` add four low-contrast findings each, with five inactive controls each.
+- `static-media-browser-defaults.html` adds eight contrast findings, one for each of seven desktop media defaults and one for the async stylesheet. The eight inactive controls and both companion CSS files produce no findings.
+
 ## Recorded 2026-10-26: one report per colour pair and per outer panel, counted (corpus/round14-counting)
 
 Taste calls r14-t2 and r14-t5 (`docs/CLI-CONTRACT.md`, "Round 14 counted repeats"). `low-contrast` reports each colour pair once on every path, the full pass included, and `nested-cards` reports an outer panel once; the finding that reports ends ` (and N more)` when it speaks for other elements. The static engine also counts the copies its SAFE_TAGS dedupe used to drop silently, so several pairs gain a count without losing a finding. Each case below was re-recorded from a release build of the binary and reviewed by hand with a script that weighs every finding as one plus its count: per case, no pair or panel lost weight, and the only weight moved is to the copies the dedupe now counts and to the fixture inks that changed.
@@ -7536,3 +7546,67 @@ files, so only `doctor` runs it.
 
 - `doctor-design-drift`: the fixture is now a DESIGN.md naming a missing `src/Card.tsx` and a `gold` colour its
   `styles/tokens.css` lacks, and the golden carries the two new findings instead of the 26-commit one.
+
+## Recorded 2026-11-17: the DESIGN.md map names `design-lookup` (REN-2129, S4)
+
+`context` follows a mapped DESIGN.md with one `Lookup:` line naming `design-lookup`, which prints one token,
+component or section with its file, so an agent never reads a whole file for one detail.
+
+- `context-compacted-design`: gains that line after the map's body.
+## Recorded 2026-11-17: this repo's DESIGN.md describes what ships here (REN-2129)
+
+DESIGN.md and `.impeccable/design.json` described the departed site's dark lacquer palette; they now describe the
+extension's paper-and-instruments tokens (`extension/shared/kinpaku.css`). Two detect cases scan a fixture from the
+repo root, so they read that palette.
+
+- `detect-unknown-flag`, `detect-config-cross-project`: `blinking-cursor.html`'s pure black, `#111` and its greys are
+  no longer in the palette, so they report as advisories beside `#33d17a`.
+
+## Recorded 2026-11-17: `side-tab` reports only on a rounded box
+
+Paul, 17 Nov: the rule is about a one-sided bar on a box with a border
+radius. A bar on a square box is fine at any width and was never the tell.
+This undoes the square-box half of the 2026-11-16 entry above and the quote
+and gutter carve-out, which only mattered on square boxes. Status stripes on
+table rows and cells (the row scan, #1133) are unchanged. Each golden was
+decoded and compared finding by finding: every finding that leaves is a
+`side-tab` on a square box, and the findings added are the rounded flag cases
+the every-variant fixtures now carry. The registry description now reads
+"A bar down one side of a rounded box. …", which is the only change in the
+other goldens listed.
+
+- `detect-fixture-*` (44 goldens): square-box `side-tab` findings dropped; `side-tab-every-variant.{html,css,svelte}` flag cases rounded and square pass cases added.
+- `detect-framework-next-modules-text`: the square sidebar bar no longer reports.
+- `detect-multifile-*`, `detect-framework-vite-json`, `detect-framework-next-tailwind-json`, `detect-framework-next-cssinjs-json`, `detect-github`, `detect-sarif`, `detect-list-rules*`, `detect-ignore-globstar-directory-boundary-json`, `hook-*`, `hbe-edit-projection`, `hbe-shell-cp`: the description wording only.
+
+## Recorded 2026-11-20: the static flush check reads clamp(), logical padding and centred labels (#1596, #1604, #1605)
+
+The file scan's `cramped-padding` flush shape read a padding it could not evaluate (`clamp()`, `calc()`) as 0px,
+never mapped `padding-inline-*` to a side, and saw no air around a label a flex row centres in its height. Each
+golden was decoded and compared finding by finding, then re-recorded from the binary, so the replay still compares
+them (no case id leads a line here): the only changes are below.
+
+- flush-against-border (`detect-fixture-json-flush-against-border-html`, `detect-fixture-text-flush-against-border-html`): `pass-segmented` no longer reports (its buttons centre their labels in the pill's 40px), 11 to 10.
+- stripe-child and overlay-positioning (`detect-fixture-json-stripe-child-html`, `detect-fixture-text-stripe-child-html`, `detect-fixture-json-overlay-positioning-html`, `detect-fixture-text-overlay-positioning-html`): `card-center` and `flex-center` centre one label in a 100px and a 120px box, so they report right/left instead of all sides.
+
+## Recorded 2026-11-20: `--wait` stops asking for reruns after 30 minutes on one hand (#1566)
+
+A harness that wakes the agent each time `--wait` exits paid a full turn per minute for as long as the decision page stayed open, overnight in the report. The detached server now records `startedAt` in its state file. When no answer has come and the later of the hand's and the state's `startedAt` is more than 30 minutes old, `--wait` prints `PENDING: ...` with the page URL and exits 5 in place of `WAITING` exit 3, telling the agent to tell the user and end its turn, then collect the answer with one `--wait` once the user says they picked. A re-roll (new hand) and a restarted server each restart the clock; a round with neither field (every existing case) is unchanged. New cases, recorded from the binary and reviewed by hand: `question-wait-pending-budget` (hand 31 minutes old, exit 5 `PENDING`), `question-wait-within-budget` (29 minutes, exit 3 `WAITING`), `question-wait-restarted-server-budget` (hand 31 minutes old, server started a minute ago, exit 3), `question-wait-rerolled-hand-budget` (server 31 minutes old, hand re-rolled a minute ago, exit 3).
+
+The `live-poll` timeout `_instructions` gains a generate-lane stop: after the third timeout in a row, tell the user the variants are still live and end the turn, so the printed line agrees with generate.md's cap. `live-daemon-server-status-poll-complete`: that one timeout line is the only change.
+
+## Recorded 2026-11-20: the live-poll timeout instruction pauses after three in a row (Refs #1566)
+
+A harness that wakes the agent on every exit paid a full turn per 10-minute timeout for as long as a live session sat idle. The `timeout` `_instructions` now tell the agent to stop polling after the third timeout in a row, tell the user the page is still live, and end the turn; the next `live-poll` collects whatever they did meanwhile. `live-daemon-server-status-poll-complete`: that one timeout line is the only change.
+
+## Recorded 2026-11-20: static HTML element findings carry their start tag's line (#1597)
+
+Every static-HTML finding reported `line: 0`, so a finding on a long single-file page had to be found by searching for its colour or class. Element-rule findings now carry the 1-based line their element's start tag opens on (`docs/CLI-CONTRACT.md`, **Finding object**); page-level static findings, design-system findings and browser findings are unchanged. The design hook folds a line-less page finding into the located copy it repeats (the page's glow, reported by both the element rule and the page pattern scan), so its occurrence keys and counts stay as they were. Each moved golden was re-recorded from the binary and compared with its old version after masking line numbers (`"line": N`, the text reporter's `line N: ` prefix, `--github`'s `,line=N`, the SARIF `region`, the hook's `- L<n>` prefix): 290 goldens are otherwise byte-identical, no finding with a non-zero line changed, and the reported lines were spot-checked against the fixture sources. The goldens were re-recorded, so the replay still compares them (no case id leads a line here). What moved:
+
+- SARIF (`detect-sarif`): the result gains `region.startLine: 1` (more than a line number).
+- Cursor denial (`hbe-html-engine`, more than a line number): the denial names `L1`, and its denial counter key reads `low-contrast:1` instead of `low-contrast:0`.
+- Every other moved case (`detect-fixture-{json,text}-*-html`, `detect-config-*`, `detect-design-blue-*`, `detect-hard-offset-shadow-*`, `detect-ignore-globstar-directory-boundary-json`, `detect-github`, `hook-edit-html-fresh`, `hook-config-max-findings-1`): line numbers only.
+
+## Recorded 2026-11-27: absolute CSS units resolve at 96px to the inch (#1142)
+
+`resolve_length_px` read `pt`, `pc`, `in`, `cm`, `mm` and `Q` as ems, so a print stylesheet's `15pt` was 15em: `oversized-h1` on a 15pt heading, `tight-leading` on a `line-height: 0.3in`. They now resolve at 1in = 96px = 72pt = 6pc = 2.54cm = 25.4mm = 101.6Q. `oversized-h1.html` gains three should-flag rows (60pt, 1.2in, 3cm; read as ems the inch and centimetre rows fell under the threshold) and four should-pass rows (30pt, 10mm, 40Q, 2.5pc; read as ems the first three flagged). `tight-leading.html` gains two should-flag rows (12pt over 15.5pt at 1.29x, 0.2in over 0.256in at 1.28x) and three should-pass rows (leading of 0.6cm, 0.25in and 16pt; read as ems the first two flagged at 0.60x and 0.25x). Re-recorded from the binary and reviewed by hand, each gaining exactly the new flag findings (three and two) and losing none, the rest moving by line number only: `detect-fixture-json-oversized-h1-html`, `detect-fixture-text-oversized-h1-html`, `detect-fixture-json-tight-leading-html`, `detect-fixture-text-tight-leading-html`. The directory sweeps and the scope and no-advisory cases also gain those five findings; they are accepted deltas the oracle does not compare. The URL engine measures computed px and reports the same two new `tight-leading` rows (`crates/browser/tests/text_geometry.rs`, 12 flag cases, was 10).

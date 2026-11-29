@@ -41,11 +41,51 @@ const pre = { personas: undefined, pick: 0, task: '', screen: 'home', plan: null
  * address (`localSite`) always has the six: an app chosen there is for that pick only, never kept.
  */
 Object.assign(pre, { apps: undefined, modal: false, app: null, appsOpen: false, appPersonas: undefined });
+/** Make a persona's own device and disability (`none`, or one of COPY.make.disabilities). */
+Object.assign(pre, { device: 'desktop', disability: 'none' });
+/** Each disability's icon. */
+const NEEDS = { none: 'person', 'low-vision': 'glasses', blind: 'blind', 'colour-blind': 'palette' };
 /** The widths a journey may run at (driver.js `DEVICES`, desktop the tab as it is); the last one picked is kept (`walkWidth`). */
 const WIDTHS = ['desktop', 'tablet', 'phone'];
 /** How the persona may see the page (../sight.js), each with its icon; a persona's card names its own (`sees`). */
 const SIGHTS = { normal: 'eye', older: 'glasses', 'colour-blind': 'palette' };
 const SEES_OF = { 'older-eyes': 'older', 'colour-blind': 'colour-blind' };
+/**
+ * How common each sight is in the US, as a percentage by the youngest age of each band (the persona's band is the last
+ * it reaches), and for all ages (`all`). `below`: only a bound is known.
+ */
+const COMMON = {
+  // Adults who wear glasses or contact lenses, NHIS 2016-17, Table 24 of the CDC Vision & Eye Health Surveillance
+  // System's NHIS report (NORC, 2025): https://www.norc.org/content/dam/norc-org/pdfs/NHISDataSummaryReportVEHSS.pdf
+  normal: { bands: [[18, 46.2], [40, 70.3], [65, 84.9], [85, 85.8]], all: 64.0 },
+  // Cataract, 2010 US prevalence by age, NEI "Cataract Tables" (40 and over only; `all` is everyone over 40):
+  // https://web.archive.org/web/20210109114800/https://www.nei.nih.gov/learn-about-eye-health/resources-for-health-educators/eye-health-data-and-statistics/cataract-data-and-statistics/cataract-tables
+  // Under 40, NEI gives no figure. Only 0.5% of adults 18-39 have ever been told they had one (NHIS 2016-17, Table 20 of
+  // the NORC report above), so it stands as a bound.
+  older: { bands: [[18, { below: 1 }], [40, 2.51], [50, 5.22], [55, 9.14], [60, 15.45], [65, 24.73], [70, 36.49], [75, 49.49], [80, 68.3]], all: 17.11 },
+};
+/**
+ * Red-green colour blindness, as 1 in so many: inherited, so the same at every age; among people of Northern European
+ * ancestry. MedlinePlus Genetics (NIH): https://medlineplus.gov/genetics/condition/color-vision-deficiency/
+ */
+const COLOUR_BLIND = { men: 12, women: 200 };
+/** The persona's own age, where its card opens with it ("A 24-year-old …"); an adult's only, else null. */
+function ageOf(person) {
+  for (const text of [person?.role, person?.about]) {
+    const age = Number(/^\s*an?\s+(\d{1,3})[- ]year[- ]old\b/i.exec(text ?? '')?.[1]);
+    if (age >= 18 && age <= 120) return age;
+  }
+  return null;
+}
+/** How common `sees` is, in a line naming the persona where its age is known. */
+function common(sees, person) {
+  if (sees === 'colour-blind') return COPY.home.common[sees](COLOUR_BLIND.men, COLOUR_BLIND.women);
+  const age = ageOf(person);
+  const { bands, all } = COMMON[sees];
+  const share = age === null ? all : bands.findLast(([from]) => age >= from)[1];
+  const words = share.below ? COPY.home.share.fewer(100 / share.below) : share >= 10 ? COPY.home.share.about(Math.round(share / 10), 10) : COPY.home.share.about(1, Math.round(100 / share));
+  return COPY.home.common[sees](words, age === null ? null : person.name);
+}
 /** The screen a persona's card names (`device`), else the width the person last picked (`ownWidth`). */
 const SCREEN_OF = { mobile: 'phone', tablet: 'tablet' };
 let ownWidth = 'desktop';
@@ -97,6 +137,8 @@ const ICONS = {
   eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0'],
   glasses: ['M3 14a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0', 'M14 14a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0', 'M10 14c.6-.8 1.3-1.2 2-1.2s1.4.4 2 1.2', 'M3.2 12.8L5.5 6.5h1.5M20.8 12.8L18.5 6.5H17'],
   palette: ['M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2z', 'M7.5 11.5v.1M10 7.5v.1M14.5 7.5v.1M17 11v.1'],
+  blind: ['M3 3l18 18', 'M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5', 'M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5', 'M9.9 9.9a3 3 0 0 0 4.2 4.2'],
+  person: ['M12 5.5a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2z', 'M5 8l7 1.5L19 8', 'M12 9.5V14l-3 7M12 14l3 7'],
   plus: ['M12 5v14M5 12h14'],
   back: ['M19 12H5M11 6l-6 6 6 6'],
   close: ['M6 6l12 12M18 6L6 18'],
@@ -147,7 +189,14 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
     back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: back }, icon('back')) : null,
     host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : el('span', { class: 'where', text: COPY.top.noSite }),
     el('span', { class: 'grow' }),
-    tools ? button('scan', COPY.top.scan, 'sec sm', () => { pre.back = pre.screen; pre.screen = 'scan'; render(); }) : null,
+    // Scan scans: it opens the detector and starts it on the front tab at once, asked for on the press (`here` can
+    // still be the tab just left while a switch is looked up). The worker's `scan-started` resets the detector's
+    // count (popup/popup.js), as its own Scan page press does.
+    tools ? button('scan', COPY.top.scan, 'sec sm', async () => {
+      pre.back = pre.screen; pre.screen = 'scan'; render();
+      const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+      if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
+    }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
@@ -194,13 +243,20 @@ function closeMenu() {
   app.querySelector('[data-act="settings"]')?.focus();
 }
 
-/** Scan: the popup's own Scan screen (panel.html `#panel-scan`, driven by popup/popup.js), with the way back. */
-function scan() {
+/** The detector's Scan (panel.html `#panel-scan`, driven by popup/popup.js): what the popup was, in Chrome's panel. */
+function scanBox() {
   const box = document.getElementById('panel-scan');
   box.hidden = false;
+  return el('div', { class: 'scan-wrap' }, box);
+}
+/** The screens that show Scan: its own, and every one before Pro, where it leads as the popup's did. */
+const SCANS = new Set(['scan', 'signed-out', 'not-pro', 'terminal']);
+
+/** Scan, from the home's tools, with the way back. */
+function scan() {
   return [
     el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', () => { pre.screen = pre.back ?? 'home'; render(); }), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
-    el('div', { class: 'scan-wrap' }, box),
+    scanBox(),
   ];
 }
 
@@ -314,6 +370,7 @@ function waitForFaces(round = 0, run = (faceRun += 1)) {
       if (!card) continue;
       for (const [cls, text] of [['name', card.name], ['about', card.about || card.role]]) { const node = hero.querySelector(`.${cls}`); if (node && node.textContent !== text) node.textContent = text; }
     }
+    retip();
     waitForFaces(round + 1, run);
   }, FACE_WAITS[round]);
 }
@@ -333,7 +390,7 @@ async function make(box) {
   pre.making = true;
   pre.note = '';
   render();
-  const answer = await chrome.runtime.sendMessage({ account: 'create', description: pre.describe }).catch(() => null);
+  const answer = await chrome.runtime.sendMessage({ account: 'create', description: pre.describe, device: pre.device, ...(pre.disability !== 'none' ? { disability: pre.disability } : {}) }).catch(() => null);
   pre.making = false;
   if (!answer?.ok) { if (answer?.why === 'limit' && Number.isInteger(answer.max)) ownMax = answer.max; pre.note = unmade(answer); render(); return; }
   pre.describe = '';
@@ -440,8 +497,8 @@ function silhouette() {
 const blank = (cls = '') => el('span', { class: `face blank ${cls}`.trim(), 'aria-hidden': true, style: 'width:112px;height:112px;' }, silhouette());
 
 /**
- * Make a persona, laid out as the home: the face, name and line are placeholders until it's made, shimmer while it's
- * made, then show who was made, with Confirm. Top right, a button to use an app's personas instead.
+ * Make a persona, laid out as the home: the intro plays where the face will be until it's made, a shimmer shows while
+ * it's made, then who was made, with Confirm. Top right, a button to use an app's personas instead.
  */
 function maker() {
   const made = pre.made;
@@ -449,17 +506,24 @@ function maker() {
   box.value = pre.describe;
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void make(box); } });
   const create = el('button', { class: 'btn btn-gold', type: 'button', 'data-act': 'make', disabled: pre.making, text: COPY.make.action, onclick: () => { void make(box); } });
-  const hero = made ? el('div', { class: 'hero', 'data-slug': made.slug }, face(made, 112), el('span', { class: 'name', text: made.name }), el('p', { class: 'about', text: made.about || made.role }))
+  const intro = !made && !pre.making && !ownFull() ? introHero() : null;
+  const hero = made ? el('div', { class: 'hero', 'data-slug': made.slug }, face(made, 112), el('span', { class: 'name', text: made.name }), el('p', { class: 'about', text: made.about || made.role }), traits())
     : pre.making ? el('div', { class: 'hero is-making', role: 'status', 'aria-label': COPY.make.making }, blank('skel'), el('span', { class: 'skel skel-name' }), el('span', { class: 'skel skel-line' }), el('span', { class: 'skel skel-line short' }))
-      : el('div', { class: 'hero' }, blank(), el('span', { class: 'name ph', text: COPY.make.name }), el('p', { class: 'about ph', text: COPY.make.about }));
+      : intro?.hero ?? el('div', { class: 'hero' }, blank());
+  // While the intro plays, the box is there but unseen and out of reach; it fades in as the last line settles.
+  const plays = intro && !still();
+  const wait = plays ? intro.left : 0;
+  clearTimeout(introWait);
+  introWait = wait > 0 ? setTimeout(revealBox, wait) : null;
   const parts = [
     el('div', { class: 'top' }, made || pre.making ? null : el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: () => goHome() }, icon('back')),
       el('span', { class: 'grow' }),
       made || pre.making || !pre.apps?.length ? null : button('from-app', COPY.make.fromApp, 'sec sm', () => { Object.assign(pre, { modal: true, appsOpen: false, modalSite: siteOf(hereUrl) }); render(); app.querySelector('[data-act="apps"]')?.focus(); })),
     el('div', { class: 'middle' }, hero),
-    made ? el('div', { class: 'box' }, button('confirm', COPY.make.confirm, 'gold full tall', confirmMade)) : el('div', { class: 'box' },
+    made ? el('div', { class: 'box' }, button('confirm', COPY.make.confirm, 'gold full tall', confirmMade)) : el('div', { class: plays ? 'box waits' : 'box', inert: wait > 0, style: plays ? `animation-delay:${wait}ms` : undefined },
             // At the limit, picking an app's personas is all that's left here: the limit stands where the form was.
       ownFull() && !pre.making ? el('p', { class: 'err below', role: 'status', 'data-state': 'full', text: COPY.make.limit(ownMax) }) : [
+        el('div', { class: 'traits-pick' }, el('p', { class: 'pick-h', id: 'device-h', text: COPY.make.device }), devices(), el('p', { class: 'pick-h', id: 'needs-h', text: COPY.make.disability }), needs()),
         el('div', { class: 'field' }, box, voice ? listening(create) : el('div', { class: 'row' },
           Speech && !pre.making ? micButton() : null,
           el('span', { class: 'grow' }),
@@ -471,6 +535,81 @@ function maker() {
   for (const part of parts) part.setAttribute('inert', '');
   return [...parts, appModal()];
 }
+
+/** How long each of the intro's lines shows, and how much longer the first stays still before the first change. */
+const BEAT = 4000;
+const LEAD = 2000;
+/** When the intro's line and face `i` come in. */
+const due = (i) => i && LEAD + i * BEAT;
+/**
+ * Before one is made, Create a persona's intro plays where its face will be: her faces cross-fade and each line
+ * settles in letter by letter as the one before fades, then it stays on the last. The ring around the face fills
+ * while each line holds, so it shows how long until the next. Every line is drawn at once, stacked,
+ * and CSS plays each at its own delay, timed from when the screen first drew it, so a redraw carries on where it was;
+ * with reduced motion only the last face and line show. The box's own label asks the same, so it is hidden from readers.
+ */
+function introHero() {
+  const at = Date.now() - (pre.shown ??= Date.now());
+  let last = 0;
+  // Letters in words, so a narrow panel wraps a line between words.
+  const lines = COPY.intro.map((text, i) => {
+    let k = 0;
+    const words = text.split(' ').flatMap((word, w) => [w ? ' ' : null, el('span', {}, [...word].map((ch) => {
+      last = due(i) + 160 + (w + k++) * 16;
+      return el('span', { text: ch, style: i ? `animation-delay:${last - at}ms` : undefined });
+    }))]);
+    return el('span', { style: `animation-delay:${due(i + 1) - at}ms` }, words);
+  });
+  // Four faces for COPY.intro's five lines: the fourth stays for the last two. panel.css's ring counts the same lines.
+  const hero = el('div', { class: 'hero intro', 'aria-hidden': 'true', style: `--beat:${BEAT}ms;--lead:${LEAD}ms;--since:${at}ms` },
+    el('span', { class: 'intro-pics' }, [1, 2, 3, 4].map((n, i) => el('img', { class: 'intro-pic', src: `intro/intro-${n}.webp`, alt: '', style: `animation-delay:${due(i) - at}ms` })), ring()),
+    el('span', { class: 'intro-line' }, lines));
+  // `left`: how long until the last line's last letter has settled (panel.css's intro-settle, 700ms).
+  return { hero, left: last + 700 - at };
+}
+
+/** The intro over, the box below it is drawn again within reach, and takes the focus the screen opened with. */
+let introWait = null;
+function revealBox() {
+  introWait = null;
+  if (screen() !== 'make') return;
+  render();
+  if (!document.activeElement || document.activeElement === document.body) app.querySelector('textarea')?.focus();
+}
+
+/** Round the intro's face: a faint track, and a gold arc on it that grows round from the top while each line holds. */
+function ring() {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('class', 'intro-ring');
+  svg.setAttribute('viewBox', '0 0 170 170');
+  for (const part of ['track', 'arc']) {
+    const circle = document.createElementNS(SVG, 'circle');
+    for (const [key, value] of [['class', part], ['cx', '85'], ['cy', '85'], ['r', '81'], ['pathLength', '100']]) circle.setAttribute(key, value);
+    svg.append(circle);
+  }
+  return svg;
+}
+
+/** Above the box, every choice in sight: the persona's device, and one disability (picked again, it goes back to none). */
+function devices() {
+  return el('div', { class: 'seg', role: 'group', 'aria-labelledby': 'device-h' }, WIDTHS.map((device) => el('button', {
+    type: 'button', 'data-act': `device-${device}`, 'aria-pressed': pre.device === device ? 'true' : 'false', disabled: pre.making,
+    onclick: () => { pre.device = device; render(); },
+  }, icon(device), COPY.home.widths[device])));
+}
+function needs() {
+  const chosen = pre.disability;
+  return el('div', { class: 'chips', role: 'group', 'aria-labelledby': 'needs-h' }, Object.entries(COPY.make.disabilities).map(([key, [name, line]]) => el('button', {
+    type: 'button', 'data-act': `need-${key}`, 'aria-pressed': key === chosen ? 'true' : 'false', title: line || undefined, 'aria-describedby': line ? `need-${key}-line` : undefined, disabled: pre.making,
+    onclick: () => { pre.disability = key === chosen ? 'none' : key; render(); },
+    // What it means, read out after the name, and shown under the chips while it has keyboard focus: hidden from the
+    // chip's own name, so that stays the word on it.
+  }, icon(NEEDS[key]), name, line ? el('span', { id: `need-${key}-line`, class: 'need-line', 'aria-hidden': 'true', text: line }) : null)));
+}
+/** Under the persona made: its device and disability, small. */
+const traits = () => el('p', { class: 'traits', 'data-device': pre.device, 'data-disability': pre.disability },
+  el('span', {}, icon(pre.device), COPY.home.widths[pre.device]),
+  pre.disability !== 'none' ? el('span', {}, icon(NEEDS[pre.disability]), COPY.make.disabilities[pre.disability][0]) : null);
 
 /**
  * Faces in rows, the second centred under the first, + last where there is one. Six personas or fewer, larger (`roomy`):
@@ -498,7 +637,12 @@ function cast() {
     }, face(each, sized(people)), el('span', { class: 'cast-name', text: each.name }))),
     // At the limit of their own with no app's personas to pick, the + stays (focusable, saying why) and does nothing.
     full ? el('button', { type: 'button', class: 'add', 'aria-disabled': 'true', 'aria-label': COPY.make.full(ownMax), 'data-tip': COPY.make.full(ownMax), 'data-act': 'make-persona', onclick: () => undefined }, el('span', { class: 'face' }, icon('plus')))
-      : el('button', { type: 'button', class: 'add', 'aria-label': COPY.home.make, 'data-tip': COPY.home.make, 'data-act': 'make-persona', onclick: () => { Object.assign(pre, { screen: 'make', made: null, note: '', modal: false, app: null, appPersonas: undefined }); if (BUILD.account && !stubbed) void loadApps(); render(); } },
+      : el('button', { type: 'button', class: 'add', 'aria-label': COPY.home.make, 'data-tip': COPY.home.make, 'data-act': 'make-persona', onclick: () => {
+        Object.assign(pre, { screen: 'make', shown: undefined, made: null, note: '', modal: false, app: null, appPersonas: undefined, device: 'desktop', disability: 'none' });
+        if (BUILD.account && !stubbed) void loadApps();
+        render();
+        app.querySelector('textarea')?.focus();
+      } },
         el('span', { class: 'face' }, icon('plus'))),
   ], { role: 'group', 'aria-label': COPY.home.who }, people);
 }
@@ -518,7 +662,7 @@ function home() {
   if (pre.personas === undefined) return loading();
   // Every account has personas, the six defaults at least: a list that came back empty is one that didn't load.
   if (!person) return [top(hereUrl, { tools: true }), el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.home.failed }), unloaded())];
-  const box = el('textarea', { class: 'text scrolls', rows: 3, maxlength: 2000, placeholder: voice ? COPY.voice.listening : COPY.home.ask(person.name), 'aria-label': COPY.home.ask(person.name), oninput: (event) => { pre.task = event.target.value; voice?.retype(pre.task); } });
+  const box = el('textarea', { class: 'text scrolls', rows: 3, maxlength: 2000, placeholder: voice ? COPY.voice.listening : COPY.home.ask(person.name), 'aria-label': COPY.home.ask(person.name), oninput: (event) => { pre.task = event.target.value; voice?.retype(pre.task); askEarly(); } });
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
@@ -542,6 +686,8 @@ function home() {
 
 /** Reduced motion: the bars hold a still, gentle arch, and listening still shows. */
 const still = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+// Turned on or off while Create a persona's intro plays: the box under it follows at once (see maker).
+globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.addEventListener?.('change', () => { if (screen() === 'make') render(); });
 const STILL = Array.from({ length: BARS }, (_, i) => 0.12 + 0.3 * Math.sin((Math.PI * i) / (BARS - 1)));
 
 /** The mic: press to talk; while listening the same button, selected, stops it. */
@@ -591,12 +737,23 @@ function widths() {
   }, icon(width))));
 }
 
-/** Normal, Older eyes or Colour-blind: how the persona sees the page on this journey alone. */
+/** Normal, blurry and low contrast, or colour-blind: how the persona sees the page on this journey alone; on hover, how common it is. */
 function sights() {
+  const facts = Object.fromEntries(Object.keys(SIGHTS).map((sees) => [sees, common(sees, picked())]));
   return el('div', { class: 'widths sights', role: 'group', 'aria-label': COPY.home.sight }, Object.entries(SIGHTS).map(([sees, look]) => el('button', {
-    type: 'button', 'data-act': `sees-${sees}`, 'aria-pressed': pre.sees === sees ? 'true' : 'false', 'data-tip': COPY.home.sees[sees], 'aria-label': COPY.home.sights[sees],
+    type: 'button', 'data-act': `sees-${sees}`, 'aria-pressed': pre.sees === sees ? 'true' : 'false', 'aria-label': COPY.home.sights[sees], 'aria-description': facts[sees],
     onclick: () => { pre.sees = sees; render(); },
-  }, icon(look))));
+  }, icon(look), el('span', { class: 'tip', 'aria-hidden': 'true' }, el('span', { class: 'tip-h', text: COPY.home.sights[sees] }), el('span', { class: 'tip-fact', text: facts[sees] })))));
+}
+/** The Sees figures again, in place, for a card whose profile came after it was drawn (`waitForFaces`). */
+function retip() {
+  for (const sees of Object.keys(SIGHTS)) {
+    const button = app.querySelector(`[data-act="sees-${sees}"]`);
+    const fact = button?.querySelector('.tip-fact');
+    if (!fact) continue;
+    fact.textContent = common(sees, picked());
+    button.setAttribute('aria-description', fact.textContent);
+  }
 }
 
 /**
@@ -639,6 +796,7 @@ function hear() {
     // The box holds what typing can: a longer talk stops there and says so, rather than going on unseen.
     onText: (text, settled) => {
       pre[words] = text.slice(0, most);
+      if (words === 'task') askEarly();
       const box = app.querySelector('textarea.text');
       // The newest words in view: a long talk outgrows the box.
       if (box) { box.value = pre[words]; box.scrollTop = box.scrollHeight; fade(box); }
@@ -669,13 +827,49 @@ function hush() {
 
 const WHY = COPY.why;
 
-/** Send: the person's task becomes the persona's short plan. */
+/**
+ * The plan asked for while the person pauses writing, before they send it, so the walk usually has its plan ready
+ * (REN-2190: the plan is one model call of about 4 s). Keyed by who walks, the words, the tab, its address and the width;
+ * Send takes it only when all are still the same (a tab gone to another page asks again), else asks again. One the person never sends is dropped here, unsaid. At most
+ * one is asked at a time and {@link EARLY_MAX} between sends: each spends one of the person's plans an hour.
+ */
+const EARLY_PAUSE_MS = 1200;
+const EARLY_MIN = 12;
+const EARLY_MAX = 3;
+let early = null;
+let earlyTimer = null;
+let earlyAsked = 0;
+const planKey = (person, task) => JSON.stringify([refOf(person), task.trim(), here, hereUrl, pre.width]);
+const askPlan = (person, task, isEarly) => chrome.runtime.sendMessage({ account: 'plan', persona: refOf(person), task, tabId: here, device: pre.width, ...(isEarly ? { early: true } : {}) }).catch(() => null);
+function askEarly() {
+  clearTimeout(earlyTimer);
+  earlyTimer = setTimeout(() => {
+    const person = picked();
+    const task = pre.task.trim();
+    // The screen shown, not the home's own state: a walk started elsewhere shows over a home still at 'home'.
+    if (!person || screen() !== 'home' || task.length < EARLY_MIN || earlyAsked >= EARLY_MAX || early?.pending) return;
+    const key = planKey(person, task);
+    if (early?.key === key) return;
+    earlyAsked += 1;
+    const asked = { key, pending: true, answer: askPlan(person, task, true) };
+    // Words changed while this one was asked: the newest are asked once it answers, within the same limits.
+    asked.answer.finally(() => { asked.pending = false; const now = picked(); if (early === asked && now && planKey(now, pre.task) !== asked.key) askEarly(); });
+    early = asked;
+  }, EARLY_PAUSE_MS);
+}
+
+/** Send: the person's task becomes the persona's short plan, the one already asked for when it is still the one wanted. */
 async function plan() {
   const person = picked();
   pre.screen = 'planning';
   pre.note = '';
   render();
-  const answer = await chrome.runtime.sendMessage({ account: 'plan', persona: refOf(person), task: pre.task, tabId: here, device: pre.width }).catch(() => null);
+  clearTimeout(earlyTimer);
+  const ready = early?.key === planKey(person, pre.task) ? early.answer : null;
+  early = null;
+  earlyAsked = 0;
+  const first = ready ? await ready : null;
+  const answer = first?.ok ? first : await askPlan(person, pre.task, false);
   if (pre.screen !== 'planning') return;
   // `runAt`: the width this walk will run at, which is Desktop where the server's word on widths was never heard.
   if (answer?.ok) { pre.plan = answer.plan; pre.runAt = WIDTHS.includes(answer.width) ? answer.width : pre.width; pre.screen = 'plan'; } else { pre.note = WHY[answer?.why] ?? COPY.why.failed; pre.screen = 'home'; }
@@ -726,6 +920,12 @@ const moodOf = (step) => step?.mood ?? (step?.issue ? 'confused' : step ? 'curio
 /** A question a walk from the terminal still asks: nothing is done until Yes. A planned walk asks none. */
 function question() {
   if (!view.ask) return null;
+  if (view.ask.kind === 'site') {
+    return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.site(name(), view.ask.what), 'data-kind': 'site' },
+      el('p', { class: 'ask-what', text: COPY.ask.site(name(), view.ask.what) }),
+      el('div', { class: 'pair' }, button('once', COPY.ask.once), button('always', COPY.ask.always, 'gold')),
+      button('no', COPY.ask.notNow, 'ghost'));
+  }
   const line = view.ask.kind === 'go' ? COPY.ask.go(name(), view.ask.what) : view.ask.what;
   return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.title, 'data-kind': view.ask.kind },
     el('p', { class: 'ask-what', text: line }),
@@ -739,7 +939,7 @@ function held() {
   const why = (go) => (Object.hasOwn(COPY.refused, pre.refused ?? '') ? el('p', { class: 'status', role: 'status', 'data-refused': pre.refused, text: COPY.refused[pre.refused](go) }) : null);
   if (view.state === 'paused') {
     const go = view.held === 'sign-in' ? COPY.controls.signedIn : COPY.controls.resume;
-    return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: view.held === 'sign-in' ? COPY.signIn : COPY.paused.line(name()) }),
+    return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: view.held === 'sign-in' ? (view.pictured ? COPY.signInPictured : COPY.signIn) : COPY.paused.line(name()) }),
       view.withheld ? el('p', { class: 'status', role: 'status', 'data-hint': 'stop-and-restart', text: COPY.signInHeld }) : null,
       why(go), button('resume', go, 'gold'));
   }
@@ -751,12 +951,12 @@ function walkingScreen() {
   const steps = [...view.steps].reverse();
   return [
     top(view.site ?? hereUrl),
-    el('div', { class: 'walk-head' }, face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: COPY.walking.line(name()) })),
+    el('div', { class: 'walk-head' }, view.agent ? null : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
     question(),
     held(),
     steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },
       el('span', { class: 'n', text: String(step.n) }),
-      el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null)))) : el('p', { class: 'task', text: COPY.walking.first(name()) }),
+      el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null)))) : view.agent && view.state === 'waiting' ? null : el('p', { class: 'task', text: view.agent ? COPY.yourAgent.first(name()) : COPY.walking.first(name()) }),
     el('span', { class: 'grow' }),
     el('div', { class: 'bar' }, el('button', { type: 'button', 'data-act': 'stop', onclick: () => act('stop') }, COPY.controls.stop)),
   ];
@@ -814,6 +1014,23 @@ function ease(list, was) {
 const found = () => (view.outcome ? view.outcome.issues.length : view.steps.filter((step) => step.issue).length);
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
 
+/**
+ * The end screen's face, as the web's outcomes have it (REN-2331, src/app-rpc/walk-outcome.ts): got through is
+ * delighted, with friction or got partway is confused. No verdict (no boolean `finished`) is no mood.
+ */
+function mood(state) {
+  if (state === 'failed') return 'confused';
+  const ending = state === 'done' ? verdict() : null;
+  return ending === 'through' ? 'delighted' : ending ? 'confused' : 'neutral';
+}
+
+/** A finished walk's outcome, as the web names it: through, friction or partway; null with no verdict. */
+function verdict() {
+  const finished = view.outcome?.finished;
+  if (typeof finished !== 'boolean') return null;
+  return !finished ? 'partway' : view.outcome.issues.length ? 'friction' : 'through';
+}
+
 function end() {
   const state = view.state;
   const n = found();
@@ -822,7 +1039,7 @@ function end() {
   const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
   // The first deed the person said No to (a walk with no plan): the walk's page says it in these words. `held` is not a No.
   const saidNo = view.outcome && !view.outcome.finished ? view.steps.find((step) => step.refused === 'no')?.n : undefined;
-  const head = state === 'done' ? COPY.end.done(name()) : state === 'stopped' ? COPY.end.stopped(name()) : COPY.end.failed;
+  const head = state === 'done' ? COPY.end[verdict() ?? 'done'](name()) : state === 'stopped' ? COPY.end.stopped(name()) : COPY.end.failed;
   const label = n > 0 ? COPY.end.found(name(), n) : COPY.end.see(name());
   // No results page to open (a walk from the terminal that ended early): the way home instead.
   const results = link ? el('button', { class: 'btn btn-gold btn-big', type: 'button', 'data-act': 'results', 'data-issues': String(n),
@@ -833,7 +1050,7 @@ function end() {
     // The way back to the home, in the top row as on every other screen; the results stay one press away below.
     top(view.site ?? hereUrl, { back: () => { ended = true; render(); } }),
     el('div', { class: `end${state === 'done' ? '' : ' is-still'}` },
-      face(walking(), 132, state === 'done' ? 'delighted' : state === 'failed' ? 'confused' : 'neutral'),
+      face(walking(), 132, mood(state)),
       el('h2', { class: 'hd', role: 'status', text: head }),
       why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null),
     el('span', { class: 'grow' }),
@@ -1025,7 +1242,7 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 function signedOut() {
   const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
   // The cog where the home has it: the way to report a problem, for someone who can't sign in.
-  return [el('div', { class: 'top' }, el('span', { class: 'grow' }), cog()), el('div', { class: 'mid' }, mark('mark big'), el('h2', { class: 'hd', text: COPY.signedOut.line }), signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
+  return [el('div', { class: 'top' }, el('span', { class: 'grow' }), cog()), scanBox(), el('div', { class: 'foot' }, signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
     pre.signingIn ? el('p', { class: 'task', role: 'status', text: COPY.signedOut.signingIn }) : null)];
 }
 
@@ -1041,13 +1258,31 @@ async function signOut() {
 }
 
 /**
- * Signed in without Impeccable Pro, by the server's word (Chrome then offers no side panel; this shows only in one
- * already open): one line, Get Pro, and another account.
+ * After Get Pro, the account is asked again every few seconds for ten minutes, until it has Pro or this screen goes:
+ * the checkout runs in a tab beside the panel, which need not lose or regain focus, and Pro lands a moment after paying.
+ * Only a clear answer is taken (Pro, or signed out): one with no word on Pro (the server out of reach) changes nothing.
  */
-const notPro = () => [el('div', { class: 'mid' }, mark('mark big'), el('h2', { class: 'hd', text: COPY.notPro.line }),
-  el('div', { class: 'stack' },
-    button('get-pro', COPY.notPro.getPro, 'gold full', () => { void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
-    button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); })))];
+const PRO_EVERY = 5000;
+const settled = (answer) => answer?.pro === true || answer?.signedIn === false;
+let proUntil = 0;
+let proTimer = null;
+const proAgain = () => { proTimer = setTimeout(() => { if (screen() === 'not-pro' && Date.now() < proUntil) void knowAccount(settled).finally(proAgain); else proTimer = null; }, PRO_EVERY); };
+function awaitPro() {
+  proUntil = Date.now() + 10 * 60 * 1000;
+  if (!proTimer) proAgain();
+}
+/** Asked again on a look (the panel focused, another tab, the tab gone elsewhere): once in 2 s at most, and without Pro, a clear answer only. */
+let lookedAt = -Infinity;
+function relook() {
+  if (Date.now() - lookedAt < 2000) return;
+  lookedAt = Date.now();
+  void knowAccount(screen() === 'not-pro' ? settled : undefined);
+}
+
+/** Signed in without Impeccable Pro, by the server's word: Scan, then Get Pro and another account. */
+const notPro = () => [scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.notPro.line }),
+  button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
+  button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
 
 /** How to start a walk with no account: the command, and one press to copy it. */
 function terminal() {
@@ -1057,21 +1292,22 @@ function terminal() {
     copy.textContent = COPY.copy.done;
     setTimeout(() => { copy.textContent = COPY.copy.action; }, 1600);
   });
-  return [el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.idle.line }), el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
+  return [scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
 }
 
 /* ------------------------------ first run ------------------------------ */
 
 /** The first time the panel is signed in, before the home: two screens, then never again (chrome.storage.local `firstRunSeen`). */
 const foot = (on, action, text, onclick) => el('div', { class: 'fr-foot' },
-  el('div', { class: 'fr-dots', 'aria-hidden': true }, [0, 1].map((i) => el('i', { class: i === on ? 'on' : '' }))),
+  el('div', { class: 'fr-dots', 'aria-hidden': true }, Array.from({ length: 2 }, (_, i) => el('i', { class: i === on ? 'on' : '' }))),
   button(action, text, 'gold full tall', onclick));
 
 function beforeYouStart() {
   const words = COPY.firstRun.before;
   return [
     el('div', { class: 'fr-mid' }, el('h2', { class: 'hd', text: words.title }),
-      el('ul', { class: 'fr-list' }, words.points.map(([name, fact, more]) => el('li', { class: name === 'warn' ? 'warn' : '' }, icon(name), el('span', {}, el('b', { text: fact }), ' ', more))))),
+      el('ul', { class: 'fr-list' }, words.points.map(([name, fact, more, link]) => el('li', { class: name === 'warn' ? 'warn' : '' }, icon(name),
+        el('span', {}, el('b', { text: fact }), ' ', more, link ? [' ', el('a', { href: link[1], target: '_blank', rel: 'noreferrer', text: link[0] })] : null))))),
     foot(0, 'got-it', words.next, () => { pre.screen = 'tab-group'; render(); }),
   ];
 }
@@ -1112,6 +1348,8 @@ function render() {
   // The account popover belongs to the home, and signed out to that screen: another screen closes it.
   if (shown !== 'home' && shown !== 'loading' && shown !== 'signed-out') pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
+  // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
+  if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
   if (shown === 'connected' && !connectedFor && !stubbed) connectedFor = setTimeout(() => { pre.connected = false; connectedFor = null; render(); }, CONNECTED_MS);
   const focused = document.activeElement?.getAttribute?.('data-act');
   const body = document.body;
@@ -1123,7 +1361,7 @@ function render() {
   body.dataset.reason = view.state === 'failed' ? view.failure?.reason ?? '' : '';
   app.className = `screen screen-${shown}`;
   // Scan's box lives in the page, not in a screen: put it back in the body before the screens are swapped, or it goes with them.
-  if (shown !== 'scan') { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
+  if (!SCANS.has(shown)) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
   // A step list the person scrolled away from its top (the current step) stays where they put it as new steps come.
   const list = app.querySelector('.sofar');
   const kept = list && list.scrollTop > 4 ? { top: list.scrollTop, height: list.scrollHeight } : null;
@@ -1151,9 +1389,12 @@ async function look() {
   hereUrl = tab?.url ?? '';
 }
 
-async function knowAccount() {
+/** `taken`: whether to take this answer; every answer, but for Get Pro's rechecks. */
+async function knowAccount(taken = () => true) {
   const answer = await chrome.runtime.sendMessage({ account: 'status' }).catch(() => null);
-  const was = account?.signedIn === true;
+  if (!taken(answer)) return;
+  // Pro come just now (Get Pro paid for) counts as just signed in: no personas were asked for without it.
+  const was = account?.signedIn === true && account.pro !== false;
   const before = screen();
   account = answer?.ok === true && answer.available === true ? answer : null;
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
@@ -1192,6 +1433,12 @@ async function start() {
     const next = () => { if (feed.length === 0 || !isLive(view)) return; view = reduce(view, { type: 'step', step: feed.shift() }); render(); setTimeout(next, 1500); };
     if (feed.length > 0) setTimeout(next, 1500);
   } else {
+    // An agent's run that opened this panel is over (agent.js `leavePanel`): it closes, as it was before. Only the
+    // extension's own worker says so.
+    chrome.runtime.onMessage?.addListener((message, sender) => {
+      if (message?.agentPanel !== 'close' || sender.id !== chrome.runtime.id || sender.tab) return;
+      void chrome.windows?.getCurrent?.().then((mine) => { if (mine?.id === message.windowId) globalThis.close?.(); }).catch(() => undefined);
+    });
     act = async (action) => {
       pre.refused = null;
       const answer = await chrome.runtime.sendMessage({ control: action }).catch(() => null);
@@ -1222,14 +1469,16 @@ async function start() {
       clearTimeout(settling);
       settling = setTimeout(() => { if (siteOf(hereUrl) !== asked && screen() === 'home' && pre.personas !== undefined && account?.signedIn === true && account.pro !== false) void loadPersonas(); }, 500);
     };
-    chrome.tabs.onActivated.addListener(() => { void look().then(() => { moved(); render(); }); });
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { hereUrl = change.url; moved(); if (pre.screen === 'home' && !isLive(view)) render(); } });
+    // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
+    chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
+    // Scan names the tab's site: drawn again only when the site changes, as a redraw moves its box.
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || (pre.screen === 'scan' && site)) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';
     // Asked again whenever the panel is looked at: a sign-in in the popup shows here.
-    if (BUILD.account) { void knowAccount(); addEventListener('focus', () => { void knowAccount(); }); }
+    if (BUILD.account) { void knowAccount(); addEventListener('focus', relook); }
     // Wakes a worker Chrome put to sleep, so a walk it lost is not shown as still going.
     act('hello');
   }

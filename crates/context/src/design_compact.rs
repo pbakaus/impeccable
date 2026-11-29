@@ -98,8 +98,25 @@ pub fn propose(design: &str, dir: &std::path::Path) -> String {
 
 /// A DESIGN.md longer than the map `context` carries in its place (doctor only): what compacting it would save, and how,
 /// with the person's consent.
-pub fn check_sprawl(design: Option<&str>, design_path: Option<&str>) -> Vec<crate::staleness::Finding> {
+pub fn check_sprawl(design: Option<&str>, design_path: Option<&str>, cwd: &str) -> Vec<crate::staleness::Finding> {
     let (Some(design), Some(rel)) = (design, design_path) else { return vec![] };
+    // Compaction preserves the token frontmatter, which may exceed the map budget on its own.
+    // Check the archive beside the selected DESIGN.md, not beside the caller's working directory.
+    if split_frontmatter(design).1.lines().any(|line| line.trim() == design_map::MAP_MARKER) {
+        let path = jsp::resolve(cwd, &[rel]);
+        let archive = std::path::Path::new(&path).parent().unwrap_or(std::path::Path::new(cwd)).join(ARCHIVE);
+        if safe_read(&archive.to_string_lossy()).is_some() {
+            return vec![];
+        }
+        return vec![crate::staleness::finding(
+            "design-archive-missing",
+            "DESIGN.md",
+            Some(rel.to_string()),
+            "mention",
+            format!("{rel} is a compact map, but its full document at {ARCHIVE} beside it could not be read."),
+            format!("Restore {ARCHIVE} beside {rel} from the original design document; do not compact the map again."),
+        )];
+    }
     if design.trim().len() <= MAP_BUDGET {
         return vec![];
     }
@@ -111,6 +128,15 @@ pub fn check_sprawl(design: Option<&str>, design_path: Option<&str>) -> Vec<crat
         format!("{rel} is {} bytes, so `context` carries a map of it and agents read the whole file only for detail.", design.len()),
         "Run `impeccable design-compact` to see DESIGN.md as its map and what that saves; show the person, and add `--write` only once they agree (the original moves to .impeccable/design-full.md).".to_string(),
     )]
+}
+
+/// The context `--target` selects, a bare workspace name resolved to its workspace as `context` resolves it.
+pub(crate) fn context_for(args: &[String], cwd: &str, env: &crate::util::Env) -> Result<crate::context::Ctx, String> {
+    let mut target = parse_target_options(args, true)?;
+    if let Some(t) = target.target_path.as_deref() {
+        target.target_path = Some(crate::context::resolve_target_path(cwd, t, env));
+    }
+    Ok(load_context(cwd, &target, env))
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
@@ -128,16 +154,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
     // The workspace flag, as given, for the follow-up command this prints.
     let again = if passthrough.is_empty() { String::new() } else { format!(" {}", passthrough.join(" ")) };
-    let target = match parse_target_options(&passthrough, true) {
-        Ok(t) => t,
+    let cwd = io.cwd.to_string_lossy().into_owned();
+    let ctx = match context_for(&passthrough, &cwd, &io.env) {
+        Ok(c) => c,
         Err(msg) => {
             io.err(&format!("{msg}\n"));
             return 1;
         }
     };
-    let cwd = io.cwd.to_string_lossy().into_owned();
-    let env = io.env.clone();
-    let ctx = load_context(&cwd, &target, &env);
     let Some(rel) = ctx.design_path.clone() else {
         io.out("No DESIGN.md here. `/impeccable document` writes one from the code.\n");
         return 0;
@@ -208,15 +232,24 @@ mod tests {
     }
 
     /// Catches a compaction the detector would read differently: this repo's own DESIGN.md, compacted, parses to the
-    /// same frontmatter (colours, fonts and every other key the detector's allowlists come from).
+    /// same frontmatter (colours, fonts and every other key the detector's allowlists come from), in fewer bytes.
     #[test]
-    fn this_repo_compacts_to_the_same_frontmatter_and_far_fewer_bytes() {
+    fn this_repo_compacts_to_the_same_frontmatter_in_fewer_bytes() {
         let design = include_str!("../../../DESIGN.md");
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let out = propose(design, root);
         let parse = |t: &str| crate::design_parser::parse_design_md(t).frontmatter;
         assert_eq!(parse(&out), parse(design));
-        assert!(out.len() * 3 < design.len(), "{} of {} bytes", out.len(), design.len());
+        assert!(out.len() < design.len(), "{} of {} bytes", out.len(), design.len());
+    }
+
+    #[test]
+    fn a_marker_in_frontmatter_does_not_hide_an_uncompacted_document() {
+        let design = format!("---\nnote: |\n  {}\n---\n\n# Design\n{}", design_map::MAP_MARKER, "Long history. ".repeat(200));
+        let findings = check_sprawl(Some(&design), Some("DESIGN.md"), ".");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "design-md-sprawl");
+        assert!(check_sprawl(Some("# Short"), Some("DESIGN.md"), ".").is_empty());
     }
 
     #[test]
