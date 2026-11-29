@@ -1,0 +1,89 @@
+// The detector's findings as one list: Chrome's side panel and Firefox's popup draw it (popup/popup.js). One row per
+// rule with its count, AI tells first, then quality, then advisories; a row opens to that rule's elements (selector and
+// detail). Hovering an element outlines it on the page, a click brings it into view (`onHover`, `onReveal`). Built
+// with text nodes only: selectors and details come from the page. Needs ImpeccableReport (findings-report.js).
+globalThis.ImpeccableFindingsList = (() => {
+  const ORDER = ['slop', 'quality', 'advisory'];
+
+  /** The findings by category, then by rule, in ORDER; each rule with its elements. */
+  function group(findings) {
+    const { presentationCategory } = globalThis.ImpeccableReport;
+    const categories = new Map(ORDER.map((key) => [key, new Map()]));
+    for (const item of findings) {
+      for (const finding of item.findings) {
+        const rules = categories.get(presentationCategory(finding));
+        if (!rules.has(finding.type)) rules.set(finding.type, { type: finding.type, name: finding.name, items: [] });
+        rules.get(finding.type).items.push({ selector: item.selector, detail: finding.detail, isPageLevel: item.isPageLevel === true, isHidden: item.isHidden === true });
+      }
+    }
+    return ORDER.filter((key) => categories.get(key).size).map((key) => ({ key, label: globalThis.ImpeccableReport.CATEGORY_LABELS[key], rules: [...categories.get(key).values()] }));
+  }
+
+  function el(tag, className, text) {
+    const made = document.createElement(tag);
+    if (className) made.className = className;
+    if (text !== undefined) made.textContent = text;
+    return made;
+  }
+
+  /** Which rules are open, per list, kept as the list is drawn again (a scan's results arrive in steps). */
+  const opened = new WeakMap();
+
+  /** One element: a button that outlines it and brings it into view; one with nothing to point at, plain words. */
+  function elementRow(item, { onHover, onReveal }) {
+    const where = item.isPageLevel ? 'Whole page' : item.selector;
+    const pointable = !item.isPageLevel && !item.isHidden;
+    const row = el(pointable ? 'button' : 'div', 'fl-el');
+    if (pointable) {
+      row.setAttribute('type', 'button');
+      row.addEventListener('pointerenter', () => onHover(item.selector));
+      row.addEventListener('focus', () => onHover(item.selector));
+      row.addEventListener('pointerleave', () => onHover(null));
+      row.addEventListener('blur', () => onHover(null));
+      row.addEventListener('click', () => onReveal(item.selector));
+    }
+    row.append(el('code', 'fl-sel', where), el('span', 'fl-detail', item.isHidden ? `${item.detail} (hidden on the page)` : item.detail));
+    return row;
+  }
+
+  function ruleRow(rule, open, handlers) {
+    const li = el('li', 'fl-rule');
+    const head = el('button', 'fl-head');
+    head.setAttribute('type', 'button');
+    const elements = el('ul', 'fl-els');
+    const show = (isOpen) => {
+      head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      elements.hidden = !isOpen;
+    };
+    show(open.has(rule.type));
+    head.addEventListener('click', () => {
+      if (open.has(rule.type)) open.delete(rule.type); else open.add(rule.type);
+      show(open.has(rule.type));
+    });
+    head.append(el('span', 'fl-name', rule.name), el('span', 'fl-n', String(rule.items.length)));
+    for (const item of rule.items) {
+      const one = el('li');
+      one.append(elementRow(item, handlers));
+      elements.append(one);
+    }
+    li.append(head, elements);
+    return li;
+  }
+
+  /** Draws `findings` into `container`, replacing what it held. */
+  function render(container, findings, { onHover = () => {}, onReveal = () => {} } = {}) {
+    if (!opened.has(container)) opened.set(container, new Set());
+    const open = opened.get(container);
+    const sections = group(findings).map(({ key, label, rules }) => {
+      const section = el('section', 'fl-group');
+      section.dataset.category = key;
+      const list = el('ul', 'fl-rules');
+      for (const rule of rules) list.append(ruleRow(rule, open, { onHover, onReveal }));
+      section.append(el('h3', 'fl-h', label), list);
+      return section;
+    });
+    container.replaceChildren(...sections);
+  }
+
+  return { group, render };
+})();

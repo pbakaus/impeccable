@@ -773,3 +773,19 @@ describe('deferred rule-core preparation after background restart', () => {
     assert.equal((await ready).superseded, true);
   });
 });
+
+// The side panel's and the popup's findings list outline an element on hover and bring it into view on a click.
+describe('extension findings list on the page', () => {
+  it('forwards highlight, reveal and unhighlight to the tab they name', async () => {
+    const h = scannerHarness();
+    for (const msg of [{ action: 'highlight', tabId: 7, selector: '.hero h1' }, { action: 'reveal', tabId: 7, selector: '.hero h1' }, { action: 'unhighlight', tabId: 7 }]) {
+      h.listeners.message(msg, {}, () => {});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.tabMessages, [
+      { tabId: 7, action: 'highlight', selector: '.hero h1' },
+      { tabId: 7, action: 'reveal', selector: '.hero h1' },
+      { tabId: 7, action: 'unhighlight' },
+    ]);
+  });
+});
