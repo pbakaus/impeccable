@@ -26,6 +26,9 @@ globalThis.ImpeccableFindingsList = (() => {
     return made;
   }
 
+  /** True while `render` gives focus back to the row that had it. */
+  let restoring = false;
+
   /** Which rules are open, per list, kept as the list is drawn again (a scan's results arrive in steps). */
   const opened = new WeakMap();
 
@@ -38,7 +41,8 @@ globalThis.ImpeccableFindingsList = (() => {
       row.setAttribute('type', 'button');
       row.dataset.key = `el:${item.rule}:${item.selector}`;
       row.addEventListener('pointerenter', () => onHover(item.selector));
-      row.addEventListener('focus', () => onHover(item.selector));
+      // Focus given back after a redraw (`render`) is not the person pointing at it: no outline replayed.
+      row.addEventListener('focus', () => { if (!restoring) onHover(item.selector); });
       row.addEventListener('pointerleave', () => onHover(null));
       row.addEventListener('blur', () => onHover(null));
       row.addEventListener('click', () => onReveal(item.selector));
@@ -93,7 +97,10 @@ globalThis.ImpeccableFindingsList = (() => {
       return section;
     });
     container.replaceChildren(...sections);
-    if (key) [...under(container)].find((node) => node.dataset?.key === key)?.focus();
+    if (key) {
+      restoring = true;
+      try { [...under(container)].find((node) => node.dataset?.key === key)?.focus(); } finally { restoring = false; }
+    }
   }
 
   return { group, render };

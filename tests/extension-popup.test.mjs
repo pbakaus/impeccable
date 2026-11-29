@@ -30,7 +30,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
     addEventListener(type, callback) { this.listeners[type] = callback; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
-    focus() { if (h) h.document.activeElement = this; }, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
+    focus() { if (h) h.document.activeElement = this; this.listeners.focus?.(); }, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
     ...props,
   });
   let h;
@@ -1114,6 +1114,17 @@ test('the findings list keeps keyboard focus on the same row when results update
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
   assert.equal(h.document.activeElement, rows()[1]);
   assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
+});
+
+// Catches a results update replaying an element row's outline on the page as focus comes back to it (Greptile, #1711).
+test('focus coming back to an element row after an update does not outline it again', async () => {
+  const h = await popup({ initial: state([finding]) });
+  const elementRow = () => [...under(h.node('findings-list'))].find((n) => n.className === 'fl-el');
+  [...under(h.node('findings-list'))].find((n) => n.className === 'fl-head').listeners.click();
+  elementRow().focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding]) });
+  assert.equal(h.document.activeElement, elementRow(), 'focus is back on the row');
+  assert.equal(h.messages.filter((m) => m.action === 'highlight').length, 1, 'outlined once, by the person, not again by the update');
 });
 
 // The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.
