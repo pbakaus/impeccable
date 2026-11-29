@@ -1057,6 +1057,15 @@ for (const [label, tab, line] of [
   });
 }
 
+// Catches a single-page app's address change (no load, so no `complete`) leaving the detector waiting for a load.
+test('an address change without a load leaves the detector ready to scan', async () => {
+  const h = await popup();
+  h.tab = { ...h.tab, url: 'https://example.test/next' };
+  h.navigate({ url: 'https://example.test/next' });
+  await tick();
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['rest', '']);
+});
+
 test('the findings list: one row per rule, AI tells first, opening to its elements, which outline and scroll on the page', async () => {
   const h = await popup({ initial: state([finding, slop, pageWide]) });
   const list = h.node('findings-list');

@@ -87,8 +87,10 @@ function showOverlays(visible) {
 }
 
 /** Outlines an element on the page (null: none), and brings one into view. */
+let hovering = false;
 const hover = (selector) => {
-  if (activeTabId == null) return;
+  if (activeTabId == null || (!selector && !hovering)) return;
+  hovering = !!selector;
   chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector } : { action: 'unhighlight', tabId: activeTabId });
 };
 const reveal = (selector) => {
@@ -185,6 +187,8 @@ chrome.runtime.onMessage.addListener((msg) => {
     showLine(msg.message || 'Couldn’t scan this page.');
     show();
   }
+  // The cursor back on the page (a fast exit the list never heard): the outline comes off.
+  if (msg.action === 'page-pointer-active') hover(null);
   if (msg.action === 'overlays-toggled-broadcast') {
     showOverlays(msg.visible);
   }
@@ -193,7 +197,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 // Clear at the start of navigation, including a reload with the same URL; once loaded, the page can be scanned.
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   if (tabId !== activeTabId) return;
-  if (change.status === 'loading' || change.url) rest({ url: change.url, status: change.status ?? 'loading' });
+  if (change.status === 'loading' || change.url) rest({ url: change.url, status: change.status });
   if (change.status === 'complete' && !currentScan && !scanning && !failed) {
     const tab = await getActiveTab();
     if (tab?.id === activeTabId && !currentScan && !scanning && !failed) rest(tab);

@@ -297,6 +297,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'page-pointer-active' && tabId) {
     notifyPanels(tabId, { action: 'page-pointer-active' });
+    // The side panel's list too: the cursor back on the page takes its outline off.
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId }).catch(() => {});
     sendResponse({ ok: true });
   }
 
