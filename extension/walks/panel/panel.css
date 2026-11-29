@@ -97,6 +97,8 @@ b { font-weight: 500; }
 .top > .icon-only { background: transparent; }
 .top > .icon-only:hover, .top > .icon-only[aria-expanded="true"] { background: var(--paper-deep); }
 .top > .icon-only:first-child, .top > .icon-only + .icon-only { margin-left: -8px; }
+/* Words or a filled button ending the row stop where close's ink does, 8px in, not flush with the edge. */
+.top > :last-child:not(.icon-only):not(.grow):not(.acct) { margin-right: 8px; }
 .where { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .where b { color: var(--ink); }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
@@ -331,7 +333,8 @@ b { font-weight: 500; }
 
 /* ---------- the cog's account popover: the app picker's card, under the cog, its right edge on the cog's ---------- */
 .acct-scrim { position: fixed; inset: 0; z-index: 4; }
-.acct { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
+/* 8px in from the panel's edge, as the row's ink ends, so its edge and its whole shadow show. */
+.acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
 .acct-who { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .acct-who b { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 
