@@ -355,7 +355,9 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   const switchTo = async (id, next = at) => { front = id; at = next; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // The tab in front commits another address.
   const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate };
+  // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
+  const moveFront = (id, next = at) => { front = id; at = next; };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, moveFront };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -923,6 +925,22 @@ test('the side panel’s History opens from the top row, a row opens its journey
   const going = await sidePanel({ view: STUBS.idle, status: signedIn, personas: mira, journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'running', issues: 0 }] } });
   await going.press('history');
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
+});
+
+// Catches Scan only opening the detector, as it did until 28 Nov: Paul pressed Scan and nothing was scanned.
+test('Scan scans: pressing it on the home starts a scan of the front tab', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [], 'nothing scans before the press');
+  await h.press('scan');
+  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'scan')], ['scan', [{ action: 'scan', tabId: 1 }]]);
+});
+
+// Catches Scan scanning the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
+test('Scan scans the tab in front at the press, even before the panel has caught up with a switch', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  h.moveFront(2, 'https://other.example/');
+  await h.press('scan');
+  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [{ action: 'scan', tabId: 2 }]);
 });
 
 test('Scan opens again after going back: its box stays in the page between visits', async () => {
