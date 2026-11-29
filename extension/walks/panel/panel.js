@@ -189,11 +189,13 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
     back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: back }, icon('back')) : null,
     host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : el('span', { class: 'where', text: COPY.top.noSite }),
     el('span', { class: 'grow' }),
-    // Scan scans: it opens the detector and starts it on this tab at once. The worker's `scan-started` resets the
-    // detector's count (popup/popup.js), as its own Scan page press does.
-    tools ? button('scan', COPY.top.scan, 'sec sm', () => {
+    // Scan scans: it opens the detector and starts it on the front tab at once, asked for on the press (`here` can
+    // still be the tab just left while a switch is looked up). The worker's `scan-started` resets the detector's
+    // count (popup/popup.js), as its own Scan page press does.
+    tools ? button('scan', COPY.top.scan, 'sec sm', async () => {
       pre.back = pre.screen; pre.screen = 'scan'; render();
-      if (here != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: here })).catch(() => undefined);
+      const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+      if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
     }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
