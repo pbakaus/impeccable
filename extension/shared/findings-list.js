@@ -36,6 +36,7 @@ globalThis.ImpeccableFindingsList = (() => {
     const row = el(pointable ? 'button' : 'div', 'fl-el');
     if (pointable) {
       row.setAttribute('type', 'button');
+      row.dataset.key = `el:${item.rule}:${item.selector}`;
       row.addEventListener('pointerenter', () => onHover(item.selector));
       row.addEventListener('focus', () => onHover(item.selector));
       row.addEventListener('pointerleave', () => onHover(null));
@@ -50,6 +51,7 @@ globalThis.ImpeccableFindingsList = (() => {
     const li = el('li', 'fl-rule');
     const head = el('button', 'fl-head');
     head.setAttribute('type', 'button');
+    head.dataset.key = `rule:${rule.type}`;
     const elements = el('ul', 'fl-els');
     const show = (isOpen) => {
       head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
@@ -63,15 +65,23 @@ globalThis.ImpeccableFindingsList = (() => {
     head.append(el('span', 'fl-name', rule.name), el('span', 'fl-n', String(rule.items.length)));
     for (const item of rule.items) {
       const one = el('li');
-      one.append(elementRow(item, handlers));
+      one.append(elementRow({ ...item, rule: rule.type }, handlers));
       elements.append(one);
     }
     li.append(head, elements);
     return li;
   }
 
-  /** Draws `findings` into `container`, replacing what it held. */
+  /** Every element under `node`, itself first. */
+  function* under(node) {
+    yield node;
+    for (const kid of node.children ?? []) yield* under(kid);
+  }
+
+  /** Draws `findings` into `container`, replacing what it held; the row that had focus keeps it (results arrive in steps). */
   function render(container, findings, { onHover = () => {}, onReveal = () => {} } = {}) {
+    const focused = document.activeElement;
+    const key = focused?.dataset?.key && [...under(container)].includes(focused) ? focused.dataset.key : null;
     if (!opened.has(container)) opened.set(container, new Set());
     const open = opened.get(container);
     const sections = group(findings).map(({ key, label, rules }) => {
@@ -83,6 +93,7 @@ globalThis.ImpeccableFindingsList = (() => {
       return section;
     });
     container.replaceChildren(...sections);
+    if (key) [...under(container)].find((node) => node.dataset?.key === key)?.focus();
   }
 
   return { group, render };

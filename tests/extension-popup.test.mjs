@@ -30,9 +30,10 @@ async function popup({ initial = state(), deferState = false, account, root = SO
     addEventListener(type, callback) { this.listeners[type] = callback; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
-    focus() {}, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
+    focus() { if (h) h.document.activeElement = this; }, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
     ...props,
   });
+  let h;
   // The page as popup.html marks it up: everything account.js finds hidden at first is hidden.
   const HIDDEN = [];
   const node = id => {
@@ -43,10 +44,11 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const writes = [];
   const messages = [];
-  const h = { nodes, node, writes, messages, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
+  h = { nodes, node, writes, messages, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
   const body = element();
+  h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
-    document: { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body },
+    document: h.document,
     setTimeout, clearTimeout, URL,
     async fetch(url) {
       if (!rules || !url.endsWith('detector/antipatterns.json')) throw new Error('not found');
@@ -81,7 +83,9 @@ async function popup({ initial = state(), deferState = false, account, root = SO
     },
   });
   // window.close is the popup closing itself; a test reads it as nothing more.
-  context.window = { close() {} };
+  const windowListeners = {};
+  context.window = { close() {}, addEventListener(type, callback) { windowListeners[type] = callback; } };
+  h.windowEvent = (type) => windowListeners[type]?.();
   const html = readFileSync(path.join(root, 'popup/popup.html'), 'utf8');
   for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
     vm.runInContext(readFileSync(path.join(root, 'popup', src), 'utf8'), context);
@@ -1090,6 +1094,26 @@ test('the findings list: one row per rule, AI tells first, opening to its elemen
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop, pageWide]) });
   const again = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
   assert.equal(again.children[0].attributes['aria-expanded'], 'true');
+});
+
+// Catches the page staying spotlit after the popup closes on a focused finding (Greptile, #1711).
+test('the findings list takes its outline off the page when the popup or panel closes', async () => {
+  const h = await popup({ initial: state([finding]) });
+  const rule = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
+  rule.children[0].listeners.click();
+  rule.children[1].children[0].children[0].listeners.focus();
+  h.windowEvent('pagehide');
+  assert.deepEqual(h.messages.filter((m) => ['highlight', 'unhighlight'].includes(m.action)).map((m) => m.action), ['highlight', 'unhighlight']);
+});
+
+// Catches keyboard focus lost when a scan's results update the list (Greptile, #1711).
+test('the findings list keeps keyboard focus on the same row when results update', async () => {
+  const h = await popup({ initial: state([finding, slop]) });
+  const rows = () => [...under(h.node('findings-list'))].filter((n) => n.className === 'fl-head');
+  rows()[1].focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.equal(h.document.activeElement, rows()[1]);
+  assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
 });
 
 // The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.

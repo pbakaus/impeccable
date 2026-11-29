@@ -258,6 +258,8 @@ btnToggle.addEventListener('click', async () => {
 
 // Leaving the list takes the outline off the page.
 findingsList.addEventListener('pointerleave', () => hover(null));
+// So does the popup or the panel closing, whatever had focus (a focused finding outlines its element).
+window.addEventListener?.('pagehide', () => hover(null));
 
 /** The rules the detector checks, from its own file: a few by name, and how many more. Left empty if it won't load. */
 async function loadRules() {
