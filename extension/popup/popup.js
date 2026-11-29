@@ -91,10 +91,10 @@ let hovering = false;
 const hover = (selector) => {
   if (activeTabId == null || (!selector && !hovering)) return;
   hovering = !!selector;
-  chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector } : { action: 'unhighlight', tabId: activeTabId });
+  Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
 };
 const reveal = (selector) => {
-  if (activeTabId != null) chrome.runtime.sendMessage({ action: 'reveal', tabId: activeTabId, selector });
+  if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage({ action: 'reveal', tabId: activeTabId, selector })).catch(() => {});
 };
 
 function updateFindings(findings) {
