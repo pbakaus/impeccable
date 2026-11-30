@@ -185,6 +185,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "health-design-refresh" => impeccable_account::health::run_design_refresh(rest, io),
         // Background Pro renewal (pro dispatch spawns it). Not in --help.
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
+        "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
         "skills" => {
             let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
@@ -229,7 +230,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_hook::run_context(rest, io);
             // init's sign-in line reads this, so a signed-out first run costs the agent no
             // extra call. The stored state only: a context run never meets a Keychain prompt.
-            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") {
+            // Printed only while the service offers sign-in, so nothing invites it before launch.
+            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") && impeccable_account::sign_in_offered_at_boot(io) {
                 io.out(if impeccable_account::sign_in_recorded(io) { "ACCOUNT: signed in\n" } else { "ACCOUNT: not signed in\n" });
             }
             code
@@ -654,6 +656,7 @@ const KNOWN_VERBS: &[&str] = &[
     "taste",
     "taste-refresh",
     "pro-refresh",
+    "sign-in-offer-refresh",
     "agents",
     "loop",
     "switches",
