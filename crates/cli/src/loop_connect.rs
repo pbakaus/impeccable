@@ -635,7 +635,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     Ok(json!({
         "loop": { "installed": loop_installed, "version": version, "blocked": loop_installed && blocked(&helper) },
         "account": target().account,
-        "signedIn": sign_in.is_none(),
+        "signedIn": signed_in(io),
         "agents": agents,
     }))
 }
@@ -687,13 +687,23 @@ pub(crate) fn status_text(v: &Value) -> String {
 
 /// The one sign-in step every agent's server needs, or None when the CLI is already signed in
 /// to the account service the entries name: the local server works under that sign-in.
+/// The env that names Loop's account.
+fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
+    let mut env = io.env.clone();
+    env.insert(ACCOUNT_VAR.into(), target().account.into());
+    env
+}
+
+/// Whether a session for Loop's account is stored, whatever sign-in offers.
+fn signed_in(io: &Io) -> bool {
+    impeccable_account::config::Account::from_env(&target_env(io))
+        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok())
+}
+
+/// The sign-in step to name: signed out, and only while the service offers sign-in.
 fn sign_in(io: &Io) -> Option<String> {
     let account = target().account;
-    let mut env = io.env.clone();
-    env.insert(ACCOUNT_VAR.into(), account.into());
-    let signed_in = impeccable_account::config::Account::from_env(&env)
-        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok());
-    (!signed_in).then(|| if account == ACCOUNTS[0] {
+    (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
         "run impeccable login.".into()
     } else {
         format!("run {ACCOUNT_VAR}={account} impeccable login.")
