@@ -352,14 +352,14 @@ pub(crate) fn send(
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let started = Instant::now();
-    let env = io.env.clone();
+    let (env, cwd) = (io.env.clone(), io.cwd.clone());
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
         Stop::Silent => None,
         Stop::OptOut => None,
         Stop::SignedOut(account) => {
-            if quiet || !crate::sign_in_offer::offered_for(&env) {
+            if quiet || !crate::sign_in_offer::offered_for(&env, &cwd) {
                 None
             } else {
                 signed_out_nudge(&account, root, report)

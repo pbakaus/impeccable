@@ -693,7 +693,7 @@ fn sign_in(io: &Io) -> Option<String> {
     env.insert(ACCOUNT_VAR.into(), account.into());
     let signed_in = impeccable_account::config::Account::from_env(&env)
         .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok());
-    (!signed_in && impeccable_account::sign_in_offered_for(&env)).then(|| if account == ACCOUNTS[0] {
+    (!signed_in && impeccable_account::sign_in_offered_for(&env, &io.cwd)).then(|| if account == ACCOUNTS[0] {
         "run impeccable login.".into()
     } else {
         format!("run {ACCOUNT_VAR}={account} impeccable login.")

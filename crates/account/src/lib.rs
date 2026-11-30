@@ -25,7 +25,7 @@ pub mod session;
 pub mod setup;
 pub mod setup_status;
 mod sign_in_offer;
-pub use sign_in_offer::{offered_for as sign_in_offered_for, sign_in_offered, NEVER_OFFER_SIGN_IN};
+pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
 mod stale_grant;
 pub mod store;
 pub mod switches;

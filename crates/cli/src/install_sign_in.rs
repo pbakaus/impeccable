@@ -292,7 +292,6 @@ mod tests {
             let env = std::collections::HashMap::from([
                 ("HOME".to_string(), home.to_string_lossy().into_owned()),
                 ("IMPECCABLE_ACCOUNT_URL".to_string(), url.to_string()),
-                ("DO_NOT_TRACK".to_string(), "1".to_string()),
             ]);
             let (mut io, cap) = Io::captured("", home.clone(), env);
             after_install(&[], &mut io, &engines, None);
@@ -302,10 +301,10 @@ mod tests {
         // No answer from the service: closed.
         assert!(!hint("http://127.0.0.1:9"));
         // The service said open today.
-        let offered = impeccable_account::config::Account { issuer: "http://127.0.0.2:9".into(), home: home.join(".impeccable") }.dir();
+        let offered = impeccable_account::config::Account { issuer: "http://127.0.0.1:8".into(), home: home.join(".impeccable") }.dir();
         std::fs::create_dir_all(&offered).unwrap();
         std::fs::write(offered.join("sign-in-offered"), "1 99999999999\n").unwrap();
-        assert!(hint("http://127.0.0.2:9"));
+        assert!(hint("http://127.0.0.1:8"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

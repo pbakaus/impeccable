@@ -3104,9 +3104,17 @@ which is printed only while sign-in is offered. It reads the boolean
 from); the service sets it once sign-in is open. A missing field, another
 issuer, no answer within 2 s or any error means not offered. The answer is kept
 per account in `<account dir>/sign-in-offered` for a day, or an hour after a
-failed read. `IMPECCABLE_NO_SIGN_IN_OFFER=1` and the build constant
-`NEVER_OFFER_SIGN_IN` only ever close it, without a network read. `login` and
-`whoami` themselves always work.
+failed read. Install, a critique save and `loop connect` read it inline when
+it's stale. `context` never waits on the network: it uses the kept answer only,
+and a missing or stale one counts as not offered for that run while a detached
+`sign-in-offer-refresh` reads it again (at most one start a minute).
+
+With usage data off (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, or the config
+opt-out, as `telemetry_disabled` reads them) and no sign-in stored, nothing is
+read, so sign-in is not offered. A signed-in machine still reads it.
+`IMPECCABLE_NO_SIGN_IN_OFFER=1` and the build constant `NEVER_OFFER_SIGN_IN`
+only ever close it, without a network read. `login` and `whoami` themselves
+always work.
 
 ## `login` when already signed in
 
