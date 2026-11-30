@@ -82,10 +82,10 @@ describe('Live fixed code', () => {
         html: `<section class="v-root"><img src="https://evil.test/x.png" onerror="alert(1)"><script>alert(2)</script>
           <a href="https://evil.test/">out</a><a href="#ringPath">in</a><a href="javascript:alert(3)">js</a>
           <div style="background:url(https://evil.test/y.png)">s</div><div style="background:url('${texture}')">t</div>
-          <svg><defs><linearGradient id="g"></linearGradient></defs><rect class="bar"/></svg></section>`,
+          <svg><defs><linearGradient id="g"></linearGradient></defs><rect class="bar"/></svg><p>a</p></section>`,
         css: `.v-root { background: url("https://evil.test/z.png"); color: red }
               .v-root .t { background: url("${texture}") } .v-root .bar { fill: url(#g) } body { display: none }
-              .v-root p { animation: fade 1s } @keyframes fade { from { opacity: 0 } }`,
+              .v-root p { animation: fade 1.5s ease-in 2 alternate } @keyframes fade { from { opacity: 0 } }`,
       }, 'hostile', pick.urls);
       const css = document.querySelector('[data-live-variant-style="hostile"]').textContent;
       const res = {
@@ -97,7 +97,11 @@ describe('Live fixed code', () => {
         external: css.includes('evil.test'), texture: css.includes(texture),
         gradient: css.includes('url("#g--hostile")') && Boolean(wrapper.querySelector('#g--hostile')),
         unscoped: /(^|\n)\s*body\b/.test(css),
-        keyframes: /@keyframes fade--hostile/.test(css) && /animation[^;]*fade--hostile/.test(css) && !/@keyframes fade\s/.test(css),
+        keyframes: /@keyframes fade--hostile/.test(css) && !/@keyframes fade\s/.test(css),
+        // The shorthand keeps every part once its name is rewritten.
+        animation: (({ animationName, animationDuration, animationTimingFunction, animationIterationCount, animationDirection }) =>
+          [animationName, animationDuration, animationTimingFunction, animationIterationCount, animationDirection].join(' '))(
+          getComputedStyle(wrapper.querySelector('p'))),
       };
       ImpeccableLive.render.restore();
       return res;
@@ -105,6 +109,7 @@ describe('Live fixed code', () => {
     assert.deepEqual(out, {
       scripts: 0, handlers: false, imgSrc: false, hrefs: ['#', '#ringPath', '#'], styled: [false, true],
       external: false, texture: true, gradient: true, unscoped: false, keyframes: true,
+      animation: 'fade--hostile 1.5s ease-in 2 alternate',
     });
   });
 
