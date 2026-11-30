@@ -69,6 +69,8 @@ impl Gate {
 #[derive(Default)]
 pub struct Record {
     pub hits: HashMap<String, usize>,
+    /// Requests that used a sign-in: a bearer token, or a refresh token at `/oauth/token`.
+    pub signed: usize,
     pub taste_calls: Vec<serde_json::Value>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
@@ -168,6 +170,10 @@ impl Fake {
 
     pub fn hits(&self, path: &str) -> usize {
         *self.record.lock().unwrap().hits.get(path).unwrap_or(&0)
+    }
+
+    pub fn signed_requests(&self) -> usize {
+        self.record.lock().unwrap().signed
     }
 
     pub fn route(
@@ -321,6 +327,9 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         .get("authorization")
         .and_then(|a| a.strip_prefix("Bearer "))
         .map(str::to_string);
+    if bearer.is_some() || form.contains_key("refresh_token") {
+        record.lock().unwrap().signed += 1;
+    }
 
     let custom = {
         let k = knobs.lock().unwrap();
