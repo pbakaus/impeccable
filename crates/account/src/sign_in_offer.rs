@@ -128,20 +128,8 @@ fn spawn_refresh(account: &Account) {
     if crate::store::private_dir(&account.dir()).is_err() {
         return;
     }
-    // Creating this minute's marker is the claim, so boots at once start one refresh.
-    let minute = now() / REFRESH_SPACING;
-    let marker = |m: u64| account.dir().join(format!("sign-in-offered.started-{m}"));
-    if std::fs::OpenOptions::new().write(true).create_new(true).open(marker(minute)).is_err() {
+    if !claim(&account.dir(), now() / REFRESH_SPACING) {
         return;
-    }
-    // Earlier minutes' markers go, whenever they were made.
-    let current = marker(minute);
-    for entry in std::fs::read_dir(account.dir()).into_iter().flatten().flatten() {
-        let old = entry.path();
-        let ours = old.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("sign-in-offered.started-"));
-        if ours && old != current {
-            let _ = std::fs::remove_file(old);
-        }
     }
     let mut cmd = std::process::Command::new(me);
     cmd.arg("sign-in-offer-refresh")
@@ -150,4 +138,43 @@ fn spawn_refresh(account: &Account) {
         .stderr(std::process::Stdio::null());
     impeccable_common::proc::detach(&mut cmd);
     let _ = cmd.spawn();
+}
+
+/// Creating this minute's marker is the claim, so boots at once start one refresh.
+/// Earlier minutes' markers go; a later minute's stays.
+fn claim(dir: &Path, minute: u64) -> bool {
+    let current = dir.join(format!("sign-in-offered.started-{minute}"));
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(&current).is_err() {
+        return false;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let started = name.to_str().and_then(|n| n.strip_prefix("sign-in-offered.started-"));
+        // Only earlier minutes: a boot that read the clock just before a minute turned
+        // must not delete the next minute's claim.
+        if started.and_then(|m| m.parse::<u64>().ok()).is_some_and(|m| m < minute) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claim;
+
+    #[test]
+    fn a_boot_late_in_one_minute_leaves_the_next_minutes_claim_alone() {
+        let dir = std::env::temp_dir().join(format!("sign-in-offer-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(claim(&dir, 10));
+        // A boot that read the clock in minute 9 claims after minute 10's boot did.
+        assert!(claim(&dir, 9));
+        assert!(!claim(&dir, 10), "minute 10 already has its refresh");
+        assert!(claim(&dir, 11));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["sign-in-offered.started-11"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
