@@ -54,23 +54,24 @@
 
   // Returns a DocumentFragment owned by `doc`, whose top level carries .v-root.
   function html(source, doc = document, allow = new Set()) {
-    const parsed = new DOMParser().parseFromString(String(source ?? ''), 'text/html');
-    // <head> content (meta, style, link…) is dropped wholesale; only body content renders.
-    cleanTree(parsed.body, allow);
-    const top = [...parsed.body.children];
+    // A <template> parses inertly (nothing runs or loads) and keeps a picked tr, td, li or option, which body parsing
+    // strips outside their parents.
+    const template = doc.createElement('template');
+    template.innerHTML = String(source ?? '');
+    const parsed = template.content;
+    cleanTree(parsed, allow);
+    const top = [...parsed.children];
     if (!top.some((el) => el.classList.contains('v-root'))) {
       if (top.length === 1) top[0].classList.add('v-root');
       else {
-        const wrap = parsed.createElement('div');
+        const wrap = parsed.ownerDocument.createElement('div');
         wrap.className = 'v-root';
         wrap.style.display = 'contents';
-        wrap.append(...parsed.body.childNodes);
-        parsed.body.append(wrap);
+        wrap.append(...parsed.childNodes);
+        parsed.append(wrap);
       }
     }
-    const frag = doc.createDocumentFragment();
-    for (const node of [...parsed.body.childNodes]) frag.append(doc.importNode(node, true));
-    return frag;
+    return doc.importNode(parsed, true);
   }
 
   function splitSelectors(text) {
@@ -90,21 +91,35 @@
 
   const ROOTED = /^\.v-root(?![\w-])/;
 
-  function walk(rules, hoisted, allow) {
+  // @keyframes can't live inside @scope, so they are hoisted under the variant's own name: a variant's `fade` must not
+  // replace the page's `fade` everywhere else.
+  function keyframeNames(rules, names, id) {
+    for (const rule of rules) {
+      if (rule instanceof CSSKeyframesRule) names.set(rule.name, `${rule.name}--${id}`);
+      else if (rule.cssRules) keyframeNames(rule.cssRules, names, id);
+    }
+    return names;
+  }
+
+  function walk(rules, hoisted, allow, names) {
     const out = [];
     for (const rule of rules) {
       if (badCss(rule.cssText, allow)) continue;
       if (rule instanceof CSSStyleRule) {
         const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
         if (!sels.length) continue;
+        if (rule.style.animationName) {
+          rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
+        }
         // Nested rules (CSS nesting) are dropped; only the rule's own declarations survive.
         const body = rule.style.cssText;
         if (body) out.push(`${sels.map((s) => `:scope > ${s}`).join(', ')} { ${body} }`);
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
-        const inner = walk(rule.cssRules, hoisted, allow);
+        const inner = walk(rule.cssRules, hoisted, allow, names);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       } else if (rule instanceof CSSKeyframesRule) {
+        rule.name = names.get(rule.name);
         hoisted.push(rule.cssText);
       }
       // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped.
@@ -117,8 +132,8 @@
     const sheet = new CSSStyleSheet();
     try { sheet.replaceSync(String(source ?? '')); } catch { return ''; }
     const hoisted = [];
-    const scoped = walk(sheet.cssRules, hoisted, allow);
     const safeId = String(id).replace(/[^\w-]/g, '');
+    const scoped = walk(sheet.cssRules, hoisted, allow, keyframeNames(sheet.cssRules, new Map(), safeId));
     return `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${scoped.join('\n')}\n}`;
   }
 

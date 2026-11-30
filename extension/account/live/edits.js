@@ -6,8 +6,11 @@
   const CLASS = /^[A-Za-z_][\w-]{0,60}$/;
 
   function apply(pickHtml, edits) {
-    const doc = new DOMParser().parseFromString(`<body>${String(pickHtml ?? '')}</body>`, 'text/html');
-    const root = doc.body.firstElementChild;
+    // A <template> parses inertly and keeps a picked tr, td, li or option, which body parsing strips.
+    const template = document.createElement('template');
+    template.innerHTML = String(pickHtml ?? '');
+    const doc = template.content.ownerDocument;
+    const root = template.content.firstElementChild;
     if (!root) return { html: '', applied: 0, skipped: (edits || []).length };
     root.classList.add('v-root');
     const all = (sel) => {
