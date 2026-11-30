@@ -737,6 +737,20 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         Some(other) => panic!("unknown kind {other}"),
                     }
                     assert!(v["score"]["total"].as_u64().unwrap() <= max);
+                    // As the service parses it: all ten rows, n/a as null, adding up to the total.
+                    if let Some(rows) = v["heuristics"].as_array() {
+                        assert_eq!(rows.len(), 10);
+                        let mut sum = 0;
+                        for (i, row) in rows.iter().enumerate() {
+                            assert_eq!(row["n"].as_u64(), Some(i as u64 + 1));
+                            if na.contains(&row["n"]) {
+                                assert!(row["score"].is_null());
+                            } else {
+                                sum += row["score"].as_u64().filter(|s| *s <= 4).unwrap();
+                            }
+                        }
+                        assert_eq!(sum, v["score"]["total"].as_u64().unwrap());
+                    }
                     for k in ["p0", "p1"] {
                         assert!(v["counts"][k].as_u64().unwrap() <= 100);
                     }
