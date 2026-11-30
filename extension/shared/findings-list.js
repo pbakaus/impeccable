@@ -1,7 +1,8 @@
 // The detector's findings as one list: Chrome's side panel and Firefox's popup draw it (popup/popup.js). One row per
 // rule with its count, AI tells first, then quality, then advisories; a row opens to that rule's elements (selector and
-// detail). Hovering an element outlines it on the page, a click brings it into view (`onHover`, `onReveal`). Built
-// with text nodes only: selectors and details come from the page. Needs ImpeccableReport (findings-report.js).
+// detail), ending with Turn this rule off (`onMute`, when given). Hovering an element outlines it on the page, a click
+// brings it into view (`onHover`, `onReveal`). Built with text nodes only: selectors and details come from the page.
+// Needs ImpeccableReport (findings-report.js).
 globalThis.ImpeccableFindingsList = (() => {
   const ORDER = ['slop', 'quality', 'advisory'];
 
@@ -72,6 +73,15 @@ globalThis.ImpeccableFindingsList = (() => {
       one.append(elementRow({ ...item, rule: rule.type }, handlers));
       elements.append(one);
     }
+    if (handlers.onMute) {
+      const mute = el('button', 'fl-mute', 'Turn this rule off');
+      mute.setAttribute('type', 'button');
+      mute.dataset.key = `mute:${rule.type}`;
+      mute.addEventListener('click', () => handlers.onMute(rule.type));
+      const last = el('li');
+      last.append(mute);
+      elements.append(last);
+    }
     li.append(head, elements);
     return li;
   }
@@ -83,7 +93,7 @@ globalThis.ImpeccableFindingsList = (() => {
   }
 
   /** Draws `findings` into `container`, replacing what it held; the row that had focus keeps it (results arrive in steps). */
-  function render(container, findings, { onHover = () => {}, onReveal = () => {} } = {}) {
+  function render(container, findings, { onHover = () => {}, onReveal = () => {}, onMute } = {}) {
     const focused = document.activeElement;
     const key = focused?.dataset?.key && [...under(container)].includes(focused) ? focused.dataset.key : null;
     if (!opened.has(container)) opened.set(container, new Set());
@@ -92,7 +102,7 @@ globalThis.ImpeccableFindingsList = (() => {
       const section = el('section', 'fl-group');
       section.dataset.category = key;
       const list = el('ul', 'fl-rules');
-      for (const rule of rules) list.append(ruleRow(rule, open, { onHover, onReveal }));
+      for (const rule of rules) list.append(ruleRow(rule, open, { onHover, onReveal, onMute }));
       section.append(el('h3', 'fl-h', label), list);
       return section;
     });

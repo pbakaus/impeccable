@@ -36,6 +36,24 @@
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
         <span id="toggle-label">Hide outlines</span>
       </button>
+      <button class="btn btn-quiet" id="btn-settings" type="button" aria-expanded="false" aria-controls="scan-prefs">Settings</button>
+    </div>
+    <div class="scan-prefs" id="scan-prefs" hidden>
+      <div class="pref">
+        <span id="pref-line">Longest line</span>
+        <div class="pref-seg" role="radiogroup" aria-labelledby="pref-line">
+          <button id="line-80" type="button" role="radio" aria-checked="true">80</button>
+          <button id="line-120" type="button" role="radio" aria-checked="false">120</button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="pref-blur">Blur the page around a highlight</span>
+        <button class="switch" id="blur-switch" type="button" role="switch" aria-checked="true" aria-labelledby="pref-blur"></button>
+      </div>
+      <div class="rules-off" id="rules-off" hidden>
+        <h3 class="fl-h">Rules turned off</h3>
+        <ul class="off-list" id="rules-off-list"></ul>
+      </div>
     </div>
   </section>
   <script src="../../shared/findings-report.js"></script>

@@ -2,7 +2,7 @@
 //
 //   - The refresh token outlives a browser restart, so it is kept on disk: in this extension's own IndexedDB. No
 //     content script can open it (a content script has its page's storage, never the extension's), and no website.
-//     Every page of this extension could (the popup, the side panel, the DevTools panel, the offscreen document): the
+//     Every page of this extension could (the popup, the side panel, the offscreen document): the
 //     boundary is this extension's own code, and only this file opens it. chrome.storage.local could be held to the
 //     same pages with `setAccessLevel('TRUSTED_CONTEXTS')`, but content scripts can read it until that call has run;
 //     IndexedDB needs no such call.

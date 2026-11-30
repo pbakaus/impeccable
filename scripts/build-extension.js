@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Builds the browser DevTools extension (Chrome + Firefox).
+ * Builds the browser extension (Chrome + Firefox).
  *
  * 1. Builds the five generated detector pieces (core.js, core_bg.wasm,
  *    snapshot.js, overlay.js, antipatterns.json) into extension/detector/ by
@@ -85,7 +85,6 @@ function manifestReferences(manifest) {
   const add = (value) => { if (typeof value === 'string' && value) refs.push(value.replace(/^\//, '')); };
   add(manifest.background?.service_worker);
   for (const script of manifest.background?.scripts || []) add(script);
-  add(manifest.devtools_page);
   add(manifest.side_panel?.default_path);
   add(manifest.action?.default_popup);
   add(manifest.options_ui?.page);
