@@ -229,7 +229,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_hook::run_context(rest, io);
             // init's sign-in line reads this, so a signed-out first run costs the agent no
             // extra call. The stored state only: a context run never meets a Keychain prompt.
-            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") {
+            // Printed only while the service offers sign-in, so nothing invites it before launch.
+            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") && impeccable_account::sign_in_offered(io) {
                 io.out(if impeccable_account::sign_in_recorded(io) { "ACCOUNT: signed in\n" } else { "ACCOUNT: not signed in\n" });
             }
             code

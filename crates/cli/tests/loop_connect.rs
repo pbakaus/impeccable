@@ -33,6 +33,8 @@ impl Box {
             "IMPECCABLE_HOME".into(),
             root.join("home/.impeccable").display().to_string(),
         );
+        // The service answers sign-in as offered, from the daily cache, so no test reads the network.
+        sign_in_offered(&root.join("home/.impeccable"), true);
         env.insert(
             "PATH".into(),
             format!("{}:/usr/bin:/bin", root.join("bin").display()),
@@ -2099,4 +2101,26 @@ exit 0
         .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
     assert_eq!(v["agents"][0]["result"], "connected", "{v} {}", text(&out));
     assert!(b.home().join(".codex").is_dir());
+}
+
+/// Seed the daily answer to "does the service offer sign-in?" for both of Loop's accounts.
+fn sign_in_offered(home: &Path, offered: bool) {
+    for issuer in ["https://api.impeccable.style", "https://api.staging.impeccable.style"] {
+        let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
+    }
+}
+
+#[test]
+fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
+    let b = Box::new("sign-in-closed");
+    b.install_loop();
+    sign_in_offered(&b.home().join(".impeccable"), false);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("Sign in") && !text(&out).contains("impeccable login"), "{}", text(&out));
+    let out = b.run(&["loop", "connect", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["agents"].as_array().unwrap().iter().all(|a| a["signIn"].is_null()), "{v}");
 }

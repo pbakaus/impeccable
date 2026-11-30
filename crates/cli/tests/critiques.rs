@@ -772,6 +772,19 @@ fn signed_out_saves_suggest_signing_in_once_a_day_per_project() {
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
 
+#[test]
+fn signed_out_saves_suggest_nothing_while_the_service_has_sign_in_closed() {
+    let fake = Fake::start();
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    let env = fake.env("critique-sign-in-closed");
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
+    let out = write(&env, root);
+    assert!(out.status.success());
+    assert_eq!(said(&out), "");
+}
+
 const STALE_NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.\n";
 
 #[test]

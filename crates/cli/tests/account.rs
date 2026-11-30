@@ -776,3 +776,29 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
         assert!(!shared.join("impeccable.mdc").exists());
     }
 }
+
+#[test]
+fn context_names_no_account_while_the_service_has_sign_in_closed() {
+    // Catches: before launch, init's sign-in line firing because context printed `ACCOUNT: not signed in`.
+    let fake = Fake::start();
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    let mut env = fake.env("cli-sign-in-closed");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let context = |env: &std::collections::HashMap<String, String>| {
+        let out = impeccable(env, &["context"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(!context(&env).contains("ACCOUNT:"));
+    // The answer is kept for the day: a second run reads no metadata.
+    let metadata = "/.well-known/oauth-authorization-server";
+    let before = fake.hits(metadata);
+    assert!(!context(&env).contains("ACCOUNT:"));
+    assert_eq!(fake.hits(metadata), before);
+    // An unreachable service reads as closed too.
+    let mut offline = env.clone();
+    offline.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:9".into());
+    assert!(!context(&offline).contains("ACCOUNT:"));
+}
