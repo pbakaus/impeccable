@@ -306,6 +306,7 @@ function showSettings() {
  */
 let saving = Promise.resolve();
 function changeSettings(change) {
+  const tabId = activeTabId;
   saving = saving.then(async () => {
     try {
       const saved = await chrome.storage.sync.get(DEFAULTS);
@@ -314,7 +315,7 @@ function changeSettings(change) {
       settings = { ...saved, ...update };
     } catch { return; }
     showSettings();
-    const message = activeTabId == null ? { action: 'disabled-rules-changed' } : { action: 'disabled-rules-changed', tabId: activeTabId };
+    const message = tabId == null ? { action: 'disabled-rules-changed' } : { action: 'disabled-rules-changed', tabId };
     Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => {});
   });
   return saving;

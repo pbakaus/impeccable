@@ -1175,6 +1175,14 @@ test('a settings change asks for a scan of the tab it shows, which a restarted w
   assert.deepEqual(h.messages.filter((m) => m.action === 'disabled-rules-changed').map((m) => m.tabId), [7]);
 });
 
+test('a settings change rescans the tab it was made on, even if another tab comes forward while it saves', async () => {
+  const h = await popup({ initial: state([finding]) });
+  h.click('line-120');
+  await h.activate({ id: 8, url: 'https://other.example/', status: 'complete' });
+  for (let n = 0; n < 6; n += 1) await tick();
+  assert.deepEqual(h.messages.filter((m) => m.action === 'disabled-rules-changed').map((m) => m.tabId), [7]);
+});
+
 test('two quick Turn on presses both count: neither save undoes the other', async () => {
   const h = await popup({ initial: state([finding]), rules: RULES, sync: { disabledRules: ['gradient-text', 'gone-rule'] } });
   const [first, second] = h.node('rules-off-list').children.map((row) => row.children[1]);
