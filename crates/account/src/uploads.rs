@@ -47,10 +47,10 @@ impl Kind {
     /// prototypes.rs, setup.rs). A change to a request's fields changes this text in the same commit.
     pub fn sends(self) -> &'static str {
         match self {
-            Kind::Scan => "When you sign in, one scan of the repository you're in: its name and parent folder (from its git remote), a key for it, finding counts per rule, a fingerprint of each finding (a hash of its rule, file path and snippet), and the foundations checks.",
-            Kind::Health => "After each full scan (impeccable detect, and the scan after a saved critique): the repository's name, parent folder and key, finding counts per rule, a fingerprint of each finding, and the foundations checks.",
-            Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name, parent folder and key, each time it changes.",
-            Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name, parent folder and key, the branch, the commit and the pull request number.",
+            Kind::Scan => "When you sign in, one scan of the repository you're in: its name (from its git remote), a key for it, finding counts per rule, a fingerprint of each finding (a hash of its rule, file path and snippet), and the foundations checks.",
+            Kind::Health => "After each full scan (impeccable detect, and the scan after a saved critique): the repository's name and key, finding counts per rule, a fingerprint of each finding, and the foundations checks.",
+            Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
+            Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
             Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
             Kind::Prototypes => "Each prototype you accept: its target path, how many variants it had, when, and the repository's key.",
             Kind::Setup => "Once a day: this device's id, its OS, the CLI, engine and skill versions, and which agents have Impeccable's hooks, MCP servers and instructions.",
@@ -92,8 +92,10 @@ pub fn seed(account: &Account, kinds: &[Kind]) {
     save(account, &now).expect("uploads.json");
 }
 
-/// Every switch off: a sign-out's, so the next sign-in chooses again.
+/// Every switch off: a sign-out's, so the next sign-in chooses again. Under the uploads lock, so a change already
+/// reading the switches can't write them back after this. A lock that never frees still clears.
 pub fn clear(account: &Account) {
+    let _lock = crate::store::Store::uploads_lock_for(&account.home, std::time::Duration::from_secs(3));
     let _ = std::fs::remove_file(path(account));
 }
 

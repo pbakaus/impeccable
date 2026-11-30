@@ -72,7 +72,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
     if let Some((key, _)) = crate::health::critique_repo(&root.to_string_lossy(), &io.env) {
         body["repoKey"] = key.into();
     }
-    let answer = match send(io, started, &signed_in, "/cli/v1/prototypes", body, quiet) {
+    let answer = match send(io, started, &signed_in, "/cli/v1/prototypes", crate::uploads::Kind::Prototypes, body, quiet) {
         Ok((answer, _)) => answer,
         Err(stop) => return stopped(stop),
     };
