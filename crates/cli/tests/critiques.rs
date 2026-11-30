@@ -53,7 +53,7 @@ fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
     assert!(child.wait().unwrap().success());
 }
 
-const META: &str = r#"{"target":"Pricing","total_score":24,"max_score":32,"na_heuristics":"7,10","p0_count":1,"p1_count":2,"p2_count":3,"p3_count":4,"title":"Pricing plans","heuristics":[{"n":1,"score":4},{"n":2,"score":3}]}"#;
+const META: &str = r#"{"target":"Pricing","total_score":24,"max_score":32,"na_heuristics":"7,10","p0_count":1,"p1_count":2,"p2_count":3,"p3_count":4,"title":"Pricing plans","heuristics":[{"n":1,"score":4},{"n":2,"score":3},{"n":3,"score":3},{"n":4,"score":3},{"n":5,"score":3},{"n":6,"score":3},{"n":8,"score":2},{"n":9,"score":3}]}"#;
 fn write(env: &HashMap<String, String>, root: &Path) -> Output {
     impeccable(
         env,
@@ -109,7 +109,10 @@ fn only_new_reports_upload_and_explicit_off_wins() {
     assert_eq!(b["score"], serde_json::json!({"total":24,"max":32}));
     assert_eq!(b["na"], serde_json::json!([7, 10]));
     assert_eq!(b["title"], "Pricing plans");
-    assert_eq!(b["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":2,"score":3}]));
+    assert_eq!(b["heuristics"], serde_json::json!([
+        {"n":1,"score":4}, {"n":2,"score":3}, {"n":3,"score":3}, {"n":4,"score":3}, {"n":5,"score":3},
+        {"n":6,"score":3}, {"n":7,"score":null}, {"n":8,"score":2}, {"n":9,"score":3}, {"n":10,"score":null}
+    ]));
     assert_eq!(
         b["counts"],
         serde_json::json!({"p0":1,"p1":2,"p2":3,"p3":4})
@@ -320,14 +323,15 @@ fn optional_metadata_is_cleaned_without_losing_the_upload() {
         let records = fake.record.lock().unwrap();
         let b = records.critiques.last().expect("upload landed");
         assert_eq!(b.get("title").and_then(|v| v.as_str()), expected.as_deref());
-        assert_eq!(b["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":9,"score":0}]));
+        // A partial list keeps the upload and leaves the panel out.
+        assert!(b["heuristics"].is_null());
         assert!(b["counts"]["p2"].is_null());
         assert!(b["counts"]["p3"].is_null());
         let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap().to_string();
         let saved = std::fs::read_to_string(path).unwrap();
         let front = impeccable_context::critique_storage::parse_frontmatter(&saved);
         assert_eq!(front.get("title").and_then(|v| v.as_str()), expected.as_deref());
-        assert_eq!(front["heuristics"], b["heuristics"]);
+        assert_eq!(front["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":9,"score":0}]));
         assert!(!front.contains_key("p2_count"));
         assert!(!front.contains_key("p3_count"));
     }
