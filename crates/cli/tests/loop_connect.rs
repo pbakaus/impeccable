@@ -863,7 +863,7 @@ fn prompts_reach_loop_for_pair_only_from_a_loop_that_reads_them() {
     // Catches (REN-2485): Pair needs to know when the person last prompted each session; the
     // prompt-submit hook goes in for Claude Code, Codex and Cursor only with a Loop whose helper reads it,
     // and disconnect takes it out again.
-    for (version, wanted) in [("0.2.1", false), ("0.2.2", true)] {
+    for (version, wanted) in [("0.2.2", false), ("0.2.3", true)] {
         let b = cursor_box(&format!("presence-{version}"));
         b.install_loop_version(version);
         fs::create_dir_all(b.home().join(".cursor")).unwrap();
@@ -878,6 +878,7 @@ fn prompts_reach_loop_for_pair_only_from_a_loop_that_reads_them() {
             let contents = read(file);
             assert_eq!(contents.contains(command), wanted, "{version} {file}: {contents}");
             assert_eq!(contents.contains(event), wanted, "{version} {file}: {contents}");
+            assert_eq!(contents.contains(&format!("|| exec '{}' {}", b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook").display(), command.trim())), wanted, "{version} {file}: guarded");
         }
         assert!(b.run(&["loop", "disconnect"]).status.success());
         for file in [".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json"] {

@@ -234,8 +234,9 @@ const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
 /// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
 /// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
-/// exits 0 on the unknown verb, so a wrong gate costs a no-op hook, never a failed prompt.
-const PRESENCE: semver::Version = semver::Version::new(0, 2, 2);
+/// exits 0 on the unknown verb, so a wrong gate costs a no-op hook, never a failed prompt. 0.2.2 shipped before the
+/// verb did (REN-2611).
+const PRESENCE: semver::Version = semver::Version::new(0, 2, 3);
 
 /// All harness-specific policy lives here; orchestration below uses these descriptions.
 struct AgentDescription {
