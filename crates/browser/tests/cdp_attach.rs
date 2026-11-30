@@ -425,3 +425,28 @@ fn a_port_that_is_not_devtools_is_refused() {
     );
     assert!(err.message.contains("--remote-debugging-port"), "{}", err.message);
 }
+
+#[test]
+fn browser_endpoint_discovery_accepts_android_and_desktop_websockets() {
+    for (reported, expected_path) in [
+        ("ws://localhost:9333/devtools/browser", Some("/devtools/browser")),
+        ("ws://localhost:9333/devtools/browser/desktop-id", Some("/devtools/browser/desktop-id")),
+        ("wss://chrome.example/devtools/browser", Some("/devtools/browser")),
+        ("ws://localhost:9333/devtools/browserish", None),
+        ("ws://localhost:9333/devtools/page/page-id", None),
+        ("http://localhost:9333/devtools/browser", None),
+        ("not a websocket URL", None),
+    ] {
+        let body = json!({ "webSocketDebuggerUrl": reported }).to_string();
+        let origin = http::serve(move |path| {
+            (path == "/json/version").then(|| ("application/json", body.clone().into_bytes()))
+        });
+        let port = origin.rsplit(':').next().unwrap().parse().unwrap();
+        let actual = attach::browser_ws_url(&endpoint(port));
+        if let Some(path) = expected_path {
+            assert_eq!(actual.unwrap(), format!("ws://127.0.0.1:{port}{path}"), "{reported}");
+        } else {
+            assert!(actual.unwrap_err().contains("not as a DevTools endpoint"), "{reported}");
+        }
+    }
+}
