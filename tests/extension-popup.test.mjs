@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-import { stageStore } from '../scripts/lib/extension-manifests.js';
+import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
 
 const SOURCE = fileURLToPath(new URL('../extension/', import.meta.url));
 
@@ -21,17 +21,19 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // `account`: what the account worker answers each `{ account }` message with; leave it out for a browser without
 // chrome.identity (Firefox), where the account script must stay out of the way. `root`: the build's folder, whose
 // popup.html says which scripts run.
-async function popup({ initial = state(), deferState = false, account, root = SOURCE, session } = {}) {
+// `rules`: what detector/antipatterns.json holds (a fixture: the built file is git-ignored); left out, it fails to load.
+async function popup({ initial = state(), deferState = false, account, root = SOURCE, session, rules } = {}) {
   const nodes = new Map();
   const element = (props = {}) => ({
-    textContent: '', hidden: false, dataset: {}, attributes: {}, children: [], value: '', tabIndex: 0,
+    tagName: '', className: '', textContent: '', hidden: false, dataset: {}, attributes: {}, children: [], value: '', tabIndex: 0,
     classList: { toggle() {} }, listeners: {},
     addEventListener(type, callback) { this.listeners[type] = callback; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
-    focus() {}, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
+    focus() { if (h) h.document.activeElement = this; this.listeners.focus?.(); }, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
     ...props,
   });
+  let h;
   // The page as popup.html marks it up: everything account.js finds hidden at first is hidden.
   const HIDDEN = [];
   const node = id => {
@@ -42,11 +44,16 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const writes = [];
   const messages = [];
-  const h = { nodes, node, writes, messages, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
+  h = { nodes, node, writes, messages, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
   const body = element();
+  h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
-    document: { getElementById: node, createElement: () => element(), body },
-    setTimeout, clearTimeout,
+    document: h.document,
+    setTimeout, clearTimeout, URL,
+    async fetch(url) {
+      if (!rules || !url.endsWith('detector/antipatterns.json')) throw new Error('not found');
+      return { ok: true, async json() { return rules; } };
+    },
     navigator: { clipboard: { async writeText(text) {
       if (h.copyGate) await h.copyGate;
       if (h.rejectCopy) throw new Error('Clipboard blocked');
@@ -61,6 +68,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
       ...(session ? { storage: { session: { async get(key) { return { [key]: session[key] }; }, async remove(key) { delete session[key]; } } } } : {}),
       runtime: {
         onMessage: event('message'),
+        getURL: file => `chrome-extension://ext/${file}`,
         sendMessage(message, callback) {
           messages.push(message);
           // An answer may be worked out from the message, and come later.
@@ -75,14 +83,16 @@ async function popup({ initial = state(), deferState = false, account, root = SO
     },
   });
   // window.close is the popup closing itself; a test reads it as nothing more.
-  context.window = { close() {} };
+  const windowListeners = {};
+  context.window = { close() {}, addEventListener(type, callback) { windowListeners[type] = callback; } };
+  h.windowEvent = (type) => windowListeners[type]?.();
   const html = readFileSync(path.join(root, 'popup/popup.html'), 'utf8');
   for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
     vm.runInContext(readFileSync(path.join(root, 'popup', src), 'utf8'), context);
   }
   await tick();
   h.broadcast = message => listeners.message(message);
-  h.navigate = change => listeners.updated(7, change);
+  h.navigate = change => listeners.updated(h.tab?.id ?? 7, change);
   h.activate = async tab => { h.tab = tab; listeners.activated({ tabId: tab.id, windowId: 1 }); await tick(); };
   h.click = id => node(id).listeners.click();
   h.body = body;
@@ -213,7 +223,7 @@ test('an old clipboard completion cannot mark a newer report copied', async () =
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([]) });
   release();
   await copying;
-  assert.equal(h.node('copy-label').textContent, 'Copy all');
+  assert.equal(h.node('copy-label').textContent, 'Copy for your agent');
   assert.equal(h.node('btn-copy-all').disabled, false);
 });
 
@@ -985,3 +995,178 @@ test('the store build’s side panel asks nothing of an account and offers only 
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
   assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], ['copy'], 'off']);
 });
+
+/* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
+
+// Every node under `root` of a stub DOM (either harness), and all the words a person could read or hear there.
+function* under(root) { for (const kid of root.children ?? []) { if (typeof kid !== 'object') continue; yield kid; yield* under(kid); } }
+const words = (root) => [root, ...under(root)].map((n) => [n.textContent, n.attributes?.title, n.attributes?.['aria-label']].filter(Boolean).join(' ')).join(' ');
+const RULES = [
+  ...[['side-tab', 'Side-tab accent border', 'slop'], ['gradient-text', 'Gradient text', 'slop'], ['ai-color-palette', 'AI color palette', 'slop'],
+    ['low-contrast', 'Low contrast text', 'quality'], ['cramped-padding', 'Cramped padding', 'quality']].map(([id, name, category]) => ({ id, name, category, description: '' })),
+  ...Array.from({ length: 9 }, (_, i) => ({ id: `rule-${i}`, name: `Rule ${i}`, category: 'quality', description: '' })),
+];
+const slop = { selector: '.hero h1', findings: [{ name: 'Gradient text', type: 'gradient-text', category: 'slop', detail: 'linear-gradient on text' }] };
+const pageWide = { selector: 'body', isPageLevel: true, findings: [{ name: 'Gradient text', type: 'gradient-text', category: 'slop', detail: 'twice on the page' }] };
+
+// Catches a missing id killing the detector silently: popup.js reads every one at load, with no guard.
+test('every id popup.js reads is in the Firefox popup and in the side panel', () => {
+  const ids = [...readFileSync(path.join(SOURCE, 'popup/popup.js'), 'utf8').matchAll(/getElementById\('([\w-]+)'\)/g)].map(([, id]) => id);
+  assert.ok(ids.length >= 12);
+  for (const page of ['popup/popup.html', 'walks/panel/panel.html']) {
+    const html = readFileSync(path.join(SOURCE, page), 'utf8');
+    assert.deepEqual(ids.filter((id) => !html.includes(`id="${id}"`)), [], page);
+  }
+});
+
+test('the detector rests on every open: Scan this page, five real rule names, and how many more', async () => {
+  const h = await popup({ initial: { findings: [] }, rules: RULES });
+  assert.equal(h.node('panel-scan').dataset.state, 'rest');
+  assert.equal(h.node('scan-label').textContent, 'Scan this page');
+  assert.deepEqual(h.node('rule-chips').children.map((chip) => chip.textContent), ['Gradient text', 'Side-tab accent border', 'AI color palette', 'Low contrast text', 'Cramped padding', `and ${RULES.length - 5} more`]);
+  // The rules file not there: no chips and no count of more, the button all the same.
+  const bare = await popup({ initial: { findings: [] } });
+  assert.deepEqual([bare.node('panel-scan').dataset.state, bare.node('rule-chips').children.length], ['rest', 0]);
+});
+
+test('the detector says it is scanning on the button, then shows what it found, a clean page, or a failure', async () => {
+  const h = await popup({ initial: { findings: [] } });
+  await h.click('btn-scan');
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('btn-scan').attributes['aria-busy']], ['scanning', 'true']);
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([]), scanComplete: false });
+  assert.equal(h.node('panel-scan').dataset.state, 'scanning', 'nothing yet is not nothing found');
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([]) });
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('btn-scan').attributes['aria-busy'], h.node('scan-label').textContent], ['clean', 'false', 'Scan again']);
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('count-number').textContent, h.node('copy-label').textContent], ['found', '3', 'Copy for your agent']);
+  h.broadcast({ action: 'scan-failed', tabId: 7, message: 'Couldn’t scan this page.' });
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['failed', 'Couldn’t scan this page.']);
+});
+
+for (const [label, tab, line] of [
+  ['a browser page', { id: 7, url: 'chrome://extensions/', status: 'complete' }, /can’t scan/i],
+  ['the Web Store', { id: 7, url: 'https://chromewebstore.google.com/detail/x', status: 'complete' }, /can’t scan/i],
+  ['a tab still loading', { id: 7, url: pageUrl, status: 'loading' }, /loading/i],
+]) {
+  test(`the detector says in one line why it can’t scan ${label}`, async () => {
+    const h = await popup({ initial: { findings: [] } });
+    await h.activate(tab);
+    assert.equal(h.node('panel-scan').dataset.state, 'blocked');
+    assert.match(h.node('scan-error').textContent, line);
+    if (tab.status !== 'loading') return;
+    h.tab = { ...tab, status: 'complete' };
+    h.navigate({ status: 'complete' });
+    await tick();
+    assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['rest', '']);
+  });
+}
+
+// Catches a single-page app's address change (no load, so no `complete`) leaving the detector waiting for a load.
+test('an address change without a load leaves the detector ready to scan', async () => {
+  const h = await popup();
+  h.tab = { ...h.tab, url: 'https://example.test/next' };
+  h.navigate({ url: 'https://example.test/next' });
+  await tick();
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['rest', '']);
+});
+
+test('the findings list: one row per rule, AI tells first, opening to its elements, which outline and scroll on the page', async () => {
+  const h = await popup({ initial: state([finding, slop, pageWide]) });
+  const list = h.node('findings-list');
+  const groups = list.children;
+  assert.deepEqual(groups.map((g) => g.dataset.category), ['slop', 'quality', 'advisory']);
+  const rules = [...under(list)].filter((n) => n.className === 'fl-rule');
+  assert.deepEqual(rules.map((r) => [r.children[0].children[0].textContent, r.children[0].children[1].textContent]), [['Gradient text', '2'], ['Low contrast', '1'], ['Hard offset shadow', '1']]);
+  const [gradient] = rules;
+  const [row, elements] = gradient.children;
+  assert.deepEqual([row.attributes['aria-expanded'], elements.hidden], ['false', true]);
+  row.listeners.click();
+  assert.deepEqual([row.attributes['aria-expanded'], elements.hidden], ['true', false]);
+  const [hero, page] = elements.children.map((li) => li.children[0]);
+  assert.match(words(hero), /\.hero h1.*linear-gradient on text/);
+  hero.listeners.pointerenter();
+  hero.listeners.click();
+  hero.listeners.pointerleave();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.messages.filter((m) => ['highlight', 'reveal', 'unhighlight'].includes(m.action)))),
+    [{ action: 'highlight', tabId: 7, selector: '.hero h1' }, { action: 'reveal', tabId: 7, selector: '.hero h1' }, { action: 'unhighlight', tabId: 7 }]);
+  assert.equal(page.tagName, 'DIV', 'a page-wide finding has nothing to point at');
+  // Opened rules stay open as the scan's results update.
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop, pageWide]) });
+  const again = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
+  assert.equal(again.children[0].attributes['aria-expanded'], 'true');
+});
+
+// Catches the page staying spotlit after the popup closes on a focused finding (Greptile, #1711).
+test('the findings list takes its outline off the page when the popup or panel closes', async () => {
+  const h = await popup({ initial: state([finding]) });
+  const rule = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
+  rule.children[0].listeners.click();
+  rule.children[1].children[0].children[0].listeners.focus();
+  h.windowEvent('pagehide');
+  assert.deepEqual(h.messages.filter((m) => ['highlight', 'unhighlight'].includes(m.action)).map((m) => m.action), ['highlight', 'unhighlight']);
+});
+
+// Catches keyboard focus lost when a scan's results update the list (Greptile, #1711).
+test('the findings list keeps keyboard focus on the same row when results update', async () => {
+  const h = await popup({ initial: state([finding, slop]) });
+  const rows = () => [...under(h.node('findings-list'))].filter((n) => n.className === 'fl-head');
+  rows()[1].focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.equal(h.document.activeElement, rows()[1]);
+  assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
+});
+
+// Catches a results update replaying an element row's outline on the page as focus comes back to it (Greptile, #1711).
+test('focus coming back to an element row after an update does not outline it again', async () => {
+  const h = await popup({ initial: state([finding]) });
+  const elementRow = () => [...under(h.node('findings-list'))].find((n) => n.className === 'fl-el');
+  [...under(h.node('findings-list'))].find((n) => n.className === 'fl-head').listeners.click();
+  elementRow().focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding]) });
+  assert.equal(h.document.activeElement, elementRow(), 'focus is back on the row');
+  assert.equal(h.messages.filter((m) => m.action === 'highlight').length, 1, 'outlined once, by the person, not again by the update');
+});
+
+// The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.
+const PRO = /\bPro\b|sign.?in/i;
+test('the store build’s side panel shows no sign-in and no Pro', async () => {
+  const store = stagedStore();
+  const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: store });
+  assert.equal(h.body.dataset.screen, 'terminal');
+  assert.doesNotMatch(words(h.body), PRO);
+  const page = readFileSync(path.join(store, 'walks/panel/panel.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  assert.doesNotMatch(page.replace(/<[^>]+>/g, ' '), PRO);
+  assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);
+});
+
+test('the Firefox popup shows no sign-in and no Pro', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-firefox-'));
+  stages.push(dir);
+  stageFirefox(SOURCE, path.join(dir, 'extension'));
+  const root = path.join(dir, 'extension');
+  const h = await popup({ root, initial: state([finding, slop]), rules: RULES });
+  const html = readFileSync(path.join(root, 'popup/popup.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  assert.doesNotMatch(html.replace(/<[^>]+>/g, ' '), PRO);
+  assert.doesNotMatch([...h.nodes.values()].map(words).join(' '), PRO);
+});
+
+// Where the build signs in: under Scan, one line on Pro and its button, wired to the panel's own sign-in.
+test('signed out, the side panel shows the page it is on, Scan, and one line on Pro with Sign in with Pro', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, signIn: { ok: false } });
+  assert.equal(h.body.dataset.screen, 'signed-out');
+  assert.equal(where(h), 'tidy.example');
+  const foot = h.app.querySelector('div.foot');
+  assert.match(words(foot), /With Impeccable Pro,\s+personas walk your app and say where they got stuck, and your agents can use this browser\./);
+  assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Sign in with Pro/);
+  await h.press('sign-in');
+  assert.ok(h.sent.some((m) => m.account === 'sign-in'));
+});
+
+for (const [label, status] of [['no account', { ok: true, available: false }], ['no Pro', { ok: true, available: true, signedIn: true, pro: false }]]) {
+  test(`with ${label}, the side panel names the page it is on above Scan`, async () => {
+    const h = await sidePanel({ view: STUBS['signed-out'], status });
+    assert.equal(where(h), 'tidy.example');
+    await h.navigate('https://other.example/a');
+    assert.equal(where(h), 'other.example');
+  });
+}

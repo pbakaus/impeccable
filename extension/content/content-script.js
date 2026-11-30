@@ -331,6 +331,11 @@
     } else if (msg.action === 'highlight') {
       if (ui) ui.highlightSelector(msg.selector);
       sendResponse({ ok: true });
+    } else if (msg.action === 'reveal') {
+      // A click in the findings list: the element to the middle of the view, then outlined.
+      try { document.querySelector(msg.selector)?.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch { /* invalid selector */ }
+      if (ui) ui.highlightSelector(msg.selector);
+      sendResponse({ ok: true });
     } else if (msg.action === 'unhighlight') {
       if (ui) ui.unspotlight();
       sendResponse({ ok: true });

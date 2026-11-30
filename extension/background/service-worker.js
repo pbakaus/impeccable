@@ -283,8 +283,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 
+  // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
+  // into view on a click, as the DevTools pane's port does.
+  else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector }).catch(() => {});
+    sendResponse({ ok: true });
+  }
+
+  else if (msg.action === 'unhighlight' && tabId) {
+    chrome.tabs.sendMessage(tabId, { action: 'unhighlight' }).catch(() => {});
+    sendResponse({ ok: true });
+  }
+
   else if (msg.action === 'page-pointer-active' && tabId) {
     notifyPanels(tabId, { action: 'page-pointer-active' });
+    // The side panel's list too: the cursor back on the page takes its outline off.
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId }).catch(() => {});
     sendResponse({ ok: true });
   }
 
