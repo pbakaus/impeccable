@@ -64,7 +64,7 @@ pub fn draw_marks(img: &mut Image, f: &InstrumentFinding) {
                 let bg = [20.0, 20.0, 24.0, 230.0];
                 let w = raster::text_width(text, 2.0) + 8.0;
                 let lx = px(*x).min(img.width as f64 - w - 2.0).max(2.0);
-                let ly = (py(*y) - 9.0).clamp(2.0, (img.height as f64 - 20.0).max(2.0));
+                let ly = py(*y).clamp(2.0, (img.height as f64 - 20.0).max(2.0));
                 raster::draw_label(img, text, lx, ly, colour(*role), bg, 2.0, 4.0);
             }
             Mark::Box { .. } => {}

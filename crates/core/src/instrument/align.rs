@@ -39,6 +39,8 @@ pub const MIN_CENTRE_DELTA: f64 = 0.75;
 pub const MAX_DELTA: f64 = 4.0;
 /// Two values this close hold the same line.
 const SAME_LINE: f64 = 0.3;
+/// How close (vertically) a grid stray must sit to a member of the line.
+const GRID_NEIGHBOUR_GAP: f64 = 48.0;
 /// Crops are taken at a scale that makes them about this wide.
 const CROP_TARGET_PX: f64 = 720.0;
 
@@ -694,8 +696,8 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
 }
 
 /// The intended grid: left edges three or more unnested elements share
-/// across the page. An element just off one of those lines, within 200 px
-/// of a member, is reported against it, even across containers.
+/// across the page. An element just off one of those lines, stacked next to
+/// a member of it, is reported against it, even across containers.
 fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
     let lefts: Vec<(usize, f64)> = atoms
         .iter()
@@ -735,15 +737,27 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             if d > MAX_DELTA {
                 continue;
             }
-            let near = members
+            // Members, plus strays already reported against this line: a
+            // chain of near-misses reaches the line through them.
+            let mut reach: Vec<usize> = members.clone();
+            reach.extend(found.iter().filter(|f| f.edge == Edge::Left && (f.anchor_at.0 - v).abs() <= SAME_LINE).map(|f| f.mover));
+            let near = reach
                 .iter()
                 .copied()
                 .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
+                // A stray sits next to a member: stacked close above or
+                // below it and overlapping it horizontally. A line elsewhere
+                // on the page that the element merely falls near is not its
+                // line.
+                .filter(|&k| {
+                    let o = atoms[k].rect;
+                    o.r.min(a.rect.r) - o.l.max(a.rect.l) > 0.0
+                })
                 .map(|k| {
                     let o = atoms[k].rect;
                     (k, (o.t.max(a.rect.t) - o.b.min(a.rect.b)).max(0.0))
                 })
-                .filter(|(_, gap)| *gap <= 200.0)
+                .filter(|(_, gap)| *gap <= GRID_NEIGHBOUR_GAP)
                 .min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
             if let Some((k, _)) = near {
                 if best.map(|b| d < b.2).unwrap_or(true) {
@@ -847,6 +861,16 @@ pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
     parts.join(" > ")
 }
 
+/// An element's shape for grouping: its tag and classes and its parent's,
+/// without positions, so the same cell in every row reads the same.
+fn shape_of(dom: &dyn Dom, el: ElId) -> String {
+    let one = |e: ElId| format!("{}.{}", dom.tag_name(e).to_ascii_lowercase(), dom.attr(e, "class").unwrap_or_default().split_whitespace().collect::<Vec<_>>().join("."));
+    match dom.parent(el) {
+        Some(p) => format!("{}>{}", one(p), one(el)),
+        None => one(el),
+    }
+}
+
 fn label_of(dom: &dyn Dom, el: ElId) -> String {
     let raw = dom
         .attr(el, "aria-label")
@@ -902,13 +926,13 @@ fn marks(m: &Miss, mover: &R, anchor: &R, crop: &R) -> Vec<Mark> {
         out.push(Mark::Line { x1: r2(mv), y1: r2(crop.t), x2: r2(mv), y2: r2(crop.b), role: MarkRole::Subject });
         let y = mover.cy().clamp(crop.t + 8.0, crop.b - 8.0);
         out.push(Mark::Line { x1: r2(mv), y1: r2(y), x2: r2(av), y2: r2(y), role: MarkRole::Delta });
-        out.push(Mark::Label { x: r2(mv.max(av) + 6.0), y: r2(y), text, role: MarkRole::Delta });
+        out.push(Mark::Label { x: r2(mv.max(av) + 6.0), y: r2(crop.t + 4.0), text, role: MarkRole::Delta });
     } else {
         out.push(Mark::Line { x1: r2(crop.l), y1: r2(av), x2: r2(crop.r), y2: r2(av), role: MarkRole::Anchor });
         out.push(Mark::Line { x1: r2(crop.l), y1: r2(mv), x2: r2(crop.r), y2: r2(mv), role: MarkRole::Subject });
         let x = mover.cx().clamp(crop.l + 8.0, crop.r - 8.0);
         out.push(Mark::Line { x1: r2(x), y1: r2(mv), x2: r2(x), y2: r2(av), role: MarkRole::Delta });
-        out.push(Mark::Label { x: r2(x + 6.0), y: r2(mv.max(av) + 6.0), text, role: MarkRole::Delta });
+        out.push(Mark::Label { x: r2(crop.l + 4.0), y: r2(crop.t + 4.0), text, role: MarkRole::Delta });
     }
     out
 }
@@ -921,19 +945,34 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
     let (misses, counts) = analyze(&atoms, &name);
     // Groups: misses on the same edge against the same line, in the same
     // container or off the same page grid line, are one problem.
+    // A repeat of one structure (the same cell off in every table row) is
+    // one problem too: same edge, same move, same element shapes.
     let mut group_keys: Vec<(ElId, Edge, bool, f64)> = Vec::new();
-    let mut findings = Vec::new();
+    let mut group_of: Vec<usize> = Vec::new();
+    let mut shapes: Vec<(String, usize)> = Vec::new();
     for m in &misses {
         let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
         let key = (ma.container, m.edge, m.grid, m.anchor_at.0);
+        let shape = format!("{}|{}|{}|{}", m.edge.name(), (m.delta() * 4.0).round(), shape_of(dom, ma.el), shape_of(dom, aa.el));
         // A grid stray joins the line's group whatever its container.
-        let gi = match group_keys.iter().position(|k| (k.0 == key.0 || k.2 || key.2) && k.1 == key.1 && (k.3 - key.3).abs() <= SAME_LINE) {
+        let by_line = group_keys.iter().position(|k| (k.0 == key.0 || k.2 || key.2) && k.1 == key.1 && (k.3 - key.3).abs() <= SAME_LINE);
+        let by_shape = shapes.iter().find(|(s, _)| *s == shape).map(|(_, g)| *g);
+        let gi = match by_line.or(by_shape) {
             Some(p) => p,
             None => {
                 group_keys.push(key);
                 group_keys.len() - 1
             }
         };
+        if by_shape.is_none() {
+            shapes.push((shape, gi));
+        }
+        group_of.push(gi);
+    }
+    let mut findings = Vec::new();
+    for (n, m) in misses.iter().enumerate() {
+        let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
+        let gi = group_of[n];
         let crop = crop_for(m.edge, &ma.rect, &aa.rect, m.mover_at.0, m.anchor_at.0);
         let subject = |a: &Atom, at: (f64, &'static str)| Subject {
             selector: selector_of(dom, a.el),
@@ -949,7 +988,9 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
         findings.push(InstrumentFinding {
             instrument: "align".into(),
             check: if m.grid { "align.grid".into() } else { format!("align.{}", m.edge.name()) },
-            severity: Severity::Warn,
+            // Under a pixel shows only on a dense display: worth fixing, not
+            // worth leading with.
+            severity: if m.delta().abs() < 1.0 { Severity::Info } else { Severity::Warn },
             summary: format!(
                 "Move {} {}px {} so its {} edge meets {}.",
                 s.selector,
