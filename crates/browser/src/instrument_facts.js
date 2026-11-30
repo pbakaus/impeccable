@@ -1,0 +1,184 @@
+// The instrument pass: the geometry only `impeccable measure` reads
+// (Dom::glyph_edges, Dom::drawn_bounds), measured over the elements of the
+// snapshot that was just captured (window.__impCap) and keyed by their
+// snapshot ids. Pure measurement in client coordinates; every decision lives
+// in crates/core/src/instrument.
+//
+// Run only by the instruments, after a capture, so a detect scan's capture
+// and output are untouched. It moves into browser-bundle/ with the live
+// probes in the follow-up that brings the instruments to the extension.
+(() => {
+  const cap = window.__impCap;
+  if (!cap || !cap.elements) return { error: 'no snapshot capture to measure' };
+  const els = cap.elements;
+  const idOf = new Map();
+  for (let i = 1; i < els.length; i++) if (els[i]) idOf.set(els[i], i);
+  const ctx = document.createElement('canvas').getContext('2d');
+  const rect = (l, t, r, b) => ({ x: l, y: t, width: r - l, height: b - t, top: t, right: r, bottom: b, left: l });
+  const font = (cs) => [cs.fontStyle, cs.fontVariant === 'normal' ? '' : cs.fontVariant, cs.fontWeight, cs.fontSize, cs.fontFamily].filter(Boolean).join(' ');
+  // What may lead a line before its first letter: quotes, brackets, bullets, dashes.
+  const LEAD = /["'“”‘’«»‹›„‚(\[{¿¡*•·–—-]/;
+
+  // --- text blocks: each text node belongs to its nearest non-inline box ---
+  const blocks = new Map();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.data.trim()) continue;
+    const p = n.parentElement;
+    if (!p || p.closest('script, style, noscript, template, svg, select, textarea')) continue;
+    let blk = null;
+    for (let e = p; e; e = e.parentElement) {
+      const d = getComputedStyle(e).display;
+      if (d !== 'inline' && d !== 'contents') { blk = e; break; }
+    }
+    if (!blk || !idOf.has(blk)) continue;
+    if (!blocks.has(blk)) blocks.set(blk, []);
+    blocks.get(blk).push(n);
+  }
+  function charRect(node, i) {
+    const r = document.createRange();
+    r.setStart(node, i); r.setEnd(node, i + 1);
+    const q = r.getClientRects();
+    return q.length && q[0].width > 0 ? q[0] : null;
+  }
+  function measureChar(node, ch) {
+    ctx.font = font(getComputedStyle(node.parentElement));
+    return ctx.measureText(ch);
+  }
+  const glyphs = [];
+  for (const [blk, nodes] of blocks) {
+    const rects = [];
+    for (const n of nodes) {
+      const r = document.createRange();
+      r.selectNodeContents(n);
+      for (const q of r.getClientRects()) if (q.width > 0.5 && q.height > 0.5) rects.push(q);
+    }
+    if (!rects.length) continue;
+    const lines = [];
+    for (const q of rects.slice().sort((a, b) => a.top - b.top || a.left - b.left)) {
+      const mid = (q.top + q.bottom) / 2;
+      const L = lines.find((l) => mid > l.top && mid < l.bottom);
+      if (L) { L.left = Math.min(L.left, q.left); L.right = Math.max(L.right, q.right); L.top = Math.min(L.top, q.top); L.bottom = Math.max(L.bottom, q.bottom); }
+      else lines.push({ left: q.left, right: q.right, top: q.top, bottom: q.bottom });
+    }
+    lines.sort((a, b) => a.top - b.top);
+    let first = null, firstLetter = null, done = false, last = null;
+    for (const n of nodes) {
+      const s = n.data;
+      for (let i = 0; i < s.length && !done; i++) {
+        const ch = s[i];
+        if (/\s/.test(ch)) continue;
+        const q = charRect(n, i);
+        if (!q) continue;
+        const m = measureChar(n, ch);
+        const g = { ch, origin: q.left, ink_left: q.left - m.actualBoundingBoxLeft, node: n };
+        if (!first) first = g;
+        if (!LEAD.test(ch)) { if (g !== first) firstLetter = g; done = true; }
+      }
+      if (done) break;
+    }
+    for (let k = nodes.length - 1; k >= 0 && !last; k--) {
+      const s = nodes[k].data;
+      for (let i = s.length - 1; i >= 0; i--) {
+        if (/\s/.test(s[i])) continue;
+        const q = charRect(nodes[k], i);
+        if (!q) continue;
+        const m = measureChar(nodes[k], s[i]);
+        last = { ch: s[i], end: q.right, ink_right: q.left + m.actualBoundingBoxRight };
+        break;
+      }
+    }
+    const fcs = getComputedStyle((first ? first.node : nodes[0]).parentElement);
+    ctx.font = font(fcs);
+    const mH = ctx.measureText('H'), mx = ctx.measureText('x');
+    const fA = mH.fontBoundingBoxAscent, fD = mH.fontBoundingBoxDescent;
+    // A text Range's rect is the font's content area (ascent plus descent)
+    // whatever the line-height, so the baseline sits at ascent's share of it.
+    const L0 = lines[0];
+    const h = L0.bottom - L0.top;
+    const baseline = L0.top + (fA + fD > 0 ? h * fA / (fA + fD) : h * 0.8);
+    const strip = (g) => (g ? { ch: g.ch, origin: g.origin, ink_left: g.ink_left } : null);
+    glyphs.push([idOf.get(blk), {
+      lines: lines.map((L) => rect(L.left, L.top, L.right, L.bottom)),
+      first: strip(first),
+      first_letter: strip(firstLetter),
+      last,
+      baseline,
+      cap_height: mH.actualBoundingBoxAscent,
+      x_height: mx.actualBoundingBoxAscent,
+      font_size: parseFloat(fcs.fontSize) || 16,
+    }]);
+  }
+
+  // --- replaced elements: where the picture is ---
+  function contentBox(el, cs) {
+    const r = el.getBoundingClientRect();
+    const s = (k) => (parseFloat(cs['padding' + k]) || 0) + (parseFloat(cs['border' + k + 'Width']) || 0);
+    return { left: r.left + s('Left'), top: r.top + s('Top'), right: r.right - s('Right'), bottom: r.bottom - s('Bottom') };
+  }
+  function fitted(el, cs, c) {
+    const nw = el.naturalWidth || el.videoWidth, nh = el.naturalHeight || el.videoHeight;
+    const fit = cs.objectFit;
+    if (!nw || !nh || (fit !== 'contain' && fit !== 'scale-down')) return null;
+    const w = c.right - c.left, hh = c.bottom - c.top;
+    let k = Math.min(w / nw, hh / nh);
+    if (fit === 'scale-down') k = Math.min(k, 1);
+    const dw = nw * k, dh = nh * k;
+    const pos = (cs.objectPosition || '50% 50%').split(' ');
+    const frac = (v) => (v && v.endsWith('%') ? parseFloat(v) / 100 : 0.5);
+    const ox = c.left + (w - dw) * frac(pos[0]), oy = c.top + (hh - dh) * frac(pos[1] || pos[0]);
+    return { left: ox, top: oy, right: ox + dw, bottom: oy + dh };
+  }
+  // A small image's opaque pixels, when the canvas may read them: an icon
+  // file with transparent margins is placed by its drawing.
+  function opaque(img, c) {
+    const w = c.right - c.left, hh = c.bottom - c.top;
+    if (!img.complete || !img.naturalWidth || w > 160 || hh > 160 || w < 4 || hh < 4) return null;
+    try {
+      const cv = document.createElement('canvas');
+      const W = Math.max(1, Math.round(w * 4)), H = Math.max(1, Math.round(hh * 4));
+      cv.width = W; cv.height = H;
+      const g = cv.getContext('2d');
+      g.drawImage(img, 0, 0, W, H);
+      const d = g.getImageData(0, 0, W, H).data;
+      let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (d[(y * W + x) * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      if (x1 < 0) return null;
+      return { left: c.left + x0 / 4, top: c.top + y0 / 4, right: c.left + (x1 + 1) / 4, bottom: c.top + (y1 + 1) / 4 };
+    } catch (_) { return null; }
+  }
+  function svgDrawn(svg, c) {
+    try {
+      const bb = svg.getBBox();
+      const m = svg.getScreenCTM();
+      if (!m || !bb || bb.width <= 0 || bb.height <= 0) return null;
+      const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]]
+        .map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      return { left: Math.max(Math.min(...xs), c.left), top: Math.max(Math.min(...ys), c.top), right: Math.min(Math.max(...xs), c.right), bottom: Math.min(Math.max(...ys), c.bottom) };
+    } catch (_) { return null; }
+  }
+  const drawn = [];
+  for (let i = 1; i < els.length; i++) {
+    const el = els[i];
+    if (!el || !el.isConnected || !el.tagName) continue;
+    const tag = el.tagName.toUpperCase();
+    if (!['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED'].includes(tag)) continue;
+    if (tag === 'SVG' && el.parentElement && el.parentElement.closest('svg')) continue;
+    const cs = getComputedStyle(el);
+    let c = contentBox(el, cs), how = 'content box';
+    if (tag === 'IMG' || tag === 'VIDEO') {
+      const f = fitted(el, cs, c);
+      if (f) { c = f; how = 'object-fit box'; }
+      if (tag === 'IMG') { const o = opaque(el, c); if (o) { c = o; how = 'opaque pixels'; } }
+    } else if (tag === 'SVG') {
+      const s = svgDrawn(el, c);
+      if (s) { c = s; how = 'drawn bbox'; }
+    }
+    if (c.right - c.left < 0.5 || c.bottom - c.top < 0.5) continue;
+    drawn.push([i, { rect: rect(c.left, c.top, c.right, c.bottom), how }]);
+  }
+  return { dpr: window.devicePixelRatio || 1, glyphs, drawn };
+})()

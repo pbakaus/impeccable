@@ -15,7 +15,9 @@ use impeccable_browser::cdp::{Browser, Viewport};
 use impeccable_browser::fullpage;
 use impeccable_common::Io;
 
-use crate::first_viewport::{file_url, full_page_png, launch, parse_viewport, settle};
+use impeccable_browser::acquire::{file_url, launch, parse_viewport, settle};
+
+use crate::first_viewport::full_page_png;
 
 const USAGE: &str = "Usage: impeccable shot <page or url> [--viewport WxH[,WxH...]] [--full] [--out <dir>]\n";
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
@@ -103,7 +105,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
     if viewports.is_empty() {
         viewports = vec![Viewport { width: 1440, height: 900 }, Viewport { width: 390, height: 844 }];
     }
-    let mut browser = match launch(io) {
+    let mut browser = match launch(&io.env) {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("shot needs Chrome or Chromium and found none: {e}\n"));

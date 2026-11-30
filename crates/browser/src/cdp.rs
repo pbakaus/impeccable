@@ -1786,6 +1786,27 @@ impl<'a> Page<'a> {
         self.screenshot_clip_with(x, y, width, height, beyond)
     }
 
+    /// A PNG of a document region rendered at `scale` device pixels per CSS
+    /// px (Chrome re-rasterises at that scale rather than upsampling), for
+    /// the instruments' magnified crops. Base64.
+    pub fn screenshot_clip_scaled(&mut self, x: f64, y: f64, width: f64, height: f64, scale: f64) -> CdpResult<String> {
+        let res = self.send_with_timeout(
+            "Page.captureScreenshot",
+            json!({
+                "format": "png",
+                "optimizeForSpeed": false,
+                "fromSurface": true,
+                "clip": { "x": x, "y": y, "width": width.max(1.0), "height": height.max(1.0), "scale": scale },
+                "captureBeyondViewport": !self.attached,
+            }),
+            PROTOCOL_TIMEOUT,
+        )?;
+        res.get("data")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| CdpError::new("scaled clip screenshot returned no PNG"))
+    }
+
     /// [`Page::screenshot_clip`] for a clip inside the viewport, read off the
     /// surface as it is. A beyond-viewport capture lays the page out again at
     /// the clip's size, and that relayout skips a running view transition

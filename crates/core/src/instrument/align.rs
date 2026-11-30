@@ -1,0 +1,1166 @@
+//! `align`: near-miss alignment. Elements a reader sees as related (stacked
+//! in one column, side by side in one row, on one of the page's dominant
+//! grid lines) whose edges are off by [`MIN_EDGE_DELTA`] to [`MAX_DELTA`]
+//! px: close enough to have been meant to line up, far enough to show.
+//!
+//! Each finding names the element to move, by how many px, which way, the
+//! anchor it should meet, and why the two are related.
+//!
+//! Edges come from what is seen: a text block's glyphs (advance origin and
+//! ink, [`Dom::glyph_edges`]), a picture's drawn bounds
+//! ([`Dom::drawn_bounds`]), a painted box's border box. Where the probe did
+//! not measure glyphs, a text block is skipped rather than read by its box.
+//!
+//! Left alone on purpose:
+//! - a pair that lines up under any reading of either element (glyph origin
+//!   or ink, the first letter after a hanging quote, top, centre, bottom),
+//!   so hanging punctuation and the optical overshoot of a round glyph pass;
+//! - edges a block does not align by: the left of centred text, the ragged
+//!   right of left-aligned text;
+//! - list items against the text that leads them (the indent is the design);
+//! - two lines side by side, each held by two or more elements: a stagger is
+//!   a pattern, and a near-miss is one element off a pattern;
+//! - an element inside another (padding, not alignment).
+
+use std::collections::BTreeMap;
+
+use crate::browser::dom::{Dom, ElId};
+use crate::instrument::Options;
+use crate::instruments::{
+    Crop, DocRect, Fix, InstrumentFinding, Mark, MarkRole, Measure, Measurement, Severity, Stats, Subject, Target, SCHEMA,
+};
+
+/// The smallest offset reported on an edge, CSS px.
+pub const MIN_EDGE_DELTA: f64 = 0.5;
+/// A centred box of odd width lands on a half pixel, so a centre needs a
+/// little more before it counts as off.
+pub const MIN_CENTRE_DELTA: f64 = 0.75;
+/// The largest offset still read as a near-miss rather than a choice.
+pub const MAX_DELTA: f64 = 4.0;
+/// Two values this close hold the same line.
+const SAME_LINE: f64 = 0.3;
+/// Crops are taken at a scale that makes them about this wide.
+const CROP_TARGET_PX: f64 = 720.0;
+
+const CHECKS: &[&str] = &[
+    "align.left",
+    "align.right",
+    "align.centre-x",
+    "align.top",
+    "align.bottom",
+    "align.centre-y",
+    "align.baseline",
+    "align.grid",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct R {
+    pub l: f64,
+    pub t: f64,
+    pub r: f64,
+    pub b: f64,
+}
+
+impl R {
+    fn w(&self) -> f64 {
+        self.r - self.l
+    }
+    fn h(&self) -> f64 {
+        self.b - self.t
+    }
+    fn cx(&self) -> f64 {
+        (self.l + self.r) / 2.0
+    }
+    fn cy(&self) -> f64 {
+        (self.t + self.b) / 2.0
+    }
+    fn union(&self, o: &R) -> R {
+        R { l: self.l.min(o.l), t: self.t.min(o.t), r: self.r.max(o.r), b: self.b.max(o.b) }
+    }
+    fn doc(&self) -> DocRect {
+        DocRect::from_edges(r2(self.l), r2(self.t), r2(self.r), r2(self.b))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Media,
+    Surface,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Media => "media",
+            Kind::Surface => "surface",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Glyph {
+    pub first_letter: bool,
+    pub origin: f64,
+    pub ink: f64,
+}
+
+/// A text block's geometry, document coordinates.
+#[derive(Debug, Clone)]
+pub struct TextGeom {
+    pub align: String,
+    pub lines: usize,
+    pub font_size: f64,
+    pub baseline: f64,
+    pub cap_height: f64,
+    pub x_height: f64,
+    /// The first glyph, then the first letter when punctuation leads.
+    pub starts: Vec<Glyph>,
+    /// The last glyph's advance end and ink right.
+    pub end: Option<(f64, f64)>,
+    /// The width of the block box the text sits in.
+    pub block_w: f64,
+    pub list_item: bool,
+}
+
+/// One thing the eye reads as one object.
+#[derive(Debug, Clone)]
+pub struct Atom {
+    pub el: ElId,
+    pub kind: Kind,
+    pub how: &'static str,
+    pub rect: R,
+    pub container: ElId,
+    pub ancestors: Vec<ElId>,
+    pub order: usize,
+    pub text: Option<TextGeom>,
+}
+
+impl Atom {
+    fn is_text(&self) -> bool {
+        self.kind == Kind::Text
+    }
+    fn contains(&self, o: &Atom) -> bool {
+        o.ancestors.contains(&self.el) || (o.el == self.el && self.kind == Kind::Surface && o.kind != Kind::Surface)
+    }
+    fn font_size(&self) -> f64 {
+        self.text.as_ref().map(|t| t.font_size).unwrap_or(16.0)
+    }
+    fn list_item(&self) -> bool {
+        self.text.as_ref().map(|t| t.list_item).unwrap_or(false)
+    }
+    /// One line of text in a box that hugs it: every edge of it is one it
+    /// can be aligned by.
+    fn shrink_wrapped(&self) -> bool {
+        self.text.as_ref().map(|t| t.lines == 1 && (t.block_w - self.rect.w()).abs() < 2.0).unwrap_or(false)
+    }
+}
+
+// ── collection ─────────────────────────────────────────────────────────
+
+fn px(v: &str) -> f64 {
+    v.trim().trim_end_matches("px").parse::<f64>().unwrap_or(0.0)
+}
+
+fn color_alpha(c: &str) -> f64 {
+    let c = c.trim();
+    if c.is_empty() || c == "transparent" {
+        return 0.0;
+    }
+    let Some(open) = c.find('(') else { return 1.0 };
+    let inner = c[open + 1..].trim_end_matches(')');
+    let parts: Vec<&str> = inner.split(|ch: char| ch == ',' || ch == '/' || ch.is_whitespace()).filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 4 {
+        let a = parts[3];
+        if let Some(p) = a.strip_suffix('%') {
+            return p.parse::<f64>().map(|v| v / 100.0).unwrap_or(1.0);
+        }
+        return a.parse::<f64>().unwrap_or(1.0);
+    }
+    1.0
+}
+
+fn paints(dom: &dyn Dom, el: ElId) -> bool {
+    if color_alpha(&dom.style(el, "backgroundColor")) > 0.04 {
+        return true;
+    }
+    let none = |v: String| v.is_empty() || v == "none";
+    if !none(dom.style(el, "backgroundImage")) || !none(dom.style(el, "boxShadow")) {
+        return true;
+    }
+    ["Top", "Right", "Bottom", "Left"].iter().any(|side| {
+        px(&dom.style(el, &format!("border{side}Width"))) > 0.0
+            && !matches!(dom.style(el, &format!("border{side}Style")).as_str(), "none" | "hidden" | "")
+            && color_alpha(&dom.style(el, &format!("border{side}Color"))) > 0.04
+    })
+}
+
+/// A transform that only moves the element keeps its edges comparable; a
+/// rotation, skew or scale does not.
+fn plain_transform(t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() || t == "none" {
+        return true;
+    }
+    let Some(inner) = t.strip_prefix("matrix(").and_then(|s| s.strip_suffix(')')) else { return false };
+    let p: Vec<f64> = inner.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    p.len() == 6 && (p[0] - 1.0).abs() < 1e-3 && p[1].abs() < 1e-3 && p[2].abs() < 1e-3 && (p[3] - 1.0).abs() < 1e-3
+}
+
+const SKIP: &[&str] = &["script", "style", "noscript", "template", "head", "meta", "link", "title", "br", "wbr", "option"];
+const MEDIA: &[&str] = &["img", "svg", "canvas", "video", "iframe", "object", "embed"];
+
+struct Walk<'a> {
+    dom: &'a dyn Dom,
+    sx: f64,
+    sy: f64,
+    vw: f64,
+    scope: Option<Vec<ElId>>,
+    atoms: Vec<Atom>,
+}
+
+impl Walk<'_> {
+    fn doc(&self, r: crate::browser::dom::Rect) -> R {
+        R { l: r.left + self.sx, t: r.top + self.sy, r: r.right + self.sx, b: r.bottom + self.sy }
+    }
+
+    fn content_box(&self, el: ElId) -> R {
+        let d = self.dom;
+        let r = self.doc(d.rect(el));
+        let side = |s: &str| px(&d.style(el, &format!("padding{s}"))) + px(&d.style(el, &format!("border{s}Width")));
+        R { l: r.l + side("Left"), t: r.t + side("Top"), r: r.r - side("Right"), b: r.b - side("Bottom") }
+    }
+
+    fn visit(&mut self, el: ElId, opacity: f64, in_scope: bool, container: ElId, ancestors: &mut Vec<ElId>) {
+        let d = self.dom;
+        let tag = d.tag_name(el).to_ascii_lowercase();
+        if SKIP.contains(&tag.as_str()) {
+            return;
+        }
+        if d.style(el, "display") == "none" || !plain_transform(&d.style(el, "transform")) {
+            return;
+        }
+        let op = opacity * d.style(el, "opacity").trim().parse::<f64>().unwrap_or(1.0);
+        let in_scope = in_scope || self.scope.as_ref().map(|s| s.contains(&el)).unwrap_or(true);
+        let visible = op >= 0.1 && matches!(d.style(el, "visibility").as_str(), "visible" | "");
+        let rect = d.rect(el);
+        let sized = rect.width >= 1.0 && rect.height >= 1.0;
+        let is_body = Some(el) == d.body();
+        let is_media = MEDIA.contains(&tag.as_str());
+        if in_scope && visible && sized && !is_body {
+            if is_media {
+                let (r, how) = match d.drawn_bounds(el) {
+                    Some(b) => (self.doc(b.rect), how_static(&b.how)),
+                    None => (self.content_box(el), "content box"),
+                };
+                if r.w() >= 1.0 && r.h() >= 1.0 {
+                    self.push(el, Kind::Media, how, r, container, ancestors, None);
+                }
+            } else {
+                if paints(d, el) && rect.width < self.vw - 1.0 {
+                    let r = self.doc(rect);
+                    self.push(el, Kind::Surface, "border box", r, container, ancestors, None);
+                }
+                if let Some(g) = d.glyph_edges(el).filter(|g| !g.lines.is_empty()) {
+                    let lines: Vec<R> = g.lines.iter().map(|l| self.doc(*l)).collect();
+                    let r = lines.iter().skip(1).fold(lines[0], |a, b| a.union(b));
+                    let mut starts = Vec::new();
+                    if let Some(f) = &g.first {
+                        starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                    }
+                    if let Some(f) = &g.first_letter {
+                        starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                    }
+                    let text = TextGeom {
+                        align: d.style(el, "textAlign"),
+                        lines: lines.len(),
+                        font_size: g.font_size,
+                        baseline: g.baseline + self.sy,
+                        cap_height: g.cap_height,
+                        x_height: g.x_height,
+                        starts,
+                        end: g.last.as_ref().map(|e| (e.end + self.sx, e.ink_right + self.sx)),
+                        block_w: rect.width,
+                        list_item: tag == "li" || ancestors.iter().any(|&a| d.tag_name(a).eq_ignore_ascii_case("li")),
+                    };
+                    // Text inside its own painted box sits in that box: it
+                    // is compared with the box's other contents, not with the
+                    // box's neighbours, and never with the box itself.
+                    if paints(d, el) && rect.width < self.vw - 1.0 {
+                        let mut inner = ancestors.to_vec();
+                        inner.push(el);
+                        self.push(el, Kind::Text, "glyphs", r, el, &inner, Some(text));
+                    } else {
+                        self.push(el, Kind::Text, "glyphs", r, container, ancestors, Some(text));
+                    }
+                }
+            }
+        }
+        if is_media && tag == "svg" {
+            return;
+        }
+        // The container the children share: this element when it paints a
+        // box a reader sees as one (not a full-bleed band).
+        let next_container = if is_body || (paints(d, el) && rect.width < self.vw - 1.0 && visible) { el } else { container };
+        ancestors.push(el);
+        for c in d.children(el) {
+            self.visit(c, op, in_scope, next_container, ancestors);
+        }
+        ancestors.pop();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(&mut self, el: ElId, kind: Kind, how: &'static str, rect: R, container: ElId, ancestors: &[ElId], text: Option<TextGeom>) {
+        let order = self.atoms.len();
+        self.atoms.push(Atom { el, kind, how, rect, container, ancestors: ancestors.to_vec(), order, text });
+    }
+}
+
+fn how_static(h: &str) -> &'static str {
+    match h {
+        "opaque pixels" => "opaque pixels",
+        "drawn bbox" => "drawn bbox",
+        "object-fit box" => "object-fit box",
+        _ => "content box",
+    }
+}
+
+/// Collect the atoms of the page (or of `options.selector`'s elements).
+pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
+    let body = dom.body().ok_or("the page has no body")?;
+    let scope = match &options.selector {
+        Some(sel) => {
+            let found = dom.query_all(None, sel).map_err(|_| format!("not a valid selector: {sel}"))?;
+            if found.is_empty() {
+                return Err(format!("no element matches {sel}"));
+            }
+            Some(found)
+        }
+        None => None,
+    };
+    let mut w = Walk { dom, sx: dom.scroll_x(), sy: dom.scroll_y(), vw: dom.inner_width(), scope, atoms: Vec::new() };
+    let mut ancestors = Vec::new();
+    let mut opacity = 1.0;
+    if let Some(html) = dom.document_element() {
+        opacity *= dom.style(html, "opacity").trim().parse::<f64>().unwrap_or(1.0);
+        ancestors.push(html);
+    }
+    w.visit(body, opacity, false, body, &mut ancestors);
+    Ok(w.atoms)
+}
+
+// ── comparison ─────────────────────────────────────────────────────────
+
+/// The edges compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Edge {
+    Left,
+    Right,
+    CentreX,
+    Top,
+    Bottom,
+    CentreY,
+    Baseline,
+}
+
+impl Edge {
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Right => "right",
+            Edge::CentreX => "centre-x",
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+            Edge::CentreY => "centre-y",
+            Edge::Baseline => "baseline",
+        }
+    }
+    fn horizontal(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right | Edge::CentreX)
+    }
+    fn min_delta(self) -> f64 {
+        match self {
+            Edge::CentreX | Edge::CentreY => MIN_CENTRE_DELTA,
+            _ => MIN_EDGE_DELTA,
+        }
+    }
+}
+
+/// One reading of an edge: where it is and how that was measured.
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    v: f64,
+    how: &'static str,
+}
+
+/// The readings of `edge` on `a`, and whether `a` aligns by that edge
+/// (strong) or only might (weak: a miss on it counts only beside an
+/// established line or a partner of the same size).
+fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
+    let r = a.rect;
+    let how = a.how;
+    match (&a.text, edge) {
+        (Some(t), Edge::Left) => {
+            let strong = matches!(t.align.as_str(), "left" | "start" | "justify" | "-webkit-left" | "") || a.shrink_wrapped();
+            if !strong {
+                return (Vec::new(), false);
+            }
+            let mut v = vec![Reading { v: r.l, how: "glyph origin" }];
+            for g in &t.starts {
+                if g.first_letter {
+                    v.push(Reading { v: g.origin, how: "first letter after punctuation" });
+                    v.push(Reading { v: g.ink, how: "first letter ink" });
+                } else {
+                    v.push(Reading { v: g.ink, how: "glyph ink" });
+                }
+            }
+            (v, true)
+        }
+        (Some(t), Edge::Right) => {
+            let strong = matches!(t.align.as_str(), "right" | "end" | "-webkit-right");
+            if !strong && !a.shrink_wrapped() {
+                return (Vec::new(), false);
+            }
+            let mut v = vec![Reading { v: r.r, how: "glyph end" }];
+            if let Some((_, ink)) = t.end {
+                v.push(Reading { v: ink, how: "glyph ink" });
+            }
+            (v, strong)
+        }
+        (Some(t), Edge::CentreX) => {
+            let strong = matches!(t.align.as_str(), "center" | "-webkit-center");
+            if !strong && !a.shrink_wrapped() {
+                return (Vec::new(), false);
+            }
+            let mut v = vec![Reading { v: r.cx(), how: "glyph centre" }];
+            if let (Some(f), Some((_, ink))) = (t.starts.first(), t.end) {
+                v.push(Reading { v: (f.ink + ink) / 2.0, how: "ink centre" });
+            }
+            (v, strong)
+        }
+        (Some(t), Edge::Baseline) => (vec![Reading { v: t.baseline, how: "baseline" }], true),
+        (Some(t), Edge::CentreY) => (
+            vec![
+                Reading { v: t.baseline - t.cap_height / 2.0, how: "cap-height middle" },
+                Reading { v: t.baseline - t.x_height / 2.0, how: "x-height middle" },
+                Reading { v: (r.t + (r.t + (t.baseline - r.t) * 1.25)) / 2.0, how: "first line middle" },
+            ],
+            true,
+        ),
+        (Some(t), Edge::Top) => (
+            vec![Reading { v: r.t, how: "line top" }, Reading { v: t.baseline - t.cap_height, how: "cap top" }],
+            false,
+        ),
+        (Some(_), Edge::Bottom) => (Vec::new(), false),
+        (None, Edge::Left) => (vec![Reading { v: r.l, how }], true),
+        (None, Edge::Right) => (vec![Reading { v: r.r, how }], false),
+        (None, Edge::CentreX) => (vec![Reading { v: r.cx(), how }], false),
+        (None, Edge::Top) => (vec![Reading { v: r.t, how }], true),
+        (None, Edge::Bottom) => (vec![Reading { v: r.b, how }], false),
+        (None, Edge::CentreY) => (vec![Reading { v: r.cy(), how }], r.h() <= 64.0),
+        (None, Edge::Baseline) => (Vec::new(), false),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Column,
+    Row,
+}
+
+/// How two atoms are related, if they are: stacked in one column or side by
+/// side in one row, inside the same visual container, near each other.
+fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
+    if a.el == b.el || a.contains(b) || b.contains(a) || a.container != b.container {
+        return None;
+    }
+    let (ra, rb) = (a.rect, b.rect);
+    let font = a.font_size().max(b.font_size());
+    let vgap = ra.t.max(rb.t) - ra.b.min(rb.b);
+    let hoverlap = ra.r.min(rb.r) - ra.l.max(rb.l);
+    if vgap >= -1.0 && vgap <= (3.0 * font).clamp(48.0, 160.0) && hoverlap > 0.0 {
+        return Some((Relation::Column, vgap.max(0.0)));
+    }
+    let hgap = ra.l.max(rb.l) - ra.r.min(rb.r);
+    let voverlap = ra.b.min(rb.b) - ra.t.max(rb.t);
+    if hgap >= -1.0 && hgap <= (2.5 * font).clamp(40.0, 120.0) && voverlap >= 0.4 * ra.h().min(rb.h()) {
+        return Some((Relation::Row, hgap.max(0.0)));
+    }
+    None
+}
+
+fn edges_for(rel: Relation, a: &Atom, b: &Atom) -> &'static [Edge] {
+    match rel {
+        Relation::Column => &[Edge::Left, Edge::Right, Edge::CentreX],
+        Relation::Row => match (a.is_text(), b.is_text()) {
+            (true, true) => &[Edge::Baseline],
+            (true, false) | (false, true) => {
+                let (text, other) = if a.is_text() { (a, b) } else { (b, a) };
+                if other.rect.h() <= 2.5 * text.font_size().max(12.0) {
+                    &[Edge::CentreY]
+                } else {
+                    &[Edge::Top]
+                }
+            }
+            (false, false) => &[Edge::Top, Edge::Bottom, Edge::CentreY],
+        },
+    }
+}
+
+/// Which readings of two text blocks may be compared: an advance with an
+/// advance and ink with ink. One block's ink against the other's origin
+/// would line up whenever a side bearing happens to equal the miss.
+fn family(how: &str) -> u8 {
+    match how {
+        "glyph origin" | "first letter after punctuation" | "glyph end" | "glyph centre" => 1,
+        "glyph ink" | "first letter ink" | "ink centre" => 2,
+        _ => 0,
+    }
+}
+
+/// The comparable pairs of readings: `(nearest, reported)`. The nearest
+/// decides whether the two line up at all; the reported one is the move,
+/// which prefers advances (and boxes) over ink, since text is set by its
+/// advance and ink differs from glyph to glyph by design.
+fn closest(ra: &[Reading], rb: &[Reading]) -> Option<(f64, (Reading, Reading, f64))> {
+    let mut nearest = f64::INFINITY;
+    let mut best: Option<((bool, f64), (Reading, Reading, f64))> = None;
+    for x in ra {
+        for y in rb {
+            let (fx, fy) = (family(x.how), family(y.how));
+            if fx != 0 && fy != 0 && fx != fy {
+                continue;
+            }
+            let d = (x.v - y.v).abs();
+            nearest = nearest.min(d);
+            let key = (fx == 2 || fy == 2, d);
+            if best.as_ref().map(|(k, _)| key.0 < k.0 || (key.0 == k.0 && key.1 < k.1)).unwrap_or(true) {
+                best = Some((key, (*x, *y, d)));
+            }
+        }
+    }
+    best.map(|(_, b)| (nearest, b))
+}
+
+/// How many atoms of `group` hold the line at `v` on `edge`, not counting
+/// `skip`.
+fn support(atoms: &[Atom], group: &[usize], edge: Edge, at: Reading, skip: &[usize]) -> usize {
+    let f = family(at.how);
+    group
+        .iter()
+        .filter(|i| !skip.contains(i))
+        .filter(|&&i| {
+            readings(&atoms[i], edge).0.iter().any(|r| {
+                let g = family(r.how);
+                (f == 0 || g == 0 || f == g) && (r.v - at.v).abs() <= SAME_LINE
+            })
+        })
+        .count()
+}
+
+/// A near-miss before it is dressed as a finding.
+#[derive(Debug, Clone)]
+pub struct Miss {
+    pub edge: Edge,
+    pub grid: bool,
+    pub mover: usize,
+    pub anchor: usize,
+    pub mover_at: (f64, &'static str),
+    pub anchor_at: (f64, &'static str),
+    pub support: usize,
+    pub why: String,
+}
+
+impl Miss {
+    /// Signed: where the mover's edge must go minus where it is.
+    pub fn delta(&self) -> f64 {
+        self.anchor_at.0 - self.mover_at.0
+    }
+    pub fn direction(&self) -> &'static str {
+        match (self.edge.horizontal(), self.delta() > 0.0) {
+            (true, true) => "right",
+            (true, false) => "left",
+            (false, true) => "down",
+            (false, false) => "up",
+        }
+    }
+}
+
+/// What the analysis looked at.
+#[derive(Debug, Clone, Default)]
+pub struct Counts {
+    pub pairs_compared: usize,
+    pub pairs_aligned: usize,
+    pub patterns_skipped: usize,
+}
+
+fn describe(rel: Relation, gap: f64, container: &str) -> String {
+    let inside = if container.is_empty() { "on the page".to_string() } else { format!("inside {container}") };
+    match rel {
+        Relation::Column => format!("stacked in one column, {}px apart, {inside}", r1(gap)),
+        Relation::Row => format!("side by side in one row, {}px apart, {inside}", r1(gap)),
+    }
+}
+
+/// Relate, compare, report. `container_name` names a container for the
+/// `why` line. Deterministic: same atoms, same misses, same order.
+pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<Miss>, Counts) {
+    let n = atoms.len();
+    let mut groups: BTreeMap<ElId, Vec<usize>> = BTreeMap::new();
+    for (i, a) in atoms.iter().enumerate() {
+        groups.entry(a.container).or_default().push(i);
+    }
+    let mut counts = Counts::default();
+    let mut found: Vec<Miss> = Vec::new();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let (a, b) = (&atoms[i], &atoms[j]);
+            let Some((rel, gap)) = relation(a, b) else { continue };
+            counts.pairs_compared += 1;
+            let group = &groups[&a.container];
+            let mut aligned = false;
+            let mut best: Option<(Edge, Reading, Reading, f64)> = None;
+            for &edge in edges_for(rel, a, b) {
+                // A list's indent against the text that leads it is the design.
+                if rel == Relation::Column && edge == Edge::Left && a.list_item() != b.list_item() {
+                    aligned = true;
+                    break;
+                }
+                let (ra, sa) = readings(a, edge);
+                let (rb, sb) = readings(b, edge);
+                let Some((nearest, (x, y, d))) = closest(&ra, &rb) else { continue };
+                if nearest < edge.min_delta() {
+                    aligned = true;
+                    break;
+                }
+                let same_size = if edge.horizontal() { (a.rect.w() - b.rect.w()).abs() < 1.0 } else { (a.rect.h() - b.rect.h()).abs() < 1.0 };
+                // A weak edge counts beside a partner of the same size or
+                // next to a line other elements already hold.
+                let eligible = (sa && sb)
+                    || same_size
+                    || support(atoms, group, edge, x, &[i, j]).max(support(atoms, group, edge, y, &[i, j])) >= 1;
+                if eligible && d <= MAX_DELTA && best.map(|bst| d < bst.3).unwrap_or(true) {
+                    best = Some((edge, x, y, d));
+                }
+            }
+            if aligned {
+                counts.pairs_aligned += 1;
+                continue;
+            }
+            let Some((edge, x, y, _)) = best else { continue };
+            let sup_a = support(atoms, group, edge, x, &[i, j]);
+            let sup_b = support(atoms, group, edge, y, &[i, j]);
+            if sup_a >= 1 && sup_b >= 1 {
+                counts.patterns_skipped += 1;
+                continue;
+            }
+            // The one holding fewer others on its line moves; then the
+            // smaller; then the later in the document.
+            let a_moves = if sup_a != sup_b {
+                sup_a < sup_b
+            } else {
+                let (aa, ab) = (a.rect.w() * a.rect.h(), b.rect.w() * b.rect.h());
+                if (aa - ab).abs() > 1.0 { aa < ab } else { a.order > b.order }
+            };
+            let (mover, anchor, mr, ar, sup) = if a_moves { (i, j, x, y, sup_b) } else { (j, i, y, x, sup_a) };
+            found.push(Miss {
+                edge,
+                grid: false,
+                mover,
+                anchor,
+                mover_at: (mr.v, mr.how),
+                anchor_at: (ar.v, ar.how),
+                support: sup + 1,
+                why: describe(rel, gap, &container_name(atoms[mover].container)),
+            });
+        }
+    }
+    // One per element and axis: the best-held anchor, then the smallest move.
+    found.sort_by(|p, q| {
+        (p.mover, p.edge.horizontal())
+            .cmp(&(q.mover, q.edge.horizontal()))
+            .then(q.support.cmp(&p.support))
+            .then(p.delta().abs().total_cmp(&q.delta().abs()))
+            .then(p.anchor.cmp(&q.anchor))
+    });
+    found.dedup_by(|q, p| p.mover == q.mover && p.edge.horizontal() == q.edge.horizontal());
+    grid_pass(atoms, &mut found);
+    found.sort_by(|p, q| {
+        let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
+        a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
+    });
+    (found, counts)
+}
+
+/// The intended grid: left edges three or more unnested elements share
+/// across the page. An element just off one of those lines, within 200 px
+/// of a member, is reported against it, even across containers.
+fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
+    let lefts: Vec<(usize, f64)> = atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let (r, strong) = readings(a, Edge::Left);
+            if strong { r.first().map(|x| (i, x.v)) } else { None }
+        })
+        .collect();
+    let mut sorted = lefts.clone();
+    sorted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+    let mut lines: Vec<(f64, Vec<usize>)> = Vec::new();
+    for (i, v) in sorted {
+        match lines.last_mut() {
+            Some((lv, members)) if (v - *lv).abs() <= SAME_LINE => members.push(i),
+            _ => lines.push((v, vec![i])),
+        }
+    }
+    let dominant: Vec<&(f64, Vec<usize>)> = lines.iter().filter(|(_, m)| unnested(atoms, m) >= 3).collect();
+    for &(i, own) in &lefts {
+        let a = &atoms[i];
+        if found.iter().any(|f| f.mover == i && f.edge.horizontal()) {
+            continue;
+        }
+        let (rs, _) = readings(a, Edge::Left);
+        if dominant.iter().any(|(v, _)| rs.iter().any(|r| (r.v - v).abs() < MIN_EDGE_DELTA)) {
+            continue;
+        }
+        // On a line of its own that others hold too: a line, not a stray.
+        if lines.iter().any(|(v, m)| m.len() >= 2 && m.contains(&i) && (v - own).abs() <= SAME_LINE) {
+            continue;
+        }
+        let mut best: Option<(usize, Reading, f64, f64, usize)> = None;
+        for (v, members) in &dominant {
+            let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
+            let d = (r.v - v).abs();
+            if d > MAX_DELTA {
+                continue;
+            }
+            let near = members
+                .iter()
+                .copied()
+                .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
+                .map(|k| {
+                    let o = atoms[k].rect;
+                    (k, (o.t.max(a.rect.t) - o.b.min(a.rect.b)).max(0.0))
+                })
+                .filter(|(_, gap)| *gap <= 200.0)
+                .min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+            if let Some((k, _)) = near {
+                if best.map(|b| d < b.2).unwrap_or(true) {
+                    best = Some((k, *r, d, *v, unnested(atoms, members)));
+                }
+            }
+        }
+        if let Some((k, r, _, line, count)) = best {
+            found.push(Miss {
+                edge: Edge::Left,
+                grid: true,
+                mover: i,
+                anchor: k,
+                mover_at: (r.v, r.how),
+                anchor_at: (line, readings(&atoms[k], Edge::Left).0[0].how),
+                support: count,
+                why: format!("just off the page's x={} grid line, which {} elements share", r1(line), count),
+            });
+        }
+    }
+}
+
+/// Members of a line not nested in one another: a card and the text flush
+/// inside it count once.
+fn unnested(atoms: &[Atom], members: &[usize]) -> usize {
+    let mut kept: Vec<usize> = Vec::new();
+    for &m in members {
+        if !kept.iter().any(|&k| atoms[k].contains(&atoms[m]) || atoms[m].contains(&atoms[k])) {
+            kept.push(m);
+        }
+    }
+    kept.len()
+}
+
+// ── the finding ────────────────────────────────────────────────────────
+
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+fn r1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// A selector that names `el`: its id when unique, else a short path of
+/// tag, up to two classes and `:nth-of-type`, from the nearest ancestor with
+/// a unique id (or `body`), checked for uniqueness as it grows.
+pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
+    let unique = |sel: &str| dom.query_all(None, sel).map(|v| v.len() == 1).unwrap_or(false);
+    let id_sel = |e: ElId| -> Option<String> {
+        let id = dom.attr(e, "id")?;
+        if id.is_empty() {
+            return None;
+        }
+        let s = format!("#{}", dom.css_escape(&id));
+        unique(&s).then_some(s)
+    };
+    if let Some(s) = id_sel(el) {
+        return s;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = Some(el);
+    while let Some(e) = cur {
+        if Some(e) == dom.document_element() {
+            break;
+        }
+        if let Some(s) = id_sel(e) {
+            parts.insert(0, s);
+            break;
+        }
+        let tag = dom.tag_name(e).to_ascii_lowercase();
+        let mut part = tag.clone();
+        let classes: Vec<String> = dom
+            .attr(e, "class")
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter(|c| c.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '-') && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+            .take(2)
+            .map(String::from)
+            .collect();
+        for c in &classes {
+            part.push('.');
+            part.push_str(c);
+        }
+        if let Some(p) = dom.parent(e) {
+            let same: Vec<ElId> = dom.children(p).into_iter().filter(|&c| dom.tag_name(c).eq_ignore_ascii_case(&tag)).collect();
+            if same.len() > 1 {
+                if let Some(ix) = same.iter().position(|&c| c == e) {
+                    part.push_str(&format!(":nth-of-type({})", ix + 1));
+                }
+            }
+        }
+        parts.insert(0, part);
+        if Some(e) == dom.body() {
+            break;
+        }
+        if parts.len() >= 2 && unique(&parts.join(" > ")) {
+            break;
+        }
+        cur = dom.parent(e);
+    }
+    parts.join(" > ")
+}
+
+fn label_of(dom: &dyn Dom, el: ElId) -> String {
+    let raw = dom
+        .attr(el, "aria-label")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dom.attr(el, "alt").filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| dom.text_content(el));
+    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() {
+        return dom.tag_name(el).to_ascii_lowercase();
+    }
+    if t.chars().count() > 48 {
+        format!("{}…", t.chars().take(47).collect::<String>())
+    } else {
+        t
+    }
+}
+
+fn crop_for(edge: Edge, m: &R, a: &R, mv: f64, av: f64) -> R {
+    let u = m.union(a);
+    let (lo, hi) = (mv.min(av), mv.max(av));
+    if edge.horizontal() {
+        let l = (lo - 72.0).max(u.l - 24.0).min(lo - 24.0);
+        let r = (hi + 96.0).min(u.r + 24.0).max(hi + 24.0);
+        let seam = if m.b <= a.t { (m.b + a.t) / 2.0 } else if a.b <= m.t { (a.b + m.t) / 2.0 } else { u.cy() };
+        let t = (seam - 120.0).max(u.t - 16.0);
+        let b = (seam + 120.0).min(u.b + 16.0);
+        R { l: l.max(0.0), t: t.max(0.0), r, b }
+    } else {
+        let t = (lo - 48.0).max(u.t - 16.0).min(lo - 16.0);
+        let b = (hi + 48.0).min(u.b + 16.0).max(hi + 16.0);
+        let seam = if m.r <= a.l { (m.r + a.l) / 2.0 } else if a.r <= m.l { (a.r + m.l) / 2.0 } else { u.cx() };
+        let l = (seam - 180.0).max(u.l - 16.0);
+        let r = (seam + 180.0).min(u.r + 16.0);
+        R { l: l.max(0.0), t: t.max(0.0), r, b }
+    }
+}
+
+/// The scale a crop is taken at: about [`CROP_TARGET_PX`] wide, between 2x
+/// and 6x, in half steps, so a 1 px miss is several device pixels.
+fn crop_scale(w: f64) -> f64 {
+    ((CROP_TARGET_PX / w.max(1.0)).clamp(2.0, 6.0) * 2.0).floor() / 2.0
+}
+
+fn marks(m: &Miss, mover: &R, anchor: &R, crop: &R) -> Vec<Mark> {
+    let (mv, av) = (m.mover_at.0, m.anchor_at.0);
+    let mut out = vec![
+        Mark::Box { rect: mover.doc(), role: MarkRole::Subject },
+        Mark::Box { rect: anchor.doc(), role: MarkRole::Anchor },
+    ];
+    let text = format!("{} {}px {}", m.edge.name(), r1(m.delta().abs()), m.direction());
+    if m.edge.horizontal() {
+        out.push(Mark::Line { x1: r2(av), y1: r2(crop.t), x2: r2(av), y2: r2(crop.b), role: MarkRole::Anchor });
+        out.push(Mark::Line { x1: r2(mv), y1: r2(crop.t), x2: r2(mv), y2: r2(crop.b), role: MarkRole::Subject });
+        let y = mover.cy().clamp(crop.t + 8.0, crop.b - 8.0);
+        out.push(Mark::Line { x1: r2(mv), y1: r2(y), x2: r2(av), y2: r2(y), role: MarkRole::Delta });
+        out.push(Mark::Label { x: r2(mv.max(av) + 6.0), y: r2(y), text, role: MarkRole::Delta });
+    } else {
+        out.push(Mark::Line { x1: r2(crop.l), y1: r2(av), x2: r2(crop.r), y2: r2(av), role: MarkRole::Anchor });
+        out.push(Mark::Line { x1: r2(crop.l), y1: r2(mv), x2: r2(crop.r), y2: r2(mv), role: MarkRole::Subject });
+        let x = mover.cx().clamp(crop.l + 8.0, crop.r - 8.0);
+        out.push(Mark::Line { x1: r2(x), y1: r2(mv), x2: r2(x), y2: r2(av), role: MarkRole::Delta });
+        out.push(Mark::Label { x: r2(x + 6.0), y: r2(mv.max(av) + 6.0), text, role: MarkRole::Delta });
+    }
+    out
+}
+
+/// Collect, analyse and dress the findings in the shared schema.
+pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measurement, String> {
+    let atoms = collect(dom, options)?;
+    let body = dom.body();
+    let name = |c: ElId| if Some(c) == body { String::new() } else { selector_of(dom, c) };
+    let (misses, counts) = analyze(&atoms, &name);
+    // Groups: misses on the same edge against the same line, in the same
+    // container or off the same page grid line, are one problem.
+    let mut group_keys: Vec<(ElId, Edge, bool, f64)> = Vec::new();
+    let mut findings = Vec::new();
+    for m in &misses {
+        let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
+        let key = (ma.container, m.edge, m.grid, m.anchor_at.0);
+        // A grid stray joins the line's group whatever its container.
+        let gi = match group_keys.iter().position(|k| (k.0 == key.0 || k.2 || key.2) && k.1 == key.1 && (k.3 - key.3).abs() <= SAME_LINE) {
+            Some(p) => p,
+            None => {
+                group_keys.push(key);
+                group_keys.len() - 1
+            }
+        };
+        let crop = crop_for(m.edge, &ma.rect, &aa.rect, m.mover_at.0, m.anchor_at.0);
+        let subject = |a: &Atom, at: (f64, &'static str)| Subject {
+            selector: selector_of(dom, a.el),
+            label: label_of(dom, a.el),
+            kind: a.kind.name().into(),
+            rect: a.rect.doc(),
+            at: Some(r2(at.0)),
+            measured_by: at.1.into(),
+        };
+        let s = subject(ma, m.mover_at);
+        let an = subject(aa, m.anchor_at);
+        let pxv = r1(m.delta().abs());
+        findings.push(InstrumentFinding {
+            instrument: "align".into(),
+            check: if m.grid { "align.grid".into() } else { format!("align.{}", m.edge.name()) },
+            severity: Severity::Warn,
+            summary: format!(
+                "Move {} {}px {} so its {} edge meets {}.",
+                s.selector,
+                pxv,
+                m.direction(),
+                m.edge.name(),
+                an.selector
+            ),
+            group: format!("g{}", gi + 1),
+            measure: Measure { value: r2(m.delta()), unit: "px".into(), window: Some([MIN_EDGE_DELTA, MAX_DELTA]) },
+            fix: Some(Fix { selector: s.selector.clone(), px: pxv, direction: m.direction().into() }),
+            why: m.why.clone(),
+            crop: Crop { rect: crop.doc(), scale: crop_scale(crop.w()) },
+            marks: marks(m, &ma.rect, &aa.rect, &crop),
+            subject: s,
+            anchor: Some(an),
+        });
+    }
+    let mut considered: Vec<(String, usize)> = Vec::new();
+    for k in [Kind::Text, Kind::Media, Kind::Surface] {
+        considered.push((k.name().into(), atoms.iter().filter(|a| a.kind == k).count()));
+    }
+    let findings_per_check = CHECKS.iter().map(|c| (c.to_string(), findings.iter().filter(|f| f.check == *c).count())).collect();
+    Ok(Measurement {
+        schema: SCHEMA,
+        instrument: "align".into(),
+        target,
+        device_pixel_ratio: dom.device_pixel_ratio().unwrap_or(1.0),
+        findings,
+        stats: Stats {
+            considered,
+            pairs_compared: counts.pairs_compared,
+            findings_per_check,
+            extra: vec![
+                ("pairsAligned".into(), counts.pairs_aligned as f64),
+                ("patternsSkipped".into(), counts.patterns_skipped as f64),
+                ("groups".into(), group_keys.len() as f64),
+            ],
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::dom::{DrawnBounds, GlyphEdges, GlyphStart, Rect};
+    use crate::browser::fake_dom::FakeDom;
+
+    fn page() -> (FakeDom, ElId) {
+        let mut d = FakeDom::new();
+        let (_, body) = d.with_page();
+        d.set_rect(body, 0.0, 0.0, 1280.0, 2000.0);
+        (d, body)
+    }
+
+    fn bar(d: &mut FakeDom, parent: ElId, x: f64, y: f64, w: f64, h: f64) -> ElId {
+        let e = d.add(Some(parent), "div");
+        d.set_rect(e, x, y, w, h);
+        d.set_style(e, "backgroundColor", "rgb(58, 91, 217)");
+        e
+    }
+
+    fn para(d: &mut FakeDom, parent: ElId, x: f64, y: f64, w: f64, align: &str, lead: Option<f64>) -> ElId {
+        let e = d.add(Some(parent), "p");
+        d.set_rect(e, x, y, 480.0, 24.0);
+        d.set_style(e, "textAlign", align);
+        let first = GlyphStart { ch: if lead.is_some() { "‘".into() } else { "H".into() }, origin: x, ink_left: x + 1.0 };
+        let first_letter = lead.map(|l| GlyphStart { ch: "W".into(), origin: x + l, ink_left: x + l + 0.5 });
+        d.el_mut(e).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(x, y + 2.0, w, 20.0)],
+            first: Some(first),
+            first_letter,
+            last: None,
+            baseline: y + 18.0,
+            cap_height: 11.0,
+            x_height: 8.0,
+            font_size: 16.0,
+        });
+        e
+    }
+
+    fn run(d: &FakeDom) -> Measurement {
+        measure(d, Target::default(), &Options::default()).expect("measure")
+    }
+
+    #[test]
+    fn a_two_px_miss_names_the_minority_and_the_way_it_moves() {
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 200.0, 40.0);
+        bar(&mut d, body, 100.0, 60.0, 150.0, 40.0);
+        let off = bar(&mut d, body, 102.0, 120.0, 180.0, 40.0);
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        let f = &m.findings[0];
+        assert_eq!(f.check, "align.left");
+        assert_eq!(f.fix.as_ref().unwrap().direction, "left");
+        assert_eq!(f.fix.as_ref().unwrap().px, 2.0);
+        assert_eq!(f.subject.rect.y, 120.0);
+        assert_eq!(m.schema, 1);
+        assert!(m.stats.pairs_compared >= 2);
+        let _ = off;
+    }
+
+    #[test]
+    fn exact_and_far_offsets_pass() {
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 200.0, 40.0);
+        bar(&mut d, body, 100.2, 60.0, 150.0, 40.0);
+        bar(&mut d, body, 124.0, 120.0, 180.0, 40.0);
+        assert!(run(&d).findings.is_empty());
+    }
+
+    #[test]
+    fn hanging_punctuation_aligns_by_its_first_letter() {
+        let (mut d, body) = page();
+        para(&mut d, body, 100.0, 0.0, 300.0, "left", None);
+        para(&mut d, body, 97.0, 40.0, 300.0, "left", Some(3.0));
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn one_blocks_ink_is_not_matched_to_the_others_origin() {
+        let (mut d, body) = page();
+        // Ink sits 1 px right of the origin on both; the second block is 1 px
+        // in, so its origin meets the first one's ink. Still a 1 px miss.
+        para(&mut d, body, 100.0, 0.0, 300.0, "left", None);
+        para(&mut d, body, 100.0, 40.0, 300.0, "left", None);
+        para(&mut d, body, 101.0, 80.0, 300.0, "left", None);
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.left");
+    }
+
+    #[test]
+    fn a_weak_edge_counts_beside_an_established_line() {
+        let (mut d, body) = page();
+        // Right-aligned bars of different widths; the third ends 2 px short.
+        bar(&mut d, body, 200.0, 0.0, 300.0, 40.0);
+        bar(&mut d, body, 280.0, 56.0, 220.0, 40.0);
+        bar(&mut d, body, 238.0, 112.0, 260.0, 40.0);
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.right");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "right");
+    }
+
+    #[test]
+    fn centred_text_is_not_compared_by_its_left_edge() {
+        let (mut d, body) = page();
+        para(&mut d, body, 102.0, 0.0, 300.0, "center", None);
+        para(&mut d, body, 100.0, 40.0, 420.0, "left", None);
+        assert!(run(&d).findings.is_empty());
+    }
+
+    #[test]
+    fn two_established_lines_are_a_pattern() {
+        let (mut d, body) = page();
+        for (k, x) in [100.0, 103.0, 100.0, 103.0].iter().enumerate() {
+            bar(&mut d, body, *x, k as f64 * 60.0, 100.0, 40.0);
+        }
+        assert!(run(&d).findings.is_empty());
+    }
+
+    #[test]
+    fn a_box_inside_another_is_padding() {
+        let (mut d, body) = page();
+        let outer = bar(&mut d, body, 100.0, 0.0, 200.0, 40.0);
+        bar(&mut d, outer, 102.0, 2.0, 100.0, 30.0);
+        assert!(run(&d).findings.is_empty());
+    }
+
+    #[test]
+    fn an_icon_beside_a_label_compares_centres_and_drawn_bounds_win() {
+        let (mut d, body) = page();
+        // Baseline 118, cap middle 112.5.
+        para(&mut d, body, 140.0, 100.0, 80.0, "left", None);
+        let icon = d.add(Some(body), "svg");
+        d.set_rect(icon, 116.0, 100.0, 20.0, 24.0);
+        // The svg box is centred at 112 (on the first line middle), but the drawing is centred at 111.
+        d.el_mut(icon).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(118.0, 103.0, 16.0, 16.0), how: "drawn bbox".into() });
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.centre-y");
+        assert_eq!(m.findings[0].subject.measured_by, "drawn bbox");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "down");
+    }
+
+    #[test]
+    fn misses_against_one_line_share_a_group_and_marks_carry_both_edges() {
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 300.0, 40.0);
+        bar(&mut d, body, 100.0, 60.0, 300.0, 40.0);
+        bar(&mut d, body, 100.0, 120.0, 300.0, 40.0);
+        bar(&mut d, body, 101.0, 180.0, 220.0, 40.0);
+        bar(&mut d, body, 102.0, 240.0, 260.0, 40.0);
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 2, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].group, m.findings[1].group, "{:#?}", m.findings.iter().map(|f| (&f.check, &f.summary, &f.anchor.as_ref().unwrap().at, &f.why)).collect::<Vec<_>>());
+        let lines = m.findings[0].marks.iter().filter(|k| matches!(k, Mark::Line { .. })).count();
+        assert_eq!(lines, 3);
+        assert!(m.findings[0].crop.scale >= 2.0);
+    }
+
+    #[test]
+    fn text_without_glyph_geometry_is_skipped_not_read_by_its_box() {
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 200.0, 40.0);
+        let p = d.add(Some(body), "p");
+        d.set_rect(p, 102.0, 60.0, 200.0, 24.0);
+        d.add_text(p, "No glyph facts here");
+        bar(&mut d, body, 100.0, 120.0, 200.0, 40.0);
+        assert!(run(&d).findings.is_empty());
+    }
+}
