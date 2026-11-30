@@ -1,6 +1,7 @@
 // Live (REN-2536): the fixed code between a model's variant and the page, in a real Chromium. What it guards: model
-// output reaching the page with anything that runs or loads, the person's own element changing when passed through
-// unchanged (an SVG text ring, a texture, a chosen form value), patch edits escaping the element, and the post-check
+// output reaching the page with anything that runs or loads, or restyling the page outside its element; the person's own
+// element changing when passed through unchanged (an SVG text ring, a gradient, a texture, a chosen form value, page CSS
+// by id, a table row); a secret on the page reaching the model; patch edits escaping the element; and the post-check
 // letting through the clutter the person named.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,12 +14,14 @@ const TEXTURE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' wi
 const PAGE = `<!doctype html><html><head><style>
   body { margin: 0; font: 16px/1.4 sans-serif; background: #fff; }
   .hero { width: 480px; padding: 24px; background: #f4e9dc url("${TEXTURE}"); }
-  .hero h1 { margin: 0 0 12px; }
-  .ring { fill: none; }
+  #title { margin: 0 0 12px; color: rgb(200, 0, 0); }
   .card { border: 1px solid #333; padding: 8px; }
+  td { padding: 4px 12px; background: #eef; }
+  @keyframes fade { from { opacity: 1 } to { opacity: 1 } }
+  .note { animation: fade 1s; }
 </style></head><body>
   <section class="hero" id="hero">
-    <h1>Made to be <em>opened</em>.</h1>
+    <h1 id="title">Made to be <em>opened</em>.</h1>
     <svg width="200" height="120" viewBox="0 0 200 120"><defs><path id="ringPath" d="M20,100 A80,80 0 0 1 180,100"/>
       <linearGradient id="g"><stop offset="0" stop-color="#c33"/><stop offset="1" stop-color="#33c"/></linearGradient></defs>
       <rect width="200" height="12" fill="url(#g)"/>
@@ -26,6 +29,9 @@ const PAGE = `<!doctype html><html><head><style>
     <select id="month"><option>April</option><option>May</option></select>
     <p class="note">Ships 12 November.</p>
   </section>
+  <form id="pay"><input type="hidden" name="csrf" value="tok-123"><input autocomplete="cc-number" value="">
+    <input name="city" value=""></form>
+  <table><tbody><tr id="row"><td>Pro</td><td>$20</td></tr></tbody></table>
 </body></html>`;
 
 let browser;
@@ -40,30 +46,47 @@ before(async () => {
 });
 after(async () => browser?.close());
 
+/** Screenshots an element, then the same element passed through capture and render unchanged. */
+async function passThrough(selector) {
+  const before = await page.locator(selector).screenshot();
+  await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    const pick = ImpeccableLive.capture.capture(el);
+    ImpeccableLive.render.show(el, { html: pick.html, css: '' }, 'identity', pick.urls);
+  }, selector);
+  const after = await page.locator('[data-live-variant="identity"] > *').screenshot();
+  await page.evaluate(() => ImpeccableLive.render.restore());
+  return before.equals(after);
+}
+
 describe('Live fixed code', () => {
-  it('passes the element through unchanged: SVG references, its own texture and the chosen form value', async () => {
+  it('passes an element through unchanged: SVG references, its texture, page CSS by id, the chosen value, a table row', async () => {
     await page.selectOption('#month', 'May');
-    const before = await page.locator('#hero').screenshot();
-    await page.evaluate(() => {
-      const el = document.getElementById('hero');
-      const { html } = ImpeccableLive.capture.capture(el);
-      ImpeccableLive.render.show(el, { html, css: '' }, 'identity');
-    });
-    const after = await page.locator('[data-live-variant="identity"] > *').screenshot();
-    await page.evaluate(() => ImpeccableLive.render.restore(document.getElementById('hero')));
-    assert.ok(before.equals(after), "the rendered copy differs from the element");
+    assert.ok(await passThrough('#hero'), 'the hero copy differs');
+    assert.ok(await passThrough('#row'), 'the table row copy differs');
   });
 
-  it('drops everything that runs or loads, keeps what the element already used', async () => {
+  it('keeps secrets on the page out of what goes to the model', async () => {
+    await page.fill('#pay input[autocomplete="cc-number"]', '4242424242424242');
+    await page.fill('#pay input[name="city"]', 'Lisbon');
+    const { html } = await page.evaluate(() => ImpeccableLive.capture.capture(document.getElementById('pay')));
+    assert.doesNotMatch(html, /tok-123|4242/);
+    assert.match(html, /value="Lisbon"/);
+  });
+
+  it('drops everything that runs, loads or reaches outside the element, and keeps what the element already used', async () => {
     const out = await page.evaluate((texture) => {
       const el = document.getElementById('hero');
+      const pick = ImpeccableLive.capture.capture(el);
       const wrapper = ImpeccableLive.render.show(el, {
         html: `<section class="v-root"><img src="https://evil.test/x.png" onerror="alert(1)"><script>alert(2)</script>
           <a href="https://evil.test/">out</a><a href="#ringPath">in</a><a href="javascript:alert(3)">js</a>
-          <div style="background:url(https://evil.test/y.png)">s</div><div style="background:url('${texture}')">t</div></section>`,
+          <div style="background:url(https://evil.test/y.png)">s</div><div style="background:url('${texture}')">t</div>
+          <svg><defs><linearGradient id="g"></linearGradient></defs><rect class="bar"/></svg></section>`,
         css: `.v-root { background: url("https://evil.test/z.png"); color: red }
-              .v-root .t { background: url("${texture}") } .v-root .g { fill: url(#g) } body { display: none }`,
-      }, 'hostile');
+              .v-root .t { background: url("${texture}") } .v-root .bar { fill: url(#g) } body { display: none }
+              .v-root p { animation: fade 1s } @keyframes fade { from { opacity: 0 } }`,
+      }, 'hostile', pick.urls);
       const css = document.querySelector('[data-live-variant-style="hostile"]').textContent;
       const res = {
         scripts: wrapper.querySelectorAll('script').length,
@@ -71,16 +94,31 @@ describe('Live fixed code', () => {
         imgSrc: wrapper.querySelector('img').hasAttribute('src'),
         hrefs: [...wrapper.querySelectorAll('a')].map((a) => a.getAttribute('href')),
         styled: [...wrapper.querySelectorAll('div')].map((d) => d.hasAttribute('style')),
-        external: css.includes('evil.test'), texture: css.includes(texture), fragment: css.includes('url("#g")'),
+        external: css.includes('evil.test'), texture: css.includes(texture),
+        gradient: css.includes('url("#g--hostile")') && Boolean(wrapper.querySelector('#g--hostile')),
         unscoped: /(^|\n)\s*body\b/.test(css),
+        keyframes: /@keyframes fade--hostile/.test(css) && /animation[^;]*fade--hostile/.test(css) && !/@keyframes fade\s/.test(css),
       };
-      ImpeccableLive.render.restore(el);
+      ImpeccableLive.render.restore();
       return res;
     }, TEXTURE);
     assert.deepEqual(out, {
       scripts: 0, handlers: false, imgSrc: false, hrefs: ['#', '#ringPath', '#'], styled: [false, true],
-      external: false, texture: true, fragment: true, unscoped: false,
+      external: false, texture: true, gradient: true, unscoped: false, keyframes: true,
     });
+  });
+
+  it('shows the first element again when a variant moves to another', async () => {
+    const hidden = await page.evaluate(() => {
+      const hero = document.getElementById('hero');
+      const row = document.getElementById('row');
+      ImpeccableLive.render.show(hero, { html: '<section class="v-root">A</section>', css: '' }, 'a', new Set());
+      ImpeccableLive.render.show(row, { html: '<tr class="v-root"><td>B</td></tr>', css: '' }, 'b', new Set());
+      const res = [hero.hasAttribute('data-live-hidden'), row.hasAttribute('data-live-hidden')];
+      ImpeccableLive.render.restore();
+      return [...res, row.hasAttribute('data-live-hidden')];
+    });
+    assert.deepEqual(hidden, [false, true, false]);
   });
 
   it('applies patch edits only inside the element', async () => {
@@ -104,8 +142,8 @@ describe('Live fixed code', () => {
       const { count, verdict } = ImpeccableLive.checks;
       const original = count(el);
       const variant = (html) => {
-        const v = count(ImpeccableLive.render.show(el, { html, css: '' }, 'check'));
-        ImpeccableLive.render.restore(el);
+        const v = count(ImpeccableLive.render.show(el, { html, css: '' }, 'check', new Set()));
+        ImpeccableLive.render.restore();
         return v;
       };
       const framed = variant('<section class="hero v-root"><div class="card"><h1>Made to be opened.</h1></div></section>');

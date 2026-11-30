@@ -65,17 +65,22 @@
   }
 
   // Markup as the person sees it: a form control's live value, choice and check state written into its attributes,
-  // since outerHTML only carries what the page's source said.
+  // since outerHTML only carries what the page's source said. What goes to the model never carries a secret: hidden
+  // inputs (CSRF and session tokens), passwords, files, card fields and one-time codes lose their values.
+  const SECRET = /^(cc-|one-time-code$|new-password$|current-password$)/;
+  const secret = (n) => n.localName === 'input' && (['hidden', 'password', 'file'].includes(n.type)
+    || (n.getAttribute('autocomplete') ?? '').split(/\s+/).some((t) => SECRET.test(t)));
   function liveHtml(el) {
     const copy = el.cloneNode(true);
     const from = [el, ...el.querySelectorAll('input, select, textarea, option')].filter((n) => n.matches('input, select, textarea, option'));
     const to = [copy, ...copy.querySelectorAll('input, select, textarea, option')].filter((n) => n.matches('input, select, textarea, option'));
     from.forEach((n, i) => {
       const c = to[i];
-      if (n.localName === 'option') c.toggleAttribute('selected', n.selected);
+      if (secret(n)) c.removeAttribute('value');
+      else if (n.localName === 'option') c.toggleAttribute('selected', n.selected);
       else if (n.localName === 'textarea') c.textContent = n.value;
       else if (n.localName === 'input' && (n.type === 'checkbox' || n.type === 'radio')) c.toggleAttribute('checked', n.checked);
-      else if (n.localName === 'input' && n.type !== 'password' && n.type !== 'file') c.setAttribute('value', n.value);
+      else if (n.localName === 'input') c.setAttribute('value', n.value);
     });
     return copy.outerHTML;
   }
@@ -84,19 +89,19 @@
     const r = el.getBoundingClientRect();
     let html = liveHtml(el);
     if (html.length > 12000) html = `${html.slice(0, 12000)}<!-- truncated -->`;
+    const css = matchedCss(el);
+    const inline = [el, ...el.querySelectorAll('[style]')].map((n) => `\n*{${n.getAttribute('style') ?? ''}}`).join('');
     return {
       url: location.href,
       selector: selectorFor(el),
       label: labelFor(el),
       html,
-      css: matchedCss(el),
+      css,
+      // The url() values the element already uses, in its matched rules and inline styles: all a variant may load.
+      urls: globalThis.ImpeccableLive.sanitize.urls(css + inline),
       rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), width: Math.round(r.width), height: Math.round(r.height) },
     };
   }
 
-  /** The url() values the element already uses, in its matched rules and inline styles. */
-  const allowedUrls = (el) => globalThis.ImpeccableLive.sanitize.urls(matchedCss(el)
-    + [el, ...el.querySelectorAll('[style]')].map((n) => `\n*{${n.getAttribute('style') ?? ''}}`).join(''));
-
-  (globalThis.ImpeccableLive ??= {}).capture = { capture, allowedUrls };
+  (globalThis.ImpeccableLive ??= {}).capture = { capture };
 })();
