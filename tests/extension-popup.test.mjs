@@ -1168,6 +1168,34 @@ test('Settings opens under the list: Longest line and the blur switch, each chan
   assert.equal(h.node('scan-prefs').hidden, true);
 });
 
+test('a settings change asks for a scan of the tab it shows, which a restarted worker no longer remembers', async () => {
+  const h = await popup({ initial: state([finding]) });
+  await h.click('line-120');
+  await tick();
+  assert.deepEqual(h.messages.filter((m) => m.action === 'disabled-rules-changed').map((m) => m.tabId), [7]);
+});
+
+test('two quick Turn on presses both count: neither save undoes the other', async () => {
+  const h = await popup({ initial: state([finding]), rules: RULES, sync: { disabledRules: ['gradient-text', 'gone-rule'] } });
+  const [first, second] = h.node('rules-off-list').children.map((row) => row.children[1]);
+  first.listeners.click();
+  second.listeners.click();
+  for (let n = 0; n < 6; n += 1) await tick();
+  assert.deepEqual(h.sync.disabledRules, []);
+});
+
+test('Longest line is one tab stop, and the arrow keys move between 80 and 120', async () => {
+  const h = await popup({ initial: state([finding]) });
+  assert.deepEqual([h.node('line-80').attributes.tabindex, h.node('line-120').attributes.tabindex], ['0', '-1']);
+  await h.node('line-80').listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
+  await tick();
+  assert.equal(h.sync.lineLengthMode, 'lax');
+  assert.deepEqual([h.node('line-80').attributes.tabindex, h.node('line-120').attributes.tabindex, h.document.activeElement === h.node('line-120')], ['-1', '0', true]);
+  await h.node('line-120').listeners.keydown({ key: 'ArrowLeft', preventDefault() {} });
+  await tick();
+  assert.equal(h.sync.lineLengthMode, 'strict');
+});
+
 test('Settings lists the rules turned off by name, and Turn on brings one back', async () => {
   const h = await popup({ initial: state([finding]), rules: RULES, sync: { disabledRules: ['gradient-text', 'gone-rule'] } });
   h.click('btn-settings');

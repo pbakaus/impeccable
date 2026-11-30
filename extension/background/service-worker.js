@@ -306,10 +306,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   else if (msg.action === 'disabled-rules-changed') {
-    // Re-scan all tabs that have been injected
-    for (const [tid, state] of tabState) {
-      if (state.injected) sendScanToTab(tid);
-    }
+    // Re-scan every tab that has been scanned, and the one the detector shows (a restarted worker remembers none).
+    const tabs = new Set([...tabState].filter(([, state]) => state.injected).map(([tid]) => tid));
+    if (tabId) tabs.add(tabId);
+    for (const tid of tabs) sendScanToTab(tid);
     sendResponse({ ok: true });
   }
 

@@ -278,8 +278,12 @@ findingsList.addEventListener('pointerleave', () => hover(null));
 window.addEventListener?.('pagehide', () => hover(null));
 
 function showSettings() {
-  line80.setAttribute('aria-checked', String(settings.lineLengthMode !== 'lax'));
-  line120.setAttribute('aria-checked', String(settings.lineLengthMode === 'lax'));
+  const lax = settings.lineLengthMode === 'lax';
+  // One tab stop for the pair, on the one chosen, as radio buttons have.
+  line80.setAttribute('aria-checked', String(!lax));
+  line80.setAttribute('tabindex', lax ? '-1' : '0');
+  line120.setAttribute('aria-checked', String(lax));
+  line120.setAttribute('tabindex', lax ? '0' : '-1');
   blurSwitch.setAttribute('aria-checked', String(settings.spotlightBlur !== false));
   rulesOff.hidden = settings.disabledRules.length === 0;
   rulesOffList.replaceChildren(...settings.disabledRules.map((id) => {
@@ -296,16 +300,24 @@ function showSettings() {
   }));
 }
 
-/** Saves what `change` makes of the saved settings, then every scanned tab scans again with them. */
-async function changeSettings(change) {
-  try {
-    const saved = await chrome.storage.sync.get(DEFAULTS);
-    const update = change(saved);
-    await chrome.storage.sync.set(update);
-    settings = { ...saved, ...update };
-  } catch { return; }
-  showSettings();
-  Promise.resolve(chrome.runtime.sendMessage({ action: 'disabled-rules-changed' })).catch(() => {});
+/**
+ * Saves what `change` makes of the saved settings, then the tab shown (and every other scanned tab) scans again with
+ * them. Changes save one after another, so a quick second one reads what the first saved.
+ */
+let saving = Promise.resolve();
+function changeSettings(change) {
+  saving = saving.then(async () => {
+    try {
+      const saved = await chrome.storage.sync.get(DEFAULTS);
+      const update = change(saved);
+      await chrome.storage.sync.set(update);
+      settings = { ...saved, ...update };
+    } catch { return; }
+    showSettings();
+    const message = activeTabId == null ? { action: 'disabled-rules-changed' } : { action: 'disabled-rules-changed', tabId: activeTabId };
+    Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => {});
+  });
+  return saving;
 }
 
 async function loadSettings() {
@@ -320,6 +332,15 @@ btnSettings.addEventListener('click', () => {
 });
 line80.addEventListener('click', () => changeSettings(() => ({ lineLengthMode: 'strict' })));
 line120.addEventListener('click', () => changeSettings(() => ({ lineLengthMode: 'lax' })));
+// The arrow keys move between 80 and 120 and choose, as in any radio group.
+for (const [from, to, mode] of [[line80, line120, 'lax'], [line120, line80, 'strict']]) {
+  from.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    to.focus();
+    return changeSettings(() => ({ lineLengthMode: mode }));
+  });
+}
 blurSwitch.addEventListener('click', () => changeSettings(({ spotlightBlur }) => ({ spotlightBlur: !spotlightBlur })));
 
 /** The rules the detector checks, from its own file: a few by name, and how many more. Left empty if it won't load. */

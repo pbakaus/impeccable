@@ -65,6 +65,15 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
 
+describe('extension settings rescans', () => {
+  it('scans the tab a settings change names, even when a restarted worker remembers no tabs', async () => {
+    const h = scannerHarness({});
+    h.listeners.message({ action: 'disabled-rules-changed', tabId: 7 }, {}, () => {});
+    for (let n = 0; n < 20 && !h.tabMessages.length; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.tabMessages.filter((m) => m.action === 'scan').map((m) => m.tabId), [7]);
+  });
+});
+
 describe('extension rule core startup', () => {
   it('scans in Firefox without calling its unsupported offscreen APIs', async () => {
     const h = scannerHarness({ firefox: true });
