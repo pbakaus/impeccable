@@ -645,9 +645,8 @@ fn repo_labels_use_the_remote_or_folder_name_and_are_omitted_when_invalid() {
         if expected.is_none() {
             assert!(body.get("label").is_none());
         }
-        // Only a repo with no remote names its place: the parent folder (REN-2313).
-        let place = remote.is_none().then(|| root.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())).flatten();
-        assert_eq!(body.get("place").and_then(serde_json::Value::as_str), place);
+        // Never the folder a repository sits in (REN-2530).
+        assert!(body.get("place").is_none(), "{body}");
     }
 }
 
@@ -995,6 +994,8 @@ fn an_accepted_variant_records_the_prototype_once_and_never_when_opted_out() {
     )
     .unwrap();
     let accept = || impeccable(&env, root, &["live-accept", "--id", id, "--variant", "1"]).output().unwrap();
+    // Prototypes go under their own switch, with the critiques upload switch off.
+    assert!(impeccable(&env, root, &["uploads", "off", "critiques"]).output().unwrap().status.success());
     // The accept's stdout stays one JSON result and nothing is said on stderr.
     let first = accept();
     assert!(first.status.success());

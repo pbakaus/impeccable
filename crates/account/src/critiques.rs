@@ -252,6 +252,7 @@ pub(crate) fn send(
     started: Instant,
     (account, state): &(Account, crate::store::State),
     path: &str,
+    kind: crate::uploads::Kind,
     body: Value,
     quiet: bool,
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
@@ -310,7 +311,8 @@ pub(crate) fn send(
     else {
         return Err(Stop::Busy);
     };
-    if !enabled(io) {
+    // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
+    if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
         return Err(Stop::Silent);
     }
     if !has_scope(&session.state) {
@@ -366,7 +368,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     if let Some(root) = root {
         if let Some(repo) = crate::health::critique_repo_at(&root.to_string_lossy(), &io.env) {
             body["repoKey"] = repo.key.into();
-            crate::health::name_body(&mut body, repo.label.as_deref(), repo.place.as_deref());
+            crate::health::name_body(&mut body, repo.label.as_deref());
             // Where it ran, so a critique of a pull request's checkout files under it (REN-2377).
             if let Some(sha) = repo.head_sha {
                 body["headSha"] = sha.into();
@@ -385,7 +387,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     }
     let critique_id = body["critiqueId"].as_str().unwrap_or("").to_string();
     let label = body["title"].as_str().unwrap_or("").to_string();
-    let (answer, login) = match send(io, started, &signed_in, "/cli/v1/critiques", body, quiet) {
+    let (answer, login) = match send(io, started, &signed_in, "/cli/v1/critiques", crate::uploads::Kind::Critiques, body, quiet) {
         Ok(sent) => sent,
         Err(stop) => return stopped(stop),
     };
