@@ -121,7 +121,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         "changedAt": impeccable_context::util::iso_from_ms(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64),
         "text": text, "sidecar": sidecar,
     });
-    crate::health::name_body(&mut body, repo.label.as_deref(), repo.place.as_deref());
+    crate::health::name_body(&mut body, repo.label.as_deref());
     if serde_json::to_vec(&body).map_or(true, |b| b.len() > BODY_BYTES) {
         return;
     }
@@ -429,7 +429,6 @@ mod identity_tests {
                 key: "00".repeat(32),
                 stream: "11".repeat(32),
                 label: None,
-                place: None,
             })
         });
         assert!(
