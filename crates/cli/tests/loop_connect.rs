@@ -2123,4 +2123,8 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     let out = b.run(&["loop", "connect", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["agents"].as_array().unwrap().iter().all(|a| a["signIn"].is_null()), "{v}");
+    // Closed offers never read as a sign-in.
+    let out = b.run(&["loop", "status", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signedIn"], false, "{v}");
 }

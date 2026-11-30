@@ -32,9 +32,19 @@ pub fn offered_for(env: &HashMap<String, String>, cwd: &Path) -> bool {
     let Some(account) = open(env) else { return false };
     match cached(&account) {
         Some((offered, true)) => offered,
-        _ if may_read(env, cwd, &account) => refresh(&account),
+        _ if may_read(env, cwd, &account) => refresh_within(account, DEADLINE),
         _ => false,
     }
+}
+
+/// An inline read waits at most `limit` on the clock, name lookup included; a later
+/// answer is still kept for the next run.
+fn refresh_within(account: Account, limit: Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(refresh(&account));
+    });
+    rx.recv_timeout(limit).unwrap_or(false)
 }
 
 /// For `context`, which boots every skill run and so spends no network time: the
@@ -98,7 +108,9 @@ fn refresh(account: &Account) -> bool {
     });
     let until = now() + if read.is_some() { KEEP } else { KEEP_FAILED };
     if crate::store::private_dir(&account.dir()).is_ok() {
-        let _ = std::fs::write(account.dir().join("sign-in-offered"), format!("{} {until}\n", u8::from(offered)));
+        // Atomic: a reader sees the old answer or the whole new one.
+        let line = format!("{} {until}\n", u8::from(offered));
+        let _ = crate::store::write_private(&account.dir().join("sign-in-offered"), line.as_bytes());
     }
     offered
 }
@@ -108,16 +120,13 @@ fn spawn_refresh(account: &Account) {
     if crate::store::private_dir(&account.dir()).is_err() {
         return;
     }
-    // Many boots at once start one refresh: the newest start is the claim.
-    let started = account.dir().join("sign-in-offered.started");
-    let recent = std::fs::metadata(&started)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age.as_secs() < REFRESH_SPACING);
-    if recent || std::fs::write(&started, now().to_string()).is_err() {
+    // Creating this minute's marker is the claim, so boots at once start one refresh.
+    let minute = now() / REFRESH_SPACING;
+    let marker = |m: u64| account.dir().join(format!("sign-in-offered.started-{m}"));
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(marker(minute)).is_err() {
         return;
     }
+    let _ = std::fs::remove_file(marker(minute.saturating_sub(1)));
     let mut cmd = std::process::Command::new(me);
     cmd.arg("sign-in-offer-refresh")
         .stdin(std::process::Stdio::null())
