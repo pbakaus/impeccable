@@ -40,11 +40,16 @@ pub fn offered_for(env: &HashMap<String, String>, cwd: &Path) -> bool {
 /// An inline read waits at most `limit` on the clock, name lookup included; a later
 /// answer is still kept for the next run.
 fn refresh_within(account: Account, limit: Duration) -> bool {
+    let dir = account.dir();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(refresh(&account));
     });
-    rx.recv_timeout(limit).unwrap_or(false)
+    rx.recv_timeout(limit).unwrap_or_else(|_| {
+        // No answer in time counts as a failed read: closed, and not asked again for an hour.
+        keep(&dir, false, now() + KEEP_FAILED);
+        false
+    })
 }
 
 /// For `context`, which boots every skill run and so spends no network time: the
@@ -106,13 +111,16 @@ fn refresh(account: &Account) -> bool {
         doc.get("issuer").and_then(|v| v.as_str()) == Some(account.issuer.as_str())
             && doc.get(FIELD) == Some(&serde_json::Value::Bool(true))
     });
-    let until = now() + if read.is_some() { KEEP } else { KEEP_FAILED };
-    if crate::store::private_dir(&account.dir()).is_ok() {
-        // Atomic: a reader sees the old answer or the whole new one.
-        let line = format!("{} {until}\n", u8::from(offered));
-        let _ = crate::store::write_private(&account.dir().join("sign-in-offered"), line.as_bytes());
-    }
+    keep(&account.dir(), offered, now() + if read.is_some() { KEEP } else { KEEP_FAILED });
     offered
+}
+
+/// Atomic: a reader sees the old answer or the whole new one.
+fn keep(dir: &Path, offered: bool, until: u64) {
+    if crate::store::private_dir(dir).is_ok() {
+        let line = format!("{} {until}\n", u8::from(offered));
+        let _ = crate::store::write_private(&dir.join("sign-in-offered"), line.as_bytes());
+    }
 }
 
 fn spawn_refresh(account: &Account) {
@@ -126,7 +134,15 @@ fn spawn_refresh(account: &Account) {
     if std::fs::OpenOptions::new().write(true).create_new(true).open(marker(minute)).is_err() {
         return;
     }
-    let _ = std::fs::remove_file(marker(minute.saturating_sub(1)));
+    // Earlier minutes' markers go, whenever they were made.
+    let current = marker(minute);
+    for entry in std::fs::read_dir(account.dir()).into_iter().flatten().flatten() {
+        let old = entry.path();
+        let ours = old.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("sign-in-offered.started-"));
+        if ours && old != current {
+            let _ = std::fs::remove_file(old);
+        }
+    }
     let mut cmd = std::process::Command::new(me);
     cmd.arg("sign-in-offer-refresh")
         .stdin(std::process::Stdio::null())
