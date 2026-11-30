@@ -776,3 +776,46 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
         assert!(!shared.join("impeccable.mdc").exists());
     }
 }
+
+#[test]
+fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
+    // Catches (REN-2638): a source build under a real home read the keychain
+    // sign-in (directly, or in a refresh a scan started) and macOS prompted.
+    let fake = Fake::start();
+    let mut env = fake.env("keychain-unread");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]);
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    // The same sign-in, as the release CLI keeps it: in the keychain.
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let state_path = account.dir().join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["backend"] = "keychain".into();
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    env.remove("IMPECCABLE_CREDENTIAL_STORE");
+    let tokens_before = fake.hits("/oauth/token");
+
+    // A verb that isn't about the account, which also starts the background refreshes.
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("index.html"), "<!doctype html><title>t</title><p>hi</p>").unwrap();
+    for args in [&["detect", "index.html", "--json"][..], &["context"][..]] {
+        let out = impeccable(&env, args).current_dir(&project).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !err.to_lowercase().contains("keychain"), "{args:?}: {err}");
+    }
+
+    let out = impeccable(&env, &["whoami"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("Not signed in. This impeccable was built from source"), "{err}");
+    let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signed_in"].as_bool(), Some(false));
+    // Nothing used the sign-in: no token was refreshed with it.
+    assert_eq!(fake.hits("/oauth/token"), tokens_before);
+}

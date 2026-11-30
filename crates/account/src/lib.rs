@@ -490,6 +490,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
+        Err(SessionError::NotSignedIn) if Store::new(&account).keychain_unread() => {
+            io.err(&format!("Not signed in. {}\n", store::KEYCHAIN_UNREAD));
+            1
+        }
         Err(SessionError::NotSignedIn) => {
             io.err("Not signed in. Run `npx impeccable login`.\n");
             1
