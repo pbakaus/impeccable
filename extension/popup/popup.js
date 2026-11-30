@@ -1,14 +1,17 @@
 /**
- * Impeccable DevTools Extension - the detector
+ * Impeccable extension - the detector
  *
  * Firefox's popup and Chrome's side panel (walks/panel/panel.html `#panel-scan`, the same ids) both run this.
  * `#panel-scan`'s `data-state` says what shows:
  *   rest      the headline, Scan this page, and a few of the rules it checks (every open, every time)
  *   scanning  the same, the button working
- *   found     the count, the findings list (shared/findings-list.js), Copy for your agent, Hide outlines
- *   clean     nothing found, in one line, and Scan again
+ *   found     the count, the findings list (shared/findings-list.js), Copy for your agent, Hide outlines, Settings
+ *   clean     nothing found, in one line, Scan again, and Settings
  *   blocked   this page can't be scanned (a browser page, the Web Store, still loading): one line why
  *   failed    the scan failed: one line why, and Scan again
+ * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
+ * turned off (an opened rule's own Turn this rule off adds one). Each change is saved to chrome.storage.sync, which the
+ * worker reads for every scan (background/service-worker.js `getSettings`), and scans again.
  * Every id read here is in both pages (tests/extension-popup.test.mjs checks it).
  */
 
@@ -26,6 +29,13 @@ const ruleChips = document.getElementById('rule-chips');
 const findingsList = document.getElementById('findings-list');
 // The one line: an error, why this page can't be scanned, or nothing.
 const scanError = document.getElementById('scan-error');
+const btnSettings = document.getElementById('btn-settings');
+const prefs = document.getElementById('scan-prefs');
+const line80 = document.getElementById('line-80');
+const line120 = document.getElementById('line-120');
+const blurSwitch = document.getElementById('blur-switch');
+const rulesOff = document.getElementById('rules-off');
+const rulesOffList = document.getElementById('rules-off-list');
 
 const COPY_LABEL = 'Copy for your agent';
 /** A few of the rules, by id, named as the rules file names them (detector/antipatterns.json). */
@@ -42,6 +52,10 @@ let shownFindings = [];
 let scanning = false;
 let blocked = null;
 let failed = false;
+/** The settings as saved (defaults as background/service-worker.js `getSettings` has them), and each rule's name by id. */
+const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
+let settings = DEFAULTS;
+let ruleNames = new Map();
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -97,6 +111,8 @@ const reveal = (selector) => {
   if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage({ action: 'reveal', tabId: activeTabId, selector })).catch(() => {});
 };
 
+const muteRule = (id) => changeSettings(({ disabledRules }) => ({ disabledRules: [...new Set([...disabledRules, id])] }));
+
 function updateFindings(findings) {
   shownFindings = findings;
   const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
@@ -104,7 +120,7 @@ function updateFindings(findings) {
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'anti-pattern' : 'anti-patterns';
   btnToggle.disabled = count === 0;
-  ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal });
+  ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
   show();
 }
 
@@ -261,11 +277,80 @@ findingsList.addEventListener('pointerleave', () => hover(null));
 // So does the popup or the panel closing, whatever had focus (a focused finding outlines its element).
 window.addEventListener?.('pagehide', () => hover(null));
 
+function showSettings() {
+  const lax = settings.lineLengthMode === 'lax';
+  // One tab stop for the pair, on the one chosen, as radio buttons have.
+  line80.setAttribute('aria-checked', String(!lax));
+  line80.setAttribute('tabindex', lax ? '-1' : '0');
+  line120.setAttribute('aria-checked', String(lax));
+  line120.setAttribute('tabindex', lax ? '0' : '-1');
+  blurSwitch.setAttribute('aria-checked', String(settings.spotlightBlur !== false));
+  rulesOff.hidden = settings.disabledRules.length === 0;
+  rulesOffList.replaceChildren(...settings.disabledRules.map((id) => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = ruleNames.get(id) || id;
+    const on = document.createElement('button');
+    on.setAttribute('type', 'button');
+    on.className = 'off-on';
+    on.textContent = 'Turn on';
+    on.addEventListener('click', () => changeSettings(({ disabledRules }) => ({ disabledRules: disabledRules.filter((other) => other !== id) })));
+    row.append(name, on);
+    return row;
+  }));
+}
+
+/**
+ * Saves what `change` makes of the saved settings, then the tab shown (and every other scanned tab) scans again with
+ * them. Changes save one after another, so a quick second one reads what the first saved.
+ */
+let saving = Promise.resolve();
+function changeSettings(change) {
+  const tabId = activeTabId;
+  saving = saving.then(async () => {
+    try {
+      const saved = await chrome.storage.sync.get(DEFAULTS);
+      const update = change(saved);
+      await chrome.storage.sync.set(update);
+      settings = { ...saved, ...update };
+    } catch { return; }
+    showSettings();
+    const message = tabId == null ? { action: 'disabled-rules-changed' } : { action: 'disabled-rules-changed', tabId };
+    Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => {});
+  });
+  return saving;
+}
+
+async function loadSettings() {
+  try { settings = await chrome.storage.sync.get(DEFAULTS); } catch { /* the defaults */ }
+  showSettings();
+}
+
+btnSettings.addEventListener('click', () => {
+  prefs.hidden = !prefs.hidden;
+  btnSettings.setAttribute('aria-expanded', String(!prefs.hidden));
+  if (!prefs.hidden) prefs.scrollIntoView?.({ block: 'nearest' });
+});
+line80.addEventListener('click', () => changeSettings(() => ({ lineLengthMode: 'strict' })));
+line120.addEventListener('click', () => changeSettings(() => ({ lineLengthMode: 'lax' })));
+// The arrow keys move between 80 and 120 and choose, as in any radio group.
+for (const [from, to, mode] of [[line80, line120, 'lax'], [line120, line80, 'strict']]) {
+  from.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    to.focus();
+    return changeSettings(() => ({ lineLengthMode: mode }));
+  });
+}
+blurSwitch.addEventListener('click', () => changeSettings(({ spotlightBlur }) => ({ spotlightBlur: !spotlightBlur })));
+
 /** The rules the detector checks, from its own file: a few by name, and how many more. Left empty if it won't load. */
 async function loadRules() {
   try {
     const rules = await (await fetch(chrome.runtime.getURL('detector/antipatterns.json'))).json();
     if (!Array.isArray(rules)) return;
+    ruleNames = new Map(rules.map((rule) => [rule.id, rule.name]));
+    showSettings();
     const names = CHIPS.map((id) => rules.find((rule) => rule.id === id)?.name).filter(Boolean);
     const chips = names.map((name) => { const chip = document.createElement('li'); chip.textContent = name; return chip; });
     if (rules.length > names.length) {
@@ -278,6 +363,9 @@ async function loadRules() {
   } catch { /* no rules file: the button alone */ }
 }
 
+prefs.hidden = true;
 show();
+showSettings();
+void loadSettings();
 void loadRules();
 loadState();

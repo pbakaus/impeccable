@@ -1,5 +1,5 @@
 /**
- * Impeccable DevTools Extension - Content Script
+ * Impeccable extension - Content Script
  *
  * Runs in the tab's isolated world with two generated companions injected
  * before it (detector/snapshot.js, detector/overlay.js). A scan is:
@@ -319,15 +319,6 @@
         chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
       }
       sendResponse({ ok: true });
-    } else if (msg.action === 'remove') {
-      scanGeneration += 1;
-      scanId = null;
-      void cancelScans().catch(() => {});
-      disconnectLazy();
-      if (ui) ui.remove();
-      groupMap.clear();
-      injected = false;
-      sendResponse({ ok: true });
     } else if (msg.action === 'highlight') {
       if (ui) ui.highlightSelector(msg.selector);
       sendResponse({ ok: true });
@@ -344,8 +335,8 @@
   });
 
   // Forward "page is active" signal to the extension when the cursor moves over the page.
-  // This is the reliable way to know the user has left the DevTools panel — the panel's
-  // own pointerleave/mouseleave events are unreliable on fast cursor movement.
+  // This is the reliable way to know the person has left the findings list: its own
+  // pointerleave events are unreliable on fast cursor movement.
   let lastPageActive = 0;
   document.addEventListener('pointermove', () => {
     const now = Date.now();

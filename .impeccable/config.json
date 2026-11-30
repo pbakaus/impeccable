@@ -25,24 +25,6 @@
         ],
         "createdAt": "2026-11-14T02:18:15.394Z",
         "reason": "Claude Code, under Paul's 13 Nov ask to fix or ignore hook findings: extension wordmark face, documented in extension/shared/kinpaku.css as --ks-font-wordmark; DESIGN.md describes the website"
-      },
-      {
-        "rule": "pulsing-dot",
-        "value": "*",
-        "files": [
-          "extension/devtools/panel.html"
-        ],
-        "createdAt": "2026-11-14T02:18:15.449Z",
-        "reason": "Claude Code, under Paul's 13 Nov ask to fix or ignore hook findings: .scanning-dot renders only while a scan is running and is replaced by results, so the pulse tracks live work; reduced-motion stops it"
-      },
-      {
-        "rule": "cramped-padding",
-        "value": "*",
-        "files": [
-          "extension/devtools/panel.html"
-        ],
-        "createdAt": "2026-11-14T02:18:15.485Z",
-        "reason": "Claude Code, under Paul's 13 Nov ask to fix or ignore hook findings: .setting-segmented is a recessed track whose 2px inset holds raised caps; the caps carry their own padding, so the flush edge is the control's design"
       }
     ]
   },

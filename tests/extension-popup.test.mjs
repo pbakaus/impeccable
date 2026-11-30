@@ -22,7 +22,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // chrome.identity (Firefox), where the account script must stay out of the way. `root`: the build's folder, whose
 // popup.html says which scripts run.
 // `rules`: what detector/antipatterns.json holds (a fixture: the built file is git-ignored); left out, it fails to load.
-async function popup({ initial = state(), deferState = false, account, root = SOURCE, session, rules } = {}) {
+// `sync`: what chrome.storage.sync holds (the detector's settings); the test reads it back as `h.sync`.
+async function popup({ initial = state(), deferState = false, account, root = SOURCE, session, rules, sync = {} } = {}) {
   const nodes = new Map();
   const element = (props = {}) => ({
     tagName: '', className: '', textContent: '', hidden: false, dataset: {}, attributes: {}, children: [], value: '', tabIndex: 0,
@@ -44,7 +45,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const writes = [];
   const messages = [];
-  h = { nodes, node, writes, messages, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
+  h = { nodes, node, writes, messages, sync, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
   const body = element();
   h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
@@ -65,7 +66,10 @@ async function popup({ initial = state(), deferState = false, account, root = SO
         return h.tab ? [h.tab] : [];
       }, onUpdated: event('updated'), onActivated: event('activated') },
       ...(account ? { identity: {} } : {}),
-      ...(session ? { storage: { session: { async get(key) { return { [key]: session[key] }; }, async remove(key) { delete session[key]; } } } } : {}),
+      storage: {
+        sync: { async get(defaults) { return { ...defaults, ...structuredClone(sync) }; }, async set(values) { Object.assign(sync, structuredClone(values)); } },
+        ...(session ? { session: { async get(key) { return { [key]: session[key] }; }, async remove(key) { delete session[key]; } } } : {}),
+      },
       runtime: {
         onMessage: event('message'),
         getURL: file => `chrome-extension://ext/${file}`,
@@ -1125,6 +1129,95 @@ test('focus coming back to an element row after an update does not outline it ag
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding]) });
   assert.equal(h.document.activeElement, elementRow(), 'focus is back on the row');
   assert.equal(h.messages.filter((m) => m.action === 'highlight').length, 1, 'outlined once, by the person, not again by the update');
+});
+
+// The DevTools pane's preferences live in the detector now (REN-2575): a rule turned off from its row, Settings for the rest.
+const rescans = (h) => h.messages.filter((m) => m.action === 'disabled-rules-changed').length;
+
+test('an opened rule ends with Turn this rule off, which turns it off and scans again', async () => {
+  const h = await popup({ initial: state([finding, slop]), sync: { disabledRules: ['tiny-text'] } });
+  const gradient = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
+  gradient.children[0].listeners.click();
+  const mute = [...under(gradient.children[1])].find((n) => n.className === 'fl-mute');
+  assert.equal(mute.textContent, 'Turn this rule off');
+  await mute.listeners.click();
+  await tick();
+  assert.deepEqual(h.sync.disabledRules, ['tiny-text', 'gradient-text']);
+  assert.equal(rescans(h), 1);
+});
+
+test('Settings opens under the list: Longest line and the blur switch, each change saved and scanned again', async () => {
+  const h = await popup({ initial: state([finding]) });
+  assert.equal(h.node('scan-prefs').hidden, true, 'closed at first');
+  h.click('btn-settings');
+  assert.deepEqual([h.node('scan-prefs').hidden, h.node('btn-settings').attributes['aria-expanded']], [false, 'true']);
+  assert.deepEqual([h.node('line-80').attributes['aria-checked'], h.node('line-120').attributes['aria-checked'], h.node('blur-switch').attributes['aria-checked']], ['true', 'false', 'true']);
+  await h.click('line-120');
+  await tick();
+  assert.equal(h.sync.lineLengthMode, 'lax');
+  assert.deepEqual([h.node('line-80').attributes['aria-checked'], h.node('line-120').attributes['aria-checked']], ['false', 'true']);
+  await h.click('blur-switch');
+  await tick();
+  assert.deepEqual([h.sync.spotlightBlur, h.node('blur-switch').attributes['aria-checked']], [false, 'false']);
+  assert.equal(rescans(h), 2);
+  // The rescan a change asks for leaves Settings open.
+  h.broadcast({ action: 'scan-started', tabId: 7 });
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([]) });
+  assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-prefs').hidden], ['clean', false]);
+  h.click('btn-settings');
+  assert.equal(h.node('scan-prefs').hidden, true);
+});
+
+test('a settings change asks for a scan of the tab it shows, which a restarted worker no longer remembers', async () => {
+  const h = await popup({ initial: state([finding]) });
+  await h.click('line-120');
+  await tick();
+  assert.deepEqual(h.messages.filter((m) => m.action === 'disabled-rules-changed').map((m) => m.tabId), [7]);
+});
+
+test('a settings change rescans the tab it was made on, even if another tab comes forward while it saves', async () => {
+  const h = await popup({ initial: state([finding]) });
+  h.click('line-120');
+  await h.activate({ id: 8, url: 'https://other.example/', status: 'complete' });
+  for (let n = 0; n < 6; n += 1) await tick();
+  assert.deepEqual(h.messages.filter((m) => m.action === 'disabled-rules-changed').map((m) => m.tabId), [7]);
+});
+
+test('two quick Turn on presses both count: neither save undoes the other', async () => {
+  const h = await popup({ initial: state([finding]), rules: RULES, sync: { disabledRules: ['gradient-text', 'gone-rule'] } });
+  const [first, second] = h.node('rules-off-list').children.map((row) => row.children[1]);
+  first.listeners.click();
+  second.listeners.click();
+  for (let n = 0; n < 6; n += 1) await tick();
+  assert.deepEqual(h.sync.disabledRules, []);
+});
+
+test('Longest line is one tab stop, and the arrow keys move between 80 and 120', async () => {
+  const h = await popup({ initial: state([finding]) });
+  assert.deepEqual([h.node('line-80').attributes.tabindex, h.node('line-120').attributes.tabindex], ['0', '-1']);
+  await h.node('line-80').listeners.keydown({ key: 'ArrowRight', preventDefault() {} });
+  await tick();
+  assert.equal(h.sync.lineLengthMode, 'lax');
+  assert.deepEqual([h.node('line-80').attributes.tabindex, h.node('line-120').attributes.tabindex, h.document.activeElement === h.node('line-120')], ['-1', '0', true]);
+  await h.node('line-120').listeners.keydown({ key: 'ArrowLeft', preventDefault() {} });
+  await tick();
+  assert.equal(h.sync.lineLengthMode, 'strict');
+});
+
+test('Settings lists the rules turned off by name, and Turn on brings one back', async () => {
+  const h = await popup({ initial: state([finding]), rules: RULES, sync: { disabledRules: ['gradient-text', 'gone-rule'] } });
+  h.click('btn-settings');
+  assert.equal(h.node('rules-off').hidden, false);
+  const rows = () => h.node('rules-off-list').children;
+  assert.deepEqual(rows().map((row) => row.children[0].textContent), ['Gradient text', 'gone-rule']);
+  await rows()[0].children[1].listeners.click();
+  await tick();
+  assert.deepEqual(h.sync.disabledRules, ['gone-rule']);
+  assert.deepEqual(rows().map((row) => row.children[0].textContent), ['gone-rule']);
+  assert.equal(rescans(h), 1);
+  await rows()[0].children[1].listeners.click();
+  await tick();
+  assert.equal(h.node('rules-off').hidden, true, 'nothing turned off: no list');
 });
 
 // The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.
