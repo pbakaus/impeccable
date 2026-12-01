@@ -320,7 +320,7 @@ Event: `{pageUrl}`: fired once per route on first selection; the user is likely 
 
 Event: `{id, pageUrl, batch: {entries}, evidencePath?, chunk?, repair?, deadlineMs}`.
 
-The user already clicked Apply. Do not ask what to do, discard, or redirect to Go. The parent live thread keeps the foreground poll loop and sends the final `/poll --reply --data`.
+The user already clicked Apply. Do not ask what to do, discard, or redirect to Go: only this thread can apply it. The parent live thread keeps the foreground poll loop and sends the final `/poll --reply --data`.
 
 When native subagents are available, delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier`. Pass cwd, scripts path, event id, page URL, chunk/deadline, `batch`, `evidencePath`, and the canonical JSON result schema. The subagent must not poll or reply. If unavailable, apply inline with the same contract.
 

@@ -2538,6 +2538,8 @@ fn handle_manual_edit_commit(
             },
         )
     } else {
+        // `mock` is for tests. `codex` and `claude` pass through only so the
+        // runner can say they were removed; nothing here starts an agent CLI.
         let provider = if ["codex", "claude", "mock"].contains(&requested_mode.as_str()) {
             Some(requested_mode.as_str())
         } else {
