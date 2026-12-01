@@ -230,12 +230,17 @@ fn the_text_geometry_rules_measure_the_text() {
             "clamped-regular-blurb",
             "bold-clipped-summary",
             "flex-long-run",
+            "inherits-tight",
+            "inherits-px",
+            "declared-unitless-tight",
             // Absolute units resolve at 96px to the inch: 12pt over 15.5pt
             // is 1.29x and 0.2in over 0.256in is 1.28x.
             "print-pt-run",
             "print-in-run",
         ],
         &[
+            "inherits-unitless",
+            "inherits-quote",
             "items-row",
             "teaser-copy",
             "link-run",
@@ -250,7 +255,7 @@ fn the_text_geometry_rules_measure_the_text() {
         ],
         "tight-leading",
     );
-    assert_eq!(leading.len(), 12, "the twelve flag cases: {leading:?}");
+    assert_eq!(leading.len(), 15, "the fifteen flag cases: {leading:?}");
     // The same short runs in a row that does not wrap, and in grid cells,
     // wrap inside their items and keep the floor.
     let runs = findings(&engine, port, "tight-leading-runs.html", "tight-leading");
