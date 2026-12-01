@@ -58,10 +58,13 @@ pub fn clean_report_metadata(meta: &mut Map<String, Value>) {
         }
     }
     // A query or fragment can carry a token (a signed preview, an access link):
-    // only the origin and path are stored, synced or opened again (#1715).
-    if let Some(Value::String(url)) = meta.get_mut("url") {
-        if let Some(cut) = url.find(['?', '#']) {
-            url.truncate(cut);
+    // only the origin and path are stored, synced or opened again (#1715), for
+    // the viewed `url` and for a `target` that is one.
+    for key in ["url", "target"] {
+        if let Some(Value::String(v)) = meta.get_mut(key) {
+            if let Some(cut) = v.find(['?', '#']).filter(|_| key == "url" || is_http(v)) {
+                v.truncate(cut);
+            }
         }
     }
     if let Some(value) = meta.remove("heuristics") {
@@ -1375,6 +1378,15 @@ mod tests_reports {
             assert_eq!(front["url"], "https://preview.example.com/p/x", "{kind}");
         }
         assert!(!std::path::Path::new(&jsp::join(&[&cwd, "pwned"])).exists());
+        // #1731 review: the person's own phrasing can be that URL too, in `target` and as the target named.
+        let secret = "https://preview.example.com/p/x?token=SECRET123#frag";
+        std::fs::write(&meta, serde_json::json!({ "target": secret, "url": secret, "total_score": 20, "max_score": 40 }).to_string()).unwrap();
+        let (code, out, err) = call(run, &cwd, &["write", secret, &body, "--meta", &meta]);
+        assert_eq!(code, 0, "{err}");
+        let path = out.lines().next().unwrap().trim().to_string();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!format!("{path}{saved}").contains("SECRET123") && !format!("{path}{saved}").contains("frag"), "{path}\n{saved}");
+        assert_eq!(parse_frontmatter(&saved)["target"], "https://preview.example.com/p/x");
         let _ = std::fs::remove_dir_all(&cwd);
     }
 
