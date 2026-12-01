@@ -9,8 +9,8 @@ use crate::edit::{expand_whole_line_deletion, line_of_offset, SkipRecord, SpanEd
 use crate::guards;
 use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpan};
 use crate::rewrite_css::{
-    infer_dark_page_from_css, is_true_chromatic_glow_layer, rewrite_css_rules,
-    rewrite_inline_css_rule, CssRewriteCtx,
+    cleanup_orphan_keyframes, infer_dark_page_from_css, is_true_chromatic_glow_layer,
+    rewrite_css_rules, rewrite_inline_css_rule, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -95,7 +95,9 @@ pub fn rewrite_html_file(
     // 1. Parse and rewrite all `<style>` blocks with full DOM cross-checking.
     let mut all_css_rules: Vec<CssRuleSpan> = Vec::new();
     let mut full_css = String::new();
+    let mut style_ranges: Vec<(usize, usize)> = Vec::new();
     for sb in &index.style_blocks {
+        style_ranges.push((sb.content_start, sb.content_end));
         let slice = &source[sb.content_start..sb.content_end];
         full_css.push_str(slice);
         full_css.push('\n');
@@ -111,12 +113,26 @@ pub fn rewrite_html_file(
         dark_page,
         full_css: &full_css,
     };
+    let css_edit_start = edits.len();
     rewrite_css_rules(&all_css_rules, &css_ctx, &mut edits, &mut skipped);
+
+    // Dead-code cleanup (C): if a `<style>` rule was removed as an emptied overlay rule
+    // (e.g. `.grid-bg`, `.grid-overlay`), also delete any pure empty decorative overlay
+    // `<div>`/`<span>` in this HTML whose sole class was that deleted rule.
+    let overlay_edits = cleanup_dead_overlay_elements_for_removed_rules(
+        &doc,
+        source,
+        &index.elements,
+        &node_spans,
+        &all_css_rules,
+        &edits[css_edit_start..],
+    );
+    edits.extend(overlay_edits);
 
     let allows = |id: &str| rules_filter.map_or(true, |set| set.contains(id));
 
-    // 2. Hero eyebrows (`hero-eyebrow-chip`) & section kickers (`kicker-above-heading`).
-    if allows("hero-eyebrow-chip") || allows("kicker-above-heading") {
+    // 2. Hero eyebrows (`hero-eyebrow-chip`). (`kicker-above-heading` is disabled.)
+    if allows("hero-eyebrow-chip") {
         rewrite_eyebrows_and_kickers(
             &doc,
             source,
@@ -129,31 +145,7 @@ pub fn rewrite_html_file(
         );
     }
 
-    // 3. Empty decorative stripe child elements (`side-tab`).
-    if allows("side-tab") {
-        rewrite_stripe_children(
-            &doc,
-            source,
-            &index.elements,
-            &node_spans,
-            &mut edits,
-            &mut skipped,
-        );
-    }
-
-    // 4. Decorative blinking cursor elements (`blinking-cursor`).
-    if allows("blinking-cursor") {
-        rewrite_blinking_cursors(
-            &doc,
-            source,
-            &index.elements,
-            &node_spans,
-            &mut edits,
-            &mut skipped,
-        );
-    }
-
-    // 5. Inline `style="..."` declarations and Tailwind `class="..."` utilities on elements.
+    // 3. Inline `style="..."` declarations and Tailwind `class="..."` utilities on elements.
     rewrite_inline_styles_and_tailwind(
         &doc,
         source,
@@ -164,12 +156,127 @@ pub fn rewrite_html_file(
         &mut skipped,
     );
 
-    // 6. Em-dash overuse (`em-dash-overuse`) in safe body prose text nodes.
-    if allows("em-dash-overuse") {
-        rewrite_em_dashes_html(&doc, source, &index.text_nodes, &mut edits, &mut skipped);
-    }
+    // 4. Dead-code cleanup (C): remove any `@keyframes` block left unreferenced after edits.
+    cleanup_orphan_keyframes(source, &style_ranges, &mut edits);
 
     (edits, skipped)
+}
+
+/// Verify that `slice` is a cleanly balanced HTML element `<tag ...>...</tag>`
+/// before deleting or unwrapping it (never produces unbalanced tags).
+pub fn is_tag_balanced(slice: &str, tag_lower: &str) -> bool {
+    let trimmed = slice.trim();
+    let open_prefix = format!("<{tag_lower}");
+    let close_tag = format!("</{tag_lower}>");
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with(&open_prefix) || !lower.ends_with(&close_tag) {
+        return false;
+    }
+    let after_open = lower.as_bytes().get(open_prefix.len()).copied();
+    if !matches!(after_open, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+        return false;
+    }
+    // Count matching open vs close occurrences of `<tag` / `</tag>` inside `lower`.
+    let mut depth: i32 = 0;
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if lower[i..].starts_with(&close_tag) {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+                i += close_tag.len();
+                continue;
+            }
+            if lower[i..].starts_with(&open_prefix) {
+                let next = bytes.get(i + open_prefix.len()).copied();
+                if matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+                    depth += 1;
+                    i += open_prefix.len();
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    depth == 0
+}
+
+fn cleanup_dead_overlay_elements_for_removed_rules(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    all_css_rules: &[CssRuleSpan],
+    css_edits: &[SpanEdit],
+) -> Vec<SpanEdit> {
+    let mut removed_rules: Vec<(&str, &str)> = Vec::new();
+    for e in css_edits {
+        if e.action != "remove-empty-rule" {
+            continue;
+        }
+        for rule in all_css_rules {
+            if e.start <= rule.rule_start && e.end >= rule.rule_end {
+                let sel = rule.selector.trim();
+                // Simple single-class selector like `.grid-bg` or `.grid-overlay`.
+                if let Some(cls) = sel.strip_prefix('.') {
+                    if !cls.is_empty()
+                        && cls
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        removed_rules.push((cls, e.rule.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    if removed_rules.is_empty() {
+        return Vec::new();
+    }
+    let mut extra = Vec::new();
+    for (cls, rule_id) in removed_rules {
+        let selector = format!(".{cls}");
+        for el in doc.query_selector_all(&selector) {
+            if !matches!(el.tag_lower().as_str(), "div" | "span")
+                || !el.children().is_empty()
+                || !el.text_content().trim().is_empty()
+                || el.get_attribute("id").is_some()
+                || el.get_attribute("role").is_some()
+                || el.get_attribute("style").is_some()
+            {
+                continue;
+            }
+            // Only remove when the element's class list is just `cls` (no other meaningful classes).
+            let classes: Vec<&str> = el
+                .get_attribute("class")
+                .map(|c| c.split_whitespace().collect())
+                .unwrap_or_default();
+            if classes.len() != 1 || classes[0] != cls {
+                continue;
+            }
+            let Some(&span_idx) = node_spans.get(&el.id()) else {
+                continue;
+            };
+            let span = &el_spans[span_idx];
+            if !is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower()) {
+                continue;
+            }
+            let (start, end) = expand_whole_line_deletion(source, span.full_start, span.full_end);
+            extra.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: rule_id.to_string(),
+                line: line_of_offset(source, span.full_start),
+                action: "remove-empty-decorative-element".to_string(),
+                detail: format!("remove dead decorative overlay `<{} class=\"{cls}\">`", el.tag_lower()),
+            });
+        }
+    }
+    extra
 }
 
 fn infer_dark_page(doc: &StaticDocument, rules: &[CssRuleSpan]) -> bool {
@@ -429,6 +536,22 @@ fn rewrite_eyebrows_and_kickers(
             .unwrap_or(1);
         match guards::prove_eyebrow_safe_to_delete(&eyebrow_text, &heading_text, count) {
             Ok(why) => {
+                // Assert exact tag balance before deleting the eyebrow element.
+                if !is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower()) {
+                    if let Some(ref sk) = series_key {
+                        series_has_skip.insert(sk.clone());
+                    }
+                    evaluated.push((
+                        series_key,
+                        Err(SkipRecord {
+                            rule: rule_id.to_string(),
+                            line,
+                            snippet: eyebrow_text,
+                            reason: "unbalanced element tag span".to_string(),
+                        }),
+                    ));
+                    continue;
+                }
                 let (start, end) = expand_whole_line_deletion(source, span.full_start, span.full_end);
                 evaluated.push((
                     series_key,
@@ -486,6 +609,7 @@ fn rewrite_eyebrows_and_kickers(
     }
 }
 
+#[allow(dead_code)]
 fn rewrite_stripe_children(
     doc: &StaticDocument,
     source: &str,
@@ -550,6 +674,7 @@ fn rewrite_stripe_children(
     }
 }
 
+#[allow(dead_code)]
 fn rewrite_blinking_cursors(
     doc: &StaticDocument,
     source: &str,
@@ -697,12 +822,34 @@ fn rewrite_inline_styles_and_tailwind(
         // Tailwind `class="..."` utility cleanup.
         if let Some(class_attr) = span.attr("class") {
             if !class_attr.value.contains('{') {
+                // If this is a plain `<span>` whose ONLY attribute is `class`, record its
+                // open/close tag spans so we can unwrap bare `<span>text</span>` -> `text`
+                // instead of leaving dead empty `<span>` tags behind.
+                let bare_span_tags = if el.tag_lower() == "span"
+                    && span.attrs.len() == 1
+                    && is_tag_balanced(&source[span.full_start..span.full_end], "span")
+                {
+                    let close_len = "</span>".len();
+                    if span.full_end >= span.open_end + close_len {
+                        Some((
+                            span.open_start,
+                            span.open_end,
+                            span.full_end - close_len,
+                            span.full_end,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 rewrite_tailwind_class_attr(
                     &class_attr.value,
                     class_attr.value_start,
                     class_attr.value_end,
                     class_attr.full_start,
                     class_attr.full_end,
+                    bare_span_tags,
                     &el.tag_lower(),
                     el.get_attribute("role"),
                     guards::element_is_brand_mark(&el),
@@ -742,7 +889,7 @@ fn rewrite_inline_rule(
         return false;
     }
 
-    // Dead-code cleanup (Item 4): check remaining inline declarations after `local_edits`.
+    // Dead-code cleanup (C): check remaining inline declarations after `local_edits`.
     let remaining_decls: Vec<&crate::css_spans::CssDeclSpan> = rule
         .decls
         .iter()
@@ -769,24 +916,61 @@ fn rewrite_inline_rule(
         ) && !d.value_raw.eq_ignore_ascii_case("none")
             && !d.value_raw.eq_ignore_ascii_case("transparent")
     });
+    let class_tokens: Vec<&str> = el
+        .get_attribute("class")
+        .map(|c| c.split_whitespace().collect())
+        .unwrap_or_default();
+    let class_has_paint = class_tokens.iter().any(|t| {
+        (t.starts_with("bg-") && !t.starts_with("bg-clip-") && *t != "bg-transparent" && *t != "bg-none")
+            || *t == "border"
+            || t.starts_with("border-")
+            || t.starts_with("shadow")
+            || t.starts_with("ring")
+    });
     let removed_paint = local_edits.iter().any(|e| {
         matches!(
             e.rule.as_str(),
-            "codex-grid-background" | "radial-halo" | "radial-spotlight-glow" | "repeating-stripes-gradient" | "dark-glow"
+            "codex-grid-background" | "radial-halo" | "radial-spotlight-glow" | "dark-glow"
         )
     });
 
-    // If this is an empty decorative overlay (`<div/span aria-hidden="true">` or
-    // `pointer-events: none` with zero text and zero children) whose only paint was
-    // just removed, delete the entire element instead of leaving an empty tag behind.
+    // If this is an empty decorative overlay (`<div>`/`<span>` with zero text, zero
+    // children, no interactive/identifying attributes, and `aria-hidden="true"`,
+    // `pointer-events: none`, or `position: absolute|fixed`) whose only paint was
+    // just removed, delete the entire element instead of leaving an empty overlay behind.
+    let is_positioned_overlay = el
+        .get_attribute("aria-hidden")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        || rule.decls.iter().any(|d| {
+            (d.prop_lower == "pointer-events" && d.value_raw.eq_ignore_ascii_case("none"))
+                || (d.prop_lower == "position"
+                    && (d.value_raw.eq_ignore_ascii_case("absolute")
+                        || d.value_raw.eq_ignore_ascii_case("fixed")))
+        })
+        || sv(el.style(), "pointerEvents").eq_ignore_ascii_case("none")
+        || matches!(
+            sv(el.style(), "position").to_ascii_lowercase().as_str(),
+            "absolute" | "fixed"
+        )
+        || class_tokens
+            .iter()
+            .any(|t| matches!(*t, "absolute" | "fixed" | "pointer-events-none"));
+
+    let has_functional_attr = el.get_attribute("id").is_some()
+        || el.get_attribute("role").is_some()
+        || el.get_attribute("tabindex").is_some()
+        || span.attrs.iter().any(|a| a.name_lower.starts_with("on"));
+
     let is_empty_overlay_el = matches!(el.tag_lower().as_str(), "div" | "span")
         && el.children().is_empty()
         && el.text_content().trim().is_empty()
-        && (el.get_attribute("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            || rule.decls.iter().any(|d| {
-                d.prop_lower == "pointer-events" && d.value_raw.eq_ignore_ascii_case("none")
-            })
-            || sv(el.style(), "pointerEvents").eq_ignore_ascii_case("none"));
+        && !has_functional_attr
+        && !class_has_paint
+        && is_positioned_overlay
+        && is_tag_balanced(
+            &css_ctx.file_source[span.full_start..span.full_end],
+            &el.tag_lower(),
+        );
 
     if removed_paint && !has_remaining_paint && is_empty_overlay_el {
         let primary = &local_edits[0];
@@ -836,6 +1020,7 @@ pub fn rewrite_tailwind_class_attr(
     val_end: usize,
     attr_full_start: usize,
     attr_full_end: usize,
+    bare_span_tags: Option<(usize, usize, usize, usize)>,
     tag_lower: &str,
     role: Option<&str>,
     is_brand: bool,
@@ -1086,22 +1271,55 @@ pub fn rewrite_tailwind_class_attr(
         .collect::<Vec<_>>()
         .join("; ");
 
-    // Dead-code cleanup (Item 4): never leave behind an empty `class=""` attribute.
-    if kept.is_empty() && attr_full_start < attr_full_end {
-        let bytes = source.as_bytes();
-        let mut s = attr_full_start;
-        if s > 0 && (bytes[s - 1] == b' ' || bytes[s - 1] == b'\t') {
-            s -= 1;
+    // Dead-code cleanup (C): if a bare `<span>` had ONLY gradient-text classes and
+    // zero other attributes, unwrap `<span class="...">text</span>` -> `text` so no
+    // dead bare `<span>` remains. Otherwise, if `kept` is empty, drop ` class=""`.
+    if kept.is_empty() {
+        if let Some((open_s, open_e, close_s, close_e)) = bare_span_tags {
+            edits.push(SpanEdit {
+                start: open_s,
+                end: open_e,
+                replacement: String::new(),
+                rule: primary_rule.to_string(),
+                line,
+                action: "unwrap-bare-span".to_string(),
+                detail: format!("{detail} (unwrapped bare <span>)"),
+            });
+            edits.push(SpanEdit {
+                start: close_s,
+                end: close_e,
+                replacement: String::new(),
+                rule: primary_rule.to_string(),
+                line: line_of_offset(source, close_s),
+                action: "unwrap-bare-span".to_string(),
+                detail: "unwrap closing </span>".to_string(),
+            });
+        } else if attr_full_start < attr_full_end {
+            let bytes = source.as_bytes();
+            let mut s = attr_full_start;
+            if s > 0 && (bytes[s - 1] == b' ' || bytes[s - 1] == b'\t') {
+                s -= 1;
+            }
+            edits.push(SpanEdit {
+                start: s,
+                end: attr_full_end,
+                replacement: String::new(),
+                rule: primary_rule.to_string(),
+                line,
+                action: "remove-empty-class-attr".to_string(),
+                detail: format!("{detail} (removed empty class attribute)"),
+            });
+        } else {
+            edits.push(SpanEdit {
+                start: val_start,
+                end: val_end,
+                replacement: String::new(),
+                rule: primary_rule.to_string(),
+                line,
+                action: "strip-tailwind-utilities".to_string(),
+                detail,
+            });
         }
-        edits.push(SpanEdit {
-            start: s,
-            end: attr_full_end,
-            replacement: String::new(),
-            rule: primary_rule.to_string(),
-            line,
-            action: "remove-empty-class-attr".to_string(),
-            detail: format!("{detail} (removed empty class attribute)"),
-        });
     } else {
         let replacement = kept.join(" ");
         edits.push(SpanEdit {
@@ -1180,6 +1398,7 @@ fn is_tailwind_glow_token(tok: &str, dark_page: bool) -> bool {
 
 // ─── Em-dash overuse rewriter ─────────────────────────────────────────────────
 
+#[allow(dead_code)]
 const EM_DASH_FORBIDDEN_ANCESTORS: &[&str] = &[
     "code",
     "pre",
@@ -1216,6 +1435,7 @@ const EM_DASH_FORBIDDEN_ANCESTORS: &[&str] = &[
     "header",
 ];
 
+#[allow(dead_code)]
 fn rewrite_em_dashes_html(
     doc: &StaticDocument,
     source: &str,
@@ -1313,6 +1533,7 @@ fn rewrite_em_dashes_html(
 /// sentence end) from a capitalized description (or starts right after a linked
 /// term element `<a>Term</a> — description`) acts as a structural colon, not
 /// prose em-dash punctuation.
+#[allow(dead_code)]
 fn is_list_term_separator(decoded: &str) -> bool {
     let trimmed = decoded.trim();
     if trimmed.starts_with('—') {

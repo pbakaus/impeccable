@@ -899,6 +899,14 @@ pub fn eyebrow_dom_skip_reason(
     if el.query_selector("a, button, input, select, textarea, time").is_some() {
         return Some("contains interactive or <time> descendant");
     }
+    // Preserve any eyebrow containing a brand mark or icon graphic (`<img>`, `<svg>`, etc.).
+    if element_is_brand_mark(el)
+        || el
+            .query_selector("img, svg, picture, canvas, video, object, embed")
+            .is_some()
+    {
+        return Some("contains brand mark or icon graphic");
+    }
     // Check if inside card / pricing tier / article / nav / header / footer / dialog.
     if el
         .closest("article, nav, header, footer, aside, dialog, [role=\"dialog\"]")

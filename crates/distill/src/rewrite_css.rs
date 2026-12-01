@@ -34,6 +34,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::HashSet;
 
+#[allow(dead_code)]
 static BEZIER_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
         r"cubic-bezier\(\s*([0-9.-]+)\s*,\s*([0-9.-]+)\s*,\s*([0-9.-]+)\s*,\s*([0-9.-]+)\s*\)",
@@ -44,6 +45,7 @@ static BEZIER_RE: Lazy<Regex> = Lazy::new(|| {
 static PSEUDO_EL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"::?[a-zA-Z-]+(\([^)]*\))?").expect("PSEUDO_EL_RE"));
 
+#[allow(dead_code)]
 static REPEATING_GRADIENT_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)repeating-(?:linear|radial|conic)-gradient\s*\(")
         .expect("REPEATING_GRADIENT_RE")
@@ -133,6 +135,7 @@ pub fn rewrite_css_file_with_docs(
     let mut edits = Vec::new();
     let mut skipped = Vec::new();
     rewrite_css_rules(&parsed, &ctx, &mut edits, &mut skipped);
+    cleanup_orphan_keyframes(source, &[(0, source.len())], &mut edits);
     (edits, skipped)
 }
 
@@ -357,41 +360,25 @@ fn collapse_dead_css_rule(
 fn run_checks_for_rule(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
-    rounded_hosts: &HashSet<String>,
-    reset_square_hosts: &HashSet<String>,
+    _rounded_hosts: &HashSet<String>,
+    _reset_square_hosts: &HashSet<String>,
     ctx: &CssRewriteCtx<'_>,
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    // Strict 7-rule allowlist: only run the proven mechanical CSS rules
+    // (codex-grid-background, dark-glow, radial-halo, radial-spotlight-glow,
+    // extreme-negative-tracking, gradient-text). All other rules (pulsing-dot,
+    // repeating-stripes-gradient, side-tab, border-accent-on-rounded,
+    // bounce-easing) are intentionally disabled and left to the model.
     if ctx.allows("gradient-text") {
         check_rule_gradient_text(rule, matched_els, ctx, edits, skipped);
-    }
-    // Note: `border-accent-on-rounded` is intentionally disabled (0 safe edits in corpus review).
-    if ctx.allows("side-tab") {
-        check_rule_side_tab(
-            rule,
-            matched_els,
-            rounded_hosts,
-            reset_square_hosts,
-            ctx,
-            edits,
-            skipped,
-        );
     }
     if ctx.allows("dark-glow") {
         check_rule_dark_glow(rule, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("radial-halo") || ctx.allows("radial-spotlight-glow") {
         check_rule_radial_glow(rule, matched_els, ctx, edits, skipped);
-    }
-    if ctx.allows("bounce-easing") {
-        check_rule_bounce_easing(rule, matched_els, ctx, edits, skipped);
-    }
-    if ctx.allows("pulsing-dot") {
-        check_rule_pulsing_dot(rule, matched_els, ctx, edits, skipped);
-    }
-    if ctx.allows("repeating-stripes-gradient") {
-        check_rule_repeating_stripes(rule, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("codex-grid-background") {
         check_rule_grid_background(rule, matched_els, ctx, edits, skipped);
@@ -440,7 +427,18 @@ fn push_decl_delete(
     detail: String,
     edits: &mut Vec<SpanEdit>,
 ) {
-    let (start, end) = expand_whole_line_deletion(source, decl.full_start, decl.full_end);
+    let (start, mut end) = expand_whole_line_deletion(source, decl.full_start, decl.full_end);
+    // Avoid leaving double spaces on single-line CSS rules when deleting a middle declaration.
+    if start == decl.full_start && end == decl.full_end {
+        let bytes = source.as_bytes();
+        if start > 0
+            && bytes[start - 1] == b' '
+            && end < bytes.len()
+            && bytes[end] == b' '
+        {
+            end += 1;
+        }
+    }
     edits.push(SpanEdit {
         start,
         end,
@@ -473,6 +471,16 @@ fn push_value_replace(
 }
 
 // ─── 1. gradient-text ─────────────────────────────────────────────────────────
+
+/// Returns `true` if a CSS color value renders fully transparent (`transparent`,
+/// `rgba(0, 0, 0, 0)`, `rgb(0 0 0 / 0)`, `#0000`, `#00000000`, `hsla(..., 0)`).
+fn is_transparent_color_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.eq_ignore_ascii_case("transparent") {
+        return true;
+    }
+    parse_any_color(Some(trimmed)).is_some_and(|c| c.alpha_or_one() <= 0.01)
+}
 
 fn check_rule_gradient_text(
     rule: &CssRuleSpan,
@@ -559,6 +567,31 @@ fn check_rule_gradient_text(
         return;
     }
 
+    // If this is a decorative `::before` / `::after` shimmer overlay duplicating the label
+    // (`position: absolute` + `content: attr(...)`), delete the whole pseudo-element overlay
+    // instead of leaving an orphan transparent/duplicate overlay rule behind.
+    let is_pseudo = rule.selector.contains("::before")
+        || rule.selector.contains("::after")
+        || rule.selector.contains(":before")
+        || rule.selector.contains(":after");
+    let is_abs_overlay = rule.decls.iter().any(|d| {
+        d.prop_lower == "position" && d.value_raw.eq_ignore_ascii_case("absolute")
+    });
+    if is_pseudo && is_abs_overlay {
+        let (start, end) =
+            expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+        edits.push(SpanEdit {
+            start,
+            end,
+            replacement: String::new(),
+            rule: "gradient-text".to_string(),
+            line,
+            action: "remove-orphan-pseudo-rule".to_string(),
+            detail: format!("remove decorative gradient-text shimmer overlay `{}`", rule.selector),
+        });
+        return;
+    }
+
     for d in &rule.decls {
         match d.prop_lower.as_str() {
             "background-clip" | "-webkit-background-clip"
@@ -573,25 +606,23 @@ fn check_rule_gradient_text(
                     edits,
                 );
             }
-            "-webkit-text-fill-color"
-                if d.value_raw.eq_ignore_ascii_case("transparent") =>
-            {
+            "-webkit-text-fill-color" if is_transparent_color_value(&d.value_raw) => {
                 push_decl_delete(
                     ctx.file_source,
                     d,
                     "gradient-text",
                     "remove-css-decl",
-                    format!("remove `-webkit-text-fill-color: transparent` on {}", rule.selector),
+                    format!("remove `-webkit-text-fill-color: {}` on {}", d.value_raw, rule.selector),
                     edits,
                 );
             }
-            "color" if d.value_raw.eq_ignore_ascii_case("transparent") => {
+            "color" if is_transparent_color_value(&d.value_raw) => {
                 push_decl_delete(
                     ctx.file_source,
                     d,
                     "gradient-text",
                     "remove-css-decl",
-                    format!("remove `color: transparent` on {} to inherit solid ink", rule.selector),
+                    format!("remove `color: {}` on {} to inherit solid ink", d.value_raw, rule.selector),
                     edits,
                 );
             }
@@ -607,13 +638,167 @@ fn check_rule_gradient_text(
                     edits,
                 );
             }
+            // Clean dead paired background-* declarations that only existed for the clipped text gradient.
+            "background-size"
+            | "background-position"
+            | "background-position-x"
+            | "background-position-y"
+            | "background-repeat"
+            | "background-origin"
+            | "background-attachment" => {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-css-decl",
+                    format!("remove dead `{}` paired with text gradient on {}", d.prop_lower, rule.selector),
+                    edits,
+                );
+            }
+            // Clean dead gradient-sweep animation if the referenced @keyframes only animates background-position.
+            "animation" | "animation-name"
+                if animation_targets_only_bg_position(&d.value_raw, ctx.full_css) =>
+            {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-css-decl",
+                    format!("remove dead gradient-sweep `{}` on {}", d.prop_lower, rule.selector),
+                    edits,
+                );
+            }
             _ => {}
         }
     }
 }
 
+fn animation_targets_only_bg_position(anim_val: &str, full_css: &str) -> bool {
+    let lower_css = full_css.to_ascii_lowercase();
+    for tok in anim_val.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+        let name = tok.trim();
+        if name.is_empty()
+            || name.chars().next().is_some_and(|c| c.is_ascii_digit())
+            || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "infinite"
+                    | "normal" | "reverse" | "alternate" | "alternate-reverse" | "none"
+                    | "forwards" | "backwards" | "both" | "running" | "paused"
+            )
+        {
+            continue;
+        }
+        let needle = format!("@keyframes {}", name.to_ascii_lowercase());
+        if let Some(pos) = lower_css.find(&needle) {
+            if let Some(body) = extract_braced_block(full_css, pos) {
+                let body_lower = body.to_ascii_lowercase();
+                if body_lower.contains("background-position")
+                    && !body_lower.contains("transform")
+                    && !body_lower.contains("opacity")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_braced_block(css: &str, from: usize) -> Option<&str> {
+    let open_rel = css[from..].find('{')?;
+    let start = from + open_rel;
+    let bytes = css.as_bytes();
+    let mut depth = 0usize;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(&css[start..=i]);
+            }
+        }
+    }
+    None
+}
+
+/// Remove any `@keyframes <name> { ... }` block that became unreferenced after
+/// our edits removed the animation / decorative element that used it.
+pub fn cleanup_orphan_keyframes(
+    source: &str,
+    css_ranges: &[(usize, usize)],
+    edits: &mut Vec<SpanEdit>,
+) {
+    if edits.is_empty() || css_ranges.is_empty() {
+        return;
+    }
+    // Collect candidate animation names mentioned inside deleted spans.
+    let mut removed_text = String::new();
+    for e in edits.iter() {
+        if e.start < e.end && e.end <= source.len() && e.replacement.is_empty() {
+            removed_text.push_str(&source[e.start..e.end]);
+            removed_text.push('\n');
+        }
+    }
+    if removed_text.is_empty() {
+        return;
+    }
+    let (tentative, _) = crate::edit::apply_span_edits(source, edits.clone());
+    let primary_rule = edits[0].rule.clone();
+
+    let mut kf_edits = Vec::new();
+    for &(r_start, r_end) in css_ranges {
+        if r_start >= r_end || r_end > source.len() {
+            continue;
+        }
+        let slice = &source[r_start..r_end];
+        let lower = slice.to_ascii_lowercase();
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find("@keyframes") {
+            let kf_rel = pos + rel;
+            let after_kw = kf_rel + "@keyframes".len();
+            let rest = &slice[after_kw..];
+            let trimmed_start = rest.len() - rest.trim_start().len();
+            let name_start = after_kw + trimmed_start;
+            let name_end = slice[name_start..]
+                .find(|c: char| c.is_ascii_whitespace() || c == '{')
+                .map(|o| name_start + o)
+                .unwrap_or(name_start);
+            let kf_name = slice[name_start..name_end].trim();
+            let Some(block) = extract_braced_block(slice, name_end) else {
+                break;
+            };
+            let block_end_rel = (block.as_ptr() as usize - slice.as_ptr() as usize) + block.len();
+            pos = block_end_rel;
+
+            if kf_name.is_empty() || !removed_text.contains(kf_name) {
+                continue;
+            }
+            // Count occurrences of `kf_name` in `tentative`: if it only appears once
+            // (its own `@keyframes <name>` definition), it is an orphan!
+            let occurrences = tentative.matches(kf_name).count();
+            if occurrences <= 1 {
+                let abs_start = r_start + kf_rel;
+                let abs_end = r_start + block_end_rel;
+                let (del_start, del_end) = expand_whole_line_deletion(source, abs_start, abs_end);
+                kf_edits.push(SpanEdit {
+                    start: del_start,
+                    end: del_end,
+                    replacement: String::new(),
+                    rule: primary_rule.clone(),
+                    line: line_of_offset(source, abs_start),
+                    action: "remove-orphan-keyframes".to_string(),
+                    detail: format!("remove unreferenced `@keyframes {kf_name}`"),
+                });
+            }
+        }
+    }
+    edits.extend(kf_edits);
+}
+
 // ─── 2. side-tab & border-accent-on-rounded ───────────────────────────────────
 
+#[allow(dead_code)]
 fn check_rule_side_tab(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -927,12 +1112,14 @@ fn check_rule_side_tab(
     }
 }
 
+#[allow(dead_code)]
 fn element_is_rounded(el: &StaticElement<'_>) -> bool {
     let style = el.style();
     let corners = resolve_side_accent_corners(el, style, pf0(sv(style, "width")));
     corners_round(corners.as_ref())
 }
 
+#[allow(dead_code)]
 fn rule_declares_rounded(rule: &CssRuleSpan) -> bool {
     rule.decls.iter().rev().any(|d| {
         (d.prop_lower == "border-radius"
@@ -943,6 +1130,7 @@ fn rule_declares_rounded(rule: &CssRuleSpan) -> bool {
     })
 }
 
+#[allow(dead_code)]
 fn is_inset_side_stripe_layer(layer: &str) -> bool {
     let lower = layer.to_ascii_lowercase();
     if !lower.contains("inset") {
@@ -968,6 +1156,7 @@ fn is_inset_side_stripe_layer(layer: &str) -> bool {
     x >= 1.0 && x <= 12.0 && y <= 0.5 && blur <= 0.5 && spread <= 0.5
 }
 
+#[allow(dead_code)]
 fn extract_border_width_px(val: &str) -> Option<f64> {
     for tok in val.split_whitespace() {
         if let Some(px) = css_length_to_px(tok) {
@@ -1496,6 +1685,7 @@ fn extract_trailing_color_after_gradient(layer: &str) -> Option<String> {
 
 // ─── 5. bounce-easing ─────────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn check_rule_bounce_easing(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -1573,6 +1763,7 @@ fn check_rule_bounce_easing(
 
 // ─── 6. pulsing-dot ───────────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn check_rule_pulsing_dot(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -1696,6 +1887,7 @@ fn check_rule_pulsing_dot(
     }
 }
 
+#[allow(dead_code)]
 fn extract_keyframes_css(css: &str) -> String {
     let lower = css.to_ascii_lowercase();
     let mut out = String::new();
@@ -1729,6 +1921,7 @@ fn extract_keyframes_css(css: &str) -> String {
 
 // ─── 7. repeating-stripes-gradient ────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn check_rule_repeating_stripes(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -1832,6 +2025,7 @@ fn check_rule_repeating_stripes(
 /// Returns true when a `repeating-linear-gradient(...)` paints thin hairline
 /// stripes / dashes (<= 1.5px band width, e.g. timeline connectors or rules)
 /// or is used on a 1px-wide/1px-tall element.
+#[allow(dead_code)]
 fn is_thin_hairline_stripe(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     let Some(open) = lower.find("repeating-linear-gradient(").map(|p| p + "repeating-linear-gradient(".len()) else {
@@ -1951,13 +2145,16 @@ fn check_rule_grid_background(
     }
     if removed_bg_image && !keeps_url_image {
         for d in &rule.decls {
-            if d.prop_lower == "background-size" {
+            if matches!(
+                d.prop_lower.as_str(),
+                "background-size" | "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask"
+            ) {
                 push_decl_delete(
                     ctx.file_source,
                     d,
                     "codex-grid-background",
                     "remove-grid-background-size",
-                    format!("remove paired background-size on {}", rule.selector),
+                    format!("remove paired `{}` on {}", d.prop_lower, rule.selector),
                     edits,
                 );
             }

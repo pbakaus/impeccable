@@ -290,13 +290,27 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
     map
 }
 
+/// Strict allowlist of deterministic mechanical slop rules enabled in `distill-fix`.
+/// Every other slop rule (pulsing-dot, repeating-stripes-gradient, side-tab,
+/// border-accent-on-rounded, em-dash-overuse, bounce-easing, kicker-above-heading,
+/// blinking-cursor, plus creative/style rules) is intentionally left to the model.
+pub const ALLOWED_RULES: &[&str] = &[
+    "codex-grid-background",
+    "dark-glow",
+    "radial-halo",
+    "radial-spotlight-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
+    "hero-eyebrow-chip",
+];
+
 fn filter_effective_rules(
     flagged: &HashSet<String>,
     user_rules: Option<&HashSet<String>>,
 ) -> HashSet<String> {
     flagged
         .iter()
-        .filter(|r| r.as_str() != "border-accent-on-rounded")
+        .filter(|r| ALLOWED_RULES.contains(&r.as_str()))
         .filter(|r| user_rules.map_or(true, |u| u.contains(r.as_str())))
         .cloned()
         .collect()
@@ -785,60 +799,102 @@ body { background: #0f172a; color: #f8fafc; }
     }
 
     #[test]
-    fn em_dash_avoids_comma_splices_headings_and_field_separators() {
-        let html = r#"<!doctype html><html><body><main>
-<h3>R2 — Tooling — <code>cli</code></h3>
-<p>Text it by voice message — answers come back from your host at home.</p>
-<p>Ship faster — handed straight to your reviewers in seconds.</p>
-<p>Works offline — and via OAuth, so every workspace stays synced.</p>
-<p>Zero config — every build produces the same hash on every machine.</p>
-<p>Built in Rust — no runtime dependencies to manage anywhere.</p>
-<p>Clean diffs — review every line before applying changes locally.</p>
-<p>Fast checks — verify every page in milliseconds without a server.</p>
-<p>Safe defaults — dry-run prints every change before touching disk.</p>
-</main></body></html>"#;
-        let (out, outcome) = process_source(html, "prose-splice.html", "html", None);
-        assert!(outcome.changed);
-        assert!(out.contains("<h3>R2 — Tooling — <code>cli</code></h3>"), "headings must not be edited");
-        assert!(
-            out.contains("by voice message; answers come back"),
-            "independent clause must use semicolon, not comma splice: {out}"
-        );
-        assert!(out.contains("Ship faster, handed straight to your reviewers"));
-        assert!(out.contains("Works offline, and via OAuth"));
-    }
-
-    #[test]
-    fn kicker_series_removes_all_or_none() {
+    fn disabled_rules_never_emit_edits() {
         let html = r#"<!doctype html><html><head><style>
 h2 { font-size: 32px; }
 .k { font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; }
+.card { background: #fff; border: 1px solid #e5e7eb; border-left: 4px solid #6366f1; border-top: 4px solid #ec4899; border-radius: 12px; transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; animation: p 2s infinite; }
+.stripe { background-image: repeating-linear-gradient(45deg, #ccc 0 8px, transparent 8px 16px); }
+@keyframes p { 50% { opacity: 0.3; } }
 </style></head><body>
-<section><p class="k">Overview</p><h2>Product Tour Overview</h2></section>
-<section><p class="k">Billing</p><h2>Usage Metering</h2></section>
-<section><p class="k">Webhooks</p><h2>Signed Delivery</h2></section>
+<section><p class="k">Features</p><h2>Product Features</h2></section>
+<div class="card"><span class="dot"></span><div class="stripe"></div></div>
+<p>One — two — three — four — five — six — seven — eight — nine.</p>
 </body></html>"#;
-        let (out, outcome) = process_source(html, "series.html", "html", None);
-        assert!(!outcome.changed, "partial kicker series must be skipped completely: {:?}", outcome.edits);
+        let (out, outcome) = process_source(html, "disabled.html", "html", None);
+        assert!(
+            !outcome.changed,
+            "disabled rules (side-tab, border-accent-on-rounded, bounce-easing, pulsing-dot, repeating-stripes-gradient, kicker-above-heading, em-dash-overuse) must never edit: {:?}",
+            outcome.edits
+        );
         assert_eq!(out, html);
     }
 
     #[test]
-    fn dead_code_cleanup_removes_empty_rules_orphan_pseudos_and_empty_style_attr() {
+    fn gradient_text_resets_rgba_transparent_and_unwraps_bare_span_and_cleans_shimmer() {
+        let html = r#"<!doctype html><html><head><style>
+.label {
+  background-image: linear-gradient(90deg, #6366f1, #ec4899);
+  background-size: 260% 100%;
+  background-position: 0% 50%;
+  background-clip: text;
+  color: rgba(0, 0, 0, 0);
+  animation: sweep 4s linear infinite;
+}
+.btn::after {
+  content: attr(data-label);
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(90deg, #6366f1, #ec4899);
+  background-clip: text;
+  color: rgba(0, 0, 0, 0);
+}
+@keyframes sweep { 0% { background-position: 0% 50%; } 100% { background-position: 100% 50%; } }
+</style></head><body>
+<h1 class="label">Deploy fast</h1>
+<button class="btn" data-label="Ask AI">Ask AI</button>
+<h2>Vibe <span class="bg-gradient-to-r from-indigo-500 to-pink-500 bg-clip-text text-transparent">Coded.</span></h2>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "grad-clean.html", "html", None);
+        assert!(outcome.changed, "expected gradient-text rewrites");
+        assert!(!out.contains("rgba(0, 0, 0, 0)"), "transparent rgba color must be removed: {out}");
+        assert!(!out.contains("background-size:"), "dead background-size must be removed: {out}");
+        assert!(!out.contains("background-position:"), "dead background-position must be removed: {out}");
+        assert!(!out.contains("@keyframes sweep"), "orphan sweep keyframes must be removed: {out}");
+        assert!(!out.contains(".btn::after"), "decorative shimmer ::after overlay must be removed: {out}");
+        assert!(out.contains("<h2>Vibe Coded.</h2>"), "bare <span> must be unwrapped cleanly: {out}");
+    }
+
+    #[test]
+    fn hero_eyebrow_chip_keeps_brand_icons_and_preserves_tag_balance() {
+        let html = r#"<!doctype html><html><head><style>
+h1 { font-size: 56px; }
+.eb { font-size: 12px; text-transform: uppercase; letter-spacing: 0.16em; }
+</style></head><body>
+<section><div class="eb"><svg width="16" height="16"><circle cx="8" cy="8" r="8"/></svg> Pricing</div><h1>Simple Pricing</h1></section>
+<section><div class="eb">Pricing</div><h1>Simple Pricing</h1></section>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "eyebrow-icon.html", "html", None);
+        assert!(outcome.changed);
+        assert!(out.contains("<svg width=\"16\""), "eyebrow containing SVG icon must be preserved: {out}");
+        assert!(!out.contains("<div class=\"eb\">Pricing</div>"), "pure boilerplate eyebrow should be removed: {out}");
+        assert_eq!(out.matches("<div").count(), out.matches("</div>").count(), "div tags must remain balanced: {out}");
+    }
+
+    #[test]
+    fn dead_code_cleanup_removes_empty_rules_orphan_pseudos_empty_overlays_and_orphan_keyframes() {
         let html = r#"<!doctype html><html><head><style>
 body { background: #0b0d13; color: #fff; }
 .closing-cta::after { content: ""; position: absolute; inset: 0; background-image: radial-gradient(circle, rgba(99, 102, 241, 0.7), transparent 70%); pointer-events: none; }
-.grid-bg { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 32px 32px; }
+.grid-bg { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 32px 32px; mask-image: radial-gradient(ellipse, #000, transparent); }
+.orb { position: absolute; width: 320px; height: 320px; }
+@keyframes qr-drift { 0% { transform: translateY(0); } 100% { transform: translateY(10px); } }
 </style></head><body>
 <div class="closing-cta"><div class="grid-bg"></div><h1>Hello</h1></div>
-<span aria-hidden="true" style="background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 32px 32px;"></span>
+<div class="absolute inset-0 opacity-[0.04]" style="background-image: linear-gradient(rgb(46, 184, 92) 1px, transparent 1px), linear-gradient(90deg, rgb(46, 184, 92) 1px, transparent 1px); background-size: 60px 60px;"></div>
+<span class="orb absolute -right-[14%] block rounded-full blur-[6px] [animation:qr-drift_17s_ease-in-out_infinite]" style="background:radial-gradient(circle at 30% 30%, rgba(70,125,255,0.24), rgba(70,125,255,0) 68%)"></span>
 </body></html>"#;
         let (out, outcome) = process_source(html, "dead-code.html", "html", None);
         assert!(outcome.changed, "expected dead-code cleanup edits");
         assert!(!out.contains(".closing-cta::after"), "orphan pseudo-element should be removed: {out}");
         assert!(!out.contains(".grid-bg {"), "paintless decorative overlay rule should be removed: {out}");
+        assert!(!out.contains("<div class=\"grid-bg\"></div>"), "dead .grid-bg overlay div should be removed: {out}");
+        assert!(!out.contains("opacity-[0.04]"), "empty absolute grid overlay div should be removed: {out}");
+        assert!(!out.contains("qr-drift_17s"), "empty blurred drifting orb span should be removed: {out}");
+        assert!(!out.contains("@keyframes qr-drift"), "orphan @keyframes qr-drift should be removed: {out}");
         assert!(!out.contains("style=\"\""), "empty style attribute must never remain: {out}");
-        assert!(!out.contains("<span aria-hidden=\"true\""), "empty decorative overlay span should be removed: {out}");
+        assert!(!out.contains("class=\"\""), "empty class attribute must never remain: {out}");
     }
 
     #[test]
@@ -877,7 +933,7 @@ h1 { font-size: 56px; }
     }
 
     #[test]
-    fn em_dash_rewrite_preserves_code_quotes_and_attributions() {
+    fn em_dash_overuse_is_disabled_in_allowlist() {
         let html = r#"<!doctype html><html><body><main>
 <p>One — two — three.</p>
 <p>Alpha — beta, gamma — delta.</p>
@@ -889,12 +945,8 @@ h1 { font-size: 56px; }
 <footer>— Jane Doe</footer>
 </main></body></html>"#;
         let (out, outcome) = process_source(html, "prose.html", "html", None);
-        assert!(outcome.changed);
-        assert!(out.contains("<p>One, two, three.</p>"));
-        assert!(out.contains("<p>Alpha (beta, gamma) delta.</p>"));
-        assert!(out.contains("<code>a — b — c</code>"));
-        assert!(out.contains("<blockquote>Quote — Author</blockquote>"));
-        assert!(out.contains("<footer>— Jane Doe</footer>"));
+        assert!(!outcome.changed, "em-dash-overuse is disabled in the allowlist");
+        assert_eq!(out, html);
     }
 
     #[test]

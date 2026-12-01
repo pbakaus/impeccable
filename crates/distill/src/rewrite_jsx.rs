@@ -103,6 +103,7 @@ pub fn rewrite_jsx_file(
                 cls.val_end,
                 0,
                 0,
+                None,
                 &tag_lower,
                 role,
                 is_brand,
