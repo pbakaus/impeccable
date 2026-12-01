@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
-import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
+import { stageFirefox, stageStore, storeManifest } from '../scripts/lib/extension-manifests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -771,4 +771,13 @@ describe('extension findings list on the page', () => {
       { tabId: 7, action: 'unhighlight' },
     ]);
   });
+});
+
+// The listing describes the store build (scripts/lib/extension-manifests.js `storeManifest`): the store rejects an
+// item whose permissions it does not justify.
+it('the store listing justifies every permission the store build asks for, and has notes for its version', () => {
+  const manifest = storeManifest(JSON.parse(readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8')));
+  const listing = readFileSync(path.join(ROOT, 'extension/STORE_LISTING.md'), 'utf8');
+  assert.deepEqual(manifest.permissions.filter((permission) => !listing.includes(`- **${permission}**:`)), []);
+  assert.ok(listing.includes(`version notes for ${manifest.version}`));
 });
