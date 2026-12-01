@@ -572,8 +572,17 @@ fn logical_margins_and_invalid_widths() {
     assert_eq!(band("margin-inline: 24px 0;"), vec!["<section> \"b\": children flush against bg on right (no inset)".to_string()]);
     assert_eq!(band("width: calc(100%-32px); margin-inline: auto;"), flush);
     assert_eq!(band("width: 100% - 32px; margin-inline: auto;"), flush);
+    // A keyword arm invalidates the min(); a minimum width or a flex parent
+    // can stretch the box back to the edges.
+    assert_eq!(band("width: min(1160px, 100% - 32px, auto); margin-inline: auto;"), flush);
+    assert_eq!(band("width: calc(100% - 32px); min-width: 100%; margin-inline: auto;"), flush);
     // An arm of a nested max() is not an arm of the min().
     assert_eq!(band("width: min(900px, max(100%, 100% - 40px, 50%)); margin-inline: auto;"), flush);
+    let flex_band = scan(&page(
+        ".b { background: #1e293b; padding: 24px 0; display: flex; } .c { flex-grow: 1; width: calc(100% - 32px); margin-inline: auto; }",
+        "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+    ));
+    assert_eq!(flex_band, flush);
     assert_eq!(
         band("--g: 32px; width: min(1160px, 100% - var(--g)); margin-inline: auto;"),
         Vec::<String>::new()

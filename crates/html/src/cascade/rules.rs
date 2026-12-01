@@ -337,6 +337,9 @@ fn extra_specified_expansions(prop: &str, value: &str) -> Vec<Expanded> {
         // A box that centres its text inside a minimum height insets it
         // without padding (#1596).
         "min-height" => vec![("minHeight".into(), v.to_string())],
+        // A minimum width can widen a box centred inside a narrower one
+        // back to its container's edges (#1721).
+        "min-width" => vec![("minWidth".into(), v.to_string())],
         // `var()` and CSS-wide keywords resolve later, per longhand; the
         // stripe adapter picks the keyword out of the resolved list.
         "flex-flow" | "place-items" | "place-self"

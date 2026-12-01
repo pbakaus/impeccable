@@ -453,7 +453,14 @@ fn centred_width_gap(el: &StaticElement<'_>, style: &StyleValues) -> Option<f64>
         ),
         d => matches!(d, "block" | "flow-root" | "flex" | "grid" | "list-item" | "table"),
     };
+    // A flex item may grow past its width (and its auto margins then take
+    // no space), and a minimum width may widen it back to the edges.
+    let flex_item = el.parent_element().is_some_and(|p| {
+        matches!(js::to_lower_case(js::trim(sv(p.style(), "display"))).as_str(), "flex" | "inline-flex")
+    });
     if !block
+        || flex_item
+        || !matches!(lower("minWidth").as_str(), "" | "auto" | "0" | "0px")
         || !matches!(lower("float").as_str(), "" | "none")
         || matches!(lower("position").as_str(), "absolute" | "fixed")
     {
@@ -468,6 +475,11 @@ fn centred_width_gap(el: &StaticElement<'_>, style: &StyleValues) -> Option<f64>
             .collect(),
         None => vec![calc(&width)?],
     };
+    // A keyword arm (`auto`) makes the whole `min()` invalid, so the browser
+    // drops the width.
+    if arms.iter().any(|a| a.is_empty() || a.chars().all(|c| c.is_ascii_alphabetic() || c == '-')) {
+        return None;
+    }
     arms.iter()
         .filter_map(|arm| {
             // `100% - <length>`, spaced as CSS requires, and a plain px or
