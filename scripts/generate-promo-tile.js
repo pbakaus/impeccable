@@ -70,7 +70,7 @@ const svg = `
   <!-- Small badge top-right -->
   <g transform="translate(338, 28)">
     <rect width="74" height="20" rx="10" fill="${TEXT}" fill-opacity="0.06"/>
-    <text x="37" y="14" text-anchor="middle" font-family="-apple-system, system-ui, sans-serif" font-size="10" font-weight="500" fill="${TEXT_DIM}" letter-spacing="0.04em">DEVTOOLS</text>
+    <text x="37" y="14" text-anchor="middle" font-family="-apple-system, system-ui, sans-serif" font-size="10" font-weight="500" fill="${TEXT_DIM}" letter-spacing="0.04em">SIDE PANEL</text>
   </g>
 
   <!-- Demo card group (centered, slightly offset) -->
@@ -121,7 +121,7 @@ const svg = `
   <text x="28" y="262"
         font-family="-apple-system, system-ui, sans-serif"
         font-size="11" fill="${TEXT_DIM}" letter-spacing="0.01em">
-    24 detections · Open DevTools and see what needs fixing.
+    24 detections · Open the side panel and scan.
   </text>
 </svg>
 `;

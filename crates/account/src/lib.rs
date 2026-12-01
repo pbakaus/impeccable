@@ -15,18 +15,23 @@ pub mod critiques;
 mod design_read;
 pub mod health;
 pub mod http;
+pub mod journeys;
 pub mod oauth;
 pub mod plans;
 pub mod prototypes;
+pub mod receipt;
 pub mod pro;
 pub mod session;
 pub mod setup;
 pub mod setup_status;
+mod sign_in_offer;
+pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
 mod stale_grant;
 pub mod store;
 pub mod switches;
 pub mod taste;
 mod upload_notice;
+pub mod uploads;
 pub mod world;
 
 use config::Account;
@@ -65,7 +70,7 @@ pub fn login(
     // leaves the machine signed in; replacing that sign-in is fine.)
     let started = {
         let _lock = store.lock()?;
-        store.state().map(|s| s.generation).unwrap_or(0)
+        store.recorded_state().map(|s| s.generation).unwrap_or(0)
     };
     let meta = oauth::metadata(&client, &account)?;
     let pending = oauth::start(&account, &meta)?;
@@ -79,7 +84,9 @@ pub fn login(
         .map_err(|e| format!("the account service did not accept the sign-in: {e}"))?;
     let (replaced, login) = {
         let lock = store.lock()?;
-        let previous = store.state();
+        // As recorded: a keychain sign-in this build can't use is still signed in, so
+        // its refresh meanwhile isn't mistaken for a logout.
+        let previous = store.recorded_state();
         // A logout since this attempt started, even one a newer sign-in
         // has followed, ends this attempt: it must not replace that sign-in.
         let signed_out_since = previous.as_ref().is_some_and(|s| {
@@ -152,6 +159,8 @@ pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> 
         // Always a tombstone, even with nothing stored: a sign-in still
         // waiting in the browser sees the generation move and stops.
         store.sign_out(&lock, state.as_ref(), store::Backend::File)?;
+        // The next sign-in, perhaps someone else's, chooses what's sent again (REN-2530).
+        uploads::clear(&account);
         pro::reset_holding(&lock, &account);
         let revoke = state
             .and_then(|s| s.revocation_endpoint)
@@ -485,6 +494,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
+        Err(SessionError::NotSignedIn) if Store::new(&account).keychain_unread() => {
+            io.err(&format!("Not signed in. {}\n", store::KEYCHAIN_UNREAD));
+            1
+        }
         Err(SessionError::NotSignedIn) => {
             io.err("Not signed in. Run `npx impeccable login`.\n");
             1
@@ -515,7 +528,7 @@ Options:
 
 /// Start the system browser on `url`. Never through a shell: the URL is an
 /// argument, so `&` and quotes in it are inert.
-fn open_browser(url: &str) -> bool {
+pub(crate) fn open_browser(url: &str) -> bool {
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {

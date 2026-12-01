@@ -236,7 +236,7 @@ pub fn browser_ws_url(endpoint: &CdpEndpoint) -> Result<String, String> {
         .strip_prefix("ws://")
         .or_else(|| ws.strip_prefix("wss://"))
         .and_then(|rest| rest.find('/').map(|i| rest[i..].to_string()))
-        .filter(|p| p.starts_with("/devtools/browser/"))
+        .filter(|p| p == "/devtools/browser" || p.starts_with("/devtools/browser/"))
         .ok_or_else(not_devtools)?;
     Ok(format!("ws://{authority}{path}"))
 }

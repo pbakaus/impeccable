@@ -2,7 +2,7 @@
 //
 //   - The refresh token outlives a browser restart, so it is kept on disk: in this extension's own IndexedDB. No
 //     content script can open it (a content script has its page's storage, never the extension's), and no website.
-//     Every page of this extension could (the popup, the side panel, the DevTools panel, the offscreen document): the
+//     Every page of this extension could (the popup, the side panel, the offscreen document): the
 //     boundary is this extension's own code, and only this file opens it. chrome.storage.local could be held to the
 //     same pages with `setAccessLevel('TRUSTED_CONTEXTS')`, but content scripts can read it until that call has run;
 //     IndexedDB needs no such call.
@@ -437,9 +437,13 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       return { ok: answer?.status === 204 || answer?.status === 404 };
     },
 
-    /** Asks the server for a short plan of a walk (`{ persona, task, url }`). `{ ok: true, plan }`, or `{ ok: false, why }` as `startWalk`. */
-    async planWalk(body) {
-      const answer = await call(issuer(), '/walks/plan?can=hears', body).catch(() => null);
+    /**
+     * Asks the server for a short plan of a walk (`{ persona, task, url }`). `{ ok: true, plan }`, or `{ ok: false, why }` as
+     * `startWalk`. `early`: asked before the person sent the task, as they paused writing it; a server that doesn't know
+     * the word plans it all the same.
+     */
+    async planWalk(body, { early = false } = {}) {
+      const answer = await call(issuer(), `/walks/plan?can=hears${early ? '&early=1' : ''}`, body).catch(() => null);
       if (answer?.status === 404) return { ok: false, why: 'unavailable' };
       if (notPro(answer)) return { ok: false, why: 'not-pro' };
       if (answer?.status === 403 && answer.json?.error === 'insufficient_scope') return { ok: false, why: 'scope' };
