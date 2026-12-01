@@ -337,6 +337,9 @@ fn extra_specified_expansions(prop: &str, value: &str) -> Vec<Expanded> {
         // A box that centres its text inside a minimum height insets it
         // without padding (#1596).
         "min-height" => vec![("minHeight".into(), v.to_string())],
+        // A minimum width can widen a box centred inside a narrower one
+        // back to its container's edges (#1721).
+        "min-width" => vec![("minWidth".into(), v.to_string())],
         // `var()` and CSS-wide keywords resolve later, per longhand; the
         // stripe adapter picks the keyword out of the resolved list.
         "flex-flow" | "place-items" | "place-self"
@@ -415,21 +418,24 @@ pub fn apply_static_declaration<K: Hash + Eq + Clone>(
     value: &str,
     meta: &DeclMeta,
 ) {
-    // A logical inline border or padding is the physical side it lands on in
-    // a left-to-right page: `border-inline-start` is `border-left`. Each form
-    // says whether its two-side property takes a start/end pair:
-    // `border-inline-width: 0 4px` and `padding-inline: 0 4px` do, while the
-    // `border-inline` shorthand gives both sides one value.
+    // A logical inline border, padding or margin is the physical side it
+    // lands on in a left-to-right page: `border-inline-start` is
+    // `border-left`. Each form says whether its two-side property takes a
+    // start/end pair: `border-inline-width: 0 4px` and `margin-inline: 0 auto`
+    // do, while the `border-inline` shorthand gives both sides one value.
     const BORDER: &[(&str, bool)] = &[("", false), ("-width", true), ("-style", true), ("-color", true)];
-    const PADDING: &[(&str, bool)] = &[("", true)];
+    const PAIR: &[(&str, bool)] = &[("", true)];
     let lower = js::to_lower_case(prop);
     for (logical, physical, forms) in [
         ("border-inline-start", &["border-left"][..], BORDER),
         ("border-inline-end", &["border-right"][..], BORDER),
         ("border-inline", &["border-left", "border-right"][..], BORDER),
-        ("padding-inline-start", &["padding-left"][..], PADDING),
-        ("padding-inline-end", &["padding-right"][..], PADDING),
-        ("padding-inline", &["padding-left", "padding-right"][..], PADDING),
+        ("padding-inline-start", &["padding-left"][..], PAIR),
+        ("padding-inline-end", &["padding-right"][..], PAIR),
+        ("padding-inline", &["padding-left", "padding-right"][..], PAIR),
+        ("margin-inline-start", &["margin-left"][..], PAIR),
+        ("margin-inline-end", &["margin-right"][..], PAIR),
+        ("margin-inline", &["margin-left", "margin-right"][..], PAIR),
     ] {
         if let Some(rest) = lower.strip_prefix(logical) {
             if let Some(&(_, takes_pair)) = forms.iter().find(|(suffix, _)| *suffix == rest) {

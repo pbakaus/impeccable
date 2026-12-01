@@ -433,6 +433,79 @@ fn side_len(style: &StyleValues, key: &str, font_size: Option<f64>) -> Option<f6
     }
 }
 
+/// The room a block centred by auto inline margins keeps on each side when
+/// its width takes a fixed length off its container's (#1721):
+/// `calc(100% - 32px)`, or a `min()` with such an arm
+/// (`min(1160px, 100% - 32px)`), leaves at least 16px either side at any
+/// container width. Auto margins only centre an in-flow block, and any
+/// other width (a `max-width` cap, `max()`, `vw`, an arm this engine cannot
+/// read) leaves no room it can know, so those get none.
+fn centred_width_gap(el: &StaticElement<'_>, style: &StyleValues) -> Option<f64> {
+    let lower = |k: &str| js::to_lower_case(js::trim(sv(style, k)));
+    let width = lower("width");
+    if !width.contains("100%") || lower("marginLeft") != "auto" || lower("marginRight") != "auto" {
+        return None;
+    }
+    let block = match lower("display").as_str() {
+        "" => matches!(
+            el.tag_lower().as_str(),
+            "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside" | "form" | "ul" | "ol"
+        ),
+        d => matches!(d, "block" | "flow-root" | "flex" | "grid" | "list-item" | "table"),
+    };
+    // An item of a flex row may grow past its width (and its auto margins
+    // then take no space), and a minimum width may widen it back to the
+    // edges. A column's growth is vertical, and a zero minimum widens nothing.
+    let row_item = el.parent_element().is_some_and(|p| {
+        let ps = p.style();
+        matches!(js::to_lower_case(js::trim(sv(ps, "display"))).as_str(), "flex" | "inline-flex")
+            && !js::to_lower_case(js::trim(sv(ps, "flexDirection"))).starts_with("column")
+    });
+    let min_width = lower("minWidth");
+    let widens = !(min_width.is_empty()
+        || min_width == "auto"
+        || (!min_width.contains('(') && parse_float(&min_width) == 0.0));
+    if !block
+        || row_item
+        || widens
+        || !matches!(lower("float").as_str(), "" | "none")
+        || matches!(lower("position").as_str(), "absolute" | "fixed")
+    {
+        return None;
+    }
+    let calc = |v: &str| v.trim().strip_prefix("calc(").and_then(|v| v.strip_suffix(')')).map(str::to_string);
+    // A bare `100% - 32px` is only valid as a `min()` arm, or inside `calc()`.
+    let arms: Vec<String> = match width.strip_prefix("min(").and_then(|v| v.strip_suffix(')')) {
+        Some(args) => impeccable_core::color::split_top_level_commas(args)
+            .into_iter()
+            .map(|a| calc(&a).unwrap_or(a))
+            .collect(),
+        None => vec![calc(&width)?],
+    };
+    // A keyword arm (`auto`) makes the whole `min()` invalid, so the browser
+    // drops the width.
+    if arms.iter().any(|a| a.is_empty() || a.chars().all(|c| c.is_ascii_alphabetic() || c == '-')) {
+        return None;
+    }
+    arms.iter()
+        .filter_map(|arm| {
+            // `100% - <length>`, spaced as CSS requires, and a plain px or
+            // rem length only: nothing left to evaluate.
+            let rest = arm.trim().strip_prefix("100%")?;
+            let len = rest.trim_start().strip_prefix('-')?;
+            if !rest.starts_with(char::is_whitespace) || !len.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let len = len.trim();
+            let (num, scale) = match len.strip_suffix("rem") {
+                Some(n) => (n, 16.0),
+                None => (len.strip_suffix("px")?, 1.0),
+            };
+            Some(num.parse::<f64>().ok()? * scale / 2.0)
+        })
+        .reduce(f64::max)
+}
+
 /// Whether `el` keeps its content off its top and bottom edges by centring
 /// it in a height, with no padding (#1596): a 44px touch row (`display: flex;
 /// align-items: center; min-height: 44px`) sets a 14px label about 13px off
@@ -672,6 +745,7 @@ fn insulates_side(
     if insulates(PAD_KEYS[s])
         || (margins_count && insulates(MARGIN_KEYS[s]))
         || (s % 2 == 0 && !is_offset_static(style) && centres_clear_of_edges(el, style))
+        || (s % 2 == 1 && !is_offset_static(style) && centred_width_gap(el, style).is_some_and(|g| g >= CHILD_INSULATE_THRESHOLD))
     {
         return true;
     }
