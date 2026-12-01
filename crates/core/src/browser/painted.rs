@@ -38,7 +38,7 @@
 //! `content-hidden-at-rest` is deliberately not gated: hidden text is what it
 //! reports.
 
-use super::dom::{class_attr, has_direct_text_longer_than, tag_lower, Dom, ElId, Rect};
+use super::dom::{class_attr, composed_parent, has_direct_text_longer_than, tag_lower, Dom, ElId, Rect};
 use super::element_checks::effective_opacity_dom;
 use super::page_checks::is_dialog_el;
 use super::text_geometry::{phrasing_text_extent, runs_a_track_inside};
@@ -670,7 +670,7 @@ fn unpainted_walk(
     // was not recorded cannot share it, so the element is kept.
     let toggled_off = own == OwnOpacity::Toggled
         && hides_by_visibility(dom, el)
-        && !dom.parent(el).is_some_and(|p| hides_by_visibility(dom, p));
+        && !composed_parent(dom, el).is_some_and(|p| hides_by_visibility(dom, p));
     if !toggled_off && dom.check_visibility(el) == Some(false) {
         return Some(Unpainted::NotRendered);
     }
@@ -692,7 +692,7 @@ fn unpainted_walk(
 
     match own {
         OwnOpacity::Toggled => {
-            if let Some(p) = dom.parent(el) {
+            if let Some(p) = composed_parent(dom, el) {
                 if effective_opacity_dom(dom, p) <= TRANSPARENT_FLOOR {
                     return Some(Unpainted::Transparent);
                 }
@@ -706,7 +706,7 @@ fn unpainted_walk(
             }
         }
         OwnOpacity::Measured => {
-            if let Some(p) = dom.parent(el) {
+            if let Some(p) = composed_parent(dom, el) {
                 if effective_opacity_dom(dom, p) <= TRANSPARENT_FLOOR {
                     return Some(Unpainted::Transparent);
                 }
@@ -763,7 +763,7 @@ fn unpainted_walk(
     let mut band = rect;
     // Whether the walk still tests overflow clips; it stops at `clip_root`.
     let mut clip_tests = true;
-    let mut cur = dom.parent(el);
+    let mut cur = composed_parent(dom, el);
     while let Some(p) = cur {
         let display = dom.style(p, "display");
         if display == "none" || js::to_lower_case(&dom.style(p, "contentVisibility")) == "hidden" {
@@ -814,7 +814,7 @@ fn unpainted_walk(
                 fixed_undecided = false;
             }
         }
-        cur = dom.parent(p);
+        cur = composed_parent(dom, p);
     }
 
     if placement == Placement::Fixed {
@@ -974,7 +974,7 @@ pub(crate) fn clipping_ancestors(dom: &dyn Dom, el: ElId) -> Vec<ElId> {
     let root = dom.document_element();
     let mut placement = Placement::of(dom, el);
     let mut out = Vec::new();
-    let mut cur = dom.parent(el);
+    let mut cur = composed_parent(dom, el);
     while let Some(p) = cur {
         if Some(p) == body || Some(p) == root {
             break;
@@ -988,7 +988,7 @@ pub(crate) fn clipping_ancestors(dom: &dyn Dom, el: ElId) -> Vec<ElId> {
             out.push(p);
             placement = Placement::of(dom, p);
         }
-        cur = dom.parent(p);
+        cur = composed_parent(dom, p);
     }
     out
 }
@@ -2534,7 +2534,7 @@ fn traced_to_an_end(dom: &dyn Dom, el: ElId, p: &str) -> bool {
 /// about what runs on them.
 fn fades_out_in_chain(dom: &dyn Dom, el: ElId, include_self: bool) -> bool {
     const MAX_ANCESTORS: usize = 64;
-    let mut cur = if include_self { Some(el) } else { dom.parent(el) };
+    let mut cur = if include_self { Some(el) } else { composed_parent(dom, el) };
     for _ in 0..MAX_ANCESTORS {
         let Some(c) = cur else { return false };
         if Some(c) == dom.body() || Some(c) == dom.document_element() {
@@ -2544,7 +2544,7 @@ fn fades_out_in_chain(dom: &dyn Dom, el: ElId, include_self: bool) -> bool {
         if !js::trim(&names).is_empty() && js::trim(&names) != "none" && fades_out_for_good(dom, c) {
             return true;
         }
-        cur = dom.parent(c);
+        cur = composed_parent(dom, c);
     }
     false
 }
@@ -4243,6 +4243,19 @@ mod tests {
         d.set_styles(wrap, &[("overflowX", "hidden"), ("overflowY", "hidden")]);
         d.set_rect(wrap, 40.0, 300.0, 0.0, 0.0);
         let p = d.add(Some(wrap), "p");
+        d.set_rect(p, 40.0, 300.0, 400.0, 60.0);
+        assert_eq!(why(&d, p), Some(Unpainted::ClippedOut));
+    }
+
+    /// The walk climbs out of an open shadow tree to its host, whose clip
+    /// hides the component's text as it hides light-DOM text.
+    #[test]
+    fn a_shadow_host_that_hides_overflow_clips_its_shadow_text() {
+        let (mut d, body) = page();
+        let host = d.add(Some(body), "topo-card");
+        d.set_styles(host, &[("overflowX", "hidden"), ("overflowY", "hidden")]);
+        d.set_rect(host, 40.0, 300.0, 0.0, 0.0);
+        let p = d.add_shadow_child(host, "p");
         d.set_rect(p, 40.0, 300.0, 400.0, 60.0);
         assert_eq!(why(&d, p), Some(Unpainted::ClippedOut));
     }
