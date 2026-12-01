@@ -11,7 +11,7 @@
 //        [--url https://github.com] [--csp]  [--messages] [--verbose]
 //
 //   --csp       also serve every fixture with `Content-Security-Policy: script-src 'self'`
-//   --messages  drive the popup and DevTools-panel message flows against B and check the answers
+//   --messages  drive the detector's message flow (popup/popup.js) against B and check the answers
 //
 // Exit 0 when every page is identical, 1 otherwise. Prints per-page timing
 // and, for B, snapshot size / rounds as the content script measured them.
@@ -167,9 +167,9 @@ for (const url of targets) {
 }
 
 if (has('--messages')) {
-  // Popup flow: an extension page sends { action: 'scan', tabId } and expects
-  // findings-updated; DevTools panel flow: connect a panel port and expect
-  // state + findings; toggle-overlays round trip.
+  // The detector's flow: an extension page sends { action: 'scan', tabId } and
+  // expects findings-updated; then the toggle-overlays round trip, and an
+  // outline on and off (highlight, unhighlight) by tab.
   const url = `http://127.0.0.1:${port}/should-flag.html`;
   const page = await B.browser.newPage();
   await page.goto(url, { waitUntil: 'networkidle0' });
@@ -180,30 +180,27 @@ if (has('--messages')) {
     const tabs = await chrome.tabs.query({});
     const tab = tabs.find((t) => t.url === targetUrl);
     const out = { tabId: tab?.id };
-    const got = { updated: null, panelState: null, panelFindings: null, toggled: null, sidebar: null };
+    const got = { updated: null, toggled: null };
     const done = new Promise((resolve) => {
       chrome.runtime.onMessage.addListener((m) => {
-        if (m.action === 'findings-updated' && m.tabId === tab.id) got.updated = m.findings.length;
+        if (m.action === 'findings-updated' && m.tabId === tab.id && m.scanComplete) {
+          got.updated = m.findings.length;
+          if (got.toggled === null) chrome.runtime.sendMessage({ action: 'toggle-overlays', tabId: tab.id });
+        }
         if (m.action === 'overlays-toggled-broadcast' && m.tabId === tab.id) got.toggled = m.visible;
-        if (got.updated !== null && got.panelFindings !== null && got.toggled !== null) resolve();
+        if (got.updated !== null && got.toggled !== null) resolve();
       });
       setTimeout(resolve, 20000);
-    });
-    const portP = chrome.runtime.connect({ name: `impeccable-panel-${tab.id}` });
-    portP.onMessage.addListener((m) => {
-      if (m.action === 'state') got.panelState = { injected: m.injected, findings: (m.findings || []).length };
-      if (m.action === 'findings') { got.panelFindings = m.findings.length; if (got.toggled === null) chrome.runtime.sendMessage({ action: 'toggle-overlays', tabId: tab.id }); }
     });
     chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id });
     await done;
     const state = await chrome.runtime.sendMessage({ action: 'get-state', tabId: tab.id });
     out.got = got;
     out.state = { injected: state.injected, findings: state.findings.length, overlaysVisible: state.overlaysVisible };
-    // Highlight round trip through the panel port
-    portP.postMessage({ action: 'highlight', selector: state.findings[0]?.selector });
+    // Highlight round trip, as the findings list sends it
+    await chrome.runtime.sendMessage({ action: 'highlight', tabId: tab.id, selector: state.findings[0]?.selector });
     await new Promise((r) => setTimeout(r, 300));
-    portP.postMessage({ action: 'unhighlight' });
-    portP.disconnect();
+    await chrome.runtime.sendMessage({ action: 'unhighlight', tabId: tab.id });
     return out;
   }, url);
   const overlays = await page.evaluate(() => ({
@@ -211,9 +208,9 @@ if (has('--messages')) {
     hidden: document.body.classList.contains('impeccable-hidden'),
     noWindowApi: typeof window.impeccableDetect === 'undefined',
   }));
-  const ok = result.got.updated > 0 && result.got.panelFindings > 0 && result.got.toggled === false && result.state.overlaysVisible === false && overlays.overlays > 0 && overlays.hidden && overlays.noWindowApi;
+  const ok = result.got.updated > 0 && result.got.toggled === false && result.state.overlaysVisible === false && overlays.overlays > 0 && overlays.hidden && overlays.noWindowApi;
   if (!ok) failures++;
-  console.log(`${ok ? 'OK       ' : 'FAILED   '} message flow: popup scan -> findings-updated(${result.got.updated}); panel port state(${JSON.stringify(result.got.panelState)}) findings(${result.got.panelFindings}); toggle -> broadcast visible=${result.got.toggled}, state.overlaysVisible=${result.state.overlaysVisible}; page: ${overlays.overlays} overlays, hidden=${overlays.hidden}, no window API=${overlays.noWindowApi}`);
+  console.log(`${ok ? 'OK       ' : 'FAILED   '} message flow: scan -> findings-updated(${result.got.updated}); toggle -> broadcast visible=${result.got.toggled}, state.overlaysVisible=${result.state.overlaysVisible}; page: ${overlays.overlays} overlays, hidden=${overlays.hidden}, no window API=${overlays.noWindowApi}`);
   await ext.close();
   await page.close();
 }

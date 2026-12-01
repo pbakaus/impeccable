@@ -72,6 +72,15 @@ refused unless `IMPECCABLE_HOME` is inside the user's profile: Windows
 files take the ACL of their directory, and only the profile is private by
 default. A same-user process can read the file backend.
 
+Only the released binary uses the keychain. `release-engine.yml` builds it with
+`IMPECCABLE_RELEASE_BUILD=1`, which the account crate reads at compile time. Any
+other build (cargo in a checkout, tests, evals) never calls into the keychain.
+macOS treats each fresh unsigned build as a new app and would prompt for the
+item. In such a build the file backend is the default and
+`IMPECCABLE_CREDENTIAL_STORE=keychain` is refused. A sign-in kept in the keychain
+reads as signed out, and `whoami` says to sign in under a scratch `IMPECCABLE_HOME`
+with the file store.
+
 One OS lock (`lock` in that directory) covers login, logout and refresh.
 Every write re-reads under it and bumps the generation; a refresh that finds
 the generation moved adopts the newer tokens instead of reusing its refresh
@@ -90,7 +99,7 @@ backend, ask the keychain, or replace the CLI itself.
 |---|---|---|
 | `IMPECCABLE_ACCOUNT_URL` | The account service origin (the OAuth issuer). `https`, or `http` for a loopback host only. | `https://api.impeccable.style` |
 | `IMPECCABLE_HOME` | Root for account state (and the engine cache). | `~/.impeccable` |
-| `IMPECCABLE_CREDENTIAL_STORE` | `keychain` or `file` for a new sign-in. A sign-in remembers its store, so set it once for `login`. Use `file` where the session has no usable macOS keychain (SSH, a changed `HOME`): `login` names this way out when the keychain refuses. | `keychain` on macOS and Windows, `file` elsewhere |
+| `IMPECCABLE_CREDENTIAL_STORE` | `keychain` or `file` for a new sign-in. A sign-in remembers its store, so set it once for `login`. Use `file` where the session has no usable macOS keychain (SSH, a changed `HOME`): `login` names this way out when the keychain refuses. | `keychain` in the released binary on macOS and Windows, `file` elsewhere and in every build from source |
 | `IMPECCABLE_NO_BROWSER` | Truthy: as `login --no-browser`. | unset |
 | `IMPECCABLE_LOGIN_TIMEOUT` | Seconds `login` waits for the browser. | `300` |
 

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <link rel="stylesheet" href="../shared/kinpaku.css">
+  <link rel="stylesheet" href="../shared/panel-kit.css">
+  <link rel="stylesheet" href="../shared/scan.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -11,30 +12,53 @@
     <h1>Impeccable</h1>
   </header>
 
-  <main id="panel-scan">
+  <main id="panel-scan" class="scan" data-state="rest">
+    <h2 class="scan-hd">Find the AI slop on any page.</h2>
     <div class="count" id="count-display">
       <span class="count-number" id="count-number">0</span>
-      <span class="count-rule" aria-hidden="true"></span>
       <span class="count-label" id="count-label">anti-patterns</span>
     </div>
-
-    <div class="pair">
-      <button class="btn" id="btn-copy-all" type="button" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>
-        <span id="copy-label">Copy all</span>
+    <p class="scan-clean">Nothing found on this page.</p>
+    <p class="scan-line" id="scan-error" role="status" aria-live="polite"></p>
+    <button class="btn btn-gold btn-big scan-go" id="btn-scan" type="button" aria-busy="false">
+      <span id="scan-label">Scan this page</span>
+      <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <svg class="ic arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+    </button>
+    <ul class="rule-chips" id="rule-chips"></ul>
+    <div class="findings-list" id="findings-list"></div>
+    <div class="scan-acts">
+      <button class="btn btn-gold" id="btn-copy-all" type="button" disabled>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>
+        <span id="copy-label">Copy for your agent</span>
       </button>
-      <button class="btn" id="btn-toggle" type="button" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <button class="btn btn-quiet" id="btn-toggle" type="button" disabled>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
         <span id="toggle-label">Hide outlines</span>
       </button>
+      <button class="btn btn-quiet" id="btn-settings" type="button" aria-expanded="false" aria-controls="scan-prefs">Settings</button>
     </div>
-
-    <button class="btn btn-scan" id="btn-scan" type="button">Scan page</button>
-
-    <p class="line" id="scan-error" role="status" aria-live="polite"></p>
+    <div class="scan-prefs" id="scan-prefs" hidden>
+      <div class="pref">
+        <span id="pref-line">Longest line</span>
+        <div class="pref-seg" role="radiogroup" aria-labelledby="pref-line">
+          <button id="line-80" type="button" role="radio" aria-checked="true">80</button>
+          <button id="line-120" type="button" role="radio" aria-checked="false" tabindex="-1">120</button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="pref-blur">Blur the page around a highlight</span>
+        <button class="switch" id="blur-switch" type="button" role="switch" aria-checked="true" aria-labelledby="pref-blur"></button>
+      </div>
+      <div class="rules-off" id="rules-off" hidden>
+        <h3 class="fl-h">Rules turned off</h3>
+        <ul class="off-list" id="rules-off-list"></ul>
+      </div>
+    </div>
   </main>
 
   <script src="../shared/findings-report.js"></script>
+  <script src="../shared/findings-list.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
