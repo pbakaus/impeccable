@@ -154,6 +154,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 }
 
 struct LinkedHtmlPage {
+    html_canon: PathBuf,
     html_path: String,
     html_source: String,
     link_span: (usize, usize),
@@ -274,11 +275,13 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
         }
 
         let before_counts = detect_slop_rule_counts(&html_source, &html_path, "html");
+        let html_canon = canonical_or_raw(html_file);
         for (css_canon, link_span) in matched_links {
             let mut doc = StaticDocument::parse(&html_source);
             let (css, _) = collect_static_css_text(&doc, html_dir, None, &html_path, None, None);
             build_static_style_map(&mut doc, &css, None, &html_path);
             map.entry(css_canon).or_default().push(LinkedHtmlPage {
+                html_canon: html_canon.clone(),
                 html_path: html_path.clone(),
                 html_source: html_source.clone(),
                 link_span,
@@ -316,6 +319,12 @@ fn filter_effective_rules(
         .collect()
 }
 
+struct HtmlCrossFileInfo {
+    rewritten: String,
+    deleted_text: String,
+    primary_rule: String,
+}
+
 pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     let mut files_to_scan: Vec<PathBuf> = Vec::new();
     for p in &opts.paths {
@@ -330,26 +339,166 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
     let linked_css = build_linked_css_index(&files_to_scan);
 
+    struct FileResult {
+        path: PathBuf,
+        orig: String,
+        rewritten: String,
+        outcome: FileOutcome,
+    }
+
+    let mut results: Vec<Option<FileResult>> = (0..files_to_scan.len()).map(|_| None).collect();
+    let mut html_canon_to_idx: HashMap<PathBuf, usize> = HashMap::new();
+    let mut html_cross_info: HashMap<PathBuf, HtmlCrossFileInfo> = HashMap::new();
+
+    // Pass 1: Process all non-CSS files first so linked stylesheets see post-edit HTML
+    // (enabling cross-file orphan `@keyframes` & arbitrary animation utility cleanup).
+    for (idx, file) in files_to_scan.iter().enumerate() {
+        let ext = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "css" {
+            continue;
+        }
+        let orig = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let path_str = file.to_string_lossy().into_owned();
+        let (rewritten, outcome) = process_source(&orig, &path_str, &ext, opts.rules.as_ref());
+        let canon = canonical_or_raw(file);
+        if matches!(ext.as_str(), "html" | "htm") {
+            html_canon_to_idx.insert(canon.clone(), idx);
+            if outcome.changed {
+                let mut deleted_text = String::new();
+                for e in &outcome.edits {
+                    if e.replacement.is_empty() && e.start < e.end && e.end <= orig.len() {
+                        deleted_text.push_str(&orig[e.start..e.end]);
+                        deleted_text.push('\n');
+                    }
+                }
+                let primary_rule = outcome
+                    .edits
+                    .first()
+                    .map(|e| e.rule.clone())
+                    .unwrap_or_default();
+                html_cross_info.insert(
+                    canon,
+                    HtmlCrossFileInfo {
+                        rewritten: rewritten.clone(),
+                        deleted_text,
+                        primary_rule,
+                    },
+                );
+            }
+        }
+        results[idx] = Some(FileResult {
+            path: file.clone(),
+            orig,
+            rewritten,
+            outcome,
+        });
+    }
+
+    // Pass 2: Process CSS files (with cross-file post-edit HTML awareness).
+    // Queue any deleted pure overlay classes (e.g. `.grid-bg` in linked.css) for Pass 3.
+    let mut pending_html_overlay_classes: HashMap<PathBuf, Vec<(String, String)>> = HashMap::new();
+    for (idx, file) in files_to_scan.iter().enumerate() {
+        let ext = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "css" {
+            continue;
+        }
+        let orig = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let path_str = file.to_string_lossy().into_owned();
+        let canon = canonical_or_raw(file);
+        let (rewritten, outcome) = if let Some(pages) = linked_css.get(&canon) {
+            let (rew, out) =
+                process_linked_css(&orig, &path_str, pages, &html_cross_info, opts.rules.as_ref());
+            if out.changed {
+                let removed_classes =
+                    rewrite_css::extract_deleted_overlay_classes(&orig, &out.edits);
+                if !removed_classes.is_empty() {
+                    for p in pages {
+                        let entry = pending_html_overlay_classes
+                            .entry(p.html_canon.clone())
+                            .or_default();
+                        for pair in &removed_classes {
+                            if !entry.iter().any(|(c, _)| c == &pair.0) {
+                                entry.push(pair.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            (rew, out)
+        } else {
+            process_source(&orig, &path_str, &ext, opts.rules.as_ref())
+        };
+        results[idx] = Some(FileResult {
+            path: file.clone(),
+            orig,
+            rewritten,
+            outcome,
+        });
+    }
+
+    // Pass 3: If a linked `.css` file removed a pure overlay rule (e.g. `.grid-bg`),
+    // delete the now-empty decorative overlay element (`<div class="grid-bg"></div>`)
+    // in the referencing HTML file too.
+    for (html_canon, classes) in pending_html_overlay_classes {
+        let Some(&idx) = html_canon_to_idx.get(&html_canon) else {
+            continue;
+        };
+        let Some(ref mut fr) = results[idx] else {
+            continue;
+        };
+        let path_str = fr.path.to_string_lossy().into_owned();
+        let extra =
+            rewrite_html::cleanup_dead_overlay_elements_for_classes(&fr.orig, &path_str, &classes);
+        if !extra.is_empty() {
+            let mut merged_edits = fr.outcome.edits.clone();
+            merged_edits.extend(extra);
+            let (new_rewritten, applied) = apply_span_edits(&fr.orig, merged_edits);
+            let changed = new_rewritten != fr.orig;
+            let diff = if changed {
+                unified_diff(&path_str, &fr.orig, &new_rewritten)
+            } else {
+                String::new()
+            };
+            fr.rewritten = new_rewritten;
+            fr.outcome.changed = changed;
+            fr.outcome.edits = applied;
+            fr.outcome.diff = diff;
+        }
+    }
+
     let mut outcomes = Vec::with_capacity(files_to_scan.len());
     let mut summary = RunSummary {
         files_scanned: files_to_scan.len(),
         ..Default::default()
     };
 
-    for file in files_to_scan {
-        let outcome = process_file(&file, opts.rules.as_ref(), opts.write, &linked_css)?;
-        if outcome.changed {
+    for item in results.into_iter().flatten() {
+        if opts.write && item.outcome.changed {
+            std::fs::write(&item.path, &item.rewritten)
+                .map_err(|e| format!("cannot write {}: {e}", item.path.display()))?;
+        }
+        if item.outcome.changed {
             summary.files_changed += 1;
         }
-        summary.total_edits += outcome.edits.len();
-        summary.total_skipped += outcome.skipped.len();
-        for e in &outcome.edits {
+        summary.total_edits += item.outcome.edits.len();
+        summary.total_skipped += item.outcome.skipped.len();
+        for e in &item.outcome.edits {
             *summary.edits_by_rule.entry(e.rule.clone()).or_insert(0) += 1;
         }
-        for s in &outcome.skipped {
+        for s in &item.outcome.skipped {
             *summary.skipped_by_rule.entry(s.rule.clone()).or_insert(0) += 1;
         }
-        outcomes.push(outcome);
+        outcomes.push(item.outcome);
     }
 
     Ok(RunOutcome {
@@ -525,6 +674,7 @@ fn process_linked_css(
     source: &str,
     path_str: &str,
     pages: &[LinkedHtmlPage],
+    html_cross_info: &HashMap<PathBuf, HtmlCrossFileInfo>,
     rules: Option<&HashSet<String>>,
 ) -> (String, FileOutcome) {
     // Union of rules flagged by the static detector on any referencing HTML page.
@@ -535,80 +685,129 @@ fn process_linked_css(
         }
     }
     let effective = filter_effective_rules(&flagged, rules);
-    if effective.is_empty() {
-        return (
-            source.to_string(),
-            FileOutcome {
-                path: path_str.to_string(),
-                changed: false,
-                edits: Vec::new(),
-                skipped: Vec::new(),
-                diff: String::new(),
+
+    let extra_html_stripped: Vec<String> = pages
+        .iter()
+        .map(|p| {
+            let html = html_cross_info
+                .get(&p.html_canon)
+                .map(|i| i.rewritten.as_str())
+                .unwrap_or(&p.html_source);
+            rewrite_css::strip_script_blocks(html)
+        })
+        .collect();
+
+    let mut verified_edits: Vec<SpanEdit> = Vec::new();
+    let mut skipped: Vec<SkipRecord> = Vec::new();
+
+    if !effective.is_empty() {
+        let doc_refs: Vec<&StaticDocument> = pages.iter().map(|p| &p.doc).collect();
+        let (raw_edits, raw_skipped) = rewrite_css::rewrite_css_file_with_context(
+            source,
+            &doc_refs,
+            &extra_html_stripped,
+            Some(&effective),
+        );
+        skipped.extend(raw_skipped);
+
+        // In-memory apples-to-apples post-verification: splice original vs rewritten CSS
+        // into each referencing HTML page and verify the detector count strictly drops.
+        let mut before_inlined: Vec<HashMap<String, usize>> = Vec::new();
+        if !raw_edits.is_empty() {
+            for p in pages {
+                let patched_before = splice_inline_css(&p.html_source, p.link_span, source);
+                before_inlined.push(detect_slop_rule_counts(&patched_before, &p.html_path, "html"));
+            }
+        }
+
+        let mut rules_present: Vec<String> = Vec::new();
+        for e in &raw_edits {
+            if !rules_present.contains(&e.rule) {
+                rules_present.push(e.rule.clone());
+            }
+        }
+        let mut kept_rules: HashSet<String> = HashSet::new();
+        for rule_id in rules_present {
+            let rule_edits: Vec<SpanEdit> = raw_edits
+                .iter()
+                .filter(|e| e.rule == rule_id)
+                .cloned()
+                .collect();
+            let (tentative_css, _) = apply_span_edits(source, rule_edits.clone());
+            if tentative_css == source {
+                continue;
+            }
+            let mut cleared_any = false;
+            for (p, b_counts) in pages.iter().zip(before_inlined.iter()) {
+                let before = b_counts.get(&rule_id).copied().unwrap_or(0);
+                if before == 0 {
+                    continue;
+                }
+                let patched_after = splice_inline_css(&p.html_source, p.link_span, &tentative_css);
+                let a_counts = detect_slop_rule_counts(&patched_after, &p.html_path, "html");
+                let after = a_counts.get(&rule_id).copied().unwrap_or(0);
+                if after < before {
+                    cleared_any = true;
+                    break;
+                }
+            }
+            if cleared_any {
+                kept_rules.insert(rule_id);
+            } else if let Some(first) = rule_edits.first() {
+                skipped.push(SkipRecord {
+                    rule: rule_id,
+                    line: first.line,
+                    snippet: first.detail.clone(),
+                    reason: "rewrite did not clear any detector finding for this rule".to_string(),
+                });
+            }
+        }
+
+        verified_edits = raw_edits
+            .into_iter()
+            .filter(|e| kept_rules.contains(&e.rule))
+            .collect();
+    }
+
+    // Cross-file dead-code cleanup (#44): if a referencing HTML file deleted animated
+    // elements (already verified to clear a detector finding), remove any now-orphaned
+    // Tailwind arbitrary animation utility rules and `@keyframes` blocks in this CSS file.
+    let mut deleted_html_text = String::new();
+    let mut html_rule_id = String::new();
+    for p in pages {
+        if let Some(info) = html_cross_info.get(&p.html_canon) {
+            if !info.deleted_text.is_empty() {
+                deleted_html_text.push_str(&info.deleted_text);
+                if html_rule_id.is_empty() {
+                    html_rule_id = info.primary_rule.clone();
+                }
+            }
+        }
+    }
+    if !deleted_html_text.is_empty() {
+        let mut owned_post_docs: Vec<StaticDocument> = Vec::new();
+        for p in pages {
+            let html = html_cross_info
+                .get(&p.html_canon)
+                .map(|i| i.rewritten.as_str())
+                .unwrap_or(&p.html_source);
+            owned_post_docs.push(StaticDocument::parse(html));
+        }
+        let post_doc_refs: Vec<&StaticDocument> = owned_post_docs.iter().collect();
+        rewrite_css::cleanup_cross_file_orphan_animations(
+            source,
+            &post_doc_refs,
+            &extra_html_stripped,
+            &deleted_html_text,
+            if html_rule_id.is_empty() {
+                "radial-spotlight-glow"
+            } else {
+                html_rule_id.as_str()
             },
+            &mut verified_edits,
         );
     }
 
-    let doc_refs: Vec<&StaticDocument> = pages.iter().map(|p| &p.doc).collect();
-    let (raw_edits, mut skipped) =
-        rewrite_css::rewrite_css_file_with_docs(source, &doc_refs, Some(&effective));
-
-    // In-memory apples-to-apples post-verification: splice original vs rewritten CSS
-    // into each referencing HTML page and verify the detector count strictly drops.
-    let mut before_inlined: Vec<HashMap<String, usize>> = Vec::new();
-    if !raw_edits.is_empty() {
-        for p in pages {
-            let patched_before = splice_inline_css(&p.html_source, p.link_span, source);
-            before_inlined.push(detect_slop_rule_counts(&patched_before, &p.html_path, "html"));
-        }
-    }
-
-    let mut rules_present: Vec<String> = Vec::new();
-    for e in &raw_edits {
-        if !rules_present.contains(&e.rule) {
-            rules_present.push(e.rule.clone());
-        }
-    }
-    let mut kept_rules: HashSet<String> = HashSet::new();
-    for rule_id in rules_present {
-        let rule_edits: Vec<SpanEdit> = raw_edits
-            .iter()
-            .filter(|e| e.rule == rule_id)
-            .cloned()
-            .collect();
-        let (tentative_css, _) = apply_span_edits(source, rule_edits.clone());
-        if tentative_css == source {
-            continue;
-        }
-        let mut cleared_any = false;
-        for (p, b_counts) in pages.iter().zip(before_inlined.iter()) {
-            let before = b_counts.get(&rule_id).copied().unwrap_or(0);
-            if before == 0 {
-                continue;
-            }
-            let patched_after = splice_inline_css(&p.html_source, p.link_span, &tentative_css);
-            let a_counts = detect_slop_rule_counts(&patched_after, &p.html_path, "html");
-            let after = a_counts.get(&rule_id).copied().unwrap_or(0);
-            if after < before {
-                cleared_any = true;
-                break;
-            }
-        }
-        if cleared_any {
-            kept_rules.insert(rule_id);
-        } else if let Some(first) = rule_edits.first() {
-            skipped.push(SkipRecord {
-                rule: rule_id,
-                line: first.line,
-                snippet: first.detail.clone(),
-                reason: "rewrite did not clear any detector finding for this rule".to_string(),
-            });
-        }
-    }
-
-    let verified_edits: Vec<SpanEdit> = raw_edits
-        .into_iter()
-        .filter(|e| kept_rules.contains(&e.rule))
-        .collect();
     let (rewritten, applied) = apply_span_edits(source, verified_edits);
     let changed = rewritten != source;
     let diff = if changed {
@@ -627,38 +826,6 @@ fn process_linked_css(
             diff,
         },
     )
-}
-
-fn process_file(
-    path: &Path,
-    rules: Option<&HashSet<String>>,
-    write: bool,
-    linked_css: &HashMap<PathBuf, Vec<LinkedHtmlPage>>,
-) -> Result<FileOutcome, String> {
-    let source = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let path_str = path.to_string_lossy().into_owned();
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let (rewritten, outcome) = if ext == "css" {
-        let canon = canonical_or_raw(path);
-        if let Some(pages) = linked_css.get(&canon) {
-            process_linked_css(&source, &path_str, pages, rules)
-        } else {
-            process_source(&source, &path_str, &ext, rules)
-        }
-    } else {
-        process_source(&source, &path_str, &ext, rules)
-    };
-    if write && outcome.changed {
-        std::fs::write(path, &rewritten)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
-    Ok(outcome)
 }
 
 fn render_text_outcome(outcome: &RunOutcome, io: &mut Io) {
@@ -917,19 +1084,187 @@ kbd { border: 1px solid #ccc; border-bottom: 2px solid #999; border-radius: 4px;
     }
 
     #[test]
-    fn informational_eyebrow_is_skipped_while_boilerplate_is_removed() {
+    fn hero_eyebrow_only_removes_h1_breadcrumb_or_active_nav_repeats() {
         let html = r#"<!doctype html><html><head><style>
 h1 { font-size: 56px; }
 .eb { font-size: 12px; text-transform: uppercase; letter-spacing: 0.16em; }
 </style></head><body>
-<section><span class="eb">AI-Powered Platform</span><h1>Fast Builds</h1></section>
+<header><nav><a href="/changelog" aria-current="page">Changelog</a></nav></header>
+<nav aria-label="Breadcrumb"><a href="/">Home</a><span>/</span><span>Receipt tracker</span></nav>
+<section><span class="eb">Pricing</span><h1>Priced like software, not an hourly rate</h1></section>
+<section><span class="eb">Receipt tracker</span><h1>Keep proof connected to every purchase</h1></section>
+<section><span class="eb">Changelog</span><h1>Every ship, in order</h1></section>
+<section><span class="eb">Documentation</span><h1>A backend your whole team can use.</h1></section>
+<section><span class="eb">Features</span><h1>Built to be lived in, not just visited.</h1></section>
+<section><span class="eb">How it works</span><h1>Ready in under 10 minutes</h1></section>
 <section><span class="eb">Python library · MIT licensed</span><h1>Brinepool</h1></section>
 </body></html>"#;
         let (out, outcome) = process_source(html, "eyebrow.html", "html", None);
         assert!(outcome.changed);
-        assert!(!out.contains("AI-Powered Platform"));
+        // Removed: repeats h1 ("Pricing"/"Priced"), breadcrumb ("Receipt tracker"), active nav ("Changelog").
+        assert!(!out.contains("<span class=\"eb\">Pricing</span>"), "Pricing repeats h1 Priced: {out}");
+        assert!(!out.contains("<span class=\"eb\">Receipt tracker</span>"), "Receipt tracker repeats breadcrumb: {out}");
+        assert!(!out.contains("<span class=\"eb\">Changelog</span>"), "Changelog repeats active nav: {out}");
+        // Preserved: page/section names above slogan h1s + factual metadata.
+        assert!(out.contains("<span class=\"eb\">Documentation</span>"), "must keep page/section name Documentation: {out}");
+        assert!(out.contains("<span class=\"eb\">Features</span>"), "must keep page/section name Features: {out}");
+        assert!(out.contains("<span class=\"eb\">How it works</span>"), "must keep page/section name How it works: {out}");
         assert!(out.contains("Python library · MIT licensed"));
-        assert!(outcome.skipped.iter().any(|s| s.rule == "hero-eyebrow-chip"));
+    }
+
+    #[test]
+    fn dark_glow_skips_inline_shadow_unmasking_utility_and_sole_edge_controls() {
+        let html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111827; }
+.swiper-btn-prev { width: 50px; height: 50px; background: #ffffff; box-shadow: rgba(0, 97, 201, 0.2) 0px 0px 30px; }
+.base-rule-shadow { box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25); }
+</style></head><body>
+<span class="relative block rounded-full shadow-2xl" style="box-shadow: rgba(34, 197, 94, 0.5) 0px 10px 28px;">Avatar</span>
+<div class="base-rule-shadow" style="box-shadow: rgba(99, 102, 241, 0.6) 0px 0px 28px;">Card</div>
+<button class="swiper-btn-prev">Prev</button>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "dark-glow-guards.html", "html", None);
+        assert!(!outcome.changed, "inline shadow unmasking class/rule and sole-edge control must be skipped, got edits: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn codex_grid_refuses_card_art_illustrations_and_cleans_dead_grid_element_and_card_lift() {
+        let html = r#"<!doctype html><html><head><style>
+.course-card {
+  --course-card-bg: #fff;
+  --course-card-grid: rgba(42, 74, 74, 0.14);
+  position: relative;
+  background: var(--course-card-bg);
+}
+.course-card::before {
+  content: "";
+  position: absolute;
+  inset: 0px;
+  background-image: linear-gradient(var(--course-card-grid) 1px, transparent 1px), linear-gradient(90deg, var(--course-card-grid) 1px, transparent 1px);
+  background-size: 72px 72px;
+  opacity: 0.34;
+  pointer-events: none;
+}
+.course-card h2, .course-card p { position: relative; z-index: 1; }
+.grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-size: 34px 34px;
+}
+</style></head><body>
+<header><div class="grid-bg"></div><h1>Hero</h1></header>
+<article class="course-card"><h2>Vision</h2><p>Course info</p></article>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "grid-r4.html", "html", None);
+        assert!(outcome.changed, "expected grid cleanup edits, skipped={:?}", outcome.skipped);
+        // Header `.grid-bg` rule AND empty `<div class="grid-bg"></div>` both removed (#1, #7).
+        assert!(!out.contains(".grid-bg"), "grid-bg rule should be removed: {out}");
+        assert!(!out.contains("<div class=\"grid-bg\"></div>"), "empty grid-bg div should be removed: {out}");
+        // Course card `::before`, orphan `--course-card-grid`, and orphan `position: relative; z-index: 1` lift all removed (#6).
+        assert!(!out.contains(".course-card::before"), "course-card::before should be removed: {out}");
+        assert!(!out.contains("--course-card-grid"), "orphan --course-card-grid should be removed: {out}");
+        assert!(!out.contains(".course-card h2, .course-card p"), "orphan z-index lift rule should be removed: {out}");
+
+        // Card art illustration grid must be refused (#5).
+        let card_art_html = r#"<!doctype html><html><body>
+<div class="card"><span class="relative block min-h-[154px] overflow-hidden"><span aria-hidden="true" class="absolute inset-0 opacity-[0.22]" style="background-image:linear-gradient(#334155 1px, transparent 1px), linear-gradient(90deg, #334155 1px, transparent 1px);background-size:28px 28px"></span><span aria-hidden="true" class="absolute inset-x-0 bottom-0 h-[30px] bg-slate-700"></span><span aria-hidden="true" class="absolute bottom-[62px] right-[18px] h-[10px] w-[72px] bg-slate-500"></span></span></div>
+</body></html>"#;
+        let (art_out, art_outcome) = process_source(card_art_html, "card-art.html", "html", None);
+        assert!(!art_outcome.changed, "card illustration grid must be preserved, got edits: {:?}", art_outcome.edits);
+        assert_eq!(art_out, card_art_html);
+    }
+
+    #[test]
+    fn gradient_text_skips_wordmark_next_to_logo_and_cleans_invalid_webkit_and_anim_delays() {
+        let html = r##"<!doctype html><html><head><style>
+.start-label {
+  background-image: linear-gradient(100deg, #111 0%, #38bdf8 50%, #ec4899 100%);
+  color: rgba(0, 0, 0, 0);
+  background-position: 130% 0px;
+  background-size: 300% 100%;
+  background-clip: text;
+  font-weight: 600;
+  animation: 3.6s ease-in-out infinite start-sweep;
+}
+.row:nth-child(2) .start-label { animation-delay: -1s; }
+.row:nth-child(3) .start-label { animation-delay: -2s; }
+@keyframes start-sweep { 0% { background-position-x: 130%; } 100% { background-position-x: -30%; } }
+</style></head><body>
+<div class="row"><button><svg><path d="M0 0"/></svg><span class="start-label">Create in Studio</span></button></div>
+<span class="tooltip-text" style="color:transparent;background-image:radial-gradient(circle,#f779c8 0,#ff005b 100%);background-clip:text;webkit-background-clip:text;">Wan 3.0</span>
+<footer><div><svg><path d="M0 0"/></svg><span class="text-xl font-bold bg-gradient-to-r from-indigo-400 to-pink-500 bg-clip-text text-transparent">Playful Game Verse</span></div></footer>
+</body></html>"##;
+        let (out, outcome) = process_source(html, "grad-r4.html", "html", None);
+        assert!(outcome.changed);
+        // Invalid `webkit-background-clip:text;` cleaned and empty style attribute removed (#23).
+        assert!(!out.contains("webkit-background-clip"), "invalid webkit-background-clip must be removed: {out}");
+        assert!(!out.contains("style=\"\""), "empty style attr must not remain: {out}");
+        // Dead `:nth-child` animation-delay rules AND orphan `@keyframes start-sweep` removed (#29).
+        assert!(!out.contains("animation-delay"), "orphan animation-delay rules must be removed: {out}");
+        assert!(!out.contains("@keyframes start-sweep"), "orphan keyframes must be removed: {out}");
+        // Wordmark next to logo SVG in footer preserved (#28).
+        assert!(out.contains("from-indigo-400 to-pink-500 bg-clip-text text-transparent\">Playful Game Verse"), "wordmark next to logo must be preserved: {out}");
+    }
+
+    #[test]
+    fn dark_glow_removes_dead_zero_hover_transition_base_shadow() {
+        let html = r#"<!doctype html><html><head><style>
+body { background: #0b0f19; color: #fff; }
+.btn--primary { background: #3b82f6; color: #fff; box-shadow: 0 0 0 0 rgba(59,130,246,.5); }
+.btn--primary:hover { transform: translateY(-2px); box-shadow: 0 14px 40px -10px rgba(59,130,246,.7); }
+</style></head><body><button class="btn--primary">Start</button></body></html>"#;
+        let (out, outcome) = process_source(html, "hover-zero.html", "html", None);
+        assert!(outcome.changed);
+        assert!(!out.contains("box-shadow:"), "both hover glow and zero base transition seed should be removed: {out}");
+        assert!(out.contains("transform: translateY(-2px);"), "hover transform lift must be preserved: {out}");
+    }
+
+    #[test]
+    fn radial_spotlight_removes_sibling_glow_series_whole_and_cleans_cross_file_keyframes() {
+        let dir = std::env::temp_dir().join(format!("distill-r4-series-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("index.html");
+        let css_file = dir.join("linked.css");
+        let html = r#"<!doctype html><html><head><link rel="stylesheet" href="./linked.css"></head><body>
+<section class="relative">
+  <div class="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true"><span class="orb absolute block rounded-full blur-[6px] [animation:qr-drift_17s_ease-in-out_infinite]" style="background:radial-gradient(circle at 30% 30%, rgba(70,125,255,0.24), rgba(70,125,255,0) 68%)"></span><span class="orb absolute block rounded-full blur-[8px] [animation:qr-drift2_21s_ease-in-out_infinite]" style="background:radial-gradient(circle at 60% 40%, rgba(232,163,61,0.12), rgba(232,163,61,0) 68%)"></span><span class="absolute inset-0 block [mask-image:linear-gradient(black,transparent)]"></span></div>
+  <h1>QuickRefs</h1>
+</section>
+<script>self.__next_f.push([1,"qr-drift qr-drift2"]);</script>
+</body></html>"#;
+        let css = r#"body { background: #0b0d13; color: #fff; }
+.orb { position: absolute; width: 320px; height: 320px; }
+.\[animation\:qr-drift_17s_ease-in-out_infinite\] { animation: 17s ease-in-out infinite qr-drift; }
+.\[animation\:qr-drift2_21s_ease-in-out_infinite\] { animation: 21s ease-in-out infinite qr-drift2; }
+@keyframes qr-drift { 0% { transform: translate(0, 0); } 100% { transform: translate(10px, 10px); } }
+@keyframes qr-drift2 { 0% { transform: translate(0, 0); } 100% { transform: translate(-10px, 10px); } }
+"#;
+        std::fs::write(&html_file, html).unwrap();
+        std::fs::write(&css_file, css).unwrap();
+
+        let opts = DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: None,
+            json: false,
+        };
+        let outcome = execute(&opts).unwrap();
+        assert!(outcome.summary.files_changed >= 2, "both index.html and linked.css should change: {:?}", outcome);
+        let new_html = std::fs::read_to_string(&html_file).unwrap();
+        let new_css = std::fs::read_to_string(&css_file).unwrap();
+        // Both drifting orbs removed together (no partial series!), masked texture sibling preserved!
+        assert!(!new_html.contains("qr-drift_17s"), "first orb should be removed: {new_html}");
+        assert!(!new_html.contains("qr-drift2_21s"), "twin orb should also be removed as whole series: {new_html}");
+        assert!(new_html.contains("[mask-image:"), "non-orb masked sibling should be preserved: {new_html}");
+        // Cross-file orphan `@keyframes qr-drift` & `@keyframes qr-drift2` and utility rules removed!
+        assert!(!new_css.contains("@keyframes qr-drift"), "orphan @keyframes qr-drift must be removed: {new_css}");
+        assert!(!new_css.contains("@keyframes qr-drift2"), "orphan @keyframes qr-drift2 must be removed: {new_css}");
+        assert!(!new_css.contains("qr-drift_17s"), "orphan arbitrary animation utility must be removed: {new_css}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -62,6 +62,14 @@ pub struct CssRewriteCtx<'a> {
     pub dark_page: bool,
     /// Full CSS text (for `@keyframes` inspection on pulse/bounce animations).
     pub full_css: &'a str,
+    /// `true` when rewriting an element's inline `style="..."` attribute.
+    pub is_inline: bool,
+    /// Stylesheet rules active on the page (used when `is_inline` is true to
+    /// detect whether removing an inline `box-shadow` would unmask a stylesheet shadow rule).
+    pub stylesheet_rules: &'a [CssRuleSpan],
+    /// Referencing HTML sources (with `<script>` stripped) so orphan custom
+    /// property cleanup never deletes a variable still used in inline styles.
+    pub extra_sources: &'a [String],
 }
 
 impl<'a> CssRewriteCtx<'a> {
@@ -119,6 +127,17 @@ pub fn rewrite_css_file_with_docs(
     docs: &[&StaticDocument],
     rules_filter: Option<&HashSet<String>>,
 ) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
+    rewrite_css_file_with_context(source, docs, &[], rules_filter)
+}
+
+/// Rewrite a `.css` file with referencing page DOMs and stripped HTML sources
+/// (for cross-file orphan custom-property and keyframe verification).
+pub fn rewrite_css_file_with_context(
+    source: &str,
+    docs: &[&StaticDocument],
+    extra_sources: &[String],
+    rules_filter: Option<&HashSet<String>>,
+) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
     let parsed = parse_css_rules_spanned(source, 0);
     let dark_page = if docs.is_empty() {
         infer_dark_page_from_css(&parsed)
@@ -131,11 +150,14 @@ pub fn rewrite_css_file_with_docs(
         docs,
         dark_page,
         full_css: source,
+        is_inline: false,
+        stylesheet_rules: &parsed,
+        extra_sources,
     };
     let mut edits = Vec::new();
     let mut skipped = Vec::new();
     rewrite_css_rules(&parsed, &ctx, &mut edits, &mut skipped);
-    cleanup_orphan_keyframes(source, &[(0, source.len())], &mut edits);
+    cleanup_orphan_keyframes(source, &[(0, source.len())], extra_sources, &mut edits);
     (edits, skipped)
 }
 
@@ -161,9 +183,73 @@ pub fn rewrite_inline_css_rule(
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let inline_ctx = CssRewriteCtx {
+        file_source: ctx.file_source,
+        rules_filter: ctx.rules_filter,
+        docs: ctx.docs,
+        dark_page: ctx.dark_page,
+        full_css: ctx.full_css,
+        is_inline: true,
+        stylesheet_rules: ctx.stylesheet_rules,
+        extra_sources: ctx.extra_sources,
+    };
     let matched_els = [*el];
     let empty_set: HashSet<String> = HashSet::new();
-    run_checks_for_rule(rule, &matched_els, &empty_set, &empty_set, ctx, edits, skipped);
+    run_checks_for_rule(rule, &matched_els, &empty_set, &empty_set, &inline_ctx, edits, skipped);
+}
+
+/// Extract simple class names (e.g. `grid-bg`) whose sole CSS overlay rule was
+/// deleted via `remove-empty-rule` and no other rule in the stylesheet references,
+/// so referencing HTML files can also delete now-empty decorative overlay elements.
+pub fn extract_deleted_overlay_classes(
+    css_source: &str,
+    edits: &[SpanEdit],
+) -> Vec<(String, String)> {
+    let parsed = parse_css_rules_spanned(css_source, 0);
+    let mut out = Vec::new();
+    for e in edits {
+        if e.action != "remove-empty-rule" {
+            continue;
+        }
+        for rule in &parsed {
+            if e.start <= rule.rule_start && e.end >= rule.rule_end {
+                if let Some(cls) = extract_trailing_single_class(&rule.selector) {
+                    // Only safe to delete `<div class="cls">` if NO remaining CSS rule in the stylesheet
+                    // still references `.cls`.
+                    let dot_cls = format!(".{cls}");
+                    let still_referenced = parsed.iter().any(|other| {
+                        !edit_covers_span(edits, other.rule_start, other.rule_end)
+                            && count_ident_occurrences(&other.selector, &dot_cls) > 0
+                    });
+                    if !still_referenced && !out.iter().any(|(c, _)| c == &cls) {
+                        out.push((cls, e.rule.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn extract_trailing_single_class(selector: &str) -> Option<String> {
+    let trimmed = selector.trim();
+    if trimmed.contains(',') || trimmed.contains(':') {
+        return None;
+    }
+    let last_part = trimmed
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+        .filter(|s| !s.is_empty())
+        .last()?;
+    let cls = last_part.strip_prefix('.')?;
+    if !cls.is_empty()
+        && cls
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(cls.to_string())
+    } else {
+        None
+    }
 }
 
 /// Rewrite parsed CSS rules (used for both linked `.css` and `<style>` blocks).
@@ -246,6 +332,539 @@ pub fn rewrite_css_rules(
         );
         collapse_dead_css_rule(rule, ctx.file_source, rule_edits, edits);
     }
+
+    // Round 4 dead-code cleanup passes across the stylesheet:
+    // 1. Remove zero `box-shadow: 0 0 0 0 ...` left on the base of a hover transition (#20).
+    // 2. Remove `animation-delay` (and sibling `animation-*`) rules whose base animation was removed (#29).
+    // 3. Remove orphan custom properties (`--*`) whose sole reference was deleted (#6).
+    // 4. Remove orphan `position: relative; z-index: 1` lift rules left behind by a deleted `::before`/`::after` overlay (#6).
+    cleanup_zero_hover_shadows(rules, ctx, edits);
+    cleanup_orphan_animation_delays(rules, ctx, edits);
+    cleanup_orphan_custom_props(rules, ctx, edits);
+    cleanup_orphan_z_lifts(rules, ctx, edits);
+}
+
+/// Strip `<script>...</script>` blocks from HTML so JS flight payloads (e.g. Next.js
+/// `__next_f`) don't falsely look like live CSS identifier or custom-property references.
+pub fn strip_script_blocks(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<script") {
+        let start = pos + rel;
+        out.push_str(&html[pos..start]);
+        if let Some(end_rel) = lower[start..].find("</script>") {
+            pos = start + end_rel + "</script>".len();
+        } else {
+            pos = html.len();
+            break;
+        }
+    }
+    if pos < html.len() {
+        out.push_str(&html[pos..]);
+    }
+    out
+}
+
+/// Count whole CSS identifier occurrences of `ident` in `haystack` so e.g.
+/// `qr-drift` NEVER falsely matches `qr-drift2`.
+pub fn count_ident_occurrences(haystack: &str, ident: &str) -> usize {
+    if ident.is_empty() {
+        return 0;
+    }
+    let ident_has_underscore = ident.contains('_');
+    let is_ident_char = |b: u8| -> bool {
+        b.is_ascii_alphanumeric() || b == b'-' || (ident_has_underscore && b == b'_')
+    };
+    let bytes = haystack.as_bytes();
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while let Some(rel) = haystack[pos..].find(ident) {
+        let start = pos + rel;
+        let end = start + ident.len();
+        let left_ok = start == 0 || !is_ident_char(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+        if left_ok && right_ok {
+            count += 1;
+        }
+        pos = start + 1;
+    }
+    count
+}
+
+fn edit_covers_span(edits: &[SpanEdit], start: usize, end: usize) -> bool {
+    edits
+        .iter()
+        .any(|e| e.replacement.is_empty() && e.start <= start && e.end >= end)
+}
+
+fn is_all_zero_box_shadow(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return false;
+    }
+    let layers = split_top_level_commas(trimmed);
+    if layers.is_empty() {
+        return false;
+    }
+    for layer in layers {
+        let mut lengths: Vec<f64> = Vec::new();
+        let bytes = layer.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let s = i;
+            let mut depth = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'(' {
+                    depth += 1;
+                } else if bytes[i] == b')' {
+                    depth = depth.saturating_sub(1);
+                } else if bytes[i].is_ascii_whitespace() && depth == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            let tok = &layer[s..i];
+            if tok == "0" {
+                lengths.push(0.0);
+            } else if let Some(px) = css_length_to_px(tok) {
+                lengths.push(px);
+            }
+        }
+        if lengths.len() < 2 || lengths.iter().any(|&v| v.abs() > 0.01) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Remove `box-shadow: 0 0 0 0 rgba(...)` left on the base rule when a `:hover`
+/// / `:active` glow transition shadow was removed and no other state rule keeps one.
+fn cleanup_zero_hover_shadows(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    let mut cleared_bases: HashSet<String> = HashSet::new();
+    for rule in rules {
+        let base = without_state_pseudos(&rule.selector).trim().to_string();
+        if base.is_empty() || base == rule.selector.trim() {
+            continue;
+        }
+        let deleted_shadow = rule.decls.iter().any(|d| {
+            d.prop_lower == "box-shadow" && edit_covers_span(edits, d.full_start, d.full_end)
+        });
+        if deleted_shadow {
+            for part in split_top_level_commas(&base) {
+                let p = part.trim();
+                if !p.is_empty() {
+                    cleared_bases.insert(p.to_string());
+                }
+            }
+        }
+    }
+    if cleared_bases.is_empty() {
+        return;
+    }
+
+    // Don't remove base transition seed if ANY other state rule for `base` still keeps a `box-shadow`.
+    for rule in rules {
+        let base = without_state_pseudos(&rule.selector).trim().to_string();
+        if base == rule.selector.trim() {
+            continue;
+        }
+        let keeps_shadow = rule.decls.iter().any(|d| {
+            d.prop_lower == "box-shadow"
+                && !d.value_raw.eq_ignore_ascii_case("none")
+                && !edit_covers_span(edits, d.full_start, d.full_end)
+        });
+        if keeps_shadow {
+            for part in split_top_level_commas(&base) {
+                cleared_bases.remove(part.trim());
+            }
+        }
+    }
+
+    let mut extra = Vec::new();
+    for rule in rules {
+        let sel = rule.selector.trim();
+        if !cleared_bases.contains(sel) || edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let mut local = Vec::new();
+        for d in &rule.decls {
+            if d.prop_lower == "box-shadow"
+                && is_all_zero_box_shadow(&d.value_raw)
+                && !edit_covers_span(edits, d.full_start, d.full_end)
+            {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "dark-glow",
+                    "remove-zero-hover-shadow",
+                    format!("remove dead zero `box-shadow` transition base on {sel}"),
+                    &mut local,
+                );
+            }
+        }
+        if !local.is_empty() {
+            collapse_dead_css_rule(rule, ctx.file_source, local, &mut extra);
+        }
+    }
+    edits.extend(extra);
+}
+
+/// Remove `animation-delay` (and other orphan `animation-*` longhands/rules)
+/// targeting selectors whose `animation` / `animation-name` was deleted.
+fn cleanup_orphan_animation_delays(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    let mut anim_removed_sels: Vec<(String, String)> = Vec::new();
+    for rule in rules {
+        let removed_anim_edit = edits.iter().find(|e| {
+            e.replacement.is_empty()
+                && rule.decls.iter().any(|d| {
+                    matches!(d.prop_lower.as_str(), "animation" | "animation-name")
+                        && e.start <= d.full_start
+                        && e.end >= d.full_end
+                })
+        });
+        if let Some(e) = removed_anim_edit {
+            for part in split_top_level_commas(&rule.selector) {
+                let p = part.trim();
+                if !p.is_empty() {
+                    anim_removed_sels.push((p.to_string(), e.rule.clone()));
+                }
+            }
+        }
+    }
+    if anim_removed_sels.is_empty() {
+        return;
+    }
+
+    // Filter out selectors that still have a non-deleted `animation` / `animation-name` elsewhere.
+    anim_removed_sels.retain(|(sel, _)| {
+        !rules.iter().any(|r| {
+            split_top_level_commas(&r.selector)
+                .iter()
+                .any(|p| p.trim() == sel.as_str())
+                && r.decls.iter().any(|d| {
+                    matches!(d.prop_lower.as_str(), "animation" | "animation-name")
+                        && !d.value_raw.eq_ignore_ascii_case("none")
+                        && !edit_covers_span(edits, d.full_start, d.full_end)
+                })
+        })
+    });
+    if anim_removed_sels.is_empty() {
+        return;
+    }
+
+    let selector_targets = |other_part: &str, base_sel: &str| -> bool {
+        if other_part == base_sel {
+            return true;
+        }
+        // e.g. `.studio-report-strategy:nth-child(2) .studio-report-strategy__start-label`
+        // ends with ` .studio-report-strategy__start-label` or `> .foo`
+        if let Some(prefix) = other_part.strip_suffix(base_sel) {
+            if prefix
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            {
+                return true;
+            }
+        }
+        // e.g. `.foo:nth-child(2)` when `base_sel == ".foo"`
+        if let Some(rest) = other_part.strip_prefix(base_sel) {
+            if rest.starts_with(':') {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut extra = Vec::new();
+    for rule in rules {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let has_own_anim = rule.decls.iter().any(|d| {
+            matches!(d.prop_lower.as_str(), "animation" | "animation-name")
+                && !edit_covers_span(edits, d.full_start, d.full_end)
+        });
+        if has_own_anim {
+            continue;
+        }
+        let parts = split_top_level_commas(&rule.selector);
+        let matched_rule_id = anim_removed_sels.iter().find_map(|(base_sel, rid)| {
+            if !parts.is_empty() && parts.iter().all(|p| selector_targets(p.trim(), base_sel)) {
+                Some(rid.as_str())
+            } else {
+                None
+            }
+        });
+        let Some(rule_id) = matched_rule_id else {
+            continue;
+        };
+        let mut local = Vec::new();
+        for d in &rule.decls {
+            if matches!(
+                d.prop_lower.as_str(),
+                "animation-delay"
+                    | "animation-duration"
+                    | "animation-timing-function"
+                    | "animation-iteration-count"
+                    | "animation-direction"
+                    | "animation-fill-mode"
+            ) && !edit_covers_span(edits, d.full_start, d.full_end)
+            {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    rule_id,
+                    "remove-orphan-animation-delay",
+                    format!("remove dead `{}` on {} (animation removed)", d.prop_lower, rule.selector),
+                    &mut local,
+                );
+            }
+        }
+        if !local.is_empty() {
+            collapse_dead_css_rule(rule, ctx.file_source, local, &mut extra);
+        }
+    }
+    edits.extend(extra);
+}
+
+/// Collect `var(--name...)` custom property names from a CSS snippet.
+fn extract_var_refs(snippet: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = snippet[pos..].find("var(") {
+        let start = pos + rel + "var(".len();
+        let rest = snippet[start..].trim_start();
+        if rest.starts_with("--") {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            if name.len() > 2 && !out.iter().any(|x| x == name) {
+                out.push(name.to_string());
+            }
+        }
+        pos = start;
+    }
+    out
+}
+
+/// Remove CSS custom-property definitions (`--foo: ...;`) that became completely
+/// unreferenced after our edits deleted their sole `var(--foo)` consumer (#6).
+fn cleanup_orphan_custom_props(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    if edits.is_empty() {
+        return;
+    }
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for e in edits.iter() {
+        if e.start < e.end && e.end <= ctx.file_source.len() && e.replacement.is_empty() {
+            let removed = &ctx.file_source[e.start..e.end];
+            for var_name in extract_var_refs(removed) {
+                if !candidates.iter().any(|(v, _)| v == &var_name) {
+                    candidates.push((var_name, e.rule.clone()));
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let (tentative, _) = crate::edit::apply_span_edits(ctx.file_source, edits.clone());
+    let mut extra = Vec::new();
+    for (var_name, rule_id) in candidates {
+        // Count how many times `--foo` is defined as a declaration across `rules` vs
+        // total occurrences in `tentative` + `extra_sources`. If total occurrences ==
+        // definition count (meaning zero `var(--foo)` or JS/inline references remain),
+        // the custom property is provably orphaned!
+        let mut def_decls: Vec<(&CssRuleSpan, &CssDeclSpan)> = Vec::new();
+        for rule in rules {
+            if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+                continue;
+            }
+            for d in &rule.decls {
+                if d.prop_lower == var_name && !edit_covers_span(edits, d.full_start, d.full_end) {
+                    def_decls.push((rule, d));
+                }
+            }
+        }
+        if def_decls.is_empty() {
+            continue;
+        }
+        let extra_refs: usize = ctx
+            .extra_sources
+            .iter()
+            .map(|s| count_ident_occurrences(s, &var_name))
+            .sum();
+        if extra_refs > 0 {
+            continue;
+        }
+        let total_in_tentative = count_ident_occurrences(&tentative, &var_name);
+        if total_in_tentative <= def_decls.len() {
+            for (rule, d) in def_decls {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    &rule_id,
+                    "remove-orphan-custom-prop",
+                    format!("remove unreferenced custom property `{var_name}` on {}", rule.selector),
+                    &mut extra,
+                );
+            }
+        }
+    }
+    edits.extend(extra);
+}
+
+/// Remove pure child z-index lift rules (`position: relative; z-index: 1;` with
+/// no other declarations) left orphaned when a host's ONLY `::before`/`::after`
+/// decorative overlay was deleted (#6), while preserving them if any other
+/// pseudo-element or absolute overlay remains on the host (#43).
+fn cleanup_orphan_z_lifts(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    let mut deleted_pseudo_hosts: Vec<(String, String)> = Vec::new();
+    for rule in rules {
+        if !edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let Some(edit) = edits
+            .iter()
+            .find(|e| e.replacement.is_empty() && e.start <= rule.rule_start && e.end >= rule.rule_end)
+        else {
+            continue;
+        };
+        for part in split_top_level_commas(&rule.selector) {
+            let trimmed = part.trim();
+            let host = trimmed
+                .strip_suffix("::before")
+                .or_else(|| trimmed.strip_suffix("::after"))
+                .or_else(|| trimmed.strip_suffix(":before"))
+                .or_else(|| trimmed.strip_suffix(":after"));
+            if let Some(h) = host {
+                let h = h.trim();
+                if !h.is_empty() && !deleted_pseudo_hosts.iter().any(|(x, _)| x == h) {
+                    deleted_pseudo_hosts.push((h.to_string(), edit.rule.clone()));
+                }
+            }
+        }
+    }
+    if deleted_pseudo_hosts.is_empty() {
+        return;
+    }
+
+    // Keep only hosts that have ZERO remaining `::before`/`::after` rules in `rules`
+    // and ZERO remaining `position: absolute|fixed` decorative overlay children in DOM.
+    deleted_pseudo_hosts.retain(|(host, _)| {
+        let has_remaining_pseudo = rules.iter().any(|r| {
+            !edit_covers_span(edits, r.rule_start, r.rule_end)
+                && split_top_level_commas(&r.selector).iter().any(|p| {
+                    let pt = p.trim();
+                    pt.strip_suffix("::before")
+                        .or_else(|| pt.strip_suffix("::after"))
+                        .or_else(|| pt.strip_suffix(":before"))
+                        .or_else(|| pt.strip_suffix(":after"))
+                        .is_some_and(|h| h.trim() == host.as_str())
+                })
+        });
+        if has_remaining_pseudo {
+            return false;
+        }
+        let host_els = match_rule_elements(ctx.docs, host);
+        let has_abs_child = host_els.iter().any(|el| {
+            el.children().iter().any(|ch| {
+                let pos = sv(ch.style(), "position").to_ascii_lowercase();
+                pos == "absolute" || pos == "fixed"
+            })
+        });
+        !has_abs_child
+    });
+    if deleted_pseudo_hosts.is_empty() {
+        return;
+    }
+
+    let mut extra = Vec::new();
+    for rule in rules {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) || rule.decls.is_empty() {
+            continue;
+        }
+        // Rule must contain ONLY `position: relative` and a small `z-index` (1..=10).
+        let mut has_pos_rel = false;
+        let mut has_small_z = false;
+        let mut all_lift_only = true;
+        for d in &rule.decls {
+            if d.prop_lower == "position" && d.value_raw.eq_ignore_ascii_case("relative") {
+                has_pos_rel = true;
+            } else if d.prop_lower == "z-index" {
+                if let Ok(z) = d.value_raw.trim().parse::<i32>() {
+                    if (1..=10).contains(&z) {
+                        has_small_z = true;
+                        continue;
+                    }
+                }
+                all_lift_only = false;
+                break;
+            } else {
+                all_lift_only = false;
+                break;
+            }
+        }
+        if !(all_lift_only && has_pos_rel && has_small_z) {
+            continue;
+        }
+
+        let parts = split_top_level_commas(&rule.selector);
+        if parts.is_empty() {
+            continue;
+        }
+        let matched_host = deleted_pseudo_hosts.iter().find_map(|(host, rid)| {
+            let all_descendants = parts.iter().all(|p| {
+                let pt = p.trim();
+                pt.strip_prefix(host.as_str()).is_some_and(|rest| {
+                    rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '>')
+                })
+            });
+            all_descendants.then_some((host.as_str(), rid.as_str()))
+        });
+        if let Some((host, rule_id)) = matched_host {
+            let (start, end) =
+                expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+            extra.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: rule_id.to_string(),
+                line: line_of_offset(ctx.file_source, rule.rule_start),
+                action: "remove-orphan-z-lift".to_string(),
+                detail: format!(
+                    "remove orphaned child `z-index` lift rule `{}` (overlay on `{host}` removed)",
+                    rule.selector
+                ),
+            });
+        }
+    }
+    edits.extend(extra);
 }
 
 /// Dead-code cleanup (Item 4): never leave behind an empty `{ }` CSS rule, an
@@ -517,12 +1136,13 @@ fn check_rule_gradient_text(
     }
     if guards::selector_is_brand_mark(&rule.selector)
         || matched_els.iter().any(guards::element_is_brand_mark)
+        || matched_els.iter().any(guards::element_is_wordmark_next_to_logo)
     {
         skipped.push(SkipRecord {
             rule: "gradient-text".to_string(),
             line,
             snippet: rule.selector.clone(),
-            reason: "gradient brand mark or logo".to_string(),
+            reason: "gradient brand mark or wordmark next to logo".to_string(),
         });
         return;
     }
@@ -592,9 +1212,10 @@ fn check_rule_gradient_text(
         return;
     }
 
+    let mut removed_sweep_anim = false;
     for d in &rule.decls {
         match d.prop_lower.as_str() {
-            "background-clip" | "-webkit-background-clip"
+            "background-clip" | "-webkit-background-clip" | "webkit-background-clip"
                 if d.value_raw.eq_ignore_ascii_case("text") =>
             {
                 push_decl_delete(
@@ -659,6 +1280,7 @@ fn check_rule_gradient_text(
             "animation" | "animation-name"
                 if animation_targets_only_bg_position(&d.value_raw, ctx.full_css) =>
             {
+                removed_sweep_anim = true;
                 push_decl_delete(
                     ctx.file_source,
                     d,
@@ -669,6 +1291,28 @@ fn check_rule_gradient_text(
                 );
             }
             _ => {}
+        }
+    }
+    if removed_sweep_anim {
+        for d in &rule.decls {
+            if matches!(
+                d.prop_lower.as_str(),
+                "animation-delay"
+                    | "animation-duration"
+                    | "animation-timing-function"
+                    | "animation-iteration-count"
+                    | "animation-direction"
+                    | "animation-fill-mode"
+            ) {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-orphan-animation-delay",
+                    format!("remove dead `{}` paired with gradient-sweep on {}", d.prop_lower, rule.selector),
+                    edits,
+                );
+            }
         }
     }
 }
@@ -727,6 +1371,7 @@ fn extract_braced_block(css: &str, from: usize) -> Option<&str> {
 pub fn cleanup_orphan_keyframes(
     source: &str,
     css_ranges: &[(usize, usize)],
+    extra_sources: &[String],
     edits: &mut Vec<SpanEdit>,
 ) {
     if edits.is_empty() || css_ranges.is_empty() {
@@ -743,8 +1388,109 @@ pub fn cleanup_orphan_keyframes(
     if removed_text.is_empty() {
         return;
     }
-    let (tentative, _) = crate::edit::apply_span_edits(source, edits.clone());
     let primary_rule = edits[0].rule.clone();
+    cleanup_orphan_keyframes_from_removed_text(
+        source,
+        css_ranges,
+        &removed_text,
+        &primary_rule,
+        extra_sources,
+        edits,
+    );
+}
+
+/// Cross-file orphan `@keyframes` (and orphaned Tailwind arbitrary `[animation:...]`
+/// utility rule) cleanup for a linked `.css` file when a referencing HTML file
+/// deleted elements referencing those animations (#44).
+pub fn cleanup_cross_file_orphan_animations(
+    css_source: &str,
+    post_edit_docs: &[&StaticDocument],
+    post_edit_html_stripped: &[String],
+    deleted_html_text: &str,
+    rule_id: &str,
+    edits: &mut Vec<SpanEdit>,
+) {
+    if deleted_html_text.is_empty() {
+        return;
+    }
+    let parsed = parse_css_rules_spanned(css_source, 0);
+    let mut removed_anim_text = deleted_html_text.to_string();
+
+    // Step 1: If a Tailwind arbitrary animation utility rule (e.g.
+    // `.\[animation\:qr-drift_17s_ease-in-out_infinite\] { animation: ... qr-drift; }`)
+    // now matches ZERO elements across all post-edit HTML docs AND its animation
+    // name / class appeared in the deleted HTML spans, delete that dead utility rule first.
+    let mut util_edits = Vec::new();
+    for rule in &parsed {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let sel = rule.selector.trim();
+        if !sel.contains(r"\[animation\:") {
+            continue;
+        }
+        let only_anim_decls = !rule.decls.is_empty()
+            && rule
+                .decls
+                .iter()
+                .all(|d| d.prop_lower.starts_with("animation"));
+        if !only_anim_decls {
+            continue;
+        }
+        // Extract the unescaped class token (e.g. `[animation:qr-drift_17s_ease-in-out_infinite]`).
+        let unescaped = sel.trim_start_matches('.').replace('\\', "");
+        if !deleted_html_text.contains(&unescaped) {
+            continue;
+        }
+        let still_in_html = post_edit_html_stripped
+            .iter()
+            .any(|h| h.contains(&unescaped))
+            || !match_rule_elements(post_edit_docs, sel).is_empty();
+        if !still_in_html {
+            removed_anim_text.push('\n');
+            removed_anim_text.push_str(&css_source[rule.rule_start..rule.rule_end]);
+            let (start, end) =
+                expand_whole_line_deletion(css_source, rule.rule_start, rule.rule_end);
+            util_edits.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: rule_id.to_string(),
+                line: line_of_offset(css_source, rule.rule_start),
+                action: "remove-empty-rule".to_string(),
+                detail: format!("remove dead animation utility rule `{sel}`"),
+            });
+        }
+    }
+    edits.extend(util_edits);
+
+    // Step 2: Clean up any `@keyframes <name>` now completely unreferenced across CSS + post-edit HTML.
+    cleanup_orphan_keyframes_from_removed_text(
+        css_source,
+        &[(0, css_source.len())],
+        &removed_anim_text,
+        rule_id,
+        post_edit_html_stripped,
+        edits,
+    );
+}
+
+fn cleanup_orphan_keyframes_from_removed_text(
+    source: &str,
+    css_ranges: &[(usize, usize)],
+    removed_text: &str,
+    primary_rule: &str,
+    extra_sources: &[String],
+    edits: &mut Vec<SpanEdit>,
+) {
+    let (tentative_raw, _) = crate::edit::apply_span_edits(source, edits.clone());
+    // Strip `<script>` blocks from tentative if `source` is HTML so Next.js flight
+    // payloads don't keep `@keyframes` falsely alive.
+    let tentative = if tentative_raw.contains("<script") || tentative_raw.contains("<SCRIPT") {
+        strip_script_blocks(&tentative_raw)
+    } else {
+        tentative_raw
+    };
 
     let mut kf_edits = Vec::new();
     for &(r_start, r_end) in css_ranges {
@@ -771,21 +1517,28 @@ pub fn cleanup_orphan_keyframes(
             let block_end_rel = (block.as_ptr() as usize - slice.as_ptr() as usize) + block.len();
             pos = block_end_rel;
 
-            if kf_name.is_empty() || !removed_text.contains(kf_name) {
+            if kf_name.is_empty() || count_ident_occurrences(removed_text, kf_name) == 0 {
                 continue;
             }
-            // Count occurrences of `kf_name` in `tentative`: if it only appears once
-            // (its own `@keyframes <name>` definition), it is an orphan!
-            let occurrences = tentative.matches(kf_name).count();
+            let abs_start = r_start + kf_rel;
+            let abs_end = r_start + block_end_rel;
+            if edit_covers_span(edits, abs_start, abs_end) {
+                continue;
+            }
+            // Count whole-identifier occurrences of `kf_name` across tentative + extra HTML sources:
+            // if it only appears once (its own `@keyframes <name>` definition), it is an orphan!
+            let occurrences = count_ident_occurrences(&tentative, kf_name)
+                + extra_sources
+                    .iter()
+                    .map(|s| count_ident_occurrences(s, kf_name))
+                    .sum::<usize>();
             if occurrences <= 1 {
-                let abs_start = r_start + kf_rel;
-                let abs_end = r_start + block_end_rel;
                 let (del_start, del_end) = expand_whole_line_deletion(source, abs_start, abs_end);
                 kf_edits.push(SpanEdit {
                     start: del_start,
                     end: del_end,
                     replacement: String::new(),
-                    rule: primary_rule.clone(),
+                    rule: primary_rule.to_string(),
                     line: line_of_offset(source, abs_start),
                     action: "remove-orphan-keyframes".to_string(),
                     detail: format!("remove unreferenced `@keyframes {kf_name}`"),
@@ -1169,12 +1922,12 @@ fn extract_border_width_px(val: &str) -> Option<f64> {
 // ─── 3. dark-glow ─────────────────────────────────────────────────────────────
 
 /// Strict chromatic glow layer predicate shared by CSS `dark-glow` and Tailwind
-/// `shadow-[...]`. Rejects neutral near-black / low-alpha elevation shadows
-/// (e.g. `0 8px 22px rgba(26,25,21,.035)` or `0 1px 2px rgb(16 24 40 / 0.05)`).
-pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
+/// `shadow-[...]`. Returns `Some(alpha)` for genuine chromatic glow layers and
+/// `None` for neutral near-black / low-alpha elevation shadows.
+pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
     let trimmed = layer.trim();
     if trimmed.is_empty() {
-        return false;
+        return None;
     }
     // Extract color token(s) from the shadow layer (functional or hex).
     let mut found_color: Option<Rgba> = None;
@@ -1214,19 +1967,118 @@ pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
             }
         }
     }
-    let Some(c) = found_color else {
-        return false;
-    };
+    let c = found_color?;
     let hue_spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
     let alpha = c.alpha_or_one();
     // Require genuine chromatic hue and visible opacity (never near-black at <= 0.05).
     if hue_spread < 24.0 || alpha < 0.12 {
-        return false;
+        return None;
     }
     // Require real blur/spread glow radius (not a 1-2px shadow-xs).
     let blur = lengths.get(2).copied().unwrap_or(0.0).abs();
     let spread = lengths.get(3).copied().unwrap_or(0.0);
-    blur >= 10.0 || spread >= 4.0
+    if blur >= 10.0 || spread >= 4.0 {
+        Some(alpha)
+    } else {
+        None
+    }
+}
+
+pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
+    chromatic_glow_layer_alpha(layer).is_some()
+}
+
+/// Returns `true` if `el` has a visible border/ring OR a provably contrasting
+/// solid fill against its parent background, so removing a soft low-alpha shadow
+/// won't erase the control's only visible edge (#17).
+pub fn control_has_visible_non_shadow_edge(el: &StaticElement<'_>) -> bool {
+    let s = el.style();
+    // 1. Check visible CSS border on the element.
+    let border_style = sv(s, "borderStyle").to_ascii_lowercase();
+    let border_top_style = sv(s, "borderTopStyle").to_ascii_lowercase();
+    let has_style = (!border_style.is_empty() && border_style != "none" && border_style != "hidden")
+        || (!border_top_style.is_empty()
+            && border_top_style != "none"
+            && border_top_style != "hidden");
+    let bw = pf0(sv(s, "borderWidth")).max(pf0(sv(s, "borderTopWidth")));
+    let border_color_visible = parse_any_color(s.get("borderColor").or_else(|| s.get("borderTopColor")).map(String::as_str))
+        .map_or(true, |c| c.alpha_or_one() > 0.05);
+    if has_style && bw >= 0.5 && border_color_visible {
+        return true;
+    }
+    if let Some(cls) = el.get_attribute("class") {
+        let has_tw_edge = cls.split_whitespace().any(|tok| {
+            if tok.contains(':') {
+                return false;
+            }
+            tok == "border"
+                || tok == "ring"
+                || (tok.starts_with("border-")
+                    && !matches!(
+                        tok,
+                        "border-0" | "border-none" | "border-transparent" | "border-collapse"
+                    )
+                    && (tok == "border-2"
+                        || tok == "border-4"
+                        || tok.starts_with("border-[")
+                        || tok.starts_with("border-solid")))
+                || (tok.starts_with("ring-") && tok != "ring-0" && tok != "ring-transparent")
+        });
+        if has_tw_edge {
+            return true;
+        }
+    }
+
+    // 2. Check provably contrasting opaque background fill against parent background.
+    let own_bg = s
+        .get("backgroundColor")
+        .and_then(|v| parse_any_color(Some(v)))
+        .filter(|c| c.alpha_or_one() >= 0.85);
+    let parent_bg = el
+        .parent_element()
+        .and_then(|p| resolve_background(&p, None));
+    if let (Some(own), Some(par)) = (own_bg, parent_bg) {
+        let dr = own.r - par.r;
+        let dg = own.g - par.g;
+        let db = own.b - par.b;
+        let dist = (dr * dr + dg * dg + db * db).sqrt();
+        let lum_diff = (relative_luminance(&own) - relative_luminance(&par)).abs();
+        if dist >= 45.0 || lum_diff >= 0.12 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` if removing an inline `box-shadow` / `text-shadow` on `el`
+/// would uncover an underlying Tailwind shadow utility class or stylesheet rule (#19).
+fn inline_shadow_removal_uncovers_underlying(
+    el: &StaticElement<'_>,
+    prop_lower: &str,
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    if prop_lower == "box-shadow" && guards::element_has_shadow_utility_class(el) {
+        return true;
+    }
+    for rule in ctx.stylesheet_rules {
+        // Ignore state-only rules (`:hover`, `:focus`, `:active`); base shadow rules matter.
+        if without_state_pseudos(&rule.selector) != rule.selector {
+            continue;
+        }
+        let sets_shadow = rule.decls.iter().any(|d| {
+            d.prop_lower == prop_lower
+                && !d.value_raw.eq_ignore_ascii_case("none")
+                && !is_all_zero_box_shadow(&d.value_raw)
+        });
+        if !sets_shadow {
+            continue;
+        }
+        let matched = match_rule_elements(ctx.docs, &rule.selector);
+        if matched.iter().any(|m| m.id() == el.id()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn check_rule_dark_glow(
@@ -1248,6 +2100,7 @@ fn check_rule_dark_glow(
         let layers = split_top_level_commas(&d.value_raw);
         let mut kept = Vec::new();
         let mut removed_any = false;
+        let mut max_removed_alpha: f64 = 0.0;
 
         for layer in &layers {
             let trimmed = layer.trim();
@@ -1262,7 +2115,8 @@ fn check_rule_dark_glow(
                 element_size: None,
                 surface: None,
             };
-            let is_glow = is_true_chromatic_glow_layer(trimmed)
+            let glow_alpha = chromatic_glow_layer_alpha(trimmed);
+            let is_glow = glow_alpha.is_some()
                 && (!check_glow(&opts).is_empty()
                     || !scan_css_text_for_glow_with(
                         &format!("{}: {};", d.prop_lower, trimmed),
@@ -1271,6 +2125,9 @@ fn check_rule_dark_glow(
                     .is_empty());
             if is_glow {
                 removed_any = true;
+                if let Some(a) = glow_alpha {
+                    max_removed_alpha = max_removed_alpha.max(a);
+                }
             } else {
                 kept.push(trimmed.to_string());
             }
@@ -1345,6 +2202,48 @@ fn check_rule_dark_glow(
                 line: d_line,
                 snippet: rule.selector.clone(),
                 reason: reason.to_string(),
+            });
+            continue;
+        }
+
+        // Round 4 guard (1a, #19): if removing an inline shadow would uncover an
+        // underlying shadow utility class (e.g. `shadow-2xl`) or stylesheet shadow rule,
+        // skip the element so we never unmask a shadow the author never shipped.
+        if ctx.is_inline
+            && kept.is_empty()
+            && matched_els
+                .iter()
+                .any(|el| inline_shadow_removal_uncovers_underlying(el, &d.prop_lower, ctx))
+        {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "removing inline shadow would uncover underlying shadow class or rule"
+                    .to_string(),
+            });
+            continue;
+        }
+
+        // Round 4 guard (1b, #17): skip a soft low-alpha shadow (<= 0.25) when it
+        // may be the sole visual edge separating a button or interactive control
+        // from its background.
+        if is_box
+            && kept.is_empty()
+            && !is_state_rule
+            && max_removed_alpha <= 0.25
+            && (guards::selector_is_button_or_control(&rule.selector)
+                || matched_els.iter().any(guards::element_is_button_or_control))
+            && (matched_els.is_empty()
+                || matched_els
+                    .iter()
+                    .any(|el| !control_has_visible_non_shadow_edge(el)))
+        {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "low-alpha shadow may be sole edge of button or control".to_string(),
             });
             continue;
         }
@@ -1539,6 +2438,38 @@ fn check_rule_radial_glow(
             continue;
         }
 
+        // Round 4 guard (2, #44): for stylesheet radial-glow rules on non-pseudo elements,
+        // do not strip one orb of a sibling radial-glow series if sibling orbs in the same
+        // container aren't also matched by this rule.
+        let is_pseudo = rule.selector.contains("::before")
+            || rule.selector.contains("::after")
+            || rule.selector.contains(":before")
+            || rule.selector.contains(":after");
+        if !ctx.is_inline && !is_pseudo && !matched_els.is_empty() {
+            let matched_ids: HashSet<_> = matched_els.iter().map(|e| e.id()).collect();
+            let has_unmatched_glow_sibling = matched_els.iter().any(|el| {
+                el.parent_element().is_some_and(|parent| {
+                    parent.children().iter().any(|sib| {
+                        !matched_ids.contains(&sib.id())
+                            && matches!(sib.tag_lower().as_str(), "div" | "span")
+                            && sib.children().is_empty()
+                            && sib.text_content().trim().is_empty()
+                            && is_decorative_radial_orb_element(sib)
+                    })
+                })
+            });
+            if has_unmatched_glow_sibling {
+                skipped.push(SkipRecord {
+                    rule: rule_id.to_string(),
+                    line: d_line,
+                    snippet: rule.selector.clone(),
+                    reason: "sibling radial-glow series cannot be removed whole (remove all or none)"
+                        .to_string(),
+                });
+                continue;
+            }
+        }
+
         if kept.is_empty() {
             push_decl_delete(
                 ctx.file_source,
@@ -1560,6 +2491,39 @@ fn check_rule_radial_glow(
             );
         }
     }
+}
+
+/// Returns `true` when `el` is an empty decorative radial-gradient glow orb
+/// (`radial-gradient(` in inline style, Tailwind class, or computed `backgroundImage`,
+/// excluding dot-grid patterns and masked textures).
+pub fn is_decorative_radial_orb_element(el: &StaticElement<'_>) -> bool {
+    let style_attr = el.get_attribute("style").unwrap_or("");
+    let class_attr = el.get_attribute("class").unwrap_or("");
+    let computed_bg = sv(el.style(), "backgroundImage");
+    let lower_style = style_attr.to_ascii_lowercase();
+    let lower_class = class_attr.to_ascii_lowercase();
+    let lower_computed = computed_bg.to_ascii_lowercase();
+
+    // Masked elements (e.g. noise/grid textures inside the same backdrop div) are NOT radial orbs.
+    if lower_style.contains("mask-image")
+        || lower_style.contains("mask:")
+        || lower_class.contains("mask-image")
+        || !sv(el.style(), "maskImage").is_empty()
+        || !sv(el.style(), "webkitMaskImage").is_empty()
+    {
+        return false;
+    }
+
+    let bg_candidate = if lower_style.contains("radial-gradient(") {
+        style_attr
+    } else if lower_computed.contains("radial-gradient(") {
+        computed_bg
+    } else if lower_class.contains("radial-gradient(") {
+        class_attr
+    } else {
+        return false;
+    };
+    !is_dot_pattern_radial(bg_candidate) && !is_rich_opaque_radial_composition(bg_candidate)
 }
 
 fn is_dot_pattern_radial(layer: &str) -> bool {

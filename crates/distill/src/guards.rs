@@ -85,6 +85,77 @@ pub fn element_is_brand_mark(el: &StaticElement<'_>) -> bool {
     false
 }
 
+/// Returns `true` when `el` is a short brand wordmark sitting directly next to
+/// a logo `<svg>` / `<img>` graphic (e.g. a footer or navbar `[logo icon + site name]`
+/// lockup with no explicit `logo`/`brand` class), so `gradient-text` won't restyle it.
+pub fn element_is_wordmark_next_to_logo(el: &StaticElement<'_>) -> bool {
+    if element_is_brand_mark(el) {
+        return true;
+    }
+    // Never confuse a button label (`<button><svg/><span>Action</span></button>`) with a brand wordmark.
+    if el.closest("button").is_some() {
+        return false;
+    }
+    let tag = el.tag_lower();
+    if matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+        return false;
+    }
+    let raw_text = el.text_content();
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return false;
+    }
+    let word_count = trimmed.split_whitespace().count();
+    if word_count == 0 || word_count > 5 || trimmed.ends_with(['.', '?', '!']) {
+        return false;
+    }
+
+    let is_logo_graphic = |sib: &StaticElement<'_>| -> bool {
+        let t = sib.tag_lower();
+        if matches!(t.as_str(), "svg" | "img" | "picture") {
+            return true;
+        }
+        // Small icon wrapper div/span containing an `<svg>` or `<img>` and no text.
+        matches!(t.as_str(), "div" | "span")
+            && sib.text_content().trim().is_empty()
+            && sib.query_selector("svg, img, picture").is_some()
+    };
+
+    let has_adjacent_graphic = el
+        .previous_element_sibling()
+        .is_some_and(|s| is_logo_graphic(&s))
+        || el
+            .next_element_sibling()
+            .is_some_and(|s| is_logo_graphic(&s));
+    if !has_adjacent_graphic {
+        return false;
+    }
+
+    // Inside header/nav/footer or home link -> almost certainly the brand lockup.
+    if el.closest("header, nav, footer").is_some()
+        || el
+            .closest("a")
+            .is_some_and(|a| matches!(a.get_attribute("href"), Some("/" | "#" | "#top")))
+    {
+        return true;
+    }
+
+    // Or a pure `[graphic + wordmark]` parent container with no other text siblings
+    // (e.g. a footer column brand div even when the footer tag isn't semantic `<footer>`).
+    if let Some(parent) = el.parent_element() {
+        let children = parent.children();
+        if children.len() == 2 {
+            let other_has_text = children
+                .iter()
+                .any(|c| c.id() != el.id() && !c.text_content().trim().is_empty());
+            if !other_has_text {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ─── Meaningful border guard (side-tab, border-accent-on-rounded) ─────────────
 
 const MEANINGFUL_BORDER_WORDS: &[&str] = &[
@@ -294,6 +365,75 @@ pub fn element_is_protected_glow(el: &StaticElement<'_>) -> Option<&'static str>
     None
 }
 
+/// Returns `true` if `el` carries a base (non-state-prefixed) Tailwind shadow
+/// utility class (`shadow`, `shadow-sm`, `shadow-md`, `shadow-lg`, `shadow-xl`,
+/// `shadow-2xl`, `shadow-inner`, `shadow-[...]`) that would be unmasked if an
+/// inline `box-shadow` were deleted.
+pub fn element_has_shadow_utility_class(el: &StaticElement<'_>) -> bool {
+    let Some(cls) = el.get_attribute("class") else {
+        return false;
+    };
+    cls.split_whitespace().any(|tok| {
+        if tok.contains(':') {
+            return false;
+        }
+        tok == "shadow"
+            || (tok.starts_with("shadow-")
+                && !matches!(
+                    tok,
+                    "shadow-none" | "shadow-transparent" | "shadow-current" | "shadow-inherit"
+                ))
+    })
+}
+
+const CONTROL_WORDS: &[&str] = &[
+    "btn",
+    "button",
+    "cta",
+    "control",
+    "prev",
+    "next",
+    "arrow",
+    "close",
+    "toggle",
+    "trigger",
+    "fab",
+    "swiper",
+    "carousel",
+    "pager",
+    "submit",
+    "action",
+    "slider",
+];
+
+pub fn selector_is_button_or_control(selector: &str) -> bool {
+    has_any_token(selector, CONTROL_WORDS)
+        || has_any_substring_ci(selector, &["btn-", "-btn", "_btn", "button-"])
+}
+
+pub fn element_is_button_or_control(el: &StaticElement<'_>) -> bool {
+    let tag = el.tag_lower();
+    if matches!(tag.as_str(), "button" | "a" | "input" | "select" | "textarea") {
+        return true;
+    }
+    if let Some(role) = el.get_attribute("role") {
+        if matches!(
+            role.to_ascii_lowercase().as_str(),
+            "button" | "link" | "tab" | "switch" | "menuitem" | "combobox" | "slider"
+        ) {
+            return true;
+        }
+    }
+    for attr in ["class", "id", "aria-label"] {
+        if let Some(v) = el.get_attribute(attr) {
+            if selector_is_button_or_control(v) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ─── Radial glow / texture / surface guards ───────────────────────────────────
 
 const ILLUSTRATIVE_SURFACE_WORDS: &[&str] = &[
@@ -441,6 +581,82 @@ pub fn element_is_functional_grid(el: &StaticElement<'_>) -> bool {
     for attr in ["class", "id", "aria-label"] {
         if let Some(v) = el.get_attribute(attr) {
             if selector_is_functional_grid(v) {
+                return true;
+            }
+        }
+    }
+    element_is_inside_illustration_or_card_art(el)
+}
+
+const ILLUSTRATION_CONTAINER_WORDS: &[&str] = &[
+    "illustration",
+    "artwork",
+    "art",
+    "scene",
+    "graphic",
+    "mockup",
+    "preview",
+    "thumbnail",
+    "thumb",
+    "figure",
+    "visual",
+    "diagram",
+    "bento",
+];
+
+/// Refuse `codex-grid-background` edits when the grid sits inside a drawn
+/// illustration or small card-art media box (e.g. a non-text container with
+/// positioned geometric shapes beside the grid, as in blueprint/diagram card art).
+pub fn element_is_inside_illustration_or_card_art(el: &StaticElement<'_>) -> bool {
+    if el.closest("figure, picture, svg, [role=\"img\"]").is_some() {
+        return true;
+    }
+    // Check element and up to 3 ancestors for illustration/card-art class/id tokens.
+    let mut cur = Some(*el);
+    for _ in 0..4 {
+        let Some(node) = cur else { break };
+        for attr in ["class", "id", "aria-label", "data-testid"] {
+            if let Some(v) = node.get_attribute(attr) {
+                if has_any_token(v, ILLUSTRATION_CONTAINER_WORDS)
+                    || has_any_substring_ci(
+                        v,
+                        &["card-media", "card-visual", "card-art", "card-image", "card-preview"],
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        cur = node.parent_element();
+    }
+
+    // Drawn-shape composition check on the immediate parent: if the parent has
+    // zero visible text AND contains >= 2 other positioned/aria-hidden shape
+    // siblings (or `<svg>`/`<img>`), the grid is part of a drawn illustration scene.
+    if let Some(parent) = el.parent_element() {
+        let parent_text_empty = parent.text_content().trim().is_empty();
+        if parent_text_empty {
+            let mut shape_siblings = 0usize;
+            for sib in parent.children() {
+                if sib.id() == el.id() {
+                    continue;
+                }
+                let stag = sib.tag_lower();
+                let is_graphic = matches!(stag.as_str(), "svg" | "img" | "canvas" | "picture");
+                let is_drawn_shape = matches!(stag.as_str(), "span" | "div")
+                    && sib.text_content().trim().is_empty()
+                    && (sib
+                        .get_attribute("aria-hidden")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                        || sib.get_attribute("class").is_some_and(|c| {
+                            c.split_whitespace()
+                                .any(|t| t == "absolute" || t.starts_with("bottom-") || t.starts_with("top-"))
+                        }));
+                if is_graphic || is_drawn_shape {
+                    shape_siblings += 1;
+                }
+            }
+            if shape_siblings >= 2 {
                 return true;
             }
         }
@@ -699,6 +915,7 @@ pub fn element_is_terminal_or_code(el: &StaticElement<'_>) -> bool {
 
 // ─── Eyebrow & Kicker safety proof ────────────────────────────────────────────
 
+#[allow(dead_code)]
 const BOILERPLATE_EYEBROWS: &[&str] = &[
     // Hero eyebrow / pill boilerplate
     "ai-powered platform",
@@ -773,13 +990,14 @@ const BOILERPLATE_EYEBROWS: &[&str] = &[
     "security",
 ];
 
+#[allow(dead_code)]
 const REPEATED_GENERIC_LABELS: &[&str] = &["guide", "section", "topic", "module", "overview", "chapter"];
 
 const STOP_WORDS: &[&str] = &[
     "the", "our", "your", "this", "that", "for", "and", "with", "from", "into", "about", "new", "all",
 ];
 
-fn normalize_label_text(text: &str) -> String {
+pub fn normalize_label_text(text: &str) -> String {
     let trimmed = text
         .trim()
         .trim_matches(|c: char| matches!(c, '•' | '·' | '✦' | '★' | '—' | '–' | '-' | ':' | '→' | '›'));
@@ -795,6 +1013,29 @@ fn content_words(text: &str) -> Vec<String> {
         .map(|w| w.to_ascii_lowercase())
         .filter(|w| w.len() >= 3 && !STOP_WORDS.contains(&w.as_str()))
         .collect()
+}
+
+fn simple_stem(word: &str) -> &str {
+    for suffix in ["ing", "ed", "es", "s"] {
+        if let Some(stem) = word.strip_suffix(suffix) {
+            if stem.len() >= 4 {
+                return stem;
+            }
+        }
+    }
+    word
+}
+
+fn words_match_stem(ew: &str, hw: &str) -> bool {
+    if hw == ew {
+        return true;
+    }
+    if (ew.len() >= 4 && hw.starts_with(ew)) || (hw.len() >= 4 && ew.starts_with(hw)) {
+        return true;
+    }
+    let es = simple_stem(ew);
+    let hs = simple_stem(hw);
+    es.len() >= 4 && hs.len() >= 4 && (es == hs || es.starts_with(hs) || hs.starts_with(es))
 }
 
 /// Check if an eyebrow/kicker text contains factual/metadata signals that forbid
@@ -825,43 +1066,68 @@ pub fn eyebrow_factual_reason(text: &str) -> Option<&'static str> {
     None
 }
 
-/// Prove whether an eyebrow/kicker text is safe to delete relative to its heading.
-/// Returns `Ok(reason)` if provably safe (boilerplate, redundant with heading, or
-/// repeated generic label), or `Err(skip_reason)` if it may carry real meaning.
-pub fn prove_eyebrow_safe_to_delete(
+/// Strict redundancy proof for `hero-eyebrow-chip`: ONLY remove a hero eyebrow
+/// chip whose text provably repeats (1) the `<h1>`, (2) a breadcrumb item, or
+/// (3) the navigation bar's current/active item. Page and section names above
+/// a slogan `<h1>` (e.g. "Pricing" / "Documentation" / "Features" / "How it works"
+/// above a marketing tagline) are preserved unless explicitly repeated.
+pub fn prove_hero_eyebrow_redundant(
     eyebrow_text: &str,
     heading_text: &str,
-    same_label_count_on_page: usize,
+    breadcrumb_labels: &[String],
+    nav_current_labels: &[String],
 ) -> Result<&'static str, &'static str> {
     if let Some(reason) = eyebrow_factual_reason(eyebrow_text) {
         return Err(reason);
     }
 
     let norm = normalize_label_text(eyebrow_text);
-    if BOILERPLATE_EYEBROWS.contains(&norm.as_str()) {
-        return Ok("generic boilerplate eyebrow/kicker");
+    if norm.is_empty() {
+        return Err("empty eyebrow text");
     }
 
-    if same_label_count_on_page >= 3 && REPEATED_GENERIC_LABELS.contains(&norm.as_str()) {
-        return Ok("repeated generic section label");
-    }
-
-    // Check redundancy: every content word of the eyebrow appears in the heading.
+    // 1. Repeats the h1 (every content word of the chip appears in the h1).
     let e_words = content_words(eyebrow_text);
     let h_words = content_words(heading_text);
     if !e_words.is_empty()
-        && e_words.iter().all(|ew| {
-            h_words.iter().any(|hw| {
-                hw == ew
-                    || (ew.len() >= 4 && hw.starts_with(ew.as_str()))
-                    || (hw.len() >= 4 && ew.starts_with(hw.as_str()))
-            })
-        })
+        && e_words
+            .iter()
+            .all(|ew| h_words.iter().any(|hw| words_match_stem(ew, hw)))
     {
-        return Ok("redundant with heading text");
+        return Ok("repeats h1");
     }
 
-    Err("carries non-redundant informational copy")
+    // 2. Repeats a breadcrumb item on the page.
+    if breadcrumb_labels.iter().any(|b| {
+        b == &norm
+            || (!e_words.is_empty() && {
+                let b_words = content_words(b);
+                !b_words.is_empty()
+                    && b_words.len() == e_words.len()
+                    && e_words
+                        .iter()
+                        .all(|ew| b_words.iter().any(|bw| words_match_stem(ew, bw)))
+            })
+    }) {
+        return Ok("repeats breadcrumb");
+    }
+
+    // 3. Repeats the nav's current/active item.
+    if nav_current_labels.iter().any(|n| n == &norm) {
+        return Ok("repeats active nav item");
+    }
+
+    Err("page or section name does not repeat h1, breadcrumb, or active nav item")
+}
+
+/// Prove whether an eyebrow/kicker text is safe to delete relative to its heading
+/// (used by single-file JSX where no page-level breadcrumb/nav is available).
+pub fn prove_eyebrow_safe_to_delete(
+    eyebrow_text: &str,
+    heading_text: &str,
+    _same_label_count_on_page: usize,
+) -> Result<&'static str, &'static str> {
+    prove_hero_eyebrow_redundant(eyebrow_text, heading_text, &[], &[])
 }
 
 /// Check DOM-level protections on an eyebrow/kicker element before considering deletion.

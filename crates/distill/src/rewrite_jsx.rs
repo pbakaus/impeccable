@@ -115,6 +115,8 @@ pub fn rewrite_jsx_file(
                 } else {
                     None
                 },
+                matches!(tag_lower.as_str(), "button" | "a" | "input" | "select" | "textarea")
+                    && !cls.value.split_whitespace().any(|t| t == "border" || t.starts_with("ring")),
                 is_live_dot,
                 ignored("gradient-text"),
                 ignored("side-tab"),

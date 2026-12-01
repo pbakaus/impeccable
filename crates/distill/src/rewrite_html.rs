@@ -9,8 +9,10 @@ use crate::edit::{expand_whole_line_deletion, line_of_offset, SkipRecord, SpanEd
 use crate::guards;
 use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpan};
 use crate::rewrite_css::{
-    cleanup_orphan_keyframes, infer_dark_page_from_css, is_true_chromatic_glow_layer,
-    rewrite_css_rules, rewrite_inline_css_rule, CssRewriteCtx,
+    chromatic_glow_layer_alpha, cleanup_orphan_keyframes, control_has_visible_non_shadow_edge,
+    count_ident_occurrences, extract_trailing_single_class, infer_dark_page_from_css,
+    is_decorative_radial_orb_element, rewrite_css_rules, rewrite_inline_css_rule,
+    strip_script_blocks, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -106,12 +108,30 @@ pub fn rewrite_html_file(
 
     let dark_page = infer_dark_page(&doc, &all_css_rules);
     let docs_slice = [&doc];
+    // Parse cascaded stylesheet rules (both `<style>` and linked CSS) so inline `dark-glow`
+    // checks know whether removing an inline `box-shadow` would unmask a stylesheet shadow rule.
+    let cascaded_rules: Vec<CssRuleSpan> = if css.text.is_empty() {
+        Vec::new()
+    } else {
+        parse_css_rules_spanned(&css.text, 0)
+            .into_iter()
+            .filter(|r| {
+                r.decls
+                    .iter()
+                    .any(|d| matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow"))
+            })
+            .collect()
+    };
+    let stripped_html_no_scripts = vec![strip_script_blocks(source)];
     let css_ctx = CssRewriteCtx {
         file_source: source,
         rules_filter,
         docs: &docs_slice,
         dark_page,
         full_css: &full_css,
+        is_inline: false,
+        stylesheet_rules: &cascaded_rules,
+        extra_sources: &[],
     };
     let css_edit_start = edits.len();
     rewrite_css_rules(&all_css_rules, &css_ctx, &mut edits, &mut skipped);
@@ -157,7 +177,8 @@ pub fn rewrite_html_file(
     );
 
     // 4. Dead-code cleanup (C): remove any `@keyframes` block left unreferenced after edits.
-    cleanup_orphan_keyframes(source, &style_ranges, &mut edits);
+    let _ = stripped_html_no_scripts;
+    cleanup_orphan_keyframes(source, &style_ranges, &[], &mut edits);
 
     (edits, skipped)
 }
@@ -212,40 +233,73 @@ fn cleanup_dead_overlay_elements_for_removed_rules(
     all_css_rules: &[CssRuleSpan],
     css_edits: &[SpanEdit],
 ) -> Vec<SpanEdit> {
-    let mut removed_rules: Vec<(&str, &str)> = Vec::new();
+    let mut removed_classes: Vec<(String, String)> = Vec::new();
     for e in css_edits {
         if e.action != "remove-empty-rule" {
             continue;
         }
         for rule in all_css_rules {
             if e.start <= rule.rule_start && e.end >= rule.rule_end {
-                let sel = rule.selector.trim();
-                // Simple single-class selector like `.grid-bg` or `.grid-overlay`.
-                if let Some(cls) = sel.strip_prefix('.') {
-                    if !cls.is_empty()
-                        && cls
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    {
-                        removed_rules.push((cls, e.rule.as_str()));
+                if let Some(cls) = extract_trailing_single_class(&rule.selector) {
+                    let dot_cls = format!(".{cls}");
+                    let still_referenced = all_css_rules.iter().any(|other| {
+                        !(css_edits.iter().any(|ce| {
+                            ce.replacement.is_empty()
+                                && ce.start <= other.rule_start
+                                && ce.end >= other.rule_end
+                        })) && count_ident_occurrences(&other.selector, &dot_cls) > 0
+                    });
+                    if !still_referenced && !removed_classes.iter().any(|(c, _)| c == &cls) {
+                        removed_classes.push((cls, e.rule.clone()));
                     }
                 }
             }
         }
     }
-    if removed_rules.is_empty() {
+    cleanup_dead_overlay_elements_in_doc(doc, source, el_spans, node_spans, &removed_classes)
+}
+
+/// Cross-file dead overlay element cleanup: when a linked `.css` file deleted a
+/// pure overlay rule (e.g. `.grid-bg`), delete any empty decorative `<div class="grid-bg">`
+/// in the referencing HTML file (#1, #7).
+pub fn cleanup_dead_overlay_elements_for_classes(
+    source: &str,
+    file_path: &str,
+    removed_classes: &[(String, String)],
+) -> Vec<SpanEdit> {
+    if removed_classes.is_empty() {
+        return Vec::new();
+    }
+    let parse_src = prepare_source_for_cascade(source, file_path);
+    let doc = StaticDocument::parse(&parse_src);
+    let index = scan_html_source(source);
+    let node_spans = map_doc_nodes_to_spans(&doc, &index);
+    cleanup_dead_overlay_elements_in_doc(&doc, source, &index.elements, &node_spans, removed_classes)
+}
+
+fn cleanup_dead_overlay_elements_in_doc(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    removed_classes: &[(String, String)],
+) -> Vec<SpanEdit> {
+    if removed_classes.is_empty() {
         return Vec::new();
     }
     let mut extra = Vec::new();
-    for (cls, rule_id) in removed_rules {
+    for (cls, rule_id) in removed_classes {
         let selector = format!(".{cls}");
         for el in doc.query_selector_all(&selector) {
+            let has_non_empty_style = el
+                .get_attribute("style")
+                .is_some_and(|s| !s.trim().is_empty());
             if !matches!(el.tag_lower().as_str(), "div" | "span")
                 || !el.children().is_empty()
                 || !el.text_content().trim().is_empty()
                 || el.get_attribute("id").is_some()
                 || el.get_attribute("role").is_some()
-                || el.get_attribute("style").is_some()
+                || has_non_empty_style
             {
                 continue;
             }
@@ -254,7 +308,7 @@ fn cleanup_dead_overlay_elements_for_removed_rules(
                 .get_attribute("class")
                 .map(|c| c.split_whitespace().collect())
                 .unwrap_or_default();
-            if classes.len() != 1 || classes[0] != cls {
+            if classes.len() != 1 || classes[0] != cls.as_str() {
                 continue;
             }
             let Some(&span_idx) = node_spans.get(&el.id()) else {
@@ -269,7 +323,7 @@ fn cleanup_dead_overlay_elements_for_removed_rules(
                 start,
                 end,
                 replacement: String::new(),
-                rule: rule_id.to_string(),
+                rule: rule_id.clone(),
                 line: line_of_offset(source, span.full_start),
                 action: "remove-empty-decorative-element".to_string(),
                 detail: format!("remove dead decorative overlay `<{} class=\"{cls}\">`", el.tag_lower()),
@@ -484,6 +538,36 @@ fn rewrite_eyebrows_and_kickers(
         *freq.entry(key).or_insert(0) += 1;
     }
 
+    // Collect breadcrumb labels and nav active/current item labels for strict
+    // `hero-eyebrow-chip` redundancy proof (only remove chips repeating the h1,
+    // a breadcrumb, or the nav's current item).
+    let mut breadcrumb_labels: Vec<String> = Vec::new();
+    for bc in doc.query_selector_all(
+        "nav[aria-label*=\"breadcrumb\" i], [aria-label*=\"breadcrumb\" i], [class*=\"breadcrumb\" i], [id*=\"breadcrumb\" i], [itemtype*=\"BreadcrumbList\" i]",
+    ) {
+        for item in bc.query_selector_all("a, span, li") {
+            if item.query_selector("a, li").is_some() {
+                continue;
+            }
+            let norm = guards::normalize_label_text(&collapsed_text(&item));
+            if !norm.is_empty() && norm.len() <= 60 && !breadcrumb_labels.contains(&norm) {
+                breadcrumb_labels.push(norm);
+            }
+        }
+    }
+    let mut nav_current_labels: Vec<String> = Vec::new();
+    for cur in doc.query_selector_all(
+        "nav [aria-current=\"page\"], nav [aria-current=\"true\"], header [aria-current=\"page\"], header [aria-current=\"true\"], nav a.active, nav a.is-active, nav a.current, nav a.is-current, nav a[data-active=\"true\"], nav a[data-current=\"true\"], nav li.active > a, nav li.current > a",
+    ) {
+        if cur.query_selector("a").is_some() {
+            continue;
+        }
+        let norm = guards::normalize_label_text(&collapsed_text(&cur));
+        if !norm.is_empty() && norm.len() <= 48 && !nav_current_labels.contains(&norm) {
+            nav_current_labels.push(norm);
+        }
+    }
+
     // First evaluate every candidate, tracking which kicker series have any skipped sibling.
     let mut evaluated: Vec<(Option<String>, Result<(SpanEdit, String), SkipRecord>)> =
         Vec::with_capacity(candidates.len());
@@ -530,11 +614,16 @@ fn rewrite_eyebrows_and_kickers(
             ));
             continue;
         }
-        let count = freq
+        let _count = freq
             .get(&eyebrow_text.trim().to_ascii_lowercase())
             .copied()
             .unwrap_or(1);
-        match guards::prove_eyebrow_safe_to_delete(&eyebrow_text, &heading_text, count) {
+        match guards::prove_hero_eyebrow_redundant(
+            &eyebrow_text,
+            &heading_text,
+            &breadcrumb_labels,
+            &nav_current_labels,
+        ) {
             Ok(why) => {
                 // Assert exact tag balance before deleting the eyebrow element.
                 if !is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower()) {
@@ -563,7 +652,7 @@ fn rewrite_eyebrows_and_kickers(
                             rule: rule_id.to_string(),
                             line,
                             action: "remove-eyebrow-element".to_string(),
-                            detail: format!("remove {why} \"{eyebrow_text}\" above \"{heading_text}\""),
+                            detail: format!("remove hero eyebrow \"{eyebrow_text}\" ({why}) above \"{heading_text}\""),
                         },
                         eyebrow_text,
                     )),
@@ -785,7 +874,11 @@ fn rewrite_inline_styles_and_tailwind(
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let mut handled_nodes: HashSet<ego_tree::NodeId> = HashSet::new();
     for el in doc.query_selector_all("[style], [class]") {
+        if handled_nodes.contains(&el.id()) {
+            continue;
+        }
         let Some(&span_idx) = node_spans.get(&el.id()) else {
             continue;
         };
@@ -809,10 +902,18 @@ fn rewrite_inline_styles_and_tailwind(
                     block_close: style_attr.value_end,
                     decls,
                 };
-                // Run CSS rule checks scoped to this single element via a temporary doc-less pass
-                // plus element guards.
-                let deleted_whole_el =
-                    rewrite_inline_rule(&synthetic_rule, &el, span, style_attr, css_ctx, edits, skipped);
+                let deleted_whole_el = rewrite_inline_rule(
+                    &synthetic_rule,
+                    &el,
+                    span,
+                    style_attr,
+                    el_spans,
+                    node_spans,
+                    css_ctx,
+                    &mut handled_nodes,
+                    edits,
+                    skipped,
+                );
                 if deleted_whole_el {
                     continue;
                 }
@@ -843,6 +944,8 @@ fn rewrite_inline_styles_and_tailwind(
                 } else {
                     None
                 };
+                let is_control_without_edge = guards::element_is_button_or_control(&el)
+                    && !control_has_visible_non_shadow_edge(&el);
                 rewrite_tailwind_class_attr(
                     &class_attr.value,
                     class_attr.value_start,
@@ -852,9 +955,10 @@ fn rewrite_inline_styles_and_tailwind(
                     bare_span_tags,
                     &el.tag_lower(),
                     el.get_attribute("role"),
-                    guards::element_is_brand_mark(&el),
+                    guards::element_is_wordmark_next_to_logo(&el),
                     guards::element_is_meaningful_border(&el),
                     guards::element_is_protected_glow(&el),
+                    is_control_without_edge,
                     guards::element_is_live_status_dot(&el),
                     scoped_ignore_active(&el, "gradient-text"),
                     scoped_ignore_active(&el, "side-tab"),
@@ -871,13 +975,69 @@ fn rewrite_inline_styles_and_tailwind(
     }
 }
 
+fn is_safe_empty_radial_orb_to_delete(
+    el: &StaticElement<'_>,
+    span: &HtmlElementSpan,
+    source: &str,
+) -> bool {
+    if !matches!(el.tag_lower().as_str(), "div" | "span")
+        || !el.children().is_empty()
+        || !el.text_content().trim().is_empty()
+    {
+        return false;
+    }
+    if scoped_ignore_active(el, "radial-spotlight-glow")
+        || scoped_ignore_active(el, "radial-halo")
+    {
+        return false;
+    }
+    if guards::element_is_slider_or_section_modifier(el)
+        || ["class", "id", "aria-label"]
+            .iter()
+            .filter_map(|a| el.get_attribute(a))
+            .any(guards::selector_is_illustrative_gradient)
+    {
+        return false;
+    }
+    let has_functional_attr = el.get_attribute("id").is_some()
+        || el.get_attribute("role").is_some()
+        || el.get_attribute("tabindex").is_some()
+        || span.attrs.iter().any(|a| a.name_lower.starts_with("on"));
+    if has_functional_attr {
+        return false;
+    }
+    let class_tokens: Vec<&str> = el
+        .get_attribute("class")
+        .map(|c| c.split_whitespace().collect())
+        .unwrap_or_default();
+    let class_has_other_paint = class_tokens.iter().any(|t| {
+        (t.starts_with("bg-")
+            && !t.starts_with("bg-clip-")
+            && !t.starts_with("bg-[radial-gradient(")
+            && *t != "bg-transparent"
+            && *t != "bg-none")
+            || *t == "border"
+            || t.starts_with("border-")
+            || t.starts_with("shadow")
+            || t.starts_with("ring")
+    });
+    if class_has_other_paint {
+        return false;
+    }
+    is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower())
+}
+
 /// Returns `true` if the entire element was deleted as an empty decorative overlay.
+#[allow(clippy::too_many_arguments)]
 fn rewrite_inline_rule(
     rule: &CssRuleSpan,
     el: &StaticElement<'_>,
     span: &HtmlElementSpan,
     style_attr: &crate::html_spans::AttrSpan,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
     css_ctx: &CssRewriteCtx<'_>,
+    handled_nodes: &mut HashSet<ego_tree::NodeId>,
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) -> bool {
@@ -933,6 +1093,9 @@ fn rewrite_inline_rule(
             "codex-grid-background" | "radial-halo" | "radial-spotlight-glow" | "dark-glow"
         )
     });
+    let is_radial_rule = local_edits
+        .iter()
+        .any(|e| matches!(e.rule.as_str(), "radial-spotlight-glow" | "radial-halo"));
 
     // If this is an empty decorative overlay (`<div>`/`<span>` with zero text, zero
     // children, no interactive/identifying attributes, and `aria-hidden="true"`,
@@ -971,6 +1134,126 @@ fn rewrite_inline_rule(
             &css_ctx.file_source[span.full_start..span.full_end],
             &el.tag_lower(),
         );
+
+    // Round 4 guard (2, #44): for `radial-spotlight-glow` / `radial-halo`,
+    // remove a sibling glow orb series WHOLE or not at all!
+    if is_radial_rule {
+        if let Some(parent) = el.parent_element() {
+            let sibling_orbs: Vec<StaticElement<'_>> = parent
+                .children()
+                .into_iter()
+                .filter(|sib| sib.id() != el.id() && is_decorative_radial_orb_element(sib))
+                .collect();
+            if !sibling_orbs.is_empty() {
+                let primary = &local_edits[0];
+                let all_safe = removed_paint
+                    && !has_remaining_paint
+                    && is_empty_overlay_el
+                    && sibling_orbs.iter().all(|sib| {
+                        node_spans.get(&sib.id()).is_some_and(|&idx| {
+                            is_safe_empty_radial_orb_to_delete(
+                                sib,
+                                &el_spans[idx],
+                                css_ctx.file_source,
+                            )
+                        })
+                    });
+                if !all_safe {
+                    handled_nodes.insert(el.id());
+                    for sib in &sibling_orbs {
+                        handled_nodes.insert(sib.id());
+                    }
+                    skipped.push(SkipRecord {
+                        rule: primary.rule.clone(),
+                        line: line_of_offset(css_ctx.file_source, span.full_start),
+                        snippet: rule.selector.clone(),
+                        reason: "sibling radial-glow series cannot be removed whole (remove all or none)".to_string(),
+                    });
+                    return false;
+                }
+
+                // Mark entire series handled.
+                handled_nodes.insert(el.id());
+                for sib in &sibling_orbs {
+                    handled_nodes.insert(sib.id());
+                }
+
+                // If removing the series empties a decorative `aria-hidden` / `pointer-events-none`
+                // parent wrapper with no other children/text, delete the whole empty wrapper!
+                let series_count = 1 + sibling_orbs.len();
+                let parent_emptied = parent.children().len() == series_count
+                    && parent.text_content().trim().is_empty()
+                    && matches!(parent.tag_lower().as_str(), "div" | "span")
+                    && parent.get_attribute("id").is_none()
+                    && parent.get_attribute("role").is_none()
+                    && (parent
+                        .get_attribute("aria-hidden")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                        || parent.get_attribute("class").is_some_and(|c| {
+                            c.split_whitespace().any(|t| t == "pointer-events-none")
+                        }));
+                if parent_emptied {
+                    if let Some(&p_idx) = node_spans.get(&parent.id()) {
+                        let p_span = &el_spans[p_idx];
+                        if is_tag_balanced(
+                            &css_ctx.file_source[p_span.full_start..p_span.full_end],
+                            &parent.tag_lower(),
+                        ) {
+                            let (start, end) = expand_whole_line_deletion(
+                                css_ctx.file_source,
+                                p_span.full_start,
+                                p_span.full_end,
+                            );
+                            edits.push(SpanEdit {
+                                start,
+                                end,
+                                replacement: String::new(),
+                                rule: primary.rule.clone(),
+                                line: line_of_offset(css_ctx.file_source, p_span.full_start),
+                                action: "remove-empty-decorative-element".to_string(),
+                                detail: format!(
+                                    "remove entire decorative radial-glow series ({series_count} orbs + empty <{}> wrapper)",
+                                    parent.tag_lower()
+                                ),
+                            });
+                            return true;
+                        }
+                    }
+                }
+
+                // Otherwise delete `el` + every sibling glow orb atomically.
+                let mut all_orbs: Vec<(StaticElement<'_>, &HtmlElementSpan)> =
+                    Vec::with_capacity(series_count);
+                all_orbs.push((*el, span));
+                for sib in sibling_orbs {
+                    if let Some(&s_idx) = node_spans.get(&sib.id()) {
+                        all_orbs.push((sib, &el_spans[s_idx]));
+                    }
+                }
+                all_orbs.sort_by_key(|(_, sp)| sp.full_start);
+                for (orb_el, orb_span) in all_orbs {
+                    let (start, end) = expand_whole_line_deletion(
+                        css_ctx.file_source,
+                        orb_span.full_start,
+                        orb_span.full_end,
+                    );
+                    edits.push(SpanEdit {
+                        start,
+                        end,
+                        replacement: String::new(),
+                        rule: primary.rule.clone(),
+                        line: line_of_offset(css_ctx.file_source, orb_span.full_start),
+                        action: "remove-empty-decorative-element".to_string(),
+                        detail: format!(
+                            "remove decorative radial-glow orb <{}> (whole {series_count}-orb series)",
+                            orb_el.tag_lower()
+                        ),
+                    });
+                }
+                return true;
+            }
+        }
+    }
 
     if removed_paint && !has_remaining_paint && is_empty_overlay_el {
         let primary = &local_edits[0];
@@ -1026,6 +1309,7 @@ pub fn rewrite_tailwind_class_attr(
     is_brand: bool,
     meaningful_border: Option<&'static str>,
     protected_glow: Option<&'static str>,
+    is_control_without_edge: bool,
     is_live_dot: bool,
     ignore_gradient: bool,
     ignore_side_tab: bool,
@@ -1181,12 +1465,16 @@ pub fn rewrite_tailwind_class_attr(
 
     // 3. Tailwind `dark-glow` (`shadow-[0_0_28px_rgba(...)]` or chromatic `shadow-indigo-500/50`).
     if allows("dark-glow") {
-        let glow_indices: Vec<usize> = tokens
+        let glow_tokens: Vec<(usize, f64)> = tokens
             .iter()
             .enumerate()
-            .filter_map(|(i, &t)| is_tailwind_glow_token(t, dark_page).then_some(i))
+            .filter_map(|(i, &t)| tailwind_glow_token_alpha(t, dark_page).map(|a| (i, a)))
             .collect();
-        if !glow_indices.is_empty() {
+        if !glow_tokens.is_empty() {
+            let max_alpha = glow_tokens
+                .iter()
+                .map(|&(_, a)| a)
+                .fold(0.0_f64, f64::max);
             if ignore_dark_glow {
                 skipped.push(SkipRecord {
                     rule: "dark-glow".to_string(),
@@ -1198,6 +1486,10 @@ pub fn rewrite_tailwind_class_attr(
                 .or_else(|| is_brand.then_some("brand or logo mark treatment"))
                 .or_else(|| guards::selector_is_brand_mark(class_val).then_some("brand or logo mark treatment"))
                 .or_else(|| guards::selector_is_status_indicator(class_val).then_some("status or indicator element"))
+                .or_else(|| {
+                    (is_control_without_edge && max_alpha <= 0.25)
+                        .then_some("low-alpha shadow may be sole edge of button or control")
+                })
             {
                 skipped.push(SkipRecord {
                     rule: "dark-glow".to_string(),
@@ -1206,7 +1498,7 @@ pub fn rewrite_tailwind_class_attr(
                     reason: reason.to_string(),
                 });
             } else {
-                for idx in glow_indices {
+                for (idx, _) in glow_tokens {
                     remove_indices.insert(idx);
                 }
                 reasons.push((
@@ -1334,12 +1626,12 @@ pub fn rewrite_tailwind_class_attr(
     }
 }
 
-fn is_tailwind_glow_token(tok: &str, dark_page: bool) -> bool {
+fn tailwind_glow_token_alpha(tok: &str, dark_page: bool) -> Option<f64> {
     // NEVER touch focus/focus-visible/focus-within/hover/active state utilities.
     if tok.contains(':') {
-        return false;
+        return None;
     }
-    // Safety gate (b): require BOTH `is_true_chromatic_glow_layer` (non-neutral hue
+    // Safety gate (b): require BOTH `chromatic_glow_layer_alpha` (non-neutral hue
     // spread >= 24, alpha >= 0.12, blur >= 10px or spread >= 4px) AND `check_glow`,
     // so neutral low-alpha shadows (`shadow-[0_8px_22px_rgba(26,25,21,.035)]` or
     // `shadow-[0_1px_2px_rgb(16_24_40/0.05)]`) are NEVER stripped.
@@ -1350,14 +1642,15 @@ fn is_tailwind_glow_token(tok: &str, dark_page: bool) -> bool {
         } else {
             Some(Rgba { r: 255.0, g: 255.0, b: 255.0, a: Some(1.0) })
         };
+        let mut max_alpha: Option<f64> = None;
         for layer in split_top_level_commas(&normalized) {
             let trimmed = layer.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if !is_true_chromatic_glow_layer(trimmed) {
+            let Some(alpha) = chromatic_glow_layer_alpha(trimmed) else {
                 continue;
-            }
+            };
             let opts = GlowOpts {
                 box_shadow: Some(trimmed.to_string()),
                 text_shadow: None,
@@ -1367,15 +1660,15 @@ fn is_tailwind_glow_token(tok: &str, dark_page: bool) -> bool {
                 surface: None,
             };
             if !check_glow(&opts).is_empty() {
-                return true;
+                max_alpha = Some(max_alpha.map_or(alpha, |m| m.max(alpha)));
             }
         }
-        return false;
+        return max_alpha;
     }
     // Named Tailwind chromatic shadow colors (`shadow-indigo-500/50`, `shadow-cyan-400`):
     // only on dark surfaces and never at very low opacity (`/5`..`/20`).
     if !dark_page {
-        return false;
+        return None;
     }
     const CHROMATIC_FAMILIES: &[&str] = &[
         "red-", "orange-", "amber-", "yellow-", "lime-", "green-", "emerald-", "teal-", "cyan-",
@@ -1386,14 +1679,15 @@ fn is_tailwind_glow_token(tok: &str, dark_page: bool) -> bool {
             if let Some((_, alpha_str)) = rest.split_once('/') {
                 if let Ok(pct) = alpha_str.parse::<u32>() {
                     if pct < 25 {
-                        return false;
+                        return None;
                     }
+                    return Some(pct as f64 / 100.0);
                 }
             }
-            return true;
+            return Some(1.0);
         }
     }
-    false
+    None
 }
 
 // ─── Em-dash overuse rewriter ─────────────────────────────────────────────────
