@@ -78,9 +78,9 @@
     if (!top.some((el) => el.classList.contains('v-root'))) {
       if (top.length === 1) top[0].classList.add('v-root');
       else {
+        // A real box, so render's paint containment holds the group (a display:contents wrapper has none to contain).
         const wrap = parsed.ownerDocument.createElement('div');
         wrap.className = 'v-root';
-        wrap.style.display = 'contents';
         wrap.append(...parsed.childNodes);
         parsed.append(wrap);
       }

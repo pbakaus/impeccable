@@ -178,6 +178,19 @@ describe('Live fixed code', () => {
     assert.deepEqual(shown, ['block', 'none', 'table-row']);
   });
 
+  it('keeps a variant of several top-level nodes inside its own box', async () => {
+    const cover = await page.evaluate(() => {
+      const wrapper = ImpeccableLive.render.show(document.getElementById('hero'), {
+        html: '<h1>A</h1><div class="cover">B</div>', css: '.v-root .cover { position: absolute; inset: 0; z-index: 9 }',
+      }, 'group', new Set());
+      const r = wrapper.querySelector('.cover').getBoundingClientRect();
+      const root = wrapper.querySelector('.v-root').getBoundingClientRect();
+      ImpeccableLive.render.restore();
+      return r.top >= root.top && r.bottom <= root.bottom && r.height < 600;
+    });
+    assert.ok(cover, 'the absolute layer escapes the variant');
+  });
+
   it('applies patch edits only inside the element', async () => {
     const out = await page.evaluate(() => {
       const html = '<section class="hero"><h1>Made to be <em>opened</em>.</h1><p class="note">Ships soon.</p></section>';
