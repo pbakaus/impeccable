@@ -762,10 +762,18 @@ fn draw_verified_align_highlights(
     }
 }
 
-fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highlights: bool) -> Image {
-    let mut img = views::fade_toward_white(base, 0.24);
-    let css_w = base.width as f64 / scale.max(1e-6);
-    let css_h = base.height as f64 / scale.max(1e-6);
+/// One guide line in CSS px: a vertical at x or a horizontal at y, and the edge family that drew it
+/// (`left`, `right`, `centre`, `baseline`, `top`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuideLine {
+    pub vertical: bool,
+    pub pos: f64,
+    pub kind: &'static str,
+}
+
+/// The guides view's lines as data, for a renderer that draws them live (the extension's overlay)
+/// rather than on pixels. `css_w` × `css_h` is the frame elements must fall in.
+pub fn guide_lines(dom: &dyn Dom, css_w: f64, css_h: f64) -> Vec<GuideLine> {
     let elements = walk_elements(dom);
 
     let mut items: Vec<GuideItem> = Vec::new();
@@ -878,44 +886,50 @@ fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highl
     top_clusters.retain(&has_horiz_pair);
     let top_clusters = cap_clusters(top_clusters, 6);
 
-    let img_w = img.width as f64;
-    let img_h = img.height as f64;
-    let blue = [0.0, 130.0, 255.0, 155.0];
-    let indigo = [99.0, 102.0, 241.0, 120.0];
-    let violet = [168.0, 85.0, 247.0, 130.0];
-    let teal = [16.0, 163.0, 127.0, 145.0];
-    let teal_top = [16.0, 163.0, 127.0, 120.0];
-
-    let mut drawn_vx: Vec<f64> = Vec::new();
+    let mut lines: Vec<GuideLine> = Vec::new();
+    let near = |lines: &[GuideLine], vertical: bool, pos: f64| lines.iter().any(|l| l.vertical == vertical && (l.pos - pos).abs() < 3.0);
     for c in &left_clusters {
-        raster::fill_rect(&mut img, c.pos * scale, 0.0, 1.0, img_h, blue);
-        drawn_vx.push(c.pos);
+        lines.push(GuideLine { vertical: true, pos: c.pos, kind: "left" });
     }
     for c in &right_clusters {
-        if drawn_vx.iter().any(|&x| (x - c.pos).abs() < 3.0) {
-            continue;
+        if !near(&lines, true, c.pos) {
+            lines.push(GuideLine { vertical: true, pos: c.pos, kind: "right" });
         }
-        raster::fill_rect(&mut img, c.pos * scale, 0.0, 1.0, img_h, indigo);
-        drawn_vx.push(c.pos);
     }
     for c in &centre_clusters {
-        if drawn_vx.iter().any(|&x| (x - c.pos).abs() < 3.0) {
-            continue;
+        if !near(&lines, true, c.pos) {
+            lines.push(GuideLine { vertical: true, pos: c.pos, kind: "centre" });
         }
-        views::draw_dashed_vline(&mut img, c.pos * scale, 0.0, img_h, violet, 1.0, 6.0, 4.0);
     }
-
-    let mut drawn_hy: Vec<f64> = Vec::new();
     for c in &base_clusters {
-        raster::fill_rect(&mut img, 0.0, c.pos * scale, img_w, 1.0, teal);
-        drawn_hy.push(c.pos);
+        lines.push(GuideLine { vertical: false, pos: c.pos, kind: "baseline" });
     }
     for c in &top_clusters {
-        if drawn_hy.iter().any(|&y| (y - c.pos).abs() < 3.0) {
-            continue;
+        if !near(&lines, false, c.pos) {
+            lines.push(GuideLine { vertical: false, pos: c.pos, kind: "top" });
         }
-        raster::fill_rect(&mut img, 0.0, c.pos * scale, img_w, 1.0, teal_top);
-        drawn_hy.push(c.pos);
+    }
+    lines
+}
+
+fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highlights: bool) -> Image {
+    let mut img = views::fade_toward_white(base, 0.24);
+    let css_w = base.width as f64 / scale.max(1e-6);
+    let css_h = base.height as f64 / scale.max(1e-6);
+    let img_w = img.width as f64;
+    let img_h = img.height as f64;
+    for l in guide_lines(dom, css_w, css_h) {
+        match (l.vertical, l.kind) {
+            (true, "centre") => views::draw_dashed_vline(&mut img, l.pos * scale, 0.0, img_h, [168.0, 85.0, 247.0, 130.0], 1.0, 6.0, 4.0),
+            (true, kind) => {
+                let c = if kind == "left" { [0.0, 130.0, 255.0, 155.0] } else { [99.0, 102.0, 241.0, 120.0] };
+                raster::fill_rect(&mut img, l.pos * scale, 0.0, 1.0, img_h, c)
+            }
+            (false, kind) => {
+                let c = if kind == "baseline" { [16.0, 163.0, 127.0, 145.0] } else { [16.0, 163.0, 127.0, 120.0] };
+                raster::fill_rect(&mut img, 0.0, l.pos * scale, img_w, 1.0, c)
+            }
+        }
     }
 
     let measurement = if with_align_highlights {

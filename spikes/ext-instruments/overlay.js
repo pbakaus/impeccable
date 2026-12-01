@@ -1,7 +1,7 @@
 // Spike: draws an align Measurement on the live page from its marks alone (the overlay contract in
 // crates/foundation/src/instruments.rs). Document coordinates, so it scrolls with the page; pointer-events off.
 // A content script would run exactly this. Returns the number of marks drawn.
-(m) => {
+(m, guides = []) => {
   document.getElementById('imp-align-overlay')?.remove();
   const NS = 'http://www.w3.org/2000/svg';
   const W = document.documentElement.scrollWidth, H = document.documentElement.scrollHeight;
@@ -13,6 +13,13 @@
   const add = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); svg.append(n); return n; };
   document.body.append(svg);
   let n = 0;
+  // The guides view's lines, live: the same clusters the CLI paints, as hairlines over the whole document.
+  const GUIDE = { left: 'rgba(0,130,255,.6)', right: 'rgba(99,102,241,.5)', centre: 'rgba(168,85,247,.5)', baseline: 'rgba(16,163,127,.55)', top: 'rgba(16,163,127,.45)' };
+  for (const g of guides) {
+    const a = g.vertical ? { x1: g.pos, y1: 0, x2: g.pos, y2: H } : { x1: 0, y1: g.pos, x2: W, y2: g.pos };
+    add('line', { ...a, stroke: GUIDE[g.kind], 'stroke-width': 1, 'stroke-dasharray': g.kind === 'centre' ? '6 4' : '' });
+    n++;
+  }
   for (const f of m.findings) {
     for (const mk of f.marks) {
       const c = COLOR[mk.role] ?? '#d92d20';

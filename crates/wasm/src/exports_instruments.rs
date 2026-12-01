@@ -42,6 +42,19 @@ pub fn measure_align_json(snapshot_json: &str, facts_json: &str, target_json: &s
 /// `mirror`) over the RGBA base at `scale` device px per CSS px. Returns the
 /// view's RGBA (its size can differ: mirror and boxes keep the base's), or an
 /// empty vector on an error.
+/// The guides view's lines as data (`[{ vertical, pos, kind }]`, CSS px in document space) over a
+/// `width` × `height` CSS-px frame: the live overlay draws these instead of pixels.
+#[cfg(feature = "views")]
+#[wasm_bindgen]
+pub fn guide_lines_json(snapshot_json: &str, facts_json: &str, width: f64, height: f64) -> String {
+    let Ok(dom) = dom_of(snapshot_json, facts_json) else { return "[]".into() };
+    let lines: Vec<serde_json::Value> = shot_views::guide_lines(&dom, width, height)
+        .into_iter()
+        .map(|l| serde_json::json!({ "vertical": l.vertical, "pos": l.pos, "kind": l.kind }))
+        .collect();
+    serde_json::Value::Array(lines).to_string()
+}
+
 #[cfg(feature = "views")]
 #[wasm_bindgen]
 pub fn render_view_rgba(view: &str, snapshot_json: &str, facts_json: &str, width: usize, height: usize, rgba: Vec<u8>, scale: f64) -> Vec<u8> {

@@ -23,12 +23,14 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: Number(process.env.VW || 1280), height: Number(process.env.VH || 900), deviceScaleFactor: dpr });
   await page.goto(url, { waitUntil: 'networkidle0' });
+  // A person presses the button mid-page: capture where they are, not at the top.
+  await page.evaluate((y) => window.scrollTo(0, y), Number(process.env.SCROLL || 0));
   await page.evaluate(SNAPSHOT_JS);
   const snap = await time('capture', () => page.evaluate(() => {
     const c = window.__impeccableSnapshot.capture({});
     if (c.error) return { error: c.error };
     window.__impCap = c;
-    return { json: c.json, w: innerWidth, h: innerHeight, dw: document.documentElement.scrollWidth, dh: document.documentElement.scrollHeight, dpr: devicePixelRatio };
+    return { json: c.json, w: innerWidth, h: innerHeight, dw: document.documentElement.scrollWidth, dh: document.documentElement.scrollHeight, dpr: devicePixelRatio, sy: scrollY };
   }));
   if (snap.error) throw new Error(snap.error);
   const facts = await time('facts', () => page.evaluate(FACTS_JS.trim()));
@@ -78,9 +80,10 @@ try {
     return { w: c.width, h: c.height, b64: btoa(s) };
   }, png);
   base.data = Buffer.from(base.b64, 'base64');
-  const views = ['guides', 'boxes', 'gaps', 'squint', 'gray', 'notan', 'weight', 'mirror'];
+  const scale = base.w / snap.w;
+  const views = process.env.NOVIEWS ? [] : ['guides', 'boxes', 'gaps', 'squint', 'gray', 'notan', 'weight', 'mirror'];
   for (const v of views) {
-    const rgba = await time(`view:${v}`, () => wasm.render_view_rgba(v, snap.json, factsJson, base.w, base.h, Uint8Array.from(base.data), dpr));
+    const rgba = await time(`view:${v}`, () => wasm.render_view_rgba(v, snap.json, factsJson, base.w, base.h, Uint8Array.from(base.data), scale));
     if (!rgba.length) { console.log('VIEW FAILED', v); continue; }
     const dataUrl = await page.evaluate((w, h, b64) => {
       const bin = atob(b64);
@@ -101,7 +104,9 @@ try {
   fs.writeFileSync(`${out}-align.json`, JSON.stringify(m, null, 1));
   // The smallest useful version: align's marks drawn live on the page (no screenshot needed), shot full-page.
   const OVERLAY_JS = fs.readFileSync(new URL('./overlay.js', import.meta.url), 'utf8');
-  const marks = await page.evaluate(`(${OVERLAY_JS.trim()})(${JSON.stringify(m)})`);
+  const guides = JSON.parse(await time('guides', () => wasm.guide_lines_json(snap.json, factsJson, snap.dw, snap.dh)));
+  const marks = await page.evaluate(`(${OVERLAY_JS.trim()})(${JSON.stringify(m)}, ${JSON.stringify(guides)})`);
+  console.log('scrollY at capture', snap.sy, 'guide lines', guides.length, 'ms', t.guides);
   await page.screenshot({ path: `${out}-overlay.png`, fullPage: true });
   console.log('overlay marks', marks);
 } finally {
