@@ -17,9 +17,13 @@
   // variant shows, each original id the copy also has steps aside, so the copy's SVG references, the page's CSS by id
   // and the variant's own CSS all reach the copy. An id the variant dropped stays, so a page icon using a sprite symbol
   // that lives in the element keeps drawing. They come back exactly on restore.
+  // An id something outside the element points at (a field's `form`, a label's `for`) stays too, so the page's own
+  // fields and labels keep their real form and control.
   function stepAside(el, copy) {
     const reused = (n) => n.id && copy.querySelector(`[id="${CSS.escape(n.id)}"]`);
-    return [el, ...el.querySelectorAll('[id]')].filter(reused).map((n) => {
+    const outside = (id) => [...document.querySelectorAll(['form', ...REFS].map((a) => `[${a}~="${CSS.escape(id)}"]`).join(','))]
+      .some((r) => !el.contains(r));
+    return [el, ...el.querySelectorAll('[id]')].filter((n) => reused(n) && !outside(n.id)).map((n) => {
       const id = n.getAttribute('id');
       n.setAttribute('id', `${id}--live-original`);
       return [n, id];

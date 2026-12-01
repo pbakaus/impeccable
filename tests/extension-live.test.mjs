@@ -36,6 +36,7 @@ const PAGE = `<!doctype html><html><head><style>
       <label><input type="radio" name="plan" value="team"> Team</label><button>Pay</button></fieldset></form>
   <table><tbody><tr id="row"><td>Pro</td><td>$20</td></tr></tbody></table>
   <div id="pinned" style="display: grid !important">Pinned</div>
+  <input id="outside" form="pay" name="note" value="x">
 </body></html>`;
 
 let browser;
@@ -157,13 +158,16 @@ describe('Live fixed code', () => {
       const pinned = document.getElementById('pinned');
       ImpeccableLive.render.show(pinned, { html: '<div class="v-root">New</div>', css: '' }, 'pin', new Set());
       const hidden = getComputedStyle(pinned).display;
+      const passed = ImpeccableLive.capture.capture(form);
+      ImpeccableLive.render.show(form, { html: passed.html, css: '' }, 'form', passed.urls);
+      const outsideField = document.getElementById('outside').form === form;
       ImpeccableLive.render.restore();
       return { shownChecked, after: document.querySelector('#plan input[value="pro"]').checked, hidden,
-        restored: pinned.getAttribute('style'), pageHandlerRan };
+        restored: pinned.getAttribute('style'), pageHandlerRan, outsideField };
     });
     await new Promise((r) => setTimeout(r, 300));
     assert.deepEqual(out, {
-      shownChecked: true, after: true, hidden: 'none', restored: 'display: grid !important;', pageHandlerRan: false,
+      shownChecked: true, after: true, hidden: 'none', restored: 'display: grid !important;', pageHandlerRan: false, outsideField: true,
     });
     assert.deepEqual(requests.filter((u) => u.includes('purchase')), []);
   });
