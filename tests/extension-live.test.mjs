@@ -122,6 +122,7 @@ describe('Live fixed code', () => {
         keyframes: /@keyframes fade--hostile/.test(css) && !/@keyframes fade\s/.test(css),
         animation: [p.animationName, p.animationDuration, p.animationTimingFunction, p.animationIterationCount, p.animationDirection].join(' '),
         position: p.position,
+        contained: getComputedStyle(wrapper.querySelector('.v-root')).contain,
       };
       ImpeccableLive.render.restore();
       return res;
@@ -130,7 +131,7 @@ describe('Live fixed code', () => {
     assert.deepEqual(out, {
       scripts: 0, handlers: false, imgSrc: false, hrefs: ['#', '#ringPath', '#'], styled: [false, true], texture: true,
       pageCode: false, filter: false, gradient: true, unscoped: false, keyframes: true,
-      animation: 'fade--hostile 1.5s ease-in 2 alternate', position: 'static',
+      animation: 'fade--hostile 1.5s ease-in 2 alternate', position: 'static', contained: 'paint',
     });
     assert.deepEqual(requests.filter((u) => u.includes('evil.test')), []);
   });
@@ -138,11 +139,16 @@ describe('Live fixed code', () => {
   it('leaves the page as it was: a radio choice, an !important display, and no form sent from a preview inside it', async () => {
     const out = await page.evaluate(() => {
       const plan = document.getElementById('plan');
+      const form = document.getElementById('pay');
+      // The page's own submit handler, as a framework attaches it: it would fetch even if the default were prevented.
+      let pageHandlerRan = false;
+      form.addEventListener('submit', () => { pageHandlerRan = true; });
       const pick = ImpeccableLive.capture.capture(plan);
       const wrapper = ImpeccableLive.render.show(plan, {
         html: pick.html.replace('value="pro" checked', 'value="pro"').replace('value="team"', 'value="team" checked'), css: '',
       }, 'radio', pick.urls);
       wrapper.querySelector('button').click();
+      form.requestSubmit();
       const shownChecked = document.querySelector('#plan input[value="pro"]').checked;
       ImpeccableLive.render.restore();
       const pinned = document.getElementById('pinned');
@@ -150,10 +156,12 @@ describe('Live fixed code', () => {
       const hidden = getComputedStyle(pinned).display;
       ImpeccableLive.render.restore();
       return { shownChecked, after: document.querySelector('#plan input[value="pro"]').checked, hidden,
-        restored: pinned.getAttribute('style') };
+        restored: pinned.getAttribute('style'), pageHandlerRan };
     });
     await new Promise((r) => setTimeout(r, 300));
-    assert.deepEqual(out, { shownChecked: true, after: true, hidden: 'none', restored: 'display: grid !important;' });
+    assert.deepEqual(out, {
+      shownChecked: true, after: true, hidden: 'none', restored: 'display: grid !important;', pageHandlerRan: false,
+    });
     assert.deepEqual(requests.filter((u) => u.includes('purchase')), []);
   });
 

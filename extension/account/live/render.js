@@ -28,12 +28,17 @@
 
   const restore = clear;
 
-  // A variant is a preview: its links go nowhere, and no form it sits in is sent, by a click or Enter in a field.
+  // A variant is a preview: its links go nowhere, and no form it sits in is sent, by a click or Enter in a field. The
+  // guard listens on the document in the capture phase, so it runs before the page's own submit handlers (React's
+  // delegated one too) and stops them as well as the browser's default.
   const inert = (e) => {
     if (e.target.closest?.('a')) e.preventDefault();
   };
   const guard = (e) => {
-    if (shown && (e.target.contains?.(shown.wrapper) || shown.wrapper.contains(e.submitter ?? null))) e.preventDefault();
+    if (shown && (e.target.contains?.(shown.wrapper) || shown.wrapper.contains(e.submitter ?? null))) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
   };
 
   // The copy repeats the element's ids, and `#id` resolves to the first in the document: the hidden original, whose
@@ -83,7 +88,10 @@
     wrapper.append(sanitize.html(variant.html, document, urls));
     const style = document.createElement('style');
     style.setAttribute('data-live-variant-style', safeId);
-    style.textContent = isolateIds(wrapper, safeId, sanitize.css(variant.css, safeId, urls));
+    // Paint containment keeps everything the variant draws inside its own box: an absolutely positioned layer can't
+    // cover the rest of the page. It comes after the variant's CSS and wins over it.
+    const contain = `\n[data-live-variant="${safeId}"] > .v-root { contain: paint !important; }`;
+    style.textContent = isolateIds(wrapper, safeId, sanitize.css(variant.css, safeId, urls)) + contain;
     wrapper.addEventListener('click', inert, true);
     clear();
     document.head.append(style);
