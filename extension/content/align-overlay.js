@@ -36,6 +36,8 @@
   function mount() {
     if (host?.isConnected) return;
     host = document.createElement('impeccable-align');
+    // The class keeps the host out of the next capture (content-script.js `OWN`), so align never measures its marks.
+    host.className = 'impeccable-align';
     host.style.cssText = 'all:initial;position:absolute;left:0;top:0;width:0;height:0;z-index:2147483646;pointer-events:none';
     const root = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
