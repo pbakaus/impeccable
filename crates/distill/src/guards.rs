@@ -163,7 +163,14 @@ const MEANINGFUL_BORDER_TAGS: &[&str] = &[
 
 pub fn selector_is_meaningful_border(selector: &str) -> Option<&'static str> {
     let lower = selector.to_ascii_lowercase();
-    if has_any_token(&lower, &["kbd", "button", "input", "select", "textarea", "code", "pre"]) {
+    if has_any_token(
+        &lower,
+        &[
+            "kbd", "button", "input", "select", "textarea", "code", "pre",
+            "select2", "chosen", "dropdown", "combobox", "listbox", "popover", "tooltip",
+            "rtl", "arrow", "caret", "chevron", "handle", "resize", "splitter", "gutter",
+        ],
+    ) {
         return Some("meaningful control, keycap, or code element border");
     }
     if has_any_token(&lower, &["blockquote", "quote", "pullquote", "cite", "callout", "admonition", "tip", "notice"]) {
@@ -172,7 +179,7 @@ pub fn selector_is_meaningful_border(selector: &str) -> Option<&'static str> {
     if has_any_token(&lower, &["alert", "error", "danger", "crit", "critical", "warn", "warning", "degraded", "success", "status", "toast", "incident", "severity", "fault", "topo", "node", "edge"]) {
         return Some("meaningful status, alert, or diagram node border");
     }
-    if has_any_token(&lower, &["active", "current", "selected", "sel", "tab", "tablist", "nav", "sidebar", "menu", "step", "timeline", "tree", "thread", "reply", "target", "flash", "highlight", "lit"])
+    if has_any_token(&lower, &["active", "current", "selected", "sel", "tab", "tablist", "nav", "sidebar", "menu", "step", "timeline", "tree", "thread", "reply", "target", "flash", "highlight", "lit", "divider", "sep", "separator"])
         || lower.contains("aria-selected")
         || lower.contains("aria-current")
         || lower.contains(":focus")
@@ -320,6 +327,83 @@ const ILLUSTRATIVE_SURFACE_WORDS: &[&str] = &[
 
 pub fn selector_is_illustrative_gradient(selector: &str) -> bool {
     has_any_token(selector, ILLUSTRATIVE_SURFACE_WORDS)
+        || selector_is_section_modifier_or_control(selector)
+}
+
+/// Section/surface modifier variants (`--tint`, `--mint`, `[data-surface=...]`)
+/// and interactive range/slider thumbs must never be flattened by radial-glow rules.
+pub fn selector_is_section_modifier_or_control(selector: &str) -> bool {
+    let lower = selector.to_ascii_lowercase();
+    if lower.contains("--tint")
+        || lower.contains("--mint")
+        || lower.contains("--warm")
+        || lower.contains("--cool")
+        || lower.contains("--alt")
+        || lower.contains("--muted")
+        || lower.contains("--soft")
+        || lower.contains("--subtle")
+        || lower.contains("--surface")
+        || lower.contains("--band")
+        || lower.contains("--theme")
+        || lower.contains("--variant")
+        || lower.contains("[data-theme")
+        || lower.contains("[data-surface")
+        || lower.contains("[data-variant")
+    {
+        return true;
+    }
+    has_any_token(
+        &lower,
+        &[
+            "slider", "range", "thumb", "knob", "scrubber", "handle", "ember",
+            "meter", "gauge", "progress", "dial", "track",
+        ],
+    )
+}
+
+pub fn element_is_slider_or_section_modifier(el: &StaticElement<'_>) -> bool {
+    if el.closest("input[type=\"range\"], [role=\"slider\"], [role=\"progressbar\"], [role=\"meter\"]").is_some() {
+        return true;
+    }
+    if let Some(style) = el.get_attribute("style") {
+        let lower = style.to_ascii_lowercase();
+        // Slider thumb positioned dynamically along a percentage track (`left: 31.6%`).
+        if (lower.contains("left:") || lower.contains("right:")) && lower.contains('%') {
+            return true;
+        }
+    }
+    for attr in ["class", "id", "aria-label", "data-theme", "data-surface", "data-variant"] {
+        if let Some(v) = el.get_attribute(attr) {
+            if selector_is_section_modifier_or_control(v) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Giant watermark / pattern / ghost text fills (`background-clip: text` with
+/// dot-matrix or giant `cqw`/`vw` display watermark) must never be turned into
+/// solid ink.
+pub fn selector_is_watermark_text(selector: &str) -> bool {
+    has_any_token(
+        selector,
+        &["watermark", "mark", "ghost", "backdrop", "ornament", "bgtext", "displaymark"],
+    ) || has_any_substring_ci(selector, &["-mark", "_mark", "bg-text", "back-text"])
+}
+
+pub fn element_is_watermark_text(el: &StaticElement<'_>) -> bool {
+    if el.get_attribute("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        return true;
+    }
+    for attr in ["class", "id", "aria-label"] {
+        if let Some(v) = el.get_attribute(attr) {
+            if selector_is_watermark_text(v) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 const FUNCTIONAL_GRID_WORDS: &[&str] = &[
@@ -368,14 +452,25 @@ const FUNCTIONAL_STRIPE_WORDS: &[&str] = &[
     "progress",
     "progressbar",
     "meter",
+    "gauge",
+    "ring",
     "loading",
     "loader",
+    "skeleton",
+    "shimmer",
     "warning",
     "danger",
     "caution",
     "hazard",
     "chart",
     "graph",
+    "spark",
+    "donut",
+    "pie",
+    "plot",
+    "stat",
+    "kpi",
+    "metric",
     "legend",
     "swatch",
     "canvas",
@@ -401,27 +496,60 @@ const FUNCTIONAL_STRIPE_WORDS: &[&str] = &[
     "ruler",
     "fill",
     "bar",
+    // Timeline connectors & dividers
+    "timeline",
+    "connector",
+    "divider",
+    "dashed",
+    "rail",
+    "track",
+    "axis",
+    "line",
+    "sep",
+    "separator",
+    // Ad-slot / reserved-space hatching
+    "ad",
+    "ads",
+    "advert",
+    "advertisement",
+    "sponsor",
+    "sponsored",
+    "adslot",
+    "slot",
+    "dfp",
+    "gpt",
+    "adsense",
 ];
 
 pub fn selector_is_functional_stripes(selector: &str) -> bool {
     has_any_token(selector, FUNCTIONAL_STRIPE_WORDS)
+        || has_any_substring_ci(selector, &["ad-slot", "ad_slot", "ad-unit", "ad-box", "ad-wrap", "google_ads"])
 }
 
 pub fn element_is_functional_stripes(el: &StaticElement<'_>) -> bool {
-    if matches!(el.tag_lower().as_str(), "progress" | "meter")
+    if matches!(el.tag_lower().as_str(), "progress" | "meter" | "svg" | "canvas")
         || matches!(
             el.get_attribute("role").map(|r| r.to_ascii_lowercase()).as_deref(),
-            Some("progressbar" | "meter" | "alert")
+            Some("progressbar" | "meter" | "alert" | "img" | "region")
         )
     {
         return true;
     }
-    for attr in ["class", "id", "aria-label"] {
-        if let Some(v) = el.get_attribute(attr) {
-            if selector_is_functional_stripes(v) {
-                return true;
+    if el.closest("svg, [role=\"progressbar\"], [role=\"meter\"]").is_some() {
+        return true;
+    }
+    // Check element and up to 3 ancestors (catches hatches inside chart/progress/ad/timeline widgets).
+    let mut cur = Some(*el);
+    for _ in 0..4 {
+        let Some(node) = cur else { break };
+        for attr in ["class", "id", "aria-label", "data-ad", "data-slot", "data-testid"] {
+            if let Some(v) = node.get_attribute(attr) {
+                if selector_is_functional_stripes(v) {
+                    return true;
+                }
             }
         }
+        cur = node.parent_element();
     }
     false
 }
@@ -433,6 +561,7 @@ const LIVE_DOT_WORDS: &[&str] = &[
     "online",
     "presence",
     "recording",
+    "rec",
     "connected",
     "streaming",
     "realtime",
@@ -440,10 +569,78 @@ const LIVE_DOT_WORDS: &[&str] = &[
     "loading",
     "skeleton",
     "active",
+    "console",
+    "terminal",
+    "activity",
+    "health",
+    "operational",
+    "uptime",
+    "monitor",
+    "running",
+    "working",
+    "processing",
+    "agent",
+    "typing",
+    "sync",
+    "syncing",
+    "listening",
+    "node",
+    "nodes",
+    "heartbeat",
+    "signal",
+];
+
+const LIVE_DOT_TEXT_TERMS: &[&str] = &[
+    "live",
+    "online",
+    "active",
+    "running",
+    "connected",
+    "recording",
+    "streaming",
+    "listening",
+    "syncing",
+    "typing",
+    "working",
+    "processing",
+    "operational",
+    "uptime",
+    "status",
+    "nodes",
+    "node",
+    "healthy",
+    "available",
+    "open now",
+    "in progress",
+    "real-time",
+    "realtime",
+    "now playing",
+    "on air",
+    "claude code",
 ];
 
 pub fn selector_is_live_status_dot(selector: &str) -> bool {
     has_any_token(selector, LIVE_DOT_WORDS)
+}
+
+pub fn text_implies_live_status(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let trimmed = lower.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return false;
+    }
+    // Check whole-word tokens and multi-word phrases.
+    let tokens = ident_tokens(trimmed);
+    for term in LIVE_DOT_TEXT_TERMS {
+        if term.contains(' ') || term.contains('-') {
+            if trimmed.contains(term) {
+                return true;
+            }
+        } else if tokens.iter().any(|t| t == term) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn element_is_live_status_dot(el: &StaticElement<'_>) -> bool {
@@ -451,13 +648,21 @@ pub fn element_is_live_status_dot(el: &StaticElement<'_>) -> bool {
         return true;
     }
     let mut cur = Some(*el);
-    for _ in 0..3 {
+    for depth in 0..4 {
         let Some(node) = cur else { break };
-        for attr in ["class", "id", "aria-label"] {
+        for attr in ["class", "id", "aria-label", "title", "data-testid"] {
             if let Some(v) = node.get_attribute(attr) {
                 if selector_is_live_status_dot(v) {
                     return true;
                 }
+            }
+        }
+        // Inspect neighboring / enclosing badge text (parent and grandparent containers
+        // up to 120 chars) so dots beside "LIVE", "2 nodes", "Online", etc. are protected.
+        if depth >= 1 && depth <= 2 {
+            let txt = node.text_content();
+            if text_implies_live_status(&txt) {
+                return true;
             }
         }
         cur = node.parent_element();

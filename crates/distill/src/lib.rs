@@ -15,9 +15,11 @@ pub mod rewrite_css;
 pub mod rewrite_html;
 pub mod rewrite_jsx;
 
-use crate::edit::{apply_span_edits, unified_diff, FileOutcome, RunOutcome, RunSummary};
+use crate::edit::{apply_span_edits, unified_diff, FileOutcome, RunOutcome, RunSummary, SkipRecord, SpanEdit};
 use impeccable_common::Io;
-use std::collections::HashSet;
+use impeccable_html::cascade::{build_static_style_map, collect_static_css_text};
+use impeccable_html::dom::StaticDocument;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -151,6 +153,155 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
 }
 
+struct LinkedHtmlPage {
+    html_path: String,
+    html_source: String,
+    link_span: (usize, usize),
+    doc: StaticDocument,
+    before_counts: HashMap<String, usize>,
+}
+
+/// Run the exact static detector (`impeccable-html` for HTML, `impeccable-detect`
+/// for CSS/JSX/TSX/Vue/Svelte) and return per-rule slop finding counts.
+fn detect_slop_rule_counts(source: &str, path_str: &str, ext: &str) -> HashMap<String, usize> {
+    let findings = match ext {
+        "html" | "htm" => {
+            let text_analyzers = |html: &str, fp: &str| {
+                impeccable_detect::detect_text::run_text_content_analyzers(html, fp, None)
+            };
+            let opts = impeccable_html::DetectHtmlOptions {
+                text_content_analyzers: Some(&text_analyzers),
+                ..Default::default()
+            };
+            impeccable_html::detect_html_source(source, Path::new(path_str), &opts)
+        }
+        _ => impeccable_detect::detect_text::detect_text(
+            source,
+            path_str,
+            &impeccable_detect::detect_text::TextOptions::default(),
+        ),
+    };
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for f in findings {
+        if f.category.as_deref() == Some("slop") {
+            *counts.entry(f.antipattern).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+fn splice_inline_css(html_source: &str, link_span: (usize, usize), css: &str) -> String {
+    let safe_css = css.replace("</style", "<\\/style");
+    let mut out = String::with_capacity(html_source.len() + safe_css.len() + 20);
+    out.push_str(&html_source[..link_span.0]);
+    out.push_str("<style>");
+    out.push_str(&safe_css);
+    out.push_str("</style>");
+    out.push_str(&html_source[link_span.1..]);
+    out
+}
+
+fn canonical_or_raw(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Build a map from canonicalized `.css` path -> referencing HTML pages (parsed
+/// with cascaded styles and exact baseline slop counts) so linked stylesheets
+/// are verified against their real page DOMs while unlinked CSS is skipped.
+fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<LinkedHtmlPage>> {
+    let css_set: HashSet<PathBuf> = files_to_scan
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+        })
+        .map(|p| canonical_or_raw(p))
+        .collect();
+    let mut map: HashMap<PathBuf, Vec<LinkedHtmlPage>> = HashMap::new();
+    if css_set.is_empty() {
+        return map;
+    }
+
+    for html_file in files_to_scan {
+        let is_html = html_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+        if !is_html {
+            continue;
+        }
+        let Ok(html_source) = std::fs::read_to_string(html_file) else {
+            continue;
+        };
+        let html_dir = html_file.parent().unwrap_or_else(|| Path::new("."));
+        let html_path = html_file.to_string_lossy().into_owned();
+        let index = html_spans::scan_html_source(&html_source);
+
+        // Find every local `<link rel="stylesheet" href="...">` resolving to a CSS file in `files_to_scan`.
+        let mut matched_links: Vec<(PathBuf, (usize, usize))> = Vec::new();
+        for el in &index.elements {
+            if el.tag_lower != "link" {
+                continue;
+            }
+            let is_stylesheet = el
+                .attr("rel")
+                .is_some_and(|a| a.value.to_ascii_lowercase().contains("stylesheet"));
+            if !is_stylesheet {
+                continue;
+            }
+            let Some(href_attr) = el.attr("href") else {
+                continue;
+            };
+            let href = href_attr.value.trim();
+            if href.is_empty()
+                || href.starts_with("http://")
+                || href.starts_with("https://")
+                || href.starts_with("//")
+                || href.starts_with("data:")
+            {
+                continue;
+            }
+            let clean_href = href.split(['?', '#']).next().unwrap_or(href);
+            let candidate = html_dir.join(clean_href);
+            let canon = canonical_or_raw(&candidate);
+            if css_set.contains(&canon) {
+                matched_links.push((canon, (el.full_start, el.full_end)));
+            }
+        }
+        if matched_links.is_empty() {
+            continue;
+        }
+
+        let before_counts = detect_slop_rule_counts(&html_source, &html_path, "html");
+        for (css_canon, link_span) in matched_links {
+            let mut doc = StaticDocument::parse(&html_source);
+            let (css, _) = collect_static_css_text(&doc, html_dir, None, &html_path, None, None);
+            build_static_style_map(&mut doc, &css, None, &html_path);
+            map.entry(css_canon).or_default().push(LinkedHtmlPage {
+                html_path: html_path.clone(),
+                html_source: html_source.clone(),
+                link_span,
+                doc,
+                before_counts: before_counts.clone(),
+            });
+        }
+    }
+    map
+}
+
+fn filter_effective_rules(
+    flagged: &HashSet<String>,
+    user_rules: Option<&HashSet<String>>,
+) -> HashSet<String> {
+    flagged
+        .iter()
+        .filter(|r| r.as_str() != "border-accent-on-rounded")
+        .filter(|r| user_rules.map_or(true, |u| u.contains(r.as_str())))
+        .cloned()
+        .collect()
+}
+
 pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     let mut files_to_scan: Vec<PathBuf> = Vec::new();
     for p in &opts.paths {
@@ -162,6 +313,9 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     files_to_scan.sort();
     files_to_scan.dedup();
 
+    // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
+    let linked_css = build_linked_css_index(&files_to_scan);
+
     let mut outcomes = Vec::with_capacity(files_to_scan.len());
     let mut summary = RunSummary {
         files_scanned: files_to_scan.len(),
@@ -169,7 +323,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     };
 
     for file in files_to_scan {
-        let outcome = process_file(&file, opts.rules.as_ref(), opts.write)?;
+        let outcome = process_file(&file, opts.rules.as_ref(), opts.write, &linked_css)?;
         if outcome.changed {
             summary.files_changed += 1;
         }
@@ -229,16 +383,219 @@ pub fn process_source(
     ext: &str,
     rules: Option<&HashSet<String>>,
 ) -> (String, FileOutcome) {
-    let (raw_edits, skipped) = match ext {
+    // Standalone `.css` with no page DOM behind it skips rather than guesses.
+    if ext == "css" {
+        let (_edits, skipped) = rewrite_css::rewrite_css_file(source, rules);
+        return (
+            source.to_string(),
+            FileOutcome {
+                path: path_str.to_string(),
+                changed: false,
+                edits: Vec::new(),
+                skipped,
+                diff: String::new(),
+            },
+        );
+    }
+
+    // Hard gate (1): run the exact static detector first; never edit any rule
+    // the detector did not flag on this file.
+    let before_counts = detect_slop_rule_counts(source, path_str, ext);
+    let flagged: HashSet<String> = before_counts.keys().cloned().collect();
+    let effective = filter_effective_rules(&flagged, rules);
+    if effective.is_empty() {
+        return (
+            source.to_string(),
+            FileOutcome {
+                path: path_str.to_string(),
+                changed: false,
+                edits: Vec::new(),
+                skipped: Vec::new(),
+                diff: String::new(),
+            },
+        );
+    }
+
+    let (raw_edits, mut skipped) = match ext {
         "html" | "htm" | "vue" | "svelte" => {
-            rewrite_html::rewrite_html_file(source, path_str, rules)
+            rewrite_html::rewrite_html_file(source, path_str, Some(&effective))
         }
-        "css" => rewrite_css::rewrite_css_file(source, rules),
-        "jsx" | "tsx" => rewrite_jsx::rewrite_jsx_file(source, rules),
+        "jsx" | "tsx" => rewrite_jsx::rewrite_jsx_file(source, Some(&effective)),
         _ => (Vec::new(), Vec::new()),
     };
 
-    let (rewritten, applied) = apply_span_edits(source, raw_edits);
+    // Hard post-verification per rule: only keep a rule's edits if applying them
+    // actually reduces the detector's finding count for that rule on this file.
+    let verified_edits = verify_edits_reduce_findings(
+        source,
+        raw_edits,
+        &before_counts,
+        &mut skipped,
+        |tentative| detect_slop_rule_counts(tentative, path_str, ext),
+    );
+
+    let (rewritten, applied) = apply_span_edits(source, verified_edits);
+    let changed = rewritten != source;
+    let diff = if changed {
+        unified_diff(path_str, source, &rewritten)
+    } else {
+        String::new()
+    };
+
+    (
+        rewritten,
+        FileOutcome {
+            path: path_str.to_string(),
+            changed,
+            edits: applied,
+            skipped,
+            diff,
+        },
+    )
+}
+
+fn verify_edits_reduce_findings<F>(
+    source: &str,
+    raw_edits: Vec<SpanEdit>,
+    before_counts: &HashMap<String, usize>,
+    skipped: &mut Vec<SkipRecord>,
+    mut recheck: F,
+) -> Vec<SpanEdit>
+where
+    F: FnMut(&str) -> HashMap<String, usize>,
+{
+    if raw_edits.is_empty() {
+        return raw_edits;
+    }
+    let mut rules_present: Vec<String> = Vec::new();
+    for e in &raw_edits {
+        if !rules_present.contains(&e.rule) {
+            rules_present.push(e.rule.clone());
+        }
+    }
+    let mut kept_rules: HashSet<String> = HashSet::new();
+    for rule_id in rules_present {
+        let before = before_counts.get(&rule_id).copied().unwrap_or(0);
+        if before == 0 {
+            continue;
+        }
+        let rule_edits: Vec<SpanEdit> = raw_edits
+            .iter()
+            .filter(|e| e.rule == rule_id)
+            .cloned()
+            .collect();
+        let (tentative, _) = apply_span_edits(source, rule_edits.clone());
+        if tentative == source {
+            continue;
+        }
+        let after_counts = recheck(&tentative);
+        let after = after_counts.get(&rule_id).copied().unwrap_or(0);
+        if after < before {
+            kept_rules.insert(rule_id);
+        } else if let Some(first) = rule_edits.first() {
+            skipped.push(SkipRecord {
+                rule: rule_id,
+                line: first.line,
+                snippet: first.detail.clone(),
+                reason: "rewrite did not clear any detector finding for this rule".to_string(),
+            });
+        }
+    }
+    raw_edits
+        .into_iter()
+        .filter(|e| kept_rules.contains(&e.rule))
+        .collect()
+}
+
+fn process_linked_css(
+    source: &str,
+    path_str: &str,
+    pages: &[LinkedHtmlPage],
+    rules: Option<&HashSet<String>>,
+) -> (String, FileOutcome) {
+    // Union of rules flagged by the static detector on any referencing HTML page.
+    let mut flagged: HashSet<String> = HashSet::new();
+    for p in pages {
+        for r in p.before_counts.keys() {
+            flagged.insert(r.clone());
+        }
+    }
+    let effective = filter_effective_rules(&flagged, rules);
+    if effective.is_empty() {
+        return (
+            source.to_string(),
+            FileOutcome {
+                path: path_str.to_string(),
+                changed: false,
+                edits: Vec::new(),
+                skipped: Vec::new(),
+                diff: String::new(),
+            },
+        );
+    }
+
+    let doc_refs: Vec<&StaticDocument> = pages.iter().map(|p| &p.doc).collect();
+    let (raw_edits, mut skipped) =
+        rewrite_css::rewrite_css_file_with_docs(source, &doc_refs, Some(&effective));
+
+    // In-memory apples-to-apples post-verification: splice original vs rewritten CSS
+    // into each referencing HTML page and verify the detector count strictly drops.
+    let mut before_inlined: Vec<HashMap<String, usize>> = Vec::new();
+    if !raw_edits.is_empty() {
+        for p in pages {
+            let patched_before = splice_inline_css(&p.html_source, p.link_span, source);
+            before_inlined.push(detect_slop_rule_counts(&patched_before, &p.html_path, "html"));
+        }
+    }
+
+    let mut rules_present: Vec<String> = Vec::new();
+    for e in &raw_edits {
+        if !rules_present.contains(&e.rule) {
+            rules_present.push(e.rule.clone());
+        }
+    }
+    let mut kept_rules: HashSet<String> = HashSet::new();
+    for rule_id in rules_present {
+        let rule_edits: Vec<SpanEdit> = raw_edits
+            .iter()
+            .filter(|e| e.rule == rule_id)
+            .cloned()
+            .collect();
+        let (tentative_css, _) = apply_span_edits(source, rule_edits.clone());
+        if tentative_css == source {
+            continue;
+        }
+        let mut cleared_any = false;
+        for (p, b_counts) in pages.iter().zip(before_inlined.iter()) {
+            let before = b_counts.get(&rule_id).copied().unwrap_or(0);
+            if before == 0 {
+                continue;
+            }
+            let patched_after = splice_inline_css(&p.html_source, p.link_span, &tentative_css);
+            let a_counts = detect_slop_rule_counts(&patched_after, &p.html_path, "html");
+            let after = a_counts.get(&rule_id).copied().unwrap_or(0);
+            if after < before {
+                cleared_any = true;
+                break;
+            }
+        }
+        if cleared_any {
+            kept_rules.insert(rule_id);
+        } else if let Some(first) = rule_edits.first() {
+            skipped.push(SkipRecord {
+                rule: rule_id,
+                line: first.line,
+                snippet: first.detail.clone(),
+                reason: "rewrite did not clear any detector finding for this rule".to_string(),
+            });
+        }
+    }
+
+    let verified_edits: Vec<SpanEdit> = raw_edits
+        .into_iter()
+        .filter(|e| kept_rules.contains(&e.rule))
+        .collect();
+    let (rewritten, applied) = apply_span_edits(source, verified_edits);
     let changed = rewritten != source;
     let diff = if changed {
         unified_diff(path_str, source, &rewritten)
@@ -262,6 +619,7 @@ fn process_file(
     path: &Path,
     rules: Option<&HashSet<String>>,
     write: bool,
+    linked_css: &HashMap<PathBuf, Vec<LinkedHtmlPage>>,
 ) -> Result<FileOutcome, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -272,7 +630,16 @@ fn process_file(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let (rewritten, outcome) = process_source(&source, &path_str, &ext, rules);
+    let (rewritten, outcome) = if ext == "css" {
+        let canon = canonical_or_raw(path);
+        if let Some(pages) = linked_css.get(&canon) {
+            process_linked_css(&source, &path_str, pages, rules)
+        } else {
+            process_source(&source, &path_str, &ext, rules)
+        }
+    } else {
+        process_source(&source, &path_str, &ext, rules)
+    };
     if write && outcome.changed {
         std::fs::write(path, &rewritten)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -336,8 +703,8 @@ mod tests {
     fn dry_run_defaults_to_true_and_never_mutates_file() {
         let dir = std::env::temp_dir().join(format!("distill-unit-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("sample.css");
-        let original = ".hero-title {\n  background: linear-gradient(90deg, #6366f1, #ec4899);\n  -webkit-background-clip: text;\n  background-clip: text;\n  -webkit-text-fill-color: transparent;\n}\n";
+        let file = dir.join("sample.html");
+        let original = "<!doctype html><html><head><style>\n.hero-title {\n  background: linear-gradient(90deg, #6366f1, #ec4899);\n  -webkit-background-clip: text;\n  background-clip: text;\n  -webkit-text-fill-color: transparent;\n}\n</style></head><body><h1 class=\"hero-title\">Hello</h1></body></html>\n";
         std::fs::write(&file, original).unwrap();
 
         let (mut io, cap) = Io::captured("", dir.clone(), std::collections::HashMap::new());
@@ -353,12 +720,125 @@ mod tests {
 
     #[test]
     fn rule_filter_restricts_rewrites_to_requested_rule() {
-        let css = ".card {\n  border: 1px solid #ccc;\n  border-left: 4px solid #6366f1;\n  border-radius: 10px;\n  box-shadow: 0 0 24px rgba(99, 102, 241, 0.5);\n}\n";
+        let html = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-left: 4px solid #6366f1;
+  border-radius: 10px;
+  box-shadow: 0 0 24px rgba(99, 102, 241, 0.5);
+}
+</style></head><body><div class="card"><h2>Metrics</h2></div></body></html>"#;
         let only_glow: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
-        let (out, outcome) = process_source(css, "sample.css", "css", Some(&only_glow));
+        let (out, outcome) = process_source(html, "sample.html", "html", Some(&only_glow));
         assert!(outcome.changed);
         assert!(out.contains("border-left: 4px solid #6366f1;"));
         assert!(!out.contains("box-shadow:"));
+    }
+
+    #[test]
+    fn standalone_css_without_page_dom_skips_rather_than_guesses() {
+        let css = ".card {\n  background: #1e293b;\n  border: 1px solid #334155;\n  border-left: 4px solid #6366f1;\n  border-radius: 10px;\n  box-shadow: 0 0 24px rgba(99, 102, 241, 0.5);\n}\n";
+        let (out, outcome) = process_source(css, "orphan.css", "css", None);
+        assert!(!outcome.changed, "standalone CSS with no DOM must not be edited");
+        assert_eq!(out, css);
+        assert!(
+            outcome.skipped.iter().any(|s| s.reason.contains("no page DOM")),
+            "expected explicit no-page-DOM skip, got {:?}",
+            outcome.skipped
+        );
+    }
+
+    #[test]
+    fn border_accent_on_rounded_disabled_and_zero_width_borders_untouched() {
+        let html = r#"<!doctype html><html><head><style>
+.card { background: #fff; border: 1px solid #e5e7eb; border-top: 4px solid #6366f1; border-radius: 12px; }
+.reset { background: #eef; border-top: 0px; border-radius: 28px; }
+</style></head><body>
+<div class="card">Top border card</div>
+<div class="reset">Reset section</div>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "top-border.html", "html", None);
+        assert!(!outcome.changed, "border-accent-on-rounded and 0px borders must never be edited: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn neutral_low_alpha_shadows_live_dots_watermarks_and_hairlines_untouched() {
+        let html = r##"<!doctype html><html><head><style>
+.df-mark { font-size: 48cqw; background-image: radial-gradient(#94a3b8 1px, transparent 1px); background-size: 6px 6px; -webkit-background-clip: text; background-clip: text; color: transparent; }
+.live-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 1.6s infinite; }
+.timeline-line { background-image: repeating-linear-gradient(90deg, #94a3b8 0, #94a3b8 1px, transparent 1px, transparent 4px); }
+.ad-slot { background-image: repeating-linear-gradient(-45deg, #e5e7eb 0 6px, transparent 6px 12px); }
+@keyframes pulse { 50% { opacity: 0.4; } }
+</style></head><body>
+<div class="rounded-[18px] bg-white shadow-[0_8px_22px_rgba(26,25,21,.035)] shadow-[0_1px_2px_rgb(16_24_40/0.05)]">Card</div>
+<div class="df-mark" aria-hidden="true">WATERMARK</div>
+<div class="live-badge"><span class="dot"></span><span>LIVE · 2 nodes</span></div>
+<div class="timeline-line"></div>
+<div class="ad-slot"></div>
+</body></html>"##;
+        let (out, outcome) = process_source(html, "guards.html", "html", None);
+        assert!(!outcome.changed, "expected zero edits, got: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn em_dash_avoids_comma_splices_headings_and_field_separators() {
+        let html = r#"<!doctype html><html><body><main>
+<h3>R2 — Tooling — <code>cli</code></h3>
+<p>Text it by voice message — answers come back from your host at home.</p>
+<p>Ship faster — handed straight to your reviewers in seconds.</p>
+<p>Works offline — and via OAuth, so every workspace stays synced.</p>
+<p>Zero config — every build produces the same hash on every machine.</p>
+<p>Built in Rust — no runtime dependencies to manage anywhere.</p>
+<p>Clean diffs — review every line before applying changes locally.</p>
+<p>Fast checks — verify every page in milliseconds without a server.</p>
+<p>Safe defaults — dry-run prints every change before touching disk.</p>
+</main></body></html>"#;
+        let (out, outcome) = process_source(html, "prose-splice.html", "html", None);
+        assert!(outcome.changed);
+        assert!(out.contains("<h3>R2 — Tooling — <code>cli</code></h3>"), "headings must not be edited");
+        assert!(
+            out.contains("by voice message; answers come back"),
+            "independent clause must use semicolon, not comma splice: {out}"
+        );
+        assert!(out.contains("Ship faster, handed straight to your reviewers"));
+        assert!(out.contains("Works offline, and via OAuth"));
+    }
+
+    #[test]
+    fn kicker_series_removes_all_or_none() {
+        let html = r#"<!doctype html><html><head><style>
+h2 { font-size: 32px; }
+.k { font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; }
+</style></head><body>
+<section><p class="k">Overview</p><h2>Product Tour Overview</h2></section>
+<section><p class="k">Billing</p><h2>Usage Metering</h2></section>
+<section><p class="k">Webhooks</p><h2>Signed Delivery</h2></section>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "series.html", "html", None);
+        assert!(!outcome.changed, "partial kicker series must be skipped completely: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn dead_code_cleanup_removes_empty_rules_orphan_pseudos_and_empty_style_attr() {
+        let html = r#"<!doctype html><html><head><style>
+body { background: #0b0d13; color: #fff; }
+.closing-cta::after { content: ""; position: absolute; inset: 0; background-image: radial-gradient(circle, rgba(99, 102, 241, 0.7), transparent 70%); pointer-events: none; }
+.grid-bg { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 32px 32px; }
+</style></head><body>
+<div class="closing-cta"><div class="grid-bg"></div><h1>Hello</h1></div>
+<span aria-hidden="true" style="background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 32px 32px;"></span>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "dead-code.html", "html", None);
+        assert!(outcome.changed, "expected dead-code cleanup edits");
+        assert!(!out.contains(".closing-cta::after"), "orphan pseudo-element should be removed: {out}");
+        assert!(!out.contains(".grid-bg {"), "paintless decorative overlay rule should be removed: {out}");
+        assert!(!out.contains("style=\"\""), "empty style attribute must never remain: {out}");
+        assert!(!out.contains("<span aria-hidden=\"true\""), "empty decorative overlay span should be removed: {out}");
     }
 
     #[test]

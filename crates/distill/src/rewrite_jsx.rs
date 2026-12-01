@@ -56,6 +56,14 @@ pub fn rewrite_jsx_file(
     let mut skipped = Vec::new();
     let allows = |id: &str| rules_filter.map_or(true, |set| set.contains(id));
 
+    let dark_page = source.contains("bg-slate-9")
+        || source.contains("bg-gray-9")
+        || source.contains("bg-zinc-9")
+        || source.contains("bg-neutral-9")
+        || source.contains("bg-black")
+        || source.contains("bg-[#0")
+        || source.contains("bg-[#1");
+
     // 1. Tailwind `className="..."` cleanup on every static className attribute.
     for el in &elements {
         let tag_lower = el.tag.to_ascii_lowercase();
@@ -93,6 +101,8 @@ pub fn rewrite_jsx_file(
                 &cls.value,
                 cls.val_start,
                 cls.val_end,
+                0,
+                0,
                 &tag_lower,
                 role,
                 is_brand,
@@ -109,6 +119,7 @@ pub fn rewrite_jsx_file(
                 ignored("side-tab"),
                 ignored("dark-glow"),
                 ignored("pulsing-dot"),
+                dark_page,
                 source,
                 rules_filter,
                 &mut edits,
