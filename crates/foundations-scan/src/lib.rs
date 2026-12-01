@@ -1110,15 +1110,15 @@ impl<'a> Project<'a> {
     /// When `blocked` is only not fetched yet, the files a check would read
     /// after it are asked for too, so a source that fetches in passes brings
     /// them in one pass, not one a pass. Nothing is read, and the scan's
-    /// reads are left for the checks after this one.
+    /// reads are left for the checks after this one; no more is asked for
+    /// than the scan has reads left to use.
     fn prefetch_after<'f>(&self, blocked: &str, rest: impl Iterator<Item = &'f String>) {
         if !self.missing.borrow().contains(blocked) {
             return;
         }
-        for f in rest {
-            if !self.facts.borrow().contains_key(f.as_str()) {
-                self.src.prefetch(self.alias.get(f.as_str()).map_or(f.as_str(), String::as_str));
-            }
+        let left = MAX_READS.saturating_sub(self.reads.get());
+        for f in rest.filter(|f| !self.facts.borrow().contains_key(f.as_str())).take(left) {
+            self.src.prefetch(self.alias.get(f.as_str()).map_or(f.as_str(), String::as_str));
         }
     }
 
