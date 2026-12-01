@@ -1,12 +1,10 @@
 name: CI
 
 on:
-  # `next` stays only until it is deleted (REN-2617): a pull request's CI runs this file from the pull request,
-  # so dropping it here would leave every pull request still aimed at next without checks.
   push:
-    branches: [main, next]
+    branches: [main]
   pull_request:
-    branches: [main, next]
+    branches: [main]
   workflow_dispatch:
     inputs:
       skill_workflow:

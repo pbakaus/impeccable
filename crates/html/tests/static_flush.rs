@@ -525,3 +525,72 @@ fn the_shell_fixture_reports_exactly_its_flag_column() {
         ]
     );
 }
+
+/// `cramped-padding-width-inset.html` (#1721): a container centred by auto
+/// inline margins whose width takes a fixed length off the band's keeps half
+/// that length on each side, so the band's text is not flush. A cap, a
+/// sliver, one auto margin or an inline-block leaves it on the edge.
+#[test]
+fn the_width_inset_fixture_reports_exactly_its_flag_column() {
+    let Some(path) = fixture("cramped-padding-width-inset.html") else {
+        eprintln!("fixture not found; skipping");
+        return;
+    };
+    let src = std::fs::read_to_string(&path).unwrap();
+    let mut flagged: Vec<String> = scan(&src)
+        .iter()
+        .map(|snippet| snippet.split('"').nth(1).unwrap_or_default().to_string())
+        .collect();
+    flagged.sort();
+    assert_eq!(
+        flagged,
+        vec![
+            "flag-width-capped".to_string(),
+            "flag-width-full-arm".to_string(),
+            "flag-width-inline-block".to_string(),
+            "flag-width-one-auto".to_string(),
+            "flag-width-sliver".to_string(),
+        ]
+    );
+}
+
+/// `margin-inline` reaches the physical sides (#1721), so a length there
+/// insets like `margin-left`/`margin-right` do. A width spelt the way a
+/// browser drops (`calc(100%-32px)`, a bare `100% - 32px`) leaves the box
+/// full width, and stays flush.
+#[test]
+fn logical_margins_and_invalid_widths() {
+    let band = |inner: &str| {
+        scan(&page(
+            &format!(".b {{ background: #1e293b; padding: 24px 0; }} .c {{ {inner} }}"),
+            "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+        ))
+    };
+    assert_eq!(band("margin-inline: 24px;"), Vec::<String>::new());
+    assert_eq!(band("width: calc(100% - 32px); margin-inline: auto;"), Vec::<String>::new());
+    let flush = vec!["<section> \"b\": children flush against bg on right/left (no inset)".to_string()];
+    assert_eq!(band("margin-inline: 24px 0;"), vec!["<section> \"b\": children flush against bg on right (no inset)".to_string()]);
+    assert_eq!(band("width: calc(100%-32px); margin-inline: auto;"), flush);
+    assert_eq!(band("width: 100% - 32px; margin-inline: auto;"), flush);
+    // A keyword arm invalidates the min(); a minimum width or a flex parent
+    // can stretch the box back to the edges.
+    assert_eq!(band("width: min(1160px, 100% - 32px, auto); margin-inline: auto;"), flush);
+    assert_eq!(band("width: calc(100% - 32px); min-width: 100%; margin-inline: auto;"), flush);
+    // An arm of a nested max() is not an arm of the min().
+    assert_eq!(band("width: min(900px, max(100%, 100% - 40px, 50%)); margin-inline: auto;"), flush);
+    let flex_band = scan(&page(
+        ".b { background: #1e293b; padding: 24px 0; display: flex; } .c { flex-grow: 1; width: calc(100% - 32px); margin-inline: auto; }",
+        "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+    ));
+    assert_eq!(flex_band, flush);
+    let column_band = scan(&page(
+        ".b { background: #1e293b; padding: 24px 0; display: flex; flex-direction: column; } .c { width: calc(100% - 32px); margin-inline: auto; }",
+        "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+    ));
+    assert_eq!(column_band, Vec::<String>::new());
+    assert_eq!(band("width: calc(100% - 32px); min-width: 0%; margin-inline: auto;"), Vec::<String>::new());
+    assert_eq!(
+        band("--g: 32px; width: min(1160px, 100% - var(--g)); margin-inline: auto;"),
+        Vec::<String>::new()
+    );
+}

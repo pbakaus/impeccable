@@ -201,6 +201,7 @@ describe('live reference authoring contract', () => {
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8');
     assert.match(readme, /--permission-mode bypassPermissions/);
     assert.match(readme, /IMPECCABLE_LIVE_COPY_AGENT=chat/);
+    assert.match(readme, /IMPECCABLE_LIVE_COPY_AGENT_BYPASS_PERMISSIONS=1/);
   });
 });
 
