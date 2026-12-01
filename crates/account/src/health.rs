@@ -279,11 +279,14 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
             Was::settled(repo.was.as_ref());
         }
         match foundation_result {
-            Ok(answer) => crate::receipt::saved_first(
-                io,
-                crate::receipt::landed(&answer, crate::receipt::page(&account, "foundations", repo.label.as_deref())),
-                quiet,
-            ),
+            Ok(answer) => {
+                crate::receipt::saved_first(
+                    io,
+                    crate::receipt::landed(&answer, crate::receipt::page(&account, "foundations", repo.label.as_deref())),
+                    quiet,
+                );
+                crate::receipt::next(io, &answer, quiet);
+            }
             Err(error) => crate::receipt::failed_upload(io, "Foundations", &error, quiet),
         }
     } else {
