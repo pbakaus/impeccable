@@ -228,6 +228,21 @@ fn signing_in_again_names_the_new_sign_in_when_it_ends_the_old_one() {
 }
 
 #[test]
+fn a_moved_revocation_endpoint_is_never_handed_the_new_sign_in() {
+    // Catches (review, Greptile): the new refresh token sent to an endpoint the service no longer names.
+    let fake = Fake::start();
+    let env = fake.env("moved-revocation");
+    login(&env, &mut |url| browser(url), WAIT).expect("first login");
+    let first = fake.record.lock().unwrap().live_refresh_tokens();
+    fake.knobs.lock().unwrap().revocation_path = Some("/oauth/revoke-v2".into());
+    login(&env, &mut |url| browser(url), WAIT).expect("second login");
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, first, "the old grant still ends");
+    assert_eq!(r.revoke_paths, ["/oauth/revoke"], "at the endpoint it was issued with");
+    assert_eq!(r.successors, vec![None], "without the new sign-in's token");
+}
+
+#[test]
 fn logout_ends_the_grant_at_the_service() {
     // Catches (review, Greptile): logout revoking the wrong token, or none, while the grant stays usable.
     let fake = Fake::start();
