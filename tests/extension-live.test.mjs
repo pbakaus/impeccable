@@ -173,12 +173,14 @@ describe('Live fixed code', () => {
       const hero = document.getElementById('hero');
       const row = document.getElementById('row');
       ImpeccableLive.render.show(hero, { html: '<section class="v-root">A</section>', css: '' }, 'a', new Set());
+      // The variant dropped the element's sprite path: the page keeps it, so icons that use it still draw.
+      const sprite = document.getElementById('ringPath')?.closest('#hero--live-original, #hero') === hero;
       ImpeccableLive.render.show(row, { html: '<tr class="v-root"><td>B</td></tr>', css: '' }, 'b', new Set());
-      const res = [getComputedStyle(hero).display, getComputedStyle(row).display];
+      const res = [sprite, getComputedStyle(hero).display, getComputedStyle(row).display];
       ImpeccableLive.render.restore();
       return [...res, getComputedStyle(row).display];
     });
-    assert.deepEqual(shown, ['block', 'none', 'table-row']);
+    assert.deepEqual(shown, [true, 'block', 'none', 'table-row']);
   });
 
   it('keeps a variant of several top-level nodes inside its own box', async () => {

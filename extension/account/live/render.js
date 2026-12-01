@@ -14,10 +14,12 @@
   }
 
   // The copy repeats the element's ids, and `#id` resolves to the first in the document: the hidden original. While a
-  // variant shows, the original's ids step aside, so the copy's SVG references, the page's CSS by id and the variant's
-  // own CSS all reach the copy. They come back exactly on restore.
-  function stepAside(el) {
-    return [el, ...el.querySelectorAll('[id]')].filter((n) => n.id).map((n) => {
+  // variant shows, each original id the copy also has steps aside, so the copy's SVG references, the page's CSS by id
+  // and the variant's own CSS all reach the copy. An id the variant dropped stays, so a page icon using a sprite symbol
+  // that lives in the element keeps drawing. They come back exactly on restore.
+  function stepAside(el, copy) {
+    const reused = (n) => n.id && copy.querySelector(`[id="${CSS.escape(n.id)}"]`);
+    return [el, ...el.querySelectorAll('[id]')].filter(reused).map((n) => {
       const id = n.getAttribute('id');
       n.setAttribute('id', `${id}--live-original`);
       return [n, id];
@@ -34,7 +36,6 @@
     if (value) shown.el.style.setProperty('display', value, priority);
     else shown.el.style.removeProperty('display');
     if (!shown.el.getAttribute('style')) shown.el.removeAttribute('style');
-    for (const type of EVENTS) window.removeEventListener(type, fence, true);
     shown = null;
   }
 
@@ -53,6 +54,8 @@
     if (e.type === 'submit' || (e.type === 'click' && e.target.closest?.('a'))) e.preventDefault();
     e.stopImmediatePropagation();
   };
+  // Registered once, as the script loads, so it runs before window capture listeners a page adds later.
+  for (const type of EVENTS) window.addEventListener(type, fence, true);
 
   // A copied field keeps its name otherwise, joining the original's group: checking a radio would uncheck the person's
   // real choice. A reference to an element outside the copy (a label's `for`, a popover target) would reach a real
@@ -91,7 +94,7 @@
     clear();
     document.head.append(style);
     const display = hide(el);
-    const ids = stepAside(el);
+    const ids = stepAside(el, wrapper);
     el.after(wrapper);
     // Paint containment keeps everything the variant draws inside its one root box: no layer can cover the page. Set
     // inline and important, so neither the variant's markup nor its CSS can undo it, and the root always has a box.
@@ -99,7 +102,6 @@
     root.style.setProperty('contain', 'paint', 'important');
     if (getComputedStyle(root).display === 'contents') root.style.setProperty('display', 'block', 'important');
     shown = { el, wrapper, style, display, ids };
-    for (const type of EVENTS) window.addEventListener(type, fence, true);
     return wrapper;
   }
 
