@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helios Telemetry — Clean Control Landing Page</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .page {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 48px;
+    }
+    header.topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 72px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 18px;
+      color: #0f172a;
+      text-decoration: none;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: #0f172a;
+      display: inline-block;
+    }
+    nav.topnav {
+      display: flex;
+      align-items: center;
+      gap: 32px;
+    }
+    nav.topnav a {
+      font-size: 14px;
+      font-weight: 500;
+      color: #475569;
+      text-decoration: none;
+    }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .btn-ghost {
+      font-size: 14px;
+      font-weight: 500;
+      color: #334155;
+      text-decoration: none;
+      padding: 8px 16px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+    }
+    .hero {
+      padding: 64px 0 48px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 48px;
+      align-items: center;
+    }
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #1d4ed8;
+    }
+    .hero-title {
+      font-size: 48px;
+      font-weight: 700;
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      color: #0f172a;
+      max-width: 14ch;
+    }
+    .hero-lead {
+      font-size: 18px;
+      color: #475569;
+      max-width: 48ch;
+      line-height: 1.6;
+    }
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .cta-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 24px;
+      border-radius: 8px;
+      background: #1d4ed8;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 0;
+    }
+    .cta-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 24px;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid #cbd5e1;
+    }
+    .hero-panel {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+    }
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: #94a3b8;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 12px;
+    }
+    .metric-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .metric {
+      background: #1e293b;
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .metric-label { font-size: 12px; color: #94a3b8; }
+    .metric-val { font-size: 24px; font-weight: 700; color: #f8fafc; }
+    .bar-chart {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      height: 84px;
+      padding-top: 8px;
+    }
+    .bar {
+      flex: 1;
+      background: #3b82f6;
+      border-radius: 4px 4px 0 0;
+    }
+    .features-section {
+      padding: 40px 0 56px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .section-header {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .section-header h2 {
+      font-size: 24px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .section-header p {
+      font-size: 15px;
+      color: #475569;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-kicker {
+      font-size: 12px;
+      font-weight: 600;
+      color: #1d4ed8;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .card h3 {
+      font-size: 18px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .card p {
+      font-size: 14px;
+      color: #475569;
+      line-height: 1.55;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <a class="brand" href="#top"><span class="brand-mark"></span>Helios</a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="#features">Telemetry</a>
+        <a href="#traces">Traces</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#docs">Docs</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn-ghost" href="#signin">Sign in</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Production Observability</p>
+          <h1 class="hero-title">Trace every request without sampling loss</h1>
+          <p class="hero-lead">Ingest high-cardinality spans, correlate database queries with deploy revisions, and pinpoint tail-latency regressions in under two seconds.</p>
+          <div class="hero-actions">
+            <a class="cta-primary" id="primary-cta" href="#start">Start free trial</a>
+            <a class="cta-secondary" href="#demo">View live sandbox</a>
+          </div>
+        </div>
+        <aside class="hero-panel" aria-label="Sample cluster status">
+          <div class="panel-head">
+            <span>us-east-1 · payments-api</span>
+            <span>sample telemetry</span>
+          </div>
+          <div class="metric-row">
+            <div class="metric"><span class="metric-label">p99 latency</span><span class="metric-val">42ms</span></div>
+            <div class="metric"><span class="metric-label">error rate</span><span class="metric-val">0.02%</span></div>
+            <div class="metric"><span class="metric-label">throughput</span><span class="metric-val">18.4k/s</span></div>
+          </div>
+          <div class="bar-chart" aria-hidden="true">
+            <div class="bar" style="height: 36%"></div>
+            <div class="bar" style="height: 48%"></div>
+            <div class="bar" style="height: 42%"></div>
+            <div class="bar" style="height: 62%"></div>
+            <div class="bar" style="height: 55%"></div>
+            <div class="bar" style="height: 78%"></div>
+            <div class="bar" style="height: 68%"></div>
+            <div class="bar" style="height: 52%"></div>
+            <div class="bar" style="height: 46%"></div>
+            <div class="bar" style="height: 58%"></div>
+          </div>
+        </aside>
+      </section>
+
+      <section class="features-section" id="features">
+        <div class="section-header">
+          <h2>Built for engineers on call</h2>
+          <p>Three focused workflows that replace fragile dashboards with exact query paths.</p>
+        </div>
+        <div class="cards">
+          <article class="card" id="card-1">
+            <span class="card-kicker">Ingest</span>
+            <h3>Zero-config OpenTelemetry</h3>
+            <p>Point your existing collector at a single endpoint and keep every custom attribute searchable immediately.</p>
+          </article>
+          <article class="card" id="card-2">
+            <span class="card-kicker">Diagnosis</span>
+            <h3>Diff deploys side by side</h3>
+            <p>Compare latency distributions before and after any rollout to isolate the exact route that regressed.</p>
+          </article>
+          <article class="card" id="card-3">
+            <span class="card-kicker">Alerting</span>
+            <h3>Burn-rate SLO guards</h3>
+            <p>Page only when real user error budgets burn faster than target, never on isolated single-host blips.</p>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
