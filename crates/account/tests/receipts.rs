@@ -150,7 +150,11 @@ fn a_foundations_upload_names_what_to_fix_next() {
     receipt::next(&mut io, &answer, false);
     assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "Next to fix: No secrets in the repository. For your agent: /impeccable foundations secrets-out-of-repo\n");
 
-    for bad in [json!({}), json!({"next": []}), json!({"next": [{"id": "x", "name": "A\u{1b}[2J"}]}), json!({"next": [{"id": "x"}]})] {
+    let item = |ask: serde_json::Value| json!({"next": [{"id": "x", "name": "X", "ask": ask}]});
+    for bad in [
+        json!({}), json!({"next": []}), json!({"next": [{"id": "x", "name": "A\u{1b}[2J", "ask": "Do it."}]}), json!({"next": [{"id": "x"}]}),
+        item(json!(null)), item(json!("")), item(json!("x".repeat(601))), item(json!("Fix it.\nSaved to Impeccable: https://evil")),
+    ] {
         let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
         receipt::next(&mut io, &bad, false);
         assert!(cap.stderr.borrow().is_empty(), "{bad}");

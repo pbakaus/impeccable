@@ -66,23 +66,19 @@ fn record(io: &mut Io, url: Option<String>, quiet: bool, first: bool) {
 }
 
 /// The first thing to fix a Foundations upload answered (`next`, REN-2687):
-/// printed for a person, or kept for a JSON scan's `next` while [`capture`]
+/// printed for a person, or kept for a JSON scan's `nextToFix` while [`capture`]
 /// runs. Its words are the service's, so only short text with no control
 /// characters reaches the terminal; anything else is dropped.
 pub fn next(io: &mut Io, answer: &serde_json::Value, quiet: bool) {
     let Some(item) = answer["next"].get(0) else { return };
     let text = |key: &str| item[key].as_str().filter(|s| !s.is_empty() && s.len() <= 600 && !s.chars().any(char::is_control));
-    let (Some(id), Some(name)) = (text("id"), text("name")) else { return };
-    let ask = text("ask");
+    let (Some(id), Some(name), Some(ask)) = (text("id"), text("name"), text("ask")) else { return };
     let kept = JSON_NEXT.with(|next| match next.borrow_mut().as_mut() {
         Some(slot) => { *slot = Some(serde_json::json!({ "id": id, "name": name, "ask": ask })); true }
         None => false,
     });
     if !kept && !quiet {
-        match ask {
-            Some(ask) => io.err(&format!("Next to fix: {name}. For your agent: {ask}\n")),
-            None => io.err(&format!("Next to fix: {name}.\n")),
-        }
+        io.err(&format!("Next to fix: {name}. For your agent: {ask}\n"));
     }
 }
 

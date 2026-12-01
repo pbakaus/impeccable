@@ -57,10 +57,11 @@ pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     if urls.len() > 1 { value["savedPages"] = serde_json::json!(urls); }
                 }
             }
-            // What to fix next, as the Foundations page orders it (REN-2687): the agent acts on it without the page.
+            // What to fix next, as the Foundations page orders it, with its line for the agent (REN-2687). Its own
+            // key: `foundations --json` already answers `next` with an id.
             if let Some(next) = next {
                 if value.is_array() { value = serde_json::json!({"findings": value}); }
-                if value.is_object() { value["next"] = next; }
+                if value.is_object() { value["nextToFix"] = next; }
             }
             io.out(&format!("{}\n", serde_json::to_string_pretty(&value).unwrap()));
         } else { io.out(&String::from_utf8_lossy(&out)); }
