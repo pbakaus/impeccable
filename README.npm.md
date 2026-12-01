@@ -43,6 +43,10 @@ npx impeccable detect --github src/
 # SARIF 2.1.0 for GitHub code scanning, GitLab, or Azure DevOps
 npx impeccable detect --sarif src/ > impeccable.sarif
 
+# Once, the findings you already have, then only what is new
+npx impeccable detect --json src/ > detect-baseline.json
+npx impeccable detect --baseline detect-baseline.json src/
+
 # Catalog of detector rules (no scan)
 npx impeccable detect --list-rules
 # Inline ignore comments that no longer waive a finding
@@ -50,6 +54,8 @@ npx impeccable detect --report-unused-ignores src/
 ```
 
 Upload that log with `github/codeql-action/upload-sarif` (`sarif_file: impeccable.sarif`, and `category: impeccable` so it sits beside CodeQL); the job needs `security-events: write`. Write it with `npx impeccable detect --sarif src/ > impeccable.sarif || test $? -eq 2` so findings (exit `2`) still upload while an unscannable target (exit `1`) fails the step; that log also says `executionSuccessful: false`. A clean scan still writes a log with an empty `results` array, which is what closes alerts that were fixed. `partialFingerprints.primaryLocationLineHash` is left unset; the upload action fills it.
+
+Where the job is not GitHub code scanning, save one `--json` scan and pass it as `--baseline`. Matched findings are left out of every output and do not count toward exit code `2`. A finding that only moved stays matched; a new copy of the same pattern does not.
 
 `npx impeccable skills <command>` is the legacy namespace and still works.
 
@@ -88,6 +94,8 @@ impeccable detect [options] [file-or-dir-or-url...]
   --json        Output findings as JSON
   --github      Write GitHub Actions annotations for each finding
   --sarif       Write a SARIF 2.1.0 log for code scanning
+  --baseline <file>
+                Report only findings absent from a previous --json scan
   --list-rules  Print the detector rule catalog and exit
   --report-unused-ignores
                 Report inline ignore comments that waived no finding

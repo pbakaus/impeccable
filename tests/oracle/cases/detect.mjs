@@ -60,6 +60,29 @@ const GIT_ENV = {
 };
 const git = (ws, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.defaultBranch=main', ...args], { cwd: ws, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
 const FLAGGED_CSS = '.a { font-family: Inter, sans-serif; }\n';
+
+/** One legacy side-tab and one new side-tab. The baseline names only the first. */
+function stageBaselineScan(ws) {
+  fs.writeFileSync(
+    path.join(ws, 'legacy.html'),
+    '<div style="border-left: 4px solid #ff0000; border-radius: 10px">x</div>\n',
+  );
+  fs.writeFileSync(
+    path.join(ws, 'new.html'),
+    '<div style="border-left: 8px solid #00ff00; border-radius: 12px">y</div>\n',
+  );
+  fs.writeFileSync(path.join(ws, 'baseline.json'), `${JSON.stringify([{
+    antipattern: 'side-tab',
+    name: 'Side-tab accent border',
+    description: 'A bar down one side of a rounded box.',
+    severity: 'warning',
+    category: 'slop',
+    file: 'legacy.html',
+    line: 1,
+    snippet: 'border-left: 4px + border-radius: 10px',
+  }], null, 2)}\n`);
+}
+
 function stageChangedRepo(ws, { dirty = true } = {}) {
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
@@ -220,6 +243,24 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
     { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
     { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },
+    {
+      id: 'detect-baseline-text', verb: 'detect',
+      setup: (ws) => stageBaselineScan(ws),
+      args: ['--no-config', '--baseline', 'baseline.json', 'legacy.html', 'new.html'],
+    },
+    {
+      id: 'detect-baseline-json', verb: 'detect',
+      setup: (ws) => stageBaselineScan(ws),
+      args: ['--no-config', '--json', '--baseline', 'baseline.json', 'legacy.html', 'new.html'],
+    },
+    {
+      id: 'detect-baseline-missing-file', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(
+        path.join(ws, 'legacy.html'),
+        '<div style="border-left: 4px solid #ff0000; border-radius: 10px">x</div>\n',
+      ),
+      args: ['--no-config', '--baseline', 'no-such.json', 'legacy.html'],
+    },
     {
       id: 'detect-sarif', verb: 'detect',
       setup: (ws) => fs.writeFileSync(

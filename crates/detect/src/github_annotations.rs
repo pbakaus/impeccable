@@ -45,7 +45,10 @@ pub fn workflow_command(finding: &Finding) -> &'static str {
     }
 }
 
-fn strip_root(path: &Path, root: &Path) -> Option<String> {
+/// Drop `root` from an absolute path. Empty (the path is the root) does not
+/// match. Shared with baseline matching so an absolute path and the same
+/// path written relative to cwd compare equal.
+pub(crate) fn strip_root(path: &Path, root: &Path) -> Option<String> {
     path.strip_prefix(root).ok().and_then(|rel| {
         if rel.as_os_str().is_empty() {
             None
