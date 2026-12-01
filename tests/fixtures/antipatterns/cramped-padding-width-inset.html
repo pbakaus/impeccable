@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cramped Padding Inset by a Centred Width; Should Flag vs Should Pass</title>
+  <style>
+    /* Fixture for cramped-padding's flush shape when the inset comes from
+       the child's width, not from padding (issue #1721).
+
+       Every band is a coloured box with vertical padding and none inline,
+       holding one container centred by auto inline margins. A width that
+       takes a fixed length off the band's (`calc(100% - 32px)`, or
+       `min(1160px, 100% - 32px)`) keeps half that length on each side at
+       any band width, so the text never reaches the edge. A cap alone
+       (`max-width: 1160px`, `min(1160px, 100%)`) leaves no room once the
+       band is narrower than the cap, a sliver under 4px is still flush, and
+       auto margins centre nothing on one side only or on an inline-block.
+
+       crates/html/tests/static_flush.rs reads this file: every flag- band
+       must be reported and no pass- band. */
+
+    body { font-family: system-ui, sans-serif; background: #fafafa; padding: 24px; margin: 0; color: #0f172a; line-height: 1.5; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; max-width: 1100px; margin: 0 auto; }
+    .col h2 { font-size: 22px; font-weight: 700; margin: 0 0 16px; color: #0f172a; line-height: 1.2; }
+    .case { margin-bottom: 14px; }
+    .case-label { display: block; font-size: 12px; color: #64748b; margin-bottom: 8px; font-style: italic; max-width: 60ch; }
+
+    .band { padding: 24px 0; background: #1e293b; color: #f8fafc; }
+    .band p { margin: 0; }
+
+    .capped { max-width: 1160px; margin-inline: auto; }
+    .full-arm { width: min(1160px, 100%); margin-inline: auto; }
+    .sliver { width: calc(100% - 4px); margin-inline: auto; }
+    .one-auto { width: calc(100% - 32px); margin-right: auto; }
+    .inline-block { display: inline-block; width: calc(100% - 32px); margin-inline: auto; }
+
+    .min-inset { width: min(1160px, 100% - 32px); margin-inline: auto; }
+    .calc-inset { width: calc(100% - 48px); margin: 0 auto; }
+    .rem-inset { width: min(72rem, calc(100% - 2rem)); margin-left: auto; margin-right: auto; }
+    .logical-sides { display: flex; flex-direction: column; width: calc(100% - 40px); margin-inline-start: auto; margin-inline-end: auto; }
+    .grid-inset { display: grid; width: min(960px, 100% - 64px); margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="col" data-col="flag">
+      <h2>Should flag</h2>
+      <div class="case">
+        <span class="case-label">a max-width cap: the band is narrower than the cap, so the text runs edge to edge.</span>
+        <section class="flag-width-capped band"><div class="capped"><p>Copy capped at a width the band never reaches.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">min(1160px, 100%): the second arm takes nothing off, so the text is flush.</span>
+        <section class="flag-width-full-arm band"><div class="full-arm"><p>Copy whose width arm leaves no room at either side.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">calc(100% - 4px): 2px each side, under the 4px an edge needs.</span>
+        <section class="flag-width-sliver band"><div class="sliver"><p>Copy two pixels off each edge of the band.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">only the right margin is auto: the container stays on the left edge.</span>
+        <section class="flag-width-one-auto band"><div class="one-auto"><p>Copy left on the band's edge by its one auto margin.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">an inline-block ignores auto margins, so it starts on the left edge.</span>
+        <section class="flag-width-inline-block band"><div class="inline-block"><p>Copy on an inline-block that auto margins never centre.</p></div></section>
+      </div>
+    </div>
+
+    <div class="col" data-col="pass">
+      <h2>Should pass</h2>
+      <div class="case">
+        <span class="case-label">min(1160px, 100% - 32px) with margin-inline: auto keeps at least 16px each side.</span>
+        <section class="pass-width-min-inset band"><div class="min-inset"><p>Copy held off both edges by the container's width.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">calc(100% - 48px) with margin: 0 auto keeps 24px each side.</span>
+        <section class="pass-width-calc-inset band"><div class="calc-inset"><p>Copy centred twenty four pixels in from each edge.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">min(72rem, calc(100% - 2rem)) with both margins auto keeps 16px each side.</span>
+        <section class="pass-width-rem-inset band"><div class="rem-inset"><p>Copy centred by a rem gutter on either side.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">a flex column, calc(100% - 40px), centred by margin-inline-start and -end: auto keeps 20px each side.</span>
+        <section class="pass-width-logical-sides band"><div class="logical-sides"><p>Copy centred by the two logical inline margins.</p></div></section>
+      </div>
+      <div class="case">
+        <span class="case-label">a grid, min(960px, 100% - 64px), with margin: 0 auto keeps at least 32px each side.</span>
+        <section class="pass-width-grid-inset band"><div class="grid-inset"><p>Copy in a grid container held off both edges.</p></div></section>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
