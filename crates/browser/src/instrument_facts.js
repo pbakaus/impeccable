@@ -21,6 +21,9 @@
   const font = (cs) => [cs.fontStyle, cs.fontVariantCaps === 'small-caps' ? 'small-caps' : '', cs.fontWeight, cs.fontSize, cs.fontFamily].filter(Boolean).join(' ');
   // What may lead a line before its first letter: quotes, brackets, bullets, dashes.
   const LEAD = /["'“”‘’«»‹›„‚(\[{¿¡*•·–—-]/;
+  // Standalone single geometric/icon glyph (e.g. `■`, `▲`, `◆`, `●` inside a
+  // status pill): visually an icon measured by its drawn ink, not Latin text.
+  const ICON_GLYPH = /^[\u25A0-\u25FF\u2022\u2023\u25E6\u2605\u2606]$/;
 
   // --- text blocks: each text node belongs to its nearest non-inline box ---
   const blocks = new Map();
@@ -48,7 +51,25 @@
     ctx.font = font(getComputedStyle(node.parentElement));
     return ctx.measureText(ch);
   }
+  const colorAlpha = (c) => {
+    if (!c || c === 'transparent') return 0;
+    const m = c.match(/\(([^)]+)\)/);
+    if (!m) return 1;
+    const parts = m[1].split(/[,/\s]+/).filter(Boolean);
+    if (parts.length >= 4) {
+      const a = parts[3];
+      return a.endsWith('%') ? parseFloat(a) / 100 : parseFloat(a);
+    }
+    return 1;
+  };
+  const paintsInline = (el) => {
+    const cs = getComputedStyle(el);
+    if (colorAlpha(cs.backgroundColor) > 0.04) return true;
+    if (cs.borderLeftStyle && cs.borderLeftStyle !== 'none' && cs.borderLeftStyle !== 'hidden' && (parseFloat(cs.borderLeftWidth) || 0) > 0 && colorAlpha(cs.borderLeftColor) > 0.04) return true;
+    return false;
+  };
   const glyphs = [];
+  const drawn = [];
   for (const [blk, nodes] of blocks) {
     const rects = [];
     for (const n of nodes) {
@@ -74,7 +95,7 @@
         const q = charRect(n, i);
         if (!q) continue;
         const m = measureChar(n, ch);
-        const g = { ch, origin: q.left, ink_left: q.left - m.actualBoundingBoxLeft, node: n };
+        const g = { ch, origin: q.left, ink_left: q.left - m.actualBoundingBoxLeft, node: n, q, m };
         if (!first) first = g;
         if (!LEAD.test(ch)) { if (g !== first) firstLetter = g; done = true; }
       }
@@ -100,9 +121,69 @@
     const L0 = lines[0];
     const h = L0.bottom - L0.top;
     const baseline = L0.top + (fA + fD > 0 ? h * fA / (fA + fD) : h * 0.8);
+    const trimmed = nodes.map((n) => n.data).join('').trim();
+    if (first && ICON_GLYPH.test(trimmed)) {
+      const l = first.q.left - first.m.actualBoundingBoxLeft;
+      const r = first.q.left + first.m.actualBoundingBoxRight;
+      const t = baseline - first.m.actualBoundingBoxAscent;
+      const b = baseline + first.m.actualBoundingBoxDescent;
+      if (r - l >= 1 && b - t >= 1) {
+        drawn.push([idOf.get(blk), { rect: rect(l, t, r, b), how: 'glyph ink' }]);
+        continue;
+      }
+    }
+    // Single-line badge/pill starting with a geometric icon glyph + space +
+    // label text (e.g. `■ CRITICAL`, `▲ WARN`): measure the icon's drawn ink
+    // separately so `align.centre-y` checks it against the label's cap middle.
+    let outLines = lines;
+    if (first && lines.length === 1 && ICON_GLYPH.test(first.ch) && trimmed.length > 2 && /^\s/.test(trimmed.slice(1))) {
+      const l = first.q.left - first.m.actualBoundingBoxLeft;
+      const r = first.q.left + first.m.actualBoundingBoxRight;
+      const t = baseline - first.m.actualBoundingBoxAscent;
+      const b = baseline + first.m.actualBoundingBoxDescent;
+      if (r - l >= 1 && b - t >= 1) {
+        // Find the first non-whitespace character after the leading icon so
+        // the label rect starts on the word itself, disjoint from the icon.
+        let labelLeft = first.q.right;
+        let seenIcon = false;
+        for (const n of nodes) {
+          const s = n.data;
+          for (let i = 0; i < s.length; i++) {
+            if (/\s/.test(s[i])) continue;
+            if (!seenIcon) { seenIcon = true; continue; }
+            const q = charRect(n, i);
+            if (q) { labelLeft = q.left; break; }
+          }
+          if (seenIcon && labelLeft > first.q.right) break;
+        }
+        if (labelLeft > r && L0.right - labelLeft >= 2) {
+          drawn.push([idOf.get(blk), { rect: rect(l, t, r, b), how: 'glyph ink' }]);
+          outLines = [{ left: labelLeft, right: L0.right, top: L0.top, bottom: L0.bottom }];
+        }
+      }
+    }
+    // If the line begins with a painted inline chip (e.g. `<p><code>read()</code>
+    // takes...</p>` or `<dd><code>ioos</code>, <code>qartod</code></dd>`), the
+    // visual left edge of the line is the chip's left border box, not the glyph
+    // inset inside its left padding.
+    if (first && first.node && first.node.parentElement && first.node.parentElement !== blk) {
+      let chipLeft = null;
+      for (let e = first.node.parentElement; e && e !== blk; e = e.parentElement) {
+        if (paintsInline(e)) {
+          const er = e.getBoundingClientRect();
+          if (er.width > 0 && er.left < first.origin && first.origin - er.left <= 12) {
+            chipLeft = chipLeft === null ? er.left : Math.min(chipLeft, er.left);
+          }
+        }
+      }
+      if (chipLeft !== null) {
+        first = { ...first, origin: chipLeft, ink_left: chipLeft };
+        outLines = outLines.map((L, idx) => (idx === 0 ? { ...L, left: Math.min(L.left, chipLeft) } : L));
+      }
+    }
     const strip = (g) => (g ? { ch: g.ch, origin: g.origin, ink_left: g.ink_left } : null);
     glyphs.push([idOf.get(blk), {
-      lines: lines.map((L) => rect(L.left, L.top, L.right, L.bottom)),
+      lines: outLines.map((L) => rect(L.left, L.top, L.right, L.bottom)),
       first: strip(first),
       first_letter: strip(firstLetter),
       last,
@@ -153,10 +234,10 @@
     } catch (_) { return null; }
   }
   function svgDrawn(svg, c) {
-    // Large chart/diagram canvases (>160x120) have internal axis margins or
+    // Large chart/diagram canvases (>160x85) have internal axis margins or
     // floating graph nodes whose getBBox() is data-driven, not a layout edge;
     // fall back to their CSS content box.
-    if (c.right - c.left > 160 && c.bottom - c.top > 120) return null;
+    if (c.right - c.left > 160 && c.bottom - c.top > 85) return null;
     try {
       const bb = svg.getBBox();
       const m = svg.getScreenCTM();
@@ -181,7 +262,6 @@
       return { left: Math.max(Math.min(...xs), c.left), top: Math.max(Math.min(...ys), c.top), right: Math.min(Math.max(...xs), c.right), bottom: Math.min(Math.max(...ys), c.bottom) };
     } catch (_) { return null; }
   }
-  const drawn = [];
   const centred_x = [];
   const isCenter = (v) => v === 'center' || v === '-webkit-center';
   for (let i = 1; i < els.length; i++) {
@@ -199,6 +279,8 @@
       if ((pd === 'flex' || pd === 'inline-flex') && (pcs.flexDirection === 'column' || pcs.flexDirection === 'column-reverse')) {
         const as = cs.alignSelf;
         if (as === 'center' || ((as === 'auto' || as === 'normal') && pcs.alignItems === 'center')) cx = true;
+      } else if ((pd === 'flex' || pd === 'inline-flex') && (pcs.flexDirection === 'row' || pcs.flexDirection === 'row-reverse') && pcs.justifyContent === 'center' && el.parentElement.children.length === 1) {
+        cx = true;
       } else if (pd === 'grid' || pd === 'inline-grid') {
         const js = cs.justifySelf;
         if (js === 'center' || ((js === 'auto' || js === 'normal') && pcs.justifyItems === 'center')) cx = true;

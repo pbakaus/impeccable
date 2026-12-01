@@ -240,6 +240,21 @@
     <div class="b" style="width: 240px"></div>
     <div class="b" style="width: 240px"></div>
   </div>
+
+  <!-- P16 inline painted code chip at the start of a line under a heading:
+       the chip's outer border box aligns flush with the heading even though
+       the glyphs inside its 4 px padding sit 4 px right. -->
+  <div class="card stack" id="p16">
+    <h2 style="font-size: 13px; text-transform: uppercase">Flag schemes</h2>
+    <p><code style="background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">ioos</code>, <code style="background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">qartod</code></p>
+  </div>
+
+  <!-- P17 right-aligned shrink-wrapped values stacked in a flex column:
+       their right edges align cleanly, so their ragged left edges must pass. -->
+  <div class="card" id="p17" style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px">
+    <span style="font-family: monospace; font-size: 14px">418ms</span>
+    <span style="font-family: monospace; font-size: 14px">+165%</span>
+  </div>
 </section>
 
 </div>

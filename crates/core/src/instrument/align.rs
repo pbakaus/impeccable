@@ -133,6 +133,10 @@ pub struct TextGeom {
     /// The width of the block box the text sits in.
     pub block_w: f64,
     pub list_item: bool,
+    pub all_caps: bool,
+    /// Single punctuation/separator character (e.g. `›`, `/`, `·`), not a word
+    /// with a Latin baseline.
+    pub single_symbol: bool,
 }
 
 /// One thing the eye reads as one object.
@@ -143,10 +147,16 @@ pub struct Atom {
     pub how: &'static str,
     pub rect: R,
     pub container: ElId,
-    /// Nearest enclosing semantic isolation boundary (`aside`, `footer`, `nav`,
-    /// `table`), so elements inside a sidebar/footer/table are not paired with
-    /// unrelated page content outside it.
+    /// Nearest enclosing semantic isolation boundary (`aside`, `footer`,
+    /// `header`), so elements inside a sidebar/footer/header are not paired
+    /// with unrelated page content outside it.
     pub landmark: Option<ElId>,
+    /// Nearest enclosing `<table>`, if any.
+    pub table: Option<ElId>,
+    /// True when this atom is a `<td>` or `<th>` cell itself.
+    pub is_cell: bool,
+    /// True when inside a non-first `<td>`/`<th>` cell of its `<tr>`.
+    pub interior_cell: bool,
     pub ancestors: Vec<ElId>,
     pub order: usize,
     pub centred_x: bool,
@@ -161,7 +171,24 @@ impl Atom {
         self.kind == Kind::Text
     }
     fn contains(&self, o: &Atom) -> bool {
-        o.ancestors.contains(&self.el) || (o.el == self.el && self.kind == Kind::Surface && o.kind != Kind::Surface)
+        if self.kind == Kind::Surface {
+            return o.ancestors.contains(&self.el) || (o.el == self.el && o.kind != Kind::Surface);
+        }
+        if o.ancestors.contains(&self.el) {
+            // Direct text of a container (e.g. `<button><svg/> Save</button>`
+            // or `<span class="pill"><i>■</i> CRITICAL</span>` or
+            // `<h2><span class="n">2</span> Title</h2>`) does not visually
+            // contain a side-by-side child whose box is horizontally disjoint
+            // from the text's line rects.
+            if self.kind == Kind::Text && matches!(o.kind, Kind::Media | Kind::Text) && self.container == o.container {
+                let hoverlap = self.rect.r.min(o.rect.r) - self.rect.l.max(o.rect.l);
+                if hoverlap <= 0.5 {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
     }
     fn font_size(&self) -> f64 {
         self.text.as_ref().map(|t| t.font_size).unwrap_or(16.0)
@@ -286,7 +313,7 @@ fn visible_in_clip(r: R, clip: Option<R>) -> bool {
         None => true,
         Some(c) => {
             let inter = r.intersect(&c);
-            inter.w() >= 1.0 && inter.h() >= 1.0
+            inter.w() >= (0.5 * r.w()).max(1.0) && inter.h() >= (0.5 * r.h()).max(1.0)
         }
     }
 }
@@ -301,7 +328,21 @@ fn is_abs_x_positioned(dom: &dyn Dom, el: ElId) -> bool {
 }
 
 fn is_landmark_tag(tag: &str) -> bool {
-    matches!(tag, "aside" | "footer" | "nav" | "table")
+    matches!(tag, "aside" | "footer" | "header")
+}
+
+fn is_interior_table_cell(dom: &dyn Dom, el: ElId, tag: &str) -> bool {
+    if tag != "td" && tag != "th" {
+        return false;
+    }
+    let Some(p) = dom.parent(el) else { return false };
+    for c in dom.children(p) {
+        let ct = dom.tag_name(c).to_ascii_lowercase();
+        if ct == "td" || ct == "th" {
+            return c != el;
+        }
+    }
+    false
 }
 
 fn visible_in_doc_and_clip(r: R, clip: Option<R>) -> bool {
@@ -344,6 +385,8 @@ impl Walk<'_> {
         in_scope: bool,
         container: ElId,
         landmark: Option<ElId>,
+        table: Option<ElId>,
+        interior_cell: bool,
         clip_all: Option<R>,
         clip_pos: Option<R>,
         ancestors: &mut Vec<ElId>,
@@ -383,9 +426,17 @@ impl Walk<'_> {
         let visible = op >= 0.1 && matches!(d.style(el, "visibility").as_str(), "visible" | "");
         let sized = rect.width >= 1.0 && rect.height >= 1.0;
         let is_media = MEDIA.contains(&tag.as_str());
+        let icon_drawn = if !is_media { d.drawn_bounds(el) } else { None };
         let centred_x = d.centred_x(el).unwrap_or(false);
         let abs_x = is_abs_x_positioned(d, el);
         let my_landmark = if is_landmark_tag(&tag) { Some(el) } else { landmark };
+        let my_table = if tag == "table" { Some(el) } else { table };
+        let my_is_cell = tag == "td" || tag == "th";
+        let my_interior_cell = if tag == "table" {
+            false
+        } else {
+            interior_cell || is_interior_table_cell(d, el, &tag)
+        };
         if in_scope && visible && sized && !is_body {
             if is_media {
                 let (r, how) = match d.drawn_bounds(el) {
@@ -393,50 +444,76 @@ impl Walk<'_> {
                     None => (self.content_box(el), "content box"),
                 };
                 if r.w() >= 1.0 && r.h() >= 1.0 && visible_in_doc_and_clip(r, active_clip) {
-                    self.push(el, Kind::Media, how, r, container, my_landmark, ancestors, centred_x, abs_x, None);
+                    self.push(el, Kind::Media, how, r, container, my_landmark, my_table, my_is_cell, my_interior_cell, ancestors, centred_x, abs_x, None);
                 }
-            } else if !is_inline_phrase_in_prose(d, el) {
+            } else {
                 let el_paints = paints(d, el) && rect.width < self.vw - 1.0;
-                if el_paints {
+                let skip_prose = is_inline_phrase_in_prose(d, el);
+                if !skip_prose && el_paints {
                     let r = self.doc(rect);
                     if visible_in_doc_and_clip(r, active_clip) {
-                        self.push(el, Kind::Surface, "border box", r, container, my_landmark, ancestors, centred_x, abs_x, None);
+                        self.push(el, Kind::Surface, "border box", r, container, my_landmark, my_table, my_is_cell, my_interior_cell, ancestors, centred_x, abs_x, None);
                     }
                 }
-                if let Some(g) = d.glyph_edges(el).filter(|g| !g.lines.is_empty()) {
-                    let lines: Vec<R> = g.lines.iter().map(|l| self.doc(*l)).collect();
-                    let r = lines.iter().skip(1).fold(lines[0], |a, b| a.union(b));
-                    if visible_in_doc_and_clip(r, active_clip) {
-                        let mut starts = Vec::new();
-                        if let Some(f) = &g.first {
-                            starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                if let Some(b) = icon_drawn {
+                    if !skip_prose || d.glyph_edges(el).is_some() {
+                        let r = self.doc(b.rect);
+                        if r.w() >= 1.0 && r.h() >= 1.0 && visible_in_doc_and_clip(r, active_clip) {
+                            if el_paints {
+                                let mut inner = ancestors.to_vec();
+                                inner.push(el);
+                                self.push(el, Kind::Media, how_static(&b.how), r, el, my_landmark, my_table, false, my_interior_cell, &inner, centred_x, abs_x, None);
+                            } else {
+                                self.push(el, Kind::Media, how_static(&b.how), r, container, my_landmark, my_table, false, my_interior_cell, ancestors, centred_x, abs_x, None);
+                            }
                         }
-                        if let Some(f) = &g.first_letter {
-                            starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
-                        }
-                        let text_align = d.style(el, "textAlign");
-                        let text_centred = centred_x || matches!(text_align.as_str(), "center" | "-webkit-center");
-                        let text = TextGeom {
-                            align: text_align,
-                            lines: lines.len(),
-                            font_size: g.font_size,
-                            baseline: g.baseline + self.sy,
-                            cap_height: g.cap_height,
-                            x_height: g.x_height,
-                            starts,
-                            end: g.last.as_ref().map(|e| (e.end + self.sx, e.ink_right + self.sx)),
-                            block_w: rect.width,
-                            list_item: tag == "li" || ancestors.iter().any(|&a| d.tag_name(a).eq_ignore_ascii_case("li")),
-                        };
-                        // Text inside its own painted box sits in that box: it
-                        // is compared with the box's other contents, not with the
-                        // box's neighbours, and never with the box itself.
-                        if el_paints {
-                            let mut inner = ancestors.to_vec();
-                            inner.push(el);
-                            self.push(el, Kind::Text, "glyphs", r, el, my_landmark, &inner, text_centred, abs_x, Some(text));
-                        } else {
-                            self.push(el, Kind::Text, "glyphs", r, container, my_landmark, ancestors, text_centred, abs_x, Some(text));
+                    }
+                }
+                if !skip_prose {
+                    if let Some(g) = d.glyph_edges(el).filter(|g| !g.lines.is_empty()) {
+                        let lines: Vec<R> = g.lines.iter().map(|l| self.doc(*l)).collect();
+                        let r = lines.iter().skip(1).fold(lines[0], |a, b| a.union(b));
+                        if visible_in_doc_and_clip(r, active_clip) {
+                            let mut starts = Vec::new();
+                            if let Some(f) = &g.first {
+                                starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                            }
+                            if let Some(f) = &g.first_letter {
+                                starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                            }
+                            let text_align = d.style(el, "textAlign");
+                            let text_centred = centred_x || matches!(text_align.as_str(), "center" | "-webkit-center");
+                            let raw_text = d.text_content(el);
+                            let tt = d.style(el, "textTransform");
+                            let has_upper = raw_text.chars().any(|c| c.is_ascii_uppercase());
+                            let has_lower = raw_text.chars().any(|c| c.is_ascii_lowercase());
+                            let all_caps = tt.eq_ignore_ascii_case("uppercase") || (has_upper && !has_lower);
+                            let trimmed_raw = raw_text.trim();
+                            let single_symbol = trimmed_raw.chars().count() == 1 && !trimmed_raw.chars().next().unwrap().is_alphanumeric();
+                            let text = TextGeom {
+                                align: text_align,
+                                lines: lines.len(),
+                                font_size: g.font_size,
+                                baseline: g.baseline + self.sy,
+                                cap_height: g.cap_height,
+                                x_height: g.x_height,
+                                starts,
+                                end: g.last.as_ref().map(|e| (e.end + self.sx, e.ink_right + self.sx)),
+                                block_w: rect.width,
+                                list_item: tag == "li" || ancestors.iter().any(|&a| d.tag_name(a).eq_ignore_ascii_case("li")),
+                                all_caps,
+                                single_symbol,
+                            };
+                            // Text inside its own painted box sits in that box: it
+                            // is compared with the box's other contents, not with the
+                            // box's neighbours, and never with the box itself.
+                            if el_paints {
+                                let mut inner = ancestors.to_vec();
+                                inner.push(el);
+                                self.push(el, Kind::Text, "glyphs", r, el, my_landmark, my_table, my_is_cell, my_interior_cell, &inner, text_centred, abs_x, Some(text));
+                            } else {
+                                self.push(el, Kind::Text, "glyphs", r, container, my_landmark, my_table, my_is_cell, my_interior_cell, ancestors, text_centred, abs_x, Some(text));
+                            }
                         }
                     }
                 }
@@ -475,7 +552,7 @@ impl Walk<'_> {
         };
         ancestors.push(el);
         for c in d.children(el) {
-            self.visit(c, op, in_scope, next_container, my_landmark, next_clip_all, next_clip_pos, ancestors);
+            self.visit(c, op, in_scope, next_container, my_landmark, my_table, my_interior_cell, next_clip_all, next_clip_pos, ancestors);
         }
         ancestors.pop();
     }
@@ -489,13 +566,31 @@ impl Walk<'_> {
         rect: R,
         container: ElId,
         landmark: Option<ElId>,
+        table: Option<ElId>,
+        is_cell: bool,
+        interior_cell: bool,
         ancestors: &[ElId],
         centred_x: bool,
         abs_x: bool,
         text: Option<TextGeom>,
     ) {
         let order = self.atoms.len();
-        self.atoms.push(Atom { el, kind, how, rect, container, landmark, ancestors: ancestors.to_vec(), order, centred_x, abs_x, text });
+        self.atoms.push(Atom {
+            el,
+            kind,
+            how,
+            rect,
+            container,
+            landmark,
+            table,
+            is_cell,
+            interior_cell,
+            ancestors: ancestors.to_vec(),
+            order,
+            centred_x,
+            abs_x,
+            text,
+        });
     }
 }
 
@@ -504,6 +599,7 @@ fn how_static(h: &str) -> &'static str {
         "opaque pixels" => "opaque pixels",
         "drawn bbox" => "drawn bbox",
         "object-fit box" => "object-fit box",
+        "glyph ink" => "glyph ink",
         _ => "content box",
     }
 }
@@ -528,7 +624,7 @@ pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
         opacity *= dom.style(html, "opacity").trim().parse::<f64>().unwrap_or(1.0);
         ancestors.push(html);
     }
-    w.visit(body, opacity, false, body, None, None, None, &mut ancestors);
+    w.visit(body, opacity, false, body, None, None, false, None, None, &mut ancestors);
     Ok(w.atoms)
 }
 
@@ -600,7 +696,8 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
     let how = a.how;
     match (&a.text, edge) {
         (Some(t), Edge::Left) => {
-            let strong = matches!(t.align.as_str(), "left" | "start" | "justify" | "-webkit-left" | "") || a.shrink_wrapped();
+            let explicit_other = matches!(t.align.as_str(), "right" | "end" | "-webkit-right" | "center" | "-webkit-center");
+            let strong = !explicit_other && (matches!(t.align.as_str(), "left" | "start" | "justify" | "-webkit-left" | "") || a.shrink_wrapped());
             if !strong {
                 return (Vec::new(), false);
             }
@@ -617,14 +714,24 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
         }
         (Some(t), Edge::Right) => {
             let strong = matches!(t.align.as_str(), "right" | "end" | "-webkit-right");
-            if !strong {
-                return (Vec::new(), false);
+            if strong {
+                let mut v = vec![reading(r.r, "glyph end")];
+                if let Some((_, ink)) = t.end {
+                    v.push(reading(ink, "glyph ink"));
+                }
+                return (v, true);
             }
-            let mut v = vec![reading(r.r, "glyph end")];
-            if let Some((_, ink)) = t.end {
-                v.push(reading(ink, "glyph ink"));
+            if a.shrink_wrapped() {
+                // Stacked shrink-wrapped items whose right edges already align
+                // (e.g. right-aligned flex column values `418ms` / `+165%`)
+                // escape `align.left` without emitting false `align.right` misses.
+                let mut v = vec![escape_reading(r.r, "glyph end")];
+                if let Some((_, ink)) = t.end {
+                    v.push(escape_reading(ink, "glyph ink"));
+                }
+                return (v, false);
             }
-            (v, true)
+            (Vec::new(), false)
         }
         (Some(t), Edge::CentreX) => {
             if !a.centred_x {
@@ -637,13 +744,13 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
             (v, true)
         }
         (Some(t), Edge::Baseline) => (vec![reading(t.baseline, "baseline")], true),
-        (Some(t), Edge::CentreY) => (
-            vec![
-                reading(t.baseline - t.cap_height / 2.0, "cap-height middle"),
-                escape_reading(t.baseline - t.x_height / 2.0, "x-height middle"),
-            ],
-            true,
-        ),
+        (Some(t), Edge::CentreY) => {
+            let mut v = vec![reading(t.baseline - t.cap_height / 2.0, "cap-height middle")];
+            if !t.all_caps {
+                v.push(escape_reading(t.baseline - t.x_height / 2.0, "x-height middle"));
+            }
+            (v, true)
+        }
         (Some(t), Edge::Top) => (
             vec![reading(r.t, "line top"), reading(t.baseline - t.cap_height, "cap top")],
             false,
@@ -674,14 +781,22 @@ enum Relation {
 /// How two atoms are related, if they are: stacked in one column or side by
 /// side in one row, inside the same visual container, near each other.
 fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
-    if a.el == b.el || a.contains(b) || b.contains(a) || a.container != b.container || a.landmark != b.landmark {
+    let same_el_icon_label = a.el == b.el
+        && ((a.kind == Kind::Media && a.how == "glyph ink" && b.kind == Kind::Text)
+            || (b.kind == Kind::Media && b.how == "glyph ink" && a.kind == Kind::Text));
+    if (!same_el_icon_label && (a.el == b.el || a.contains(b) || b.contains(a)))
+        || a.container != b.container
+        || a.landmark != b.landmark
+        || ((a.interior_cell || b.interior_cell) && a.table != b.table)
+    {
         return None;
     }
     let (ra, rb) = (a.rect, b.rect);
     let font = a.font_size().max(b.font_size());
+    let is_glyph_icon = (a.kind == Kind::Media && a.how == "glyph ink") || (b.kind == Kind::Media && b.how == "glyph ink");
     let vgap = ra.t.max(rb.t) - ra.b.min(rb.b);
     let hoverlap = ra.r.min(rb.r) - ra.l.max(rb.l);
-    if vgap >= -1.0 && vgap <= (3.0 * font).clamp(48.0, 160.0) && hoverlap > 0.0 {
+    if !is_glyph_icon && vgap >= -1.0 && vgap <= (3.0 * font).clamp(48.0, 160.0) && hoverlap > 0.0 {
         return Some((Relation::Column, vgap.max(0.0)));
     }
     let hgap = ra.l.max(rb.l) - ra.r.min(rb.r);
@@ -699,7 +814,8 @@ fn edges_for(rel: Relation, a: &Atom, b: &Atom) -> &'static [Edge] {
             (true, true) => &[Edge::Baseline],
             (true, false) | (false, true) => {
                 let (text, other) = if a.is_text() { (a, b) } else { (b, a) };
-                if other.rect.h() <= 2.5 * text.font_size().max(12.0) {
+                let single_line = text.text.as_ref().map(|t| t.lines == 1).unwrap_or(true);
+                if single_line && other.rect.h() <= 2.5 * text.font_size().max(12.0) {
                     &[Edge::CentreY]
                 } else {
                     &[Edge::Top]
@@ -722,10 +838,11 @@ fn family(how: &str) -> u8 {
 }
 
 /// The comparable pairs of readings: `(nearest, reported)`. The nearest
-/// decides whether the two line up at all; the reported one is the move,
-/// which prefers advances (and boxes) over ink, since text is set by its
-/// advance and ink differs from glyph to glyph by design.
-fn closest(ra: &[Reading], rb: &[Reading]) -> Option<(f64, (Reading, Reading, f64))> {
+/// decides whether the two line up at all (including escape-only readings);
+/// the reported one is the move, which prefers advances (and boxes) over ink,
+/// since text is set by its advance and ink differs from glyph to glyph by
+/// design.
+fn closest(ra: &[Reading], rb: &[Reading]) -> (f64, Option<(Reading, Reading, f64)>) {
     let mut nearest = f64::INFINITY;
     let mut best: Option<((bool, f64), (Reading, Reading, f64))> = None;
     for x in ra {
@@ -745,7 +862,7 @@ fn closest(ra: &[Reading], rb: &[Reading]) -> Option<(f64, (Reading, Reading, f6
             }
         }
     }
-    best.map(|(_, b)| (nearest, b))
+    (nearest, best.map(|(_, b)| b))
 }
 
 /// How many atoms of `group` hold the line at `v` on `edge`, not counting
@@ -808,6 +925,26 @@ fn describe(rel: Relation, gap: f64, container: &str) -> String {
     }
 }
 
+/// Whether `idx` sits immediately to the right of a sibling on the same
+/// horizontal row under the same parent (e.g. a subtitle after a heading, or
+/// the second item in a flex row whose `x` depends on what precedes it).
+fn has_row_predecessor(atoms: &[Atom], group: &[usize], idx: usize) -> bool {
+    let a = &atoms[idx];
+    let a_parent = a.ancestors.last();
+    group.iter().copied().any(|k| {
+        if k == idx {
+            return false;
+        }
+        let s = &atoms[k];
+        if s.el == a.el || s.ancestors.last() != a_parent || a.contains(s) || s.contains(a) || (s.kind == Kind::Media && s.how == "glyph ink") {
+            return false;
+        }
+        let hgap = a.rect.l - s.rect.r;
+        let voverlap = a.rect.b.min(s.rect.b) - a.rect.t.max(s.rect.t);
+        hgap >= -1.0 && hgap <= 32.0 && voverlap >= 0.4 * a.rect.h().min(s.rect.h())
+    })
+}
+
 /// Relate, compare, report. `container_name` names a container for the
 /// `why` line. Deterministic: same atoms, same misses, same order.
 pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<Miss>, Counts) {
@@ -832,11 +969,25 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                     aligned = true;
                     break;
                 }
+                // If either stacked item is centred horizontally and their
+                // centres already meet (e.g. a centred rail item below a
+                // full-width rail header), they are intentionally centred.
+                if rel == Relation::Column
+                    && edge == Edge::CentreX
+                    && (a.centred_x || b.centred_x)
+                    && (a.rect.cx() - b.rect.cx()).abs() < MIN_CENTRE_DELTA
+                {
+                    aligned = true;
+                    break;
+                }
                 // Two texts of wildly different sizes (e.g. nav label vs hero
                 // H1) are not baseline peers; two texts of modestly different
                 // sizes whose cap-height middles align are intentionally
                 // vertically centred (`align-items: center`).
                 if edge == Edge::Baseline {
+                    if a.text.as_ref().is_some_and(|t| t.single_symbol) || b.text.as_ref().is_some_and(|t| t.single_symbol) {
+                        continue;
+                    }
                     let (fa, fb) = (a.font_size(), b.font_size());
                     let ratio = fa.max(fb) / fa.min(fb).max(1.0);
                     if ratio > 3.0 {
@@ -853,10 +1004,10 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                         }
                     }
                 }
-                // Top and bottom row alignment only applies to peers of
-                // comparable height (not a 900px sidebar vs an 18px badge, or a
-                // 127px card vs a 14px label); bottom also requires same kind.
-                if matches!(edge, Edge::Top | Edge::Bottom) {
+                // Top, bottom, and box-to-box centre-y alignment only apply to
+                // peers of comparable height (not a 115px card vs a 22px chip);
+                // bottom also requires same kind.
+                if matches!(edge, Edge::Top | Edge::Bottom) || (edge == Edge::CentreY && !a.is_text() && !b.is_text()) {
                     let h_ratio = a.rect.h().max(b.rect.h()) / a.rect.h().min(b.rect.h()).max(1.0);
                     if h_ratio > 2.5 || (edge == Edge::Bottom && a.kind != b.kind) {
                         continue;
@@ -864,20 +1015,30 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                 }
                 let (ra, sa) = readings(a, edge);
                 let (rb, sb) = readings(b, edge);
-                let Some((nearest, (x, y, d))) = closest(&ra, &rb) else { continue };
+                let (nearest, reported) = closest(&ra, &rb);
                 if nearest < edge.min_delta() {
                     aligned = true;
                     break;
                 }
+                let Some((x, y, d)) = reported else { continue };
                 let same_size = if edge.horizontal() { (a.rect.w() - b.rect.w()).abs() < 1.0 } else { (a.rect.h() - b.rect.h()).abs() < 1.0 };
+                let max_sup = support(atoms, group, edge, x, &[i, j]).max(support(atoms, group, edge, y, &[i, j]));
+                // An item sitting after a sibling on a horizontal flex row has
+                // its left edge driven by that sibling's width, not a column
+                // margin, unless an established column line already sits there.
+                if rel == Relation::Column
+                    && edge == Edge::Left
+                    && max_sup == 0
+                    && (has_row_predecessor(atoms, group, i) || has_row_predecessor(atoms, group, j))
+                {
+                    continue;
+                }
                 // Centre-x requires both sides to be centre-aligned; other weak
                 // edges count beside a same-size partner or an established line.
                 let eligible = if edge == Edge::CentreX {
                     sa && sb
                 } else {
-                    (sa && sb)
-                        || same_size
-                        || support(atoms, group, edge, x, &[i, j]).max(support(atoms, group, edge, y, &[i, j])) >= 1
+                    (sa && sb) || same_size || max_sup >= 1
                 };
                 // When an escape-only reading brought `nearest` inside MAX_DELTA
                 // (e.g. an icon near text whose cap-middle delta is larger than
@@ -929,7 +1090,7 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
             .then(p.anchor.cmp(&q.anchor))
     });
     found.dedup_by(|q, p| p.mover == q.mover && p.edge.horizontal() == q.edge.horizontal());
-    grid_pass(atoms, &mut found);
+    grid_pass(atoms, &groups, &mut found);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
@@ -941,14 +1102,37 @@ fn is_micro_surface(a: &Atom) -> bool {
     a.kind == Kind::Surface && ((a.rect.w() <= 14.0 && a.rect.h() <= 14.0) || a.rect.h() <= 6.0 || a.rect.w() <= 6.0)
 }
 
+/// Whether `atoms[idx]` shares its right edge with a vertically adjacent
+/// neighbour (e.g. a right-aligned column of tabular durations like `5ms` / `63ms`).
+fn aligned_right_with_neighbour(atoms: &[Atom], idx: usize) -> bool {
+    let a = &atoms[idx];
+    let ar = a.rect.r;
+    atoms.iter().enumerate().any(|(k, o)| {
+        if k == idx || o.el == a.el || a.contains(o) || o.contains(a) || o.landmark != a.landmark {
+            return false;
+        }
+        if (o.rect.r - ar).abs() > SAME_LINE {
+            return false;
+        }
+        let hoverlap = o.rect.r.min(a.rect.r) - o.rect.l.max(a.rect.l);
+        let vgap = (o.rect.t.max(a.rect.t) - o.rect.b.min(a.rect.b)).max(0.0);
+        hoverlap > 0.0 && vgap <= GRID_NEIGHBOUR_GAP && (o.rect.w() - a.rect.w()).abs() >= MIN_GRID_DELTA
+    })
+}
+
 /// The intended grid: left edges three or more unnested elements share
 /// across the page. An element just off one of those lines, stacked next to
 /// a member of it, is reported against it, even across containers.
-fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
+fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Vec<Miss>) {
     let lefts: Vec<(usize, f64)> = atoms
         .iter()
         .enumerate()
-        .filter(|(_, a)| !a.abs_x && !is_micro_surface(a))
+        .filter(|(i, a)| {
+            !a.abs_x
+                && !is_micro_surface(a)
+                && !(a.kind == Kind::Media && a.how == "glyph ink")
+                && !(!a.is_cell && has_row_predecessor(atoms, &groups[&a.container], *i))
+        })
         .filter_map(|(i, a)| {
             let (r, strong) = readings(a, Edge::Left);
             if strong { r.first().map(|x| (i, x.v)) } else { None }
@@ -967,6 +1151,9 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
     for &(i, own) in &lefts {
         let a = &atoms[i];
         if found.iter().any(|f| f.mover == i && f.edge.horizontal()) {
+            continue;
+        }
+        if aligned_right_with_neighbour(atoms, i) {
             continue;
         }
         let (rs, _) = readings(a, Edge::Left);
@@ -990,6 +1177,18 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             if d < MIN_GRID_DELTA || d > MAX_DELTA {
                 continue;
             }
+            // An interior table column (col 2..N) is auto-sized by preceding
+            // column widths, not a page grid line: it only pairs with other
+            // cells in the same table, never elements outside that table.
+            let peer_ok = |k: usize| {
+                k != i
+                    && !atoms[k].contains(a)
+                    && !a.contains(&atoms[k])
+                    && atoms[k].list_item() == a.list_item()
+                    && atoms[k].landmark == a.landmark
+                    && (!atoms[k].interior_cell || atoms[k].table == a.table)
+                    && (!a.interior_cell || a.table == atoms[k].table)
+            };
             // Members, plus strays already reported against this line: a
             // chain of near-misses reaches the line through them, while the
             // reported anchor stays a true member sitting on the line itself.
@@ -998,7 +1197,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             let near_any = reach
                 .iter()
                 .copied()
-                .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item() && atoms[k].landmark == a.landmark)
+                .filter(|&k| peer_ok(k))
                 // A stray sits next to a member: stacked close above or
                 // below it and overlapping it horizontally. A line elsewhere
                 // on the page that the element merely falls near is not its
@@ -1017,7 +1216,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
                 members
                     .iter()
                     .copied()
-                    .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item() && atoms[k].landmark == a.landmark)
+                    .filter(|&k| peer_ok(k))
                     .map(|k| {
                         let o = atoms[k].rect;
                         (k, (o.t.max(a.rect.t) - o.b.min(a.rect.b)).max(0.0))
@@ -1239,13 +1438,20 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
         let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
         let gi = group_of[n];
         let crop = crop_for(m.edge, &ma.rect, &aa.rect, m.mover_at.0, m.anchor_at.0);
-        let subject = |a: &Atom, at: (f64, &'static str)| Subject {
-            selector: selector_of(dom, a.el),
-            label: label_of(dom, a.el),
-            kind: a.kind.name().into(),
-            rect: a.rect.doc(),
-            at: Some(r2(at.0)),
-            measured_by: at.1.into(),
+        let subject = |a: &Atom, at: (f64, &'static str)| {
+            let label = if a.kind == Kind::Media && a.how == "glyph ink" {
+                "icon".into()
+            } else {
+                label_of(dom, a.el)
+            };
+            Subject {
+                selector: selector_of(dom, a.el),
+                label,
+                kind: a.kind.name().into(),
+                rect: a.rect.doc(),
+                at: Some(r2(at.0)),
+                measured_by: at.1.into(),
+            }
         };
         let s = subject(ma, m.mover_at);
         let an = subject(aa, m.anchor_at);
@@ -1582,6 +1788,35 @@ mod tests {
     }
 
     #[test]
+    fn icon_glyph_inside_painted_pill_compares_with_pills_direct_text() {
+        let (mut d, body) = page();
+        // A painted status pill containing a child icon glyph `■` and direct text "CRITICAL".
+        let pill = d.add(Some(body), "span");
+        d.set_rect(pill, 100.0, 100.0, 80.0, 20.0);
+        d.set_style(pill, "backgroundColor", "rgb(200, 40, 40)");
+        // Pill's direct text "CRITICAL": baseline 114, cap_height 8 -> cap middle 110.0.
+        d.el_mut(pill).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(118.0, 104.0, 56.0, 12.0)],
+            first: Some(GlyphStart { ch: "C".into(), origin: 118.0, ink_left: 118.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 114.0,
+            cap_height: 8.0,
+            x_height: 6.0,
+            font_size: 10.0,
+        });
+        // Child icon glyph `■` sitting 2px too low (cy = 112.0 vs cap middle 110.0).
+        let icon = d.add(Some(pill), "i");
+        d.set_rect(icon, 106.0, 106.0, 8.0, 12.0);
+        d.el_mut(icon).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(107.0, 109.0, 6.0, 6.0), how: "glyph ink".into() });
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.centre-y");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 2.0);
+    }
+
+    #[test]
     fn misses_against_one_line_share_a_group_and_marks_carry_both_edges() {
         let (mut d, body) = page();
         bar(&mut d, body, 100.0, 0.0, 300.0, 40.0);
@@ -1606,5 +1841,85 @@ mod tests {
         d.add_text(p, "No glyph facts here");
         bar(&mut d, body, 100.0, 120.0, 200.0, 40.0);
         assert!(run(&d).findings.is_empty());
+    }
+
+    #[test]
+    fn right_aligned_shrink_wrapped_stack_escapes_left_check() {
+        let (mut d, body) = page();
+        // Two shrink-wrapped spans right-aligned at x=300; left edges differ by 3px.
+        let top = d.add(Some(body), "span");
+        d.set_rect(top, 267.0, 100.0, 33.0, 16.0);
+        d.set_style(top, "textAlign", "left");
+        d.el_mut(top).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(267.0, 100.0, 33.0, 16.0)],
+            first: Some(GlyphStart { ch: "4".into(), origin: 267.0, ink_left: 267.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 113.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 13.0,
+        });
+        let bot = d.add(Some(body), "span");
+        d.set_rect(bot, 264.0, 120.0, 36.0, 16.0);
+        d.set_style(bot, "textAlign", "left");
+        d.el_mut(bot).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(264.0, 120.0, 36.0, 16.0)],
+            first: Some(GlyphStart { ch: "+".into(), origin: 264.0, ink_left: 264.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 133.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 13.0,
+        });
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn interior_table_column_does_not_anchor_outside_elements_in_grid() {
+        let (mut d, body) = page();
+        // Chart surface above the table sitting 3px left of column 2.
+        bar(&mut d, body, 361.0, 100.0, 350.0, 90.0);
+        let table = d.add(Some(body), "table");
+        d.set_rect(table, 40.0, 210.0, 700.0, 150.0);
+        for row in 0..3 {
+            let tr = d.add(Some(table), "tr");
+            d.set_rect(tr, 40.0, 210.0 + row as f64 * 32.0, 700.0, 28.0);
+            let td1 = d.add(Some(tr), "td");
+            d.set_rect(td1, 40.0, 210.0 + row as f64 * 32.0, 320.0, 28.0);
+            d.set_style(td1, "borderBottomWidth", "1px");
+            d.set_style(td1, "borderBottomStyle", "solid");
+            d.set_style(td1, "borderBottomColor", "rgb(200, 200, 200)");
+            let td2 = d.add(Some(tr), "td");
+            d.set_rect(td2, 364.0, 210.0 + row as f64 * 32.0, 120.0, 28.0);
+            d.set_style(td2, "borderBottomWidth", "1px");
+            d.set_style(td2, "borderBottomStyle", "solid");
+            d.set_style(td2, "borderBottomColor", "rgb(200, 200, 200)");
+        }
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn multiline_paragraph_and_tall_card_do_not_centre_y_against_chips() {
+        let (mut d, body) = page();
+        // 20px chip beside a 2-line 40px paragraph whose line-1 cap middle is 2px off.
+        bar(&mut d, body, 100.0, 100.0, 50.0, 20.0);
+        let p = d.add(Some(body), "p");
+        d.set_rect(p, 170.0, 100.0, 300.0, 40.0);
+        d.el_mut(p).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(170.0, 100.0, 300.0, 18.0), Rect::from_xywh(170.0, 120.0, 200.0, 18.0)],
+            first: Some(GlyphStart { ch: "O".into(), origin: 170.0, ink_left: 170.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
+        // Tall 115px card beside a 22px chip.
+        bar(&mut d, body, 100.0, 200.0, 300.0, 115.0);
+        bar(&mut d, body, 420.0, 248.0, 50.0, 22.0);
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
     }
 }
