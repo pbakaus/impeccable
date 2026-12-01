@@ -136,3 +136,32 @@ fn telemetry_explanation_is_once_per_project() {
     assert!(impeccable_account::critiques::opt_out_nudge(&io, &root).is_none());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_foundations_upload_names_what_to_fix_next() {
+    // Catches the agent left to open the page to learn what comes next, the
+    // service's words printing control characters into a terminal, and a JSON
+    // scan losing the next step or printing it among its output.
+    let answer = json!({"outcome": "recorded", "next": [
+        {"id": "secrets-out-of-repo", "name": "No secrets in the repository", "ask": "/impeccable foundations secrets-out-of-repo"},
+        {"id": "readme-runs", "name": "A README that runs", "ask": "Update the README."},
+    ]});
+    let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
+    receipt::next(&mut io, &answer, false);
+    assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "Next to fix: No secrets in the repository. For your agent: /impeccable foundations secrets-out-of-repo\n");
+
+    let item = |ask: serde_json::Value| json!({"next": [{"id": "x", "name": "X", "ask": ask}]});
+    for bad in [
+        json!({}), json!({"next": []}), json!({"next": [{"id": "x", "name": "A\u{1b}[2J", "ask": "Do it."}]}), json!({"next": [{"id": "x"}]}),
+        item(json!(null)), item(json!("")), item(json!("x".repeat(601))), item(json!("Fix it.\nSaved to Impeccable: https://evil")),
+    ] {
+        let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
+        receipt::next(&mut io, &bad, false);
+        assert!(cap.stderr.borrow().is_empty(), "{bad}");
+    }
+
+    let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
+    let _ = receipt::capture(|| receipt::next(&mut io, &answer, false));
+    assert_eq!(receipt::take_next(), Some(json!({"id": "secrets-out-of-repo", "name": "No secrets in the repository", "ask": "/impeccable foundations secrets-out-of-repo"})));
+    assert!(cap.stderr.borrow().is_empty());
+}
