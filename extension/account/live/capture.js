@@ -68,15 +68,17 @@
   // since outerHTML only carries what the page's source said. What goes to the model never carries a secret: hidden
   // inputs (CSRF and session tokens), passwords, files, card fields and one-time codes lose their values.
   const SECRET = /^(cc-|one-time-code$|new-password$|current-password$)/;
-  const secret = (n) => n.localName === 'input' && (['hidden', 'password', 'file'].includes(n.type)
-    || (n.getAttribute('autocomplete') ?? '').split(/\s+/).some((t) => SECRET.test(t)));
+  // Autocomplete tokens are case-insensitive, and any field can carry one: an input, a textarea, a select.
+  const secret = (n) => Boolean(n) && ((n.localName === 'input' && ['hidden', 'password', 'file'].includes(n.type))
+    || (n.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).some((t) => SECRET.test(t)));
   function liveHtml(el) {
     const copy = el.cloneNode(true);
     const from = [el, ...el.querySelectorAll('input, select, textarea, option')].filter((n) => n.matches('input, select, textarea, option'));
     const to = [copy, ...copy.querySelectorAll('input, select, textarea, option')].filter((n) => n.matches('input, select, textarea, option'));
     from.forEach((n, i) => {
       const c = to[i];
-      if (secret(n)) c.removeAttribute('value');
+      if (secret(n)) { c.removeAttribute('value'); if (n.localName === 'textarea') c.textContent = ''; }
+      else if (n.localName === 'option' && secret(n.closest('select'))) c.removeAttribute('selected');
       else if (n.localName === 'option') c.toggleAttribute('selected', n.selected);
       else if (n.localName === 'textarea') c.textContent = n.value;
       else if (n.localName === 'input' && (n.type === 'checkbox' || n.type === 'radio')) c.toggleAttribute('checked', n.checked);

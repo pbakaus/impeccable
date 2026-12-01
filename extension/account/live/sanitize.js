@@ -66,7 +66,8 @@
     }
   }
 
-  // Returns a DocumentFragment owned by `doc`, whose top level carries .v-root.
+  // Returns a DocumentFragment owned by `doc` with exactly one top-level element, .v-root: render contains its paint, so
+  // nothing the variant draws sits outside it.
   function html(source, doc = document, allow = new Set()) {
     // A <template> parses inertly (nothing runs or loads) and keeps a picked tr, td, li or option, which body parsing
     // strips outside their parents.
@@ -75,15 +76,12 @@
     const parsed = template.content;
     cleanTree(parsed, allow);
     const top = [...parsed.children];
-    if (!top.some((el) => el.classList.contains('v-root'))) {
-      if (top.length === 1) top[0].classList.add('v-root');
-      else {
-        // A real box, so render's paint containment holds the group (a display:contents wrapper has none to contain).
-        const wrap = parsed.ownerDocument.createElement('div');
-        wrap.className = 'v-root';
-        wrap.append(...parsed.childNodes);
-        parsed.append(wrap);
-      }
+    if (top.length === 1) top[0].classList.add('v-root');
+    else {
+      const wrap = parsed.ownerDocument.createElement('div');
+      wrap.className = 'v-root';
+      wrap.append(...parsed.childNodes);
+      parsed.append(wrap);
     }
     return doc.importNode(parsed, true);
   }

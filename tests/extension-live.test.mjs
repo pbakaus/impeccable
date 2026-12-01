@@ -20,7 +20,7 @@ const PAGE = `<!doctype html><html><head><style>
   @keyframes fade { from { opacity: 1 } to { opacity: 1 } }
   .note { animation: fade 1s; }
 </style></head><body>
-  <section class="hero" id="hero">
+  <section class="hero" id="hero" aria-labelledby="title">
     <h1 id="title">Made to be <em>opened</em>.</h1>
     <svg width="200" height="120" viewBox="0 0 200 120"><defs><path id="ringPath" d="M20,100 A80,80 0 0 1 180,100"/>
       <linearGradient id="g"><stop offset="0" stop-color="#c33"/><stop offset="1" stop-color="#33c"/></linearGradient></defs>
@@ -30,7 +30,8 @@ const PAGE = `<!doctype html><html><head><style>
     <p class="note">Ships 12 November.</p>
   </section>
   <form id="pay" action="https://evil.test/purchase" method="post"><input type="hidden" name="csrf" value="tok-123">
-    <input autocomplete="cc-number" value=""><input name="city" value="">
+    <input autocomplete="cc-number" value=""><input autocomplete="CC-Exp" value=""><textarea autocomplete="one-time-code"></textarea>
+    <input name="city" value="">
     <fieldset id="plan"><label><input type="radio" name="plan" value="pro" checked> Pro</label>
       <label><input type="radio" name="plan" value="team"> Team</label><button>Pay</button></fieldset></form>
   <table><tbody><tr id="row"><td>Pro</td><td>$20</td></tr></tbody></table>
@@ -80,9 +81,11 @@ describe('Live fixed code', () => {
 
   it('keeps secrets on the page out of what goes to the model', async () => {
     await page.type('#pay input[autocomplete="cc-number"]', '4242424242424242');
+    await page.type('#pay input[autocomplete="CC-Exp"]', '09/31');
+    await page.type('#pay textarea', '845120');
     await page.type('#pay input[name="city"]', 'Lisbon');
     const { html, url } = await page.evaluate(() => ImpeccableLive.capture.capture(document.getElementById('pay')));
-    assert.doesNotMatch(html, /tok-123|4242/);
+    assert.doesNotMatch(html, /tok-123|4242|09\/31|845120/);
     assert.match(html, /value="Lisbon"/);
     assert.doesNotMatch(url, /token|#x/);
   });
@@ -117,7 +120,7 @@ describe('Live fixed code', () => {
         texture: getComputedStyle(wrapper.querySelectorAll('div')[1]).backgroundImage.includes('data:image/svg+xml'),
         pageCode: Boolean(window.ranPageCode) || Boolean(wrapper.querySelector('remote-panel')),
         filter: wrapper.querySelector('svg rect[filter]') !== null,
-        gradient: css.includes('url("#g--hostile")') && Boolean(wrapper.querySelector('#g--hostile')),
+        gradient: css.includes('url("#g")') && document.getElementById('g') === wrapper.querySelector('#g'),
         unscoped: /(^|\n)\s*body\b/.test(css),
         keyframes: /@keyframes fade--hostile/.test(css) && !/@keyframes fade\s/.test(css),
         animation: [p.animationName, p.animationDuration, p.animationTimingFunction, p.animationIterationCount, p.animationDirection].join(' '),
@@ -149,7 +152,7 @@ describe('Live fixed code', () => {
       }, 'radio', pick.urls);
       wrapper.querySelector('button').click();
       form.requestSubmit();
-      const shownChecked = document.querySelector('#plan input[value="pro"]').checked;
+      const shownChecked = plan.querySelector('input[value="pro"]').checked;
       ImpeccableLive.render.restore();
       const pinned = document.getElementById('pinned');
       ImpeccableLive.render.show(pinned, { html: '<div class="v-root">New</div>', css: '' }, 'pin', new Set());
@@ -181,7 +184,7 @@ describe('Live fixed code', () => {
   it('keeps a variant of several top-level nodes inside its own box', async () => {
     const cover = await page.evaluate(() => {
       const wrapper = ImpeccableLive.render.show(document.getElementById('hero'), {
-        html: '<h1>A</h1><div class="cover">B</div>', css: '.v-root .cover { position: absolute; inset: 0; z-index: 9 }',
+        html: '<div class="v-root">A</div><div class="cover">B</div>', css: '.v-root .cover { position: absolute; inset: 0; z-index: 9 }',
       }, 'group', new Set());
       const r = wrapper.querySelector('.cover').getBoundingClientRect();
       const root = wrapper.querySelector('.v-root').getBoundingClientRect();
@@ -189,6 +192,26 @@ describe('Live fixed code', () => {
       return r.top >= root.top && r.bottom <= root.bottom && r.height < 600;
     });
     assert.ok(cover, 'the absolute layer escapes the variant');
+  });
+
+  it('keeps the page from hearing a preview: its clicks, and references to controls outside it', async () => {
+    const out = await page.evaluate(() => {
+      // A page's delegated handler, as an app wires its delete buttons.
+      let deleted = 0;
+      document.addEventListener('click', (e) => { if (e.target.closest('[data-delete]')) deleted++; });
+      const wrapper = ImpeccableLive.render.show(document.getElementById('hero'), {
+        html: `<section class="v-root"><button data-delete>Delete</button><label for="month">Month</label>
+          <button popovertarget="pinned">Open</button><input type="checkbox" id="own"><label for="own">Own</label></section>`, css: '',
+      }, 'clicks', new Set());
+      wrapper.querySelector('[data-delete]').click();
+      const labels = [...wrapper.querySelectorAll('label')].map((l) => l.getAttribute('for'));
+      const target = wrapper.querySelectorAll('button')[1];
+      wrapper.querySelectorAll('label')[1].click();
+      const own = wrapper.querySelector('#own').checked;
+      ImpeccableLive.render.restore();
+      return { deleted, labels, popover: target ? target.hasAttribute('popovertarget') : null, own };
+    });
+    assert.deepEqual(out, { deleted: 0, labels: [null, 'own'], popover: false, own: true });
   });
 
   it('applies patch edits only inside the element', async () => {
