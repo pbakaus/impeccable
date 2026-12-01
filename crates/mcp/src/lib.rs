@@ -203,7 +203,8 @@ fn serve_all(
     let mut presence: Option<presence::Presence> = None;
     // The session being found, and the name it gave itself meanwhile.
     let mut finding: Option<std::sync::mpsc::Receiver<Option<claims::Observer>>> = None;
-    let mut named_meanwhile: Option<String> = None;
+    // Shared with the finding thread, which names the observer the moment it's made.
+    let named_meanwhile: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
     // The relay connection, kept only while this agent holds the browser (its last call wasn't refused as busy).
     let mut link: Option<browser::Link> = None;
     // Which relay socket was there at the last tools/list (its device, inode and change time, so a relay
@@ -218,7 +219,9 @@ fn serve_all(
                 Ok(o) => {
                     observer = o;
                     finding = None;
-                    if let (Some(o), Some(from)) = (observer.as_mut(), named_meanwhile.take()) {
+                    // A name given after the finding thread looked.
+                    let late = named_meanwhile.lock().unwrap_or_else(|p| p.into_inner()).take();
+                    if let (Some(o), Some(from)) = (observer.as_mut(), late) {
                         o.named(&from);
                     }
                 }
@@ -241,8 +244,15 @@ fn serve_all(
             // Found on its own thread: a `ps`, a git read and a claim never hold up the agent's start or its calls.
             if let Some(setup) = setup.take() {
                 let (found, finds) = std::sync::mpsc::channel();
+                let named = std::sync::Arc::clone(&named_meanwhile);
                 std::thread::spawn(move || {
-                    let _ = found.send(setup());
+                    let mut o = setup();
+                    // Named while it was being found: claim now, not with the agent's next line.
+                    let from = named.lock().unwrap_or_else(|p| p.into_inner()).take();
+                    if let (Some(o), Some(from)) = (o.as_mut(), from) {
+                        o.named(&from);
+                    }
+                    let _ = found.send(o);
                 });
                 finding = Some(finds);
             }
@@ -254,7 +264,9 @@ fn serve_all(
             }
             match observer.as_mut() {
                 Some(o) => o.named(&from),
-                None if finding.is_some() && named_meanwhile.is_none() => named_meanwhile = Some(from),
+                None if finding.is_some() => {
+                    named_meanwhile.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(from);
+                }
                 None => {}
             }
         }

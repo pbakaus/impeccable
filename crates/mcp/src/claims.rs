@@ -347,7 +347,8 @@ pub struct Observer {
     told: bool,
     /// The conflict line, told to the agent once.
     tell: Option<String>,
-    every: Duration,
+    /// How often the held lease is renewed, in ms: shared with the renewal thread, so a shorter lease takes effect.
+    every: Arc<std::sync::atomic::AtomicU64>,
     stop: Option<mpsc::Sender<()>>,
     renewer: Option<std::thread::JoinHandle<()>>,
 }
@@ -379,7 +380,7 @@ impl Observer {
             not_before: None,
             told: false,
             tell: None,
-            every,
+            every: Arc::new(std::sync::atomic::AtomicU64::new(every.as_millis() as u64)),
             stop: None,
             renewer: None,
         };
@@ -471,7 +472,7 @@ impl Observer {
                 };
                 let Some(claim) = v["claim"].as_str().map(str::to_string) else { return };
                 let lease = v["leaseSeconds"].as_u64().filter(|s| *s >= 3).map(Duration::from_secs).unwrap_or(LEASE_FALLBACK);
-                self.every = self.every.min(lease / RENEW_SHARE);
+                self.every.fetch_min((lease / RENEW_SHARE).as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
                 let held = Held { claim, generation, user: v["userId"].as_str().map(str::to_string), renewed: std::time::Instant::now(), lease };
                 let rebind = {
                     let mut s = self.lock();
@@ -511,14 +512,18 @@ impl Observer {
             return;
         }
         let (tx, rx) = mpsc::channel::<()>();
-        let (shared, door, instance, every) = (Arc::clone(&self.shared), Arc::clone(&self.door), self.instance.clone(), self.every);
+        let (shared, door, instance, every) = (Arc::clone(&self.shared), Arc::clone(&self.door), self.instance.clone(), Arc::clone(&self.every));
         self.stop = Some(tx);
         self.renewer = Some(std::thread::spawn(move || loop {
-            match rx.recv_timeout(every) {
+            // Sleeps until the held lease is due, at most a second, so a shorter lease from a later claim is renewed
+            // on its own interval.
+            let every = Duration::from_millis(every.load(std::sync::atomic::Ordering::Relaxed));
+            let due = lock(&shared).held.as_ref().map_or(every, |h| every.saturating_sub(h.renewed.elapsed()));
+            match rx.recv_timeout(due.clamp(Duration::from_millis(10), Duration::from_secs(1))) {
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => return,
             }
-            let Some(held) = lock(&shared).held.clone() else { continue };
+            let Some(held) = lock(&shared).held.clone().filter(|h| h.renewed.elapsed() >= every) else { continue };
             let body = json!({ "action": "renew", "claim": held.claim, "generation": held.generation, "instance": instance });
             let answer = send(&*door, &body);
             let mut s = lock(&shared);
@@ -1078,6 +1083,81 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         crate::serve_observing(input, &mut out, &mut err, &mut up, setup);
         assert!(up.instances.last().is_some_and(Option::is_some), "{:?}", up.instances);
+    }
+
+    // Catches (#1702 review) a name given while the session was still being found reaching it only with a later
+    // input line: an agent that then waits for the person's answer never claimed its inbox.
+    #[test]
+    fn a_name_given_while_finding_the_session_claims_without_another_line() {
+        let b = Box_::new("named-meanwhile");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let (door, place) = (fake(granted), b.place());
+        let claimed = door.clone();
+        let (go, wait) = mpsc::channel::<()>();
+        let setup = move || {
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            // No name of its own yet: the agent's `from` is what lets it claim.
+            Observer::start(Box::new(door), &harness(None), place)
+        };
+        /// After the named call, the session is let through and no more input comes until it has claimed.
+        struct Quiet(Option<mpsc::Sender<()>>, Fake);
+        impl std::io::Read for Quiet {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(go) = self.0.take() {
+                    let _ = go.send(());
+                    let until = std::time::Instant::now() + Duration::from_secs(3);
+                    while !actions(&self.1).iter().any(|a| a == "claim") && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Ok(0)
+            }
+        }
+        let first = format!(
+            "{}\n{}\n",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": { "from": "t1jp" } } })
+        );
+        let input = std::io::BufReader::new(std::io::Read::chain(first.as_bytes(), Quiet(Some(go), claimed.clone())));
+        let mut up = Mcp { result: json!({ "content": [] }), instances: vec![], instance: None };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        crate::serve_observing(input, &mut out, &mut err, &mut up, setup);
+        assert!(actions(&claimed).iter().any(|a| a == "claim"), "{:?}", actions(&claimed));
+    }
+
+    // Catches (#1702 review) a reclaimed inbox with a shorter lease renewed on the first claim's slower interval,
+    // so the new lease ran out before its first renewal.
+    #[test]
+    fn a_shorter_lease_on_a_reclaim_renews_on_its_own_interval() {
+        let b = Box_::new("shorter-lease");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let claims = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = Arc::clone(&claims);
+        let door = fake(move |body| match body["action"].as_str() {
+            // The first lease is a minute; the reclaim's is the shortest the client keeps (3 s, renewed each second).
+            Some("claim") => {
+                let lease = if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { 60 } else { 3 };
+                Ok(json!({ "claim": "c1aim-0000-0000", "generation": "7", "leaseSeconds": lease, "userId": USER }))
+            }
+            Some("renew") if n.load(std::sync::atomic::Ordering::SeqCst) == 1 => Err(Refused::Lapsed),
+            _ => granted(body),
+        });
+        let mut place = b.place();
+        place.renew_every = Duration::from_millis(2500);
+        let mut o = Observer::start(Box::new(door.clone()), &harness(Some("t1jp")), place).unwrap();
+        o.named("t1jp");
+        let renews = || actions(&door).iter().filter(|a| *a == "renew").count();
+        while renews() == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        o.reclaim();
+        let reclaimed = std::time::Instant::now();
+        while renews() < 2 && reclaimed.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(renews() >= 2 && reclaimed.elapsed() < Duration::from_millis(1800), "{:?} after {:?}", actions(&door), reclaimed.elapsed());
+        drop(o);
     }
 
     // Catches the conflict line used up on a reply it couldn't be attached to (no content), so the agent never hears it.
