@@ -9,10 +9,10 @@ use crate::edit::{expand_whole_line_deletion, line_of_offset, SkipRecord, SpanEd
 use crate::guards;
 use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpan};
 use crate::rewrite_css::{
-    chromatic_glow_layer_alpha, cleanup_orphan_keyframes, control_has_visible_non_shadow_edge,
-    count_ident_occurrences, extract_trailing_single_class, infer_dark_page_from_css,
-    is_decorative_radial_orb_element, rewrite_css_rules, rewrite_inline_css_rule,
-    strip_script_blocks, CssRewriteCtx,
+    chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes,
+    control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
+    infer_dark_page_from_css, is_decorative_radial_orb_element, rewrite_css_rules,
+    rewrite_inline_css_rule, strip_script_blocks, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -176,8 +176,10 @@ pub fn rewrite_html_file(
         &mut skipped,
     );
 
-    // 4. Dead-code cleanup (C): remove any `@keyframes` block left unreferenced after edits.
+    // 4. Dead-code cleanup (C): remove emptied `@media`/`@supports` blocks and
+    // any `@keyframes` block left unreferenced after edits.
     let _ = stripped_html_no_scripts;
+    cleanup_empty_at_rules(source, &style_ranges, &mut edits);
     cleanup_orphan_keyframes(source, &style_ranges, &[], &mut edits);
 
     (edits, skipped)
@@ -277,6 +279,40 @@ pub fn cleanup_dead_overlay_elements_for_classes(
     cleanup_dead_overlay_elements_in_doc(&doc, source, &index.elements, &node_spans, removed_classes)
 }
 
+fn is_non_painting_overlay_utility(tok: &str) -> bool {
+    matches!(
+        tok,
+        "absolute"
+            | "fixed"
+            | "inset-0"
+            | "pointer-events-none"
+            | "overflow-hidden"
+            | "select-none"
+            | "block"
+    ) || tok.starts_with("inset-")
+        || tok.starts_with("opacity-")
+        || tok.starts_with("z-")
+        || tok.starts_with("-z-")
+}
+
+fn script_mentions_class(source: &str, cls: &str) -> bool {
+    let lower = source.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<script") {
+        let start = pos + rel;
+        let end = lower[start..]
+            .find("</script>")
+            .map(|e| start + e)
+            .unwrap_or(source.len());
+        let body = &source[start..end];
+        if count_ident_occurrences(body, cls) > 0 {
+            return true;
+        }
+        pos = end;
+    }
+    false
+}
+
 fn cleanup_dead_overlay_elements_in_doc(
     doc: &StaticDocument,
     source: &str,
@@ -290,44 +326,100 @@ fn cleanup_dead_overlay_elements_in_doc(
     let mut extra = Vec::new();
     for (cls, rule_id) in removed_classes {
         let selector = format!(".{cls}");
+        let used_in_script = script_mentions_class(source, cls);
         for el in doc.query_selector_all(&selector) {
-            let has_non_empty_style = el
-                .get_attribute("style")
-                .is_some_and(|s| !s.trim().is_empty());
-            if !matches!(el.tag_lower().as_str(), "div" | "span")
-                || !el.children().is_empty()
-                || !el.text_content().trim().is_empty()
-                || el.get_attribute("id").is_some()
-                || el.get_attribute("role").is_some()
-                || has_non_empty_style
-            {
-                continue;
-            }
-            // Only remove when the element's class list is just `cls` (no other meaningful classes).
-            let classes: Vec<&str> = el
-                .get_attribute("class")
-                .map(|c| c.split_whitespace().collect())
-                .unwrap_or_default();
-            if classes.len() != 1 || classes[0] != cls.as_str() {
-                continue;
-            }
             let Some(&span_idx) = node_spans.get(&el.id()) else {
                 continue;
             };
             let span = &el_spans[span_idx];
-            if !is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower()) {
+            let classes: Vec<&str> = el
+                .get_attribute("class")
+                .map(|c| c.split_whitespace().collect())
+                .unwrap_or_default();
+            if !classes.contains(&cls.as_str()) {
                 continue;
             }
-            let (start, end) = expand_whole_line_deletion(source, span.full_start, span.full_end);
-            extra.push(SpanEdit {
-                start,
-                end,
-                replacement: String::new(),
-                rule: rule_id.clone(),
-                line: line_of_offset(source, span.full_start),
-                action: "remove-empty-decorative-element".to_string(),
-                detail: format!("remove dead decorative overlay `<{} class=\"{cls}\">`", el.tag_lower()),
-            });
+            let other_classes: Vec<&str> = classes
+                .iter()
+                .copied()
+                .filter(|&c| c != cls.as_str())
+                .collect();
+            let has_non_empty_style = el
+                .get_attribute("style")
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_functional_attr = el.get_attribute("id").is_some()
+                || el.get_attribute("role").is_some()
+                || el.get_attribute("tabindex").is_some()
+                || span.attrs.iter().any(|a| a.name_lower.starts_with("on"));
+
+            let is_empty_overlay = matches!(el.tag_lower().as_str(), "div" | "span")
+                && el.children().is_empty()
+                && el.text_content().trim().is_empty()
+                && !has_functional_attr
+                && !has_non_empty_style
+                && other_classes.iter().all(|c| is_non_painting_overlay_utility(c))
+                && is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower());
+
+            if is_empty_overlay {
+                let (start, end) =
+                    expand_whole_line_deletion(source, span.full_start, span.full_end);
+                extra.push(SpanEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                    rule: rule_id.clone(),
+                    line: line_of_offset(source, span.full_start),
+                    action: "remove-empty-decorative-element".to_string(),
+                    detail: format!(
+                        "remove dead decorative overlay `<{} class=\"{}\">`",
+                        el.tag_lower(),
+                        el.get_attribute("class").unwrap_or(cls)
+                    ),
+                });
+                continue;
+            }
+
+            // Round 5 dead-code cleanup (#8): when the element stays (e.g. has children/text
+            // or other styles), strip the now-dead class token `cls` from its `class="..."`
+            // attribute (provided `cls` is not referenced by `<script>`).
+            if used_in_script {
+                continue;
+            }
+            let Some(class_attr) = span.attr("class") else {
+                continue;
+            };
+            if class_attr.value.contains('{') {
+                continue;
+            }
+            if other_classes.is_empty() {
+                let bytes = source.as_bytes();
+                let mut s = class_attr.full_start;
+                if s > 0 && (bytes[s - 1] == b' ' || bytes[s - 1] == b'\t') {
+                    s -= 1;
+                }
+                extra.push(SpanEdit {
+                    start: s,
+                    end: class_attr.full_end,
+                    replacement: String::new(),
+                    rule: rule_id.clone(),
+                    line: line_of_offset(source, class_attr.full_start),
+                    action: "remove-dead-class".to_string(),
+                    detail: format!(
+                        "remove dead class `{cls}` (and empty class attribute) from <{}>",
+                        el.tag_lower()
+                    ),
+                });
+            } else {
+                extra.push(SpanEdit {
+                    start: class_attr.value_start,
+                    end: class_attr.value_end,
+                    replacement: other_classes.join(" "),
+                    rule: rule_id.clone(),
+                    line: line_of_offset(source, class_attr.value_start),
+                    action: "remove-dead-class".to_string(),
+                    detail: format!("remove dead class `{cls}` from <{}>", el.tag_lower()),
+                });
+            }
         }
     }
     extra

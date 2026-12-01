@@ -630,6 +630,35 @@ pub fn element_is_inside_illustration_or_card_art(el: &StaticElement<'_>) -> boo
         cur = node.parent_element();
     }
 
+    // Check ancestors (up to 3 levels) for fixed-size media/video/composition frames
+    // (e.g. `width: 1920px; height: 1080px; overflow: hidden;` rendered art frames, #5).
+    let mut frame_anc = el.parent_element();
+    for _ in 0..3 {
+        let Some(anc) = frame_anc else { break };
+        let st = anc.style();
+        let w_px = st
+            .get("width")
+            .and_then(|v| v.trim().strip_suffix("px"))
+            .and_then(|n| n.parse::<f64>().ok());
+        let h_px = st
+            .get("height")
+            .and_then(|v| v.trim().strip_suffix("px"))
+            .and_then(|n| n.parse::<f64>().ok());
+        let has_overflow_hidden = st
+            .get("overflow")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "hidden" | "clip"))
+            || anc.get_attribute("class").is_some_and(|c| {
+                c.split_whitespace()
+                    .any(|t| t == "overflow-hidden" || t == "overflow-clip")
+            });
+        if let (Some(w), Some(h)) = (w_px, h_px) {
+            if w >= 200.0 && h >= 150.0 && has_overflow_hidden {
+                return true;
+            }
+        }
+        frame_anc = anc.parent_element();
+    }
+
     // Drawn-shape composition check on the immediate parent: if the parent has
     // zero visible text AND contains >= 2 other positioned/aria-hidden shape
     // siblings (or `<svg>`/`<img>`), the grid is part of a drawn illustration scene.

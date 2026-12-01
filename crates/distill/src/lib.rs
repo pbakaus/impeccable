@@ -294,9 +294,10 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
 }
 
 /// Strict allowlist of deterministic mechanical slop rules enabled in `distill-fix`.
-/// Every other slop rule (pulsing-dot, repeating-stripes-gradient, side-tab,
-/// border-accent-on-rounded, em-dash-overuse, bounce-easing, kicker-above-heading,
-/// blinking-cursor, plus creative/style rules) is intentionally left to the model.
+/// Every other slop rule (hero-eyebrow-chip, pulsing-dot, repeating-stripes-gradient,
+/// side-tab, border-accent-on-rounded, em-dash-overuse, bounce-easing,
+/// kicker-above-heading, blinking-cursor, plus creative/style rules) is intentionally
+/// left to the model.
 pub const ALLOWED_RULES: &[&str] = &[
     "codex-grid-background",
     "dark-glow",
@@ -304,7 +305,6 @@ pub const ALLOWED_RULES: &[&str] = &[
     "radial-spotlight-glow",
     "extreme-negative-tracking",
     "gradient-text",
-    "hero-eyebrow-chip",
 ];
 
 fn filter_effective_rules(
@@ -1024,7 +1024,7 @@ h2 { font-size: 32px; }
     }
 
     #[test]
-    fn hero_eyebrow_chip_keeps_brand_icons_and_preserves_tag_balance() {
+    fn hero_eyebrow_chip_is_disabled_even_without_icons() {
         let html = r#"<!doctype html><html><head><style>
 h1 { font-size: 56px; }
 .eb { font-size: 12px; text-transform: uppercase; letter-spacing: 0.16em; }
@@ -1033,10 +1033,8 @@ h1 { font-size: 56px; }
 <section><div class="eb">Pricing</div><h1>Simple Pricing</h1></section>
 </body></html>"#;
         let (out, outcome) = process_source(html, "eyebrow-icon.html", "html", None);
-        assert!(outcome.changed);
-        assert!(out.contains("<svg width=\"16\""), "eyebrow containing SVG icon must be preserved: {out}");
-        assert!(!out.contains("<div class=\"eb\">Pricing</div>"), "pure boilerplate eyebrow should be removed: {out}");
-        assert_eq!(out.matches("<div").count(), out.matches("</div>").count(), "div tags must remain balanced: {out}");
+        assert!(!outcome.changed, "hero-eyebrow-chip is disabled in Round 5 allowlist: {:?}", outcome.edits);
+        assert_eq!(out, html);
     }
 
     #[test]
@@ -1084,32 +1082,71 @@ kbd { border: 1px solid #ccc; border-bottom: 2px solid #999; border-radius: 4px;
     }
 
     #[test]
-    fn hero_eyebrow_only_removes_h1_breadcrumb_or_active_nav_repeats() {
+    fn hero_eyebrow_chip_is_disabled_in_allowlist() {
         let html = r#"<!doctype html><html><head><style>
 h1 { font-size: 56px; }
 .eb { font-size: 12px; text-transform: uppercase; letter-spacing: 0.16em; }
 </style></head><body>
 <header><nav><a href="/changelog" aria-current="page">Changelog</a></nav></header>
 <nav aria-label="Breadcrumb"><a href="/">Home</a><span>/</span><span>Receipt tracker</span></nav>
-<section><span class="eb">Pricing</span><h1>Priced like software, not an hourly rate</h1></section>
-<section><span class="eb">Receipt tracker</span><h1>Keep proof connected to every purchase</h1></section>
-<section><span class="eb">Changelog</span><h1>Every ship, in order</h1></section>
+<section><span class="eb">Pricing</span><h1>Priced like software</h1></section>
+<section><span class="eb">Receipt tracker</span><h1>Receipt tracker</h1></section>
 <section><span class="eb">Documentation</span><h1>A backend your whole team can use.</h1></section>
 <section><span class="eb">Features</span><h1>Built to be lived in, not just visited.</h1></section>
-<section><span class="eb">How it works</span><h1>Ready in under 10 minutes</h1></section>
-<section><span class="eb">Python library · MIT licensed</span><h1>Brinepool</h1></section>
 </body></html>"#;
         let (out, outcome) = process_source(html, "eyebrow.html", "html", None);
+        assert!(!outcome.changed, "hero-eyebrow-chip must be disabled in Round 5 allowlist: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn dark_glow_lightness_and_saturation_floor_keeps_dark_and_muted_elevation_shadows() {
+        let html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111827; }
+.newsletter { background: #fff; border-radius: 10px; box-shadow: 0 0 150px 20px rgba(70, 27, 118, .15); }
+.btn-primary { background: #111827; color: #fff; box-shadow: oklch(0.3 0.1 250 / 0.3) 0px 1px inset, oklch(0.2 0.1 250 / 0.35) 0px 6px 20px -6px; }
+</style></head><body>
+<div class="newsletter">Subscribe</div>
+<button class="btn-primary">Continue</button>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "dark-glow-floor.html", "html", None);
+        assert!(!outcome.changed, "dark/muted elevation shadows (#16, #19) must not be stripped, got: {:?}", outcome.edits);
+        assert_eq!(out, html);
+    }
+
+    #[test]
+    fn dead_code_removes_empty_media_block_local_custom_props_and_dead_grid_class() {
+        let html = r#"<!doctype html><html><head><style>
+.Service { background: #fff; box-shadow: 0 1px 6px #00000014; }
+.Service.--plus { box-shadow: 0 0 25px #b78f0d66; }
+@media screen and (min-width: 768px) { .Service.--plus { box-shadow: 0 0 32px #b78f0d66; } }
+.layout-1 .sub { --value-color-1: #957efc; color: var(--value-color-1); }
+.layout-4 .sub { --value-color-1: #957efc; --value-color-2: #deb1ff; font-size: 14px; background: linear-gradient(91deg, var(--value-color-1) 0%, var(--value-color-2) 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.grid-overlay { background-image: linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px); background-size: 60px 60px; }
+</style></head><body>
+<div class="Service --plus">Plus</div>
+<div class="layout-4"><span class="sub">Subtitle</span></div>
+<section class="hero grid-overlay"><h1>Heading</h1></section>
+</body></html>"#;
+        let (out, outcome) = process_source(html, "r5-deadcode.html", "html", None);
         assert!(outcome.changed);
-        // Removed: repeats h1 ("Pricing"/"Priced"), breadcrumb ("Receipt tracker"), active nav ("Changelog").
-        assert!(!out.contains("<span class=\"eb\">Pricing</span>"), "Pricing repeats h1 Priced: {out}");
-        assert!(!out.contains("<span class=\"eb\">Receipt tracker</span>"), "Receipt tracker repeats breadcrumb: {out}");
-        assert!(!out.contains("<span class=\"eb\">Changelog</span>"), "Changelog repeats active nav: {out}");
-        // Preserved: page/section names above slogan h1s + factual metadata.
-        assert!(out.contains("<span class=\"eb\">Documentation</span>"), "must keep page/section name Documentation: {out}");
-        assert!(out.contains("<span class=\"eb\">Features</span>"), "must keep page/section name Features: {out}");
-        assert!(out.contains("<span class=\"eb\">How it works</span>"), "must keep page/section name How it works: {out}");
-        assert!(out.contains("Python library · MIT licensed"));
+        // Empty @media block deleted (#15).
+        assert!(!out.contains("@media screen and (min-width: 768px)"), "empty @media block must be removed: {out}");
+        // Rule-local orphan custom properties deleted even though .layout-1 still defines --value-color-1 (#23).
+        assert!(!out.contains("--value-color-2"), "local orphan --value-color-2 must be removed: {out}");
+        assert!(out.contains(".layout-1 .sub { --value-color-1: #957efc;"), "unrelated .layout-1 --value-color-1 must remain: {out}");
+        assert!(!out.contains(".layout-4 .sub { --value-color-1"), "local orphan --value-color-1 on .layout-4 must be removed: {out}");
+        // Dead `.grid-overlay` class stripped from surviving `<section class="hero">` (#8).
+        assert!(!out.contains("grid-overlay"), "dead .grid-overlay rule and class must be removed: {out}");
+        assert!(out.contains("<section class=\"hero\">"), "surviving section must keep other classes: {out}");
+
+        // Fixed-size 1920x1080 media frame grid must be preserved (#5).
+        let frame_html = r#"<!doctype html><html><body>
+<div style="width: 1920px; height: 1080px; overflow: hidden;"><div style="position: absolute; inset: 0px; opacity: 0.55; background-image: linear-gradient(rgb(233, 240, 250) 1px, transparent 1px), linear-gradient(90deg, rgb(233, 240, 250) 1px, transparent 1px); background-size: 72px 72px;"></div></div>
+</body></html>"#;
+        let (frame_out, frame_outcome) = process_source(frame_html, "frame-grid.html", "html", None);
+        assert!(!frame_outcome.changed, "grid inside 1920x1080 overflow-hidden media frame must be preserved: {:?}", frame_outcome.edits);
+        assert_eq!(frame_out, frame_html);
     }
 
     #[test]
@@ -1147,6 +1184,7 @@ body { background: #ffffff; color: #111827; }
   pointer-events: none;
 }
 .course-card h2, .course-card p { position: relative; z-index: 1; }
+.course-card div { position: relative; z-index: 1; }
 .grid-bg {
   position: absolute;
   inset: 0;
@@ -1163,10 +1201,12 @@ body { background: #ffffff; color: #111827; }
         // Header `.grid-bg` rule AND empty `<div class="grid-bg"></div>` both removed (#1, #7).
         assert!(!out.contains(".grid-bg"), "grid-bg rule should be removed: {out}");
         assert!(!out.contains("<div class=\"grid-bg\"></div>"), "empty grid-bg div should be removed: {out}");
-        // Course card `::before`, orphan `--course-card-grid`, and orphan `position: relative; z-index: 1` lift all removed (#6).
+        // Course card `::before`, orphan `--course-card-grid`, and leaf-only z-index lift removed (#6),
+        // while `.course-card div` keeps `position: relative` so descendants don't lose their anchor (#7).
         assert!(!out.contains(".course-card::before"), "course-card::before should be removed: {out}");
         assert!(!out.contains("--course-card-grid"), "orphan --course-card-grid should be removed: {out}");
-        assert!(!out.contains(".course-card h2, .course-card p"), "orphan z-index lift rule should be removed: {out}");
+        assert!(!out.contains(".course-card h2, .course-card p"), "leaf-only orphan z-index lift rule should be removed: {out}");
+        assert!(out.contains(".course-card div { position: relative; }"), "container `.course-card div` must keep `position: relative` while stripping `z-index: 1`: {out}");
 
         // Card art illustration grid must be refused (#5).
         let card_art_html = r#"<!doctype html><html><body>

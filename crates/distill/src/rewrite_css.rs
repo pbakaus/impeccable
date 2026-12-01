@@ -157,6 +157,7 @@ pub fn rewrite_css_file_with_context(
     let mut edits = Vec::new();
     let mut skipped = Vec::new();
     rewrite_css_rules(&parsed, &ctx, &mut edits, &mut skipped);
+    cleanup_empty_at_rules(source, &[(0, source.len())], &mut edits);
     cleanup_orphan_keyframes(source, &[(0, source.len())], extra_sources, &mut edits);
     (edits, skipped)
 }
@@ -665,7 +666,12 @@ fn extract_var_refs(snippet: &str) -> Vec<String> {
 }
 
 /// Remove CSS custom-property definitions (`--foo: ...;`) that became completely
-/// unreferenced after our edits deleted their sole `var(--foo)` consumer (#6).
+/// unreferenced after our edits deleted their sole `var(--foo)` consumer (#6, #23).
+/// Handles both:
+/// - Rule-local custom properties defined on the exact same rule whose `var(--foo)`
+///   consumer was deleted (even if an unrelated sibling layout class defines its own `--foo`).
+/// - Stylesheet-global custom properties whose sole `var(--foo)` reference anywhere
+///   in CSS/HTML was deleted.
 fn cleanup_orphan_custom_props(
     rules: &[CssRuleSpan],
     ctx: &CssRewriteCtx<'_>,
@@ -674,6 +680,104 @@ fn cleanup_orphan_custom_props(
     if edits.is_empty() {
         return;
     }
+
+    let mut extra = Vec::new();
+
+    // Pass A: Rule-local orphan custom properties (#23):
+    // When rule `R` defines `--foo: ...;` AND a deleted declaration inside the SAME rule `R`
+    // consumed `var(--foo)`, delete `--foo` if neither `R`'s remaining declarations nor any
+    // descendant/pseudo/state rule of `R` still references `--foo`.
+    for rule in rules {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let mut local_deleted_vars: Vec<(String, String)> = Vec::new();
+        for d in &rule.decls {
+            if let Some(e) = edits.iter().find(|e| {
+                e.replacement.is_empty() && e.start <= d.full_start && e.end >= d.full_end
+            }) {
+                let removed = &ctx.file_source[d.full_start..d.full_end];
+                for vn in extract_var_refs(removed) {
+                    if !local_deleted_vars.iter().any(|(x, _)| x == &vn) {
+                        local_deleted_vars.push((vn, e.rule.clone()));
+                    }
+                }
+            }
+        }
+        if local_deleted_vars.is_empty() {
+            continue;
+        }
+        let sel_trim = rule.selector.trim();
+        for (var_name, rule_id) in local_deleted_vars {
+            let local_defs: Vec<&CssDeclSpan> = rule
+                .decls
+                .iter()
+                .filter(|d| {
+                    d.prop_lower == var_name && !edit_covers_span(edits, d.full_start, d.full_end)
+                })
+                .collect();
+            if local_defs.is_empty() {
+                continue;
+            }
+            // Still referenced by another non-deleted declaration on the same rule?
+            let still_used_in_rule = rule.decls.iter().any(|d| {
+                d.prop_lower != var_name
+                    && !edit_covers_span(edits, d.full_start, d.full_end)
+                    && count_ident_occurrences(&d.value_raw, &var_name) > 0
+            });
+            if still_used_in_rule {
+                continue;
+            }
+            // Still referenced by any descendant / pseudo / state rule of `sel_trim`?
+            let still_used_by_related_rule = rules.iter().any(|other| {
+                if other.rule_start == rule.rule_start
+                    || edit_covers_span(edits, other.rule_start, other.rule_end)
+                {
+                    return false;
+                }
+                let o_sel = other.selector.trim();
+                let related = o_sel == sel_trim
+                    || o_sel.starts_with(sel_trim)
+                        && o_sel[sel_trim.len()..]
+                            .starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | '>' | '+' | '~' | '.' | '['));
+                related
+                    && other.decls.iter().any(|d| {
+                        d.prop_lower != var_name
+                            && !edit_covers_span(edits, d.full_start, d.full_end)
+                            && count_ident_occurrences(&d.value_raw, &var_name) > 0
+                    })
+            });
+            if still_used_by_related_rule {
+                continue;
+            }
+            // Still referenced in inline `style` of matched elements or their children?
+            let matched = match_rule_elements(ctx.docs, sel_trim);
+            let used_inline = matched.iter().any(|el| {
+                el.get_attribute("style")
+                    .is_some_and(|s| count_ident_occurrences(s, &var_name) > 0)
+                    || el.query_selector_all("[style]").iter().any(|ch| {
+                        ch.get_attribute("style")
+                            .is_some_and(|s| count_ident_occurrences(s, &var_name) > 0)
+                    })
+            });
+            if used_inline {
+                continue;
+            }
+            for d in local_defs {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    &rule_id,
+                    "remove-orphan-custom-prop",
+                    format!("remove unreferenced local custom property `{var_name}` on {sel_trim}"),
+                    &mut extra,
+                );
+            }
+        }
+    }
+    edits.extend(extra);
+
+    // Pass B: Stylesheet-global orphan custom properties (#6).
     let mut candidates: Vec<(String, String)> = Vec::new();
     for e in edits.iter() {
         if e.start < e.end && e.end <= ctx.file_source.len() && e.replacement.is_empty() {
@@ -689,13 +793,14 @@ fn cleanup_orphan_custom_props(
         return;
     }
 
-    let (tentative, _) = crate::edit::apply_span_edits(ctx.file_source, edits.clone());
-    let mut extra = Vec::new();
+    let (tentative_raw, _) = crate::edit::apply_span_edits(ctx.file_source, edits.clone());
+    let tentative = if tentative_raw.contains("<script") || tentative_raw.contains("<SCRIPT") {
+        strip_script_blocks(&tentative_raw)
+    } else {
+        tentative_raw
+    };
+    let mut global_extra = Vec::new();
     for (var_name, rule_id) in candidates {
-        // Count how many times `--foo` is defined as a declaration across `rules` vs
-        // total occurrences in `tentative` + `extra_sources`. If total occurrences ==
-        // definition count (meaning zero `var(--foo)` or JS/inline references remain),
-        // the custom property is provably orphaned!
         let mut def_decls: Vec<(&CssRuleSpan, &CssDeclSpan)> = Vec::new();
         for rule in rules {
             if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
@@ -727,12 +832,94 @@ fn cleanup_orphan_custom_props(
                     &rule_id,
                     "remove-orphan-custom-prop",
                     format!("remove unreferenced custom property `{var_name}` on {}", rule.selector),
-                    &mut extra,
+                    &mut global_extra,
                 );
             }
         }
     }
-    edits.extend(extra);
+    edits.extend(global_extra);
+}
+
+/// Remove `@media` / `@supports` / `@container` wrapper blocks that became
+/// completely empty after our edits deleted every rule inside them (#15).
+pub fn cleanup_empty_at_rules(
+    source: &str,
+    css_ranges: &[(usize, usize)],
+    edits: &mut Vec<SpanEdit>,
+) {
+    if edits.is_empty() || css_ranges.is_empty() {
+        return;
+    }
+    let at_keywords = ["@media", "@supports", "@container"];
+    for &(r_start, r_end) in css_ranges {
+        if r_start >= r_end || r_end > source.len() {
+            continue;
+        }
+        let slice = &source[r_start..r_end];
+        let lower = slice.to_ascii_lowercase();
+        let mut pos = 0usize;
+        while pos < slice.len() {
+            let next_kw = at_keywords
+                .iter()
+                .filter_map(|kw| lower[pos..].find(kw).map(|rel| (pos + rel, *kw)))
+                .min_by_key(|&(idx, _)| idx);
+            let Some((kw_rel, kw)) = next_kw else {
+                break;
+            };
+            let Some(block) = extract_braced_block(slice, kw_rel + kw.len()) else {
+                pos = kw_rel + kw.len();
+                continue;
+            };
+            let open_rel = block.as_ptr() as usize - slice.as_ptr() as usize;
+            let close_rel = open_rel + block.len();
+            pos = close_rel;
+
+            let abs_at_start = r_start + kw_rel;
+            let abs_open = r_start + open_rel;
+            let abs_close = r_start + close_rel;
+            if edit_covers_span(edits, abs_at_start, abs_close) {
+                continue;
+            }
+
+            // Only collapse `@media` blocks where our edits actually touched the inside.
+            let inside_edits: Vec<SpanEdit> = edits
+                .iter()
+                .filter(|e| e.start >= abs_open + 1 && e.end <= abs_close - 1)
+                .cloned()
+                .collect();
+            if inside_edits.is_empty() {
+                continue;
+            }
+            // Apply just the edits inside `abs_open + 1 .. abs_close - 1` to check if body is empty.
+            let inner_src = &source[abs_open + 1..abs_close - 1];
+            let shifted: Vec<SpanEdit> = inside_edits
+                .iter()
+                .map(|e| SpanEdit {
+                    start: e.start - (abs_open + 1),
+                    end: e.end - (abs_open + 1),
+                    ..e.clone()
+                })
+                .collect();
+            let (inner_after, _) = crate::edit::apply_span_edits(inner_src, shifted);
+            if inner_after.trim().is_empty() {
+                let primary_rule = inside_edits[0].rule.clone();
+                let header = source[abs_at_start..abs_open].trim();
+                let (del_start, del_end) =
+                    expand_whole_line_deletion(source, abs_at_start, abs_close);
+                // Replace the inner edits with one clean deletion of the emptied `@media` block.
+                edits.retain(|e| !(e.start >= abs_open + 1 && e.end <= abs_close - 1));
+                edits.push(SpanEdit {
+                    start: del_start,
+                    end: del_end,
+                    replacement: String::new(),
+                    rule: primary_rule,
+                    line: line_of_offset(source, abs_at_start),
+                    action: "remove-empty-at-rule".to_string(),
+                    detail: format!("remove emptied `{header} {{}}` block"),
+                });
+            }
+        }
+    }
 }
 
 /// Remove pure child z-index lift rules (`position: relative; z-index: 1;` with
@@ -848,20 +1035,60 @@ fn cleanup_orphan_z_lifts(
             all_descendants.then_some((host.as_str(), rid.as_str()))
         });
         if let Some((host, rule_id)) = matched_host {
-            let (start, end) =
-                expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
-            extra.push(SpanEdit {
-                start,
-                end,
-                replacement: String::new(),
-                rule: rule_id.to_string(),
-                line: line_of_offset(ctx.file_source, rule.rule_start),
-                action: "remove-orphan-z-lift".to_string(),
-                detail: format!(
-                    "remove orphaned child `z-index` lift rule `{}` (overlay on `{host}` removed)",
-                    rule.selector
-                ),
+            // Round 5 safety (#7): do NOT strip `position: relative` when the selector
+            // targets container tags (`div`, `section`, `article`, `li`, `header`, `footer`,
+            // `main`, `nav`, `*`) or any element with an absolutely positioned descendant,
+            // because other children may anchor to `position: relative`. Only strip `z-index`
+            // in that case, or delete the rule only when it exclusively targets leaf text/button
+            // tags with zero positioned descendants.
+            let targets_container_or_anchored = parts.iter().any(|p| {
+                let leaf = p
+                    .trim()
+                    .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                    .last()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                matches!(
+                    leaf.as_str(),
+                    "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "li" | "ul" | "ol" | "aside" | "*"
+                )
+            }) || match_rule_elements(ctx.docs, &rule.selector).iter().any(|el| {
+                el.query_selector_all("*").iter().any(|desc| {
+                    let pos = sv(desc.style(), "position").to_ascii_lowercase();
+                    pos == "absolute" || pos == "fixed"
+                })
             });
+
+            if targets_container_or_anchored {
+                if let Some(z_decl) = rule.decls.iter().find(|d| d.prop_lower == "z-index") {
+                    push_decl_delete(
+                        ctx.file_source,
+                        z_decl,
+                        rule_id,
+                        "remove-orphan-z-lift",
+                        format!(
+                            "remove orphaned `z-index` on `{}` (keeping `position: relative` anchor; overlay on `{host}` removed)",
+                            rule.selector
+                        ),
+                        &mut extra,
+                    );
+                }
+            } else {
+                let (start, end) =
+                    expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+                extra.push(SpanEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                    rule: rule_id.to_string(),
+                    line: line_of_offset(ctx.file_source, rule.rule_start),
+                    action: "remove-orphan-z-lift".to_string(),
+                    detail: format!(
+                        "remove orphaned child `z-index` lift rule `{}` (overlay on `{host}` removed)",
+                        rule.selector
+                    ),
+                });
+            }
         }
     }
     edits.extend(extra);
@@ -1968,15 +2195,35 @@ pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
         }
     }
     let c = found_color?;
-    let hue_spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+    let r = (c.r / 255.0).clamp(0.0, 1.0);
+    let g = (c.g / 255.0).clamp(0.0, 1.0);
+    let b = (c.b / 255.0).clamp(0.0, 1.0);
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let delta = max_c - min_c;
+    let lightness = 0.5 * (max_c + min_c);
+    let saturation = if delta < 1e-6 {
+        0.0
+    } else {
+        delta / (1.0 - (2.0 * lightness - 1.0).abs()).max(1e-6)
+    };
     let alpha = c.alpha_or_one();
-    // Require genuine chromatic hue and visible opacity (never near-black at <= 0.05).
-    if hue_spread < 24.0 || alpha < 0.12 {
+    // Round 5 lightness & saturation floor (#16, #19): keep dark or muted tinted
+    // elevation shadows (e.g. `oklch(0.2 0.1 250 / .35)` with L~0.14 or
+    // `rgba(70, 27, 118, .15)` with L=0.28) and count only bright, saturated glows.
+    if lightness < 0.35 || lightness > 0.85 || max_c < 0.55 || saturation < 0.45 || delta < 0.20 {
+        return None;
+    }
+    if alpha < 0.12 {
         return None;
     }
     // Require real blur/spread glow radius (not a 1-2px shadow-xs).
     let blur = lengths.get(2).copied().unwrap_or(0.0).abs();
     let spread = lengths.get(3).copied().unwrap_or(0.0);
+    // Reject giant, very faint ambient elevation halos (`0 0 150px 20px rgba(..., 0.15)`).
+    if blur >= 60.0 && alpha < 0.22 {
+        return None;
+    }
     if blur >= 10.0 || spread >= 4.0 {
         Some(alpha)
     } else {
