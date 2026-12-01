@@ -21,6 +21,11 @@
     .pass-block-margins, .pass-block-margin-longhands { display: flex; flex-direction: column; }
     .pass-block-margins > div { margin-block: 24px 32px; }
     .pass-block-margin-longhands > div { margin-block-start: 24px; margin-block-end: 32px; }
+    .flag-block-padding-var { --space: 24px 0; padding-block: var(--space); }
+    .flag-block-margin-var, .pass-block-margin-var { display: flex; flex-direction: column; }
+    .flag-block-margin-var > div { --space: 24px 0; margin-block: var(--space); }
+    .pass-block-padding-var { --space: 24px 32px; padding-block: var(--space); }
+    .pass-block-margin-var > div { --space: 24px 32px; margin-block: var(--space); }
   </style>
 </head>
 <body>
@@ -31,6 +36,8 @@
       <section class="flag-block-start band"><p>Only the top edge has padding.</p></section>
       <section class="flag-block-end band"><p>Only the bottom edge has padding.</p></section>
       <section class="flag-block-reset band"><p>A later physical declaration resets the top.</p></section>
+      <section class="flag-block-padding-var band"><p>A spacing variable leaves the bottom padding at zero.</p></section>
+      <section class="flag-block-margin-var band"><div><p>A spacing variable leaves the bottom child margin at zero.</p></div></section>
     </div>
     <div data-col="pass">
       <h2>Should pass: inset block edges</h2>
@@ -39,6 +46,8 @@
       <section class="pass-block-longhands band"><p>Each logical longhand insets its edge.</p></section>
       <section class="pass-block-margins band"><div><p>Child block margins stay inside a flex container.</p></div></section>
       <section class="pass-block-margin-longhands band"><div><p>Child block margin longhands also inset text.</p></div></section>
+      <section class="pass-block-padding-var band"><p>A two-value padding variable insets both edges.</p></section>
+      <section class="pass-block-margin-var band"><div><p>A two-value child margin variable also insets both edges.</p></div></section>
     </div>
   </div>
 </body>
