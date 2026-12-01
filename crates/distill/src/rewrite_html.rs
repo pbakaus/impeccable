@@ -1,0 +1,1254 @@
+//! Cascade-driven rewriter for HTML, Vue, and Svelte files.
+//!
+//! Parses with `StaticDocument::new_with_lines` + `build_static_style_map`,
+//! maps `NodeId`s to exact source spans via `html_spans`, and rewrites both
+//! `<style>` blocks (via `rewrite_css`) and DOM elements / text nodes.
+
+use crate::css_spans::{parse_css_rules_spanned, parse_inline_decls_spanned, CssRuleSpan};
+use crate::edit::{expand_whole_line_deletion, line_of_offset, SkipRecord, SpanEdit};
+use crate::guards;
+use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpan};
+use crate::rewrite_css::{infer_dark_page_from_css, rewrite_css_rules, CssRewriteCtx};
+use impeccable_core::checks::measures::resolve_length_px;
+use impeccable_core::checks::rules::resolve_hero_heading_size_px;
+use impeccable_core::checks::text_rules::{
+    check_em_dash_overuse, is_cjk_text, is_kicker_candidate, kicker_caps, KickerCandidateInput,
+    CURSOR_GLYPH_RE, KICKER_CARD_CONTEXT_SELECTOR, KICKER_SKIP_SELECTOR,
+};
+use impeccable_core::color::relative_luminance;
+use impeccable_core::js::parse_int;
+use impeccable_core::js_ext_a::num_truthy;
+use impeccable_html::adapters::{
+    check_element_hero_eyebrow, check_element_stripe_child, clean_inline_text, scoped_ignore_active,
+};
+use impeccable_html::background::{resolve_background, sv, sv_opt};
+use impeccable_html::cascade::{build_static_style_map, collect_static_css_text};
+use impeccable_html::dom::{StaticDocument, StaticElement};
+use impeccable_html::quality::{collapse_ws, pf0};
+use once_cell::sync::Lazy;
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
+
+static HEADING_LEVEL_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^h([1-6])$").expect("HEADING_LEVEL_RE"));
+
+/// Mask Vue SFC outer `<template...>` / `</template>` wrapper tags with equal-length
+/// spaces (preserving newlines and every byte offset 1:1) so html5ever cascades
+/// `<style>` onto template elements instead of parking `<template>` inside `<head>`.
+fn prepare_source_for_cascade<'a>(source: &'a str, file_path: &str) -> std::borrow::Cow<'a, str> {
+    if !file_path.to_ascii_lowercase().ends_with(".vue") {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut bytes = source.as_bytes().to_vec();
+    let lower = source.to_ascii_lowercase();
+    for needle in ["<template", "</template"] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(needle) {
+            let start = from + rel;
+            let after_name = start + needle.len();
+            let boundary = bytes
+                .get(after_name)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
+            if boundary {
+                if let Some(gt) = source[after_name..].find('>') {
+                    let end = after_name + gt + 1;
+                    for b in &mut bytes[start..end] {
+                        if *b != b'\n' && *b != b'\r' {
+                            *b = b' ';
+                        }
+                    }
+                    from = end;
+                    continue;
+                }
+            }
+            from = after_name;
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8(bytes).unwrap_or_else(|_| source.to_string()))
+}
+
+/// Rewrite an HTML, Vue, or Svelte file through the real HTML5 parse and CSS cascade.
+pub fn rewrite_html_file(
+    source: &str,
+    file_path: &str,
+    rules_filter: Option<&HashSet<String>>,
+) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
+    let parse_src = prepare_source_for_cascade(source, file_path);
+    let mut doc = StaticDocument::parse(&parse_src);
+    let file_dir = std::path::Path::new(file_path)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let (css, _) = collect_static_css_text(&doc, &file_dir, None, file_path, None, None);
+    build_static_style_map(&mut doc, &css, None, file_path);
+
+    let index = scan_html_source(source);
+    let node_spans = map_doc_nodes_to_spans(&doc, &index);
+    let referenced_ids = collect_referenced_ids(&doc);
+
+    let mut edits = Vec::new();
+    let mut skipped = Vec::new();
+
+    // 1. Parse and rewrite all `<style>` blocks with full DOM cross-checking.
+    let mut all_css_rules: Vec<CssRuleSpan> = Vec::new();
+    let mut full_css = String::new();
+    for sb in &index.style_blocks {
+        let slice = &source[sb.content_start..sb.content_end];
+        full_css.push_str(slice);
+        full_css.push('\n');
+        all_css_rules.extend(parse_css_rules_spanned(slice, sb.content_start));
+    }
+
+    let dark_page = infer_dark_page(&doc, &all_css_rules);
+    let css_ctx = CssRewriteCtx {
+        file_source: source,
+        rules_filter,
+        doc: Some(&doc),
+        dark_page,
+        full_css: &full_css,
+    };
+    rewrite_css_rules(&all_css_rules, &css_ctx, &mut edits, &mut skipped);
+
+    let allows = |id: &str| rules_filter.map_or(true, |set| set.contains(id));
+
+    // 2. Hero eyebrows (`hero-eyebrow-chip`) & section kickers (`kicker-above-heading`).
+    if allows("hero-eyebrow-chip") || allows("kicker-above-heading") {
+        rewrite_eyebrows_and_kickers(
+            &doc,
+            source,
+            &index.elements,
+            &node_spans,
+            &referenced_ids,
+            rules_filter,
+            &mut edits,
+            &mut skipped,
+        );
+    }
+
+    // 3. Empty decorative stripe child elements (`side-tab`).
+    if allows("side-tab") {
+        rewrite_stripe_children(
+            &doc,
+            source,
+            &index.elements,
+            &node_spans,
+            &mut edits,
+            &mut skipped,
+        );
+    }
+
+    // 4. Decorative blinking cursor elements (`blinking-cursor`).
+    if allows("blinking-cursor") {
+        rewrite_blinking_cursors(
+            &doc,
+            source,
+            &index.elements,
+            &node_spans,
+            &mut edits,
+            &mut skipped,
+        );
+    }
+
+    // 5. Inline `style="..."` declarations and Tailwind `class="..."` utilities on elements.
+    rewrite_inline_styles_and_tailwind(
+        &doc,
+        source,
+        &index.elements,
+        &node_spans,
+        &css_ctx,
+        &mut edits,
+        &mut skipped,
+    );
+
+    // 6. Em-dash overuse (`em-dash-overuse`) in safe body prose text nodes.
+    if allows("em-dash-overuse") {
+        rewrite_em_dashes_html(&doc, source, &index.text_nodes, &mut edits, &mut skipped);
+    }
+
+    (edits, skipped)
+}
+
+fn infer_dark_page(doc: &StaticDocument, rules: &[CssRuleSpan]) -> bool {
+    if let Some(body) = doc.query_selector("body") {
+        if let Some(bg) = resolve_background(&body, None) {
+            if relative_luminance(&bg) < 0.1 {
+                return true;
+            }
+        }
+    }
+    infer_dark_page_from_css(rules)
+}
+
+fn collect_referenced_ids(doc: &StaticDocument) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for el in doc.query_selector_all("[aria-labelledby], [aria-describedby], label[for]") {
+        for attr in ["aria-labelledby", "aria-describedby", "for"] {
+            if let Some(v) = el.get_attribute(attr) {
+                for tok in v.split_whitespace() {
+                    if !tok.is_empty() {
+                        ids.insert(tok.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn collapsed_text(el: &StaticElement<'_>) -> String {
+    collapse_ws(&el.text_content()).trim().to_string()
+}
+
+fn font_size_px(style: &impeccable_html::cascade::StyleValues) -> f64 {
+    let raw = sv(style, "fontSize");
+    if let Some(n) = resolve_length_px(Some(raw), 16.0) {
+        if num_truthy(n) {
+            return n;
+        }
+    }
+    pf0(raw)
+}
+
+fn heading_level(el: &StaticElement<'_>) -> f64 {
+    let tag = el.tag_lower();
+    if let Some(m) = HEADING_LEVEL_RE.captures(&tag) {
+        return parse_int(&m[1], 10);
+    }
+    if el
+        .get_attribute("role")
+        .is_some_and(|r| r.eq_ignore_ascii_case("heading"))
+    {
+        let lv = parse_int(el.get_attribute("aria-level").unwrap_or(""), 10);
+        if lv.is_finite() && lv >= 1.0 {
+            return lv;
+        }
+        return 2.0;
+    }
+    0.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_eyebrows_and_kickers(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    referenced_ids: &HashSet<String>,
+    rules_filter: Option<&HashSet<String>>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    let allows = |id: &str| rules_filter.map_or(true, |set| set.contains(id));
+
+    // First collect all candidate `(rule_id, eyebrow_el, heading_el, eyebrow_text, heading_text)`.
+    let mut candidates: Vec<(&'static str, StaticElement<'_>, String, String)> = Vec::new();
+    let mut seen_nodes: HashSet<ego_tree::NodeId> = HashSet::new();
+
+    // Hero eyebrow candidates (on h1).
+    if allows("hero-eyebrow-chip") {
+        for h1 in doc.query_selector_all("h1") {
+            let hits = check_element_hero_eyebrow(&h1, h1.style(), "h1");
+            if hits.is_empty() {
+                continue;
+            }
+            let Some(sib) = h1.previous_element_sibling() else {
+                continue;
+            };
+            if seen_nodes.insert(sib.id()) {
+                candidates.push((
+                    "hero-eyebrow-chip",
+                    sib,
+                    collapsed_text(&sib),
+                    collapsed_text(&h1),
+                ));
+            }
+        }
+    }
+
+    // Kicker-above-heading candidates (on h1..h4).
+    if allows("kicker-above-heading") {
+        for heading in doc.query_selector_all("h1, h2, h3, h4, [role=\"heading\"]") {
+            let level = heading_level(&heading);
+            if !num_truthy(level) || level > 4.0 {
+                continue;
+            }
+            if heading.closest(KICKER_SKIP_SELECTOR).is_some()
+                || heading
+                    .closest("[role=\"tabpanel\"], [role=\"dialog\"], [role=\"application\"], dialog")
+                    .is_some()
+            {
+                continue;
+            }
+            let Some(kicker) = heading.previous_element_sibling() else {
+                continue;
+            };
+            if seen_nodes.contains(&kicker.id()) {
+                continue;
+            }
+            if kicker.closest(KICKER_SKIP_SELECTOR).is_some() {
+                continue;
+            }
+            let in_card = heading.tag_lower() != "h1"
+                && heading
+                    .closest(KICKER_CARD_CONTEXT_SELECTOR)
+                    .is_some_and(|c| c.contains(&kicker));
+            if in_card {
+                continue;
+            }
+
+            let h_style = heading.style();
+            let k_style = kicker.style();
+            let h_text = collapsed_text(&heading);
+            let k_text = {
+                let t = clean_inline_text(&kicker);
+                if t.is_empty() {
+                    collapsed_text(&kicker)
+                } else {
+                    t
+                }
+            };
+            let h_size = match font_size_px(h_style) {
+                n if n > 0.0 => n,
+                _ => {
+                    let hero_sz = resolve_hero_heading_size_px(sv_opt(h_style, "fontSize"));
+                    if hero_sz > 0.0 {
+                        hero_sz
+                    } else {
+                        match heading.tag_lower().as_str() {
+                            "h1" => 32.0,
+                            "h2" => 24.0,
+                            "h3" => 20.0,
+                            _ => 0.0,
+                        }
+                    }
+                }
+            };
+            let k_size = font_size_px(k_style);
+            let k_ls = resolve_length_px(Some(sv(k_style, "letterSpacing")), k_size)
+                .filter(|n| num_truthy(*n))
+                .unwrap_or(0.0);
+            let k_variant = kicker_caps(
+                sv(k_style, "fontVariant"),
+                sv(k_style, "fontVariantCaps"),
+                sv(k_style, "fontFamily"),
+            );
+            if !is_kicker_candidate(&KickerCandidateInput {
+                heading_level: level,
+                heading_text: &h_text,
+                heading_font_size: h_size,
+                kicker_tag: &kicker.tag_lower(),
+                kicker_text: &k_text,
+                kicker_text_transform: sv(k_style, "textTransform"),
+                kicker_font_variant: &k_variant,
+                kicker_font_size: k_size,
+                kicker_letter_spacing: k_ls,
+            }) {
+                continue;
+            }
+            if seen_nodes.insert(kicker.id()) {
+                candidates.push(("kicker-above-heading", kicker, k_text, h_text));
+            }
+        }
+    }
+
+    // Count normalized label frequency across the page (for repeated generic labels like "Guide").
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for (_, _, text, _) in &candidates {
+        let key = text.trim().to_ascii_lowercase();
+        *freq.entry(key).or_insert(0) += 1;
+    }
+
+    for (rule_id, el, eyebrow_text, heading_text) in candidates {
+        let Some(&span_idx) = node_spans.get(&el.id()) else {
+            continue;
+        };
+        let span = &el_spans[span_idx];
+        let line = line_of_offset(source, span.full_start);
+
+        if scoped_ignore_active(&el, rule_id) {
+            skipped.push(SkipRecord {
+                rule: rule_id.to_string(),
+                line,
+                snippet: eyebrow_text,
+                reason: "waived via data-impeccable-ignore".to_string(),
+            });
+            continue;
+        }
+        if let Some(dom_reason) = guards::eyebrow_dom_skip_reason(&el, referenced_ids) {
+            skipped.push(SkipRecord {
+                rule: rule_id.to_string(),
+                line,
+                snippet: eyebrow_text,
+                reason: dom_reason.to_string(),
+            });
+            continue;
+        }
+        let count = freq
+            .get(&eyebrow_text.trim().to_ascii_lowercase())
+            .copied()
+            .unwrap_or(1);
+        match guards::prove_eyebrow_safe_to_delete(&eyebrow_text, &heading_text, count) {
+            Ok(why) => {
+                let (start, end) = expand_whole_line_deletion(source, span.full_start, span.full_end);
+                edits.push(SpanEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                    rule: rule_id.to_string(),
+                    line,
+                    action: "remove-eyebrow-element".to_string(),
+                    detail: format!("remove {why} \"{eyebrow_text}\" above \"{heading_text}\""),
+                });
+            }
+            Err(skip_reason) => {
+                skipped.push(SkipRecord {
+                    rule: rule_id.to_string(),
+                    line,
+                    snippet: eyebrow_text,
+                    reason: skip_reason.to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn rewrite_stripe_children(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    for el in doc.query_selector_all("div, span") {
+        let hits = check_element_stripe_child(&el, el.style());
+        if hits.is_empty() {
+            continue;
+        }
+        let Some(&span_idx) = node_spans.get(&el.id()) else {
+            continue;
+        };
+        let span = &el_spans[span_idx];
+        let line = line_of_offset(source, span.full_start);
+
+        if scoped_ignore_active(&el, "side-tab") {
+            skipped.push(SkipRecord {
+                rule: "side-tab".to_string(),
+                line,
+                snippet: hits[0].snippet.clone(),
+                reason: "waived via data-impeccable-ignore".to_string(),
+            });
+            continue;
+        }
+        if let Some(host) = el.parent_element() {
+            if let Some(reason) = guards::element_is_meaningful_border(&host) {
+                skipped.push(SkipRecord {
+                    rule: "side-tab".to_string(),
+                    line,
+                    snippet: hits[0].snippet.clone(),
+                    reason: reason.to_string(),
+                });
+                continue;
+            }
+        }
+        if el.get_attribute("aria-label").is_some()
+            || el.get_attribute("role").is_some_and(|r| !matches!(r, "presentation" | "none"))
+        {
+            skipped.push(SkipRecord {
+                rule: "side-tab".to_string(),
+                line,
+                snippet: hits[0].snippet.clone(),
+                reason: "carries semantic ARIA attribute".to_string(),
+            });
+            continue;
+        }
+
+        let (start, end) = expand_whole_line_deletion(source, span.full_start, span.full_end);
+        edits.push(SpanEdit {
+            start,
+            end,
+            replacement: String::new(),
+            rule: "side-tab".to_string(),
+            line,
+            action: "remove-stripe-child".to_string(),
+            detail: format!("remove decorative empty stripe child ({})", hits[0].snippet),
+        });
+    }
+}
+
+fn rewrite_blinking_cursors(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    for el in doc.query_selector_all("span, i, b") {
+        if !el.children().is_empty() {
+            continue;
+        }
+        let text = el.text_content();
+        let trimmed = text.trim();
+        let is_glyph_cursor = trimmed.chars().count() == 1 && CURSOR_GLYPH_RE.is_match(trimmed);
+        if !is_glyph_cursor && !trimmed.is_empty() {
+            continue;
+        }
+        let s = el.style();
+        let anim = sv(s, "animationName").to_ascii_lowercase();
+        let anim_full = sv(s, "animation").to_ascii_lowercase();
+        let iter = sv(s, "animationIterationCount").to_ascii_lowercase();
+        if (!iter.is_empty() && !iter.contains("infinite"))
+            || (!anim_full.is_empty() && !anim_full.contains("infinite") && iter.is_empty())
+        {
+            continue;
+        }
+        let blinks = anim.contains("blink")
+            || anim.contains("caret")
+            || anim.contains("cursor")
+            || anim_full.contains("blink")
+            || anim_full.contains("caret")
+            || anim_full.contains("cursor");
+        if !blinks {
+            continue;
+        }
+        if !is_glyph_cursor {
+            // Mirror `check_element_blinking_cursor_dom` caret geometry & non-circularity gates.
+            let radius = sv(s, "borderRadius");
+            if guards::is_circular_radius_value(radius) {
+                continue;
+            }
+            let w = pf0(sv(s, "width"));
+            let h = pf0(sv(s, "height"));
+            let vertical = w >= 1.0 && w <= 24.0 && h >= 6.0 && h <= 48.0 && h >= w;
+            let underscore = h >= 1.0 && h <= 6.0 && w >= 4.0 && w <= 24.0;
+            if !vertical && !underscore {
+                continue;
+            }
+            let radius_px = pf0(radius);
+            if radius_px >= 0.4 * w.min(h) {
+                continue;
+            }
+        }
+        let Some(&span_idx) = node_spans.get(&el.id()) else {
+            continue;
+        };
+        let span = &el_spans[span_idx];
+        let line = line_of_offset(source, span.full_start);
+
+        if scoped_ignore_active(&el, "blinking-cursor") {
+            skipped.push(SkipRecord {
+                rule: "blinking-cursor".to_string(),
+                line,
+                snippet: format!("<{}>{trimmed}</{}>", el.tag_lower(), el.tag_lower()),
+                reason: "waived via data-impeccable-ignore".to_string(),
+            });
+            continue;
+        }
+        if guards::element_is_terminal_or_code(&el) {
+            skipped.push(SkipRecord {
+                rule: "blinking-cursor".to_string(),
+                line,
+                snippet: format!("<{}>{trimmed}</{}>", el.tag_lower(), el.tag_lower()),
+                reason: "cursor inside code, terminal, or editable input".to_string(),
+            });
+            continue;
+        }
+        // Only remove decorative blinking cursors inside headings/hero contexts.
+        if el.closest("h1, h2, h3, .hero, [class*=\"hero\"]").is_none() {
+            skipped.push(SkipRecord {
+                rule: "blinking-cursor".to_string(),
+                line,
+                snippet: format!("<{}>{trimmed}</{}>", el.tag_lower(), el.tag_lower()),
+                reason: "outside hero/heading context".to_string(),
+            });
+            continue;
+        }
+
+        edits.push(SpanEdit {
+            start: span.full_start,
+            end: span.full_end,
+            replacement: String::new(),
+            rule: "blinking-cursor".to_string(),
+            line,
+            action: "remove-blinking-cursor".to_string(),
+            detail: format!("remove decorative blinking cursor span `{trimmed}`"),
+        });
+    }
+}
+
+fn rewrite_inline_styles_and_tailwind(
+    doc: &StaticDocument,
+    source: &str,
+    el_spans: &[HtmlElementSpan],
+    node_spans: &HashMap<ego_tree::NodeId, usize>,
+    css_ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    for el in doc.query_selector_all("[style], [class]") {
+        let Some(&span_idx) = node_spans.get(&el.id()) else {
+            continue;
+        };
+        let span = &el_spans[span_idx];
+
+        // Inline `style="..."` -> synthesize a temporary single-element CssRuleSpan.
+        if let Some(style_attr) = span.attr("style") {
+            let decls = parse_inline_decls_spanned(&style_attr.value, style_attr.value_start);
+            if !decls.is_empty() {
+                let synthetic_rule = CssRuleSpan {
+                    rule_start: style_attr.full_start,
+                    rule_end: style_attr.full_end,
+                    selector_start: span.open_start,
+                    selector_end: span.open_end,
+                    selector: format!(
+                        "{} {}",
+                        el.tag_lower(),
+                        el.get_attribute("class").unwrap_or("")
+                    ),
+                    block_open: style_attr.value_start,
+                    block_close: style_attr.value_end,
+                    decls,
+                };
+                // Run CSS rule checks scoped to this single element via a temporary doc-less pass
+                // plus element guards.
+                rewrite_inline_rule(&synthetic_rule, &el, css_ctx, edits, skipped);
+            }
+        }
+
+        // Tailwind `class="..."` utility cleanup.
+        if let Some(class_attr) = span.attr("class") {
+            if !class_attr.value.contains('{') {
+                rewrite_tailwind_class_attr(
+                    &class_attr.value,
+                    class_attr.value_start,
+                    class_attr.value_end,
+                    &el.tag_lower(),
+                    el.get_attribute("role"),
+                    guards::element_is_brand_mark(&el),
+                    guards::element_is_meaningful_border(&el),
+                    guards::element_is_protected_glow(&el),
+                    guards::element_is_live_status_dot(&el),
+                    scoped_ignore_active(&el, "gradient-text"),
+                    scoped_ignore_active(&el, "side-tab"),
+                    scoped_ignore_active(&el, "dark-glow"),
+                    scoped_ignore_active(&el, "pulsing-dot"),
+                    source,
+                    css_ctx.rules_filter,
+                    edits,
+                    skipped,
+                );
+            }
+        }
+    }
+}
+
+fn rewrite_inline_rule(
+    rule: &CssRuleSpan,
+    el: &StaticElement<'_>,
+    css_ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    // Check element-level protections for inline style declarations.
+    let fake_els = [*el];
+    let mut local_edits = Vec::new();
+    let local_ctx = CssRewriteCtx {
+        file_source: css_ctx.file_source,
+        rules_filter: css_ctx.rules_filter,
+        doc: None,
+        dark_page: css_ctx.dark_page,
+        full_css: css_ctx.full_css,
+    };
+    // Guard brand/border/glow on the actual element before delegating.
+    let saved_skip_len = skipped.len();
+    rewrite_css_rules(std::slice::from_ref(rule), &local_ctx, &mut local_edits, skipped);
+    // Filter out any edit whose element-level guard rejects it.
+    for edit in local_edits {
+        if scoped_ignore_active(el, &edit.rule) {
+            skipped.push(SkipRecord {
+                rule: edit.rule,
+                line: edit.line,
+                snippet: el.tag_lower(),
+                reason: "waived via data-impeccable-ignore".to_string(),
+            });
+            continue;
+        }
+        match edit.rule.as_str() {
+            "gradient-text" if guards::element_is_brand_mark(el) => {
+                skipped.push(SkipRecord {
+                    rule: edit.rule,
+                    line: edit.line,
+                    snippet: el.tag_lower(),
+                    reason: "gradient brand mark or logo".to_string(),
+                });
+                continue;
+            }
+            "side-tab" | "border-accent-on-rounded" => {
+                if let Some(reason) = guards::element_is_meaningful_border(el) {
+                    skipped.push(SkipRecord {
+                        rule: edit.rule,
+                        line: edit.line,
+                        snippet: el.tag_lower(),
+                        reason: reason.to_string(),
+                    });
+                    continue;
+                }
+            }
+            "dark-glow" => {
+                if let Some(reason) = guards::element_is_protected_glow(el) {
+                    skipped.push(SkipRecord {
+                        rule: edit.rule,
+                        line: edit.line,
+                        snippet: el.tag_lower(),
+                        reason: reason.to_string(),
+                    });
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        // Keep edits strictly inside the `style="..."` value bounds.
+        if edit.start >= rule.block_open && edit.end <= rule.block_close {
+            edits.push(edit);
+        }
+    }
+    let _ = fake_els;
+    let _ = saved_skip_len;
+}
+
+/// Shared Tailwind class-attribute cleaner (used by both HTML/Vue/Svelte and JSX/TSX).
+#[allow(clippy::too_many_arguments)]
+pub fn rewrite_tailwind_class_attr(
+    class_val: &str,
+    val_start: usize,
+    val_end: usize,
+    tag_lower: &str,
+    role: Option<&str>,
+    is_brand: bool,
+    meaningful_border: Option<&'static str>,
+    protected_glow: Option<&'static str>,
+    is_live_dot: bool,
+    ignore_gradient: bool,
+    ignore_side_tab: bool,
+    ignore_dark_glow: bool,
+    ignore_pulsing_dot: bool,
+    source: &str,
+    rules_filter: Option<&HashSet<String>>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    let allows = |id: &str| rules_filter.map_or(true, |set| set.contains(id));
+    let tokens: Vec<&str> = class_val.split_whitespace().collect();
+    if tokens.is_empty() {
+        return;
+    }
+    let line = line_of_offset(source, val_start);
+    let mut remove_indices: HashSet<usize> = HashSet::new();
+    let mut reasons: Vec<(&'static str, String)> = Vec::new();
+
+    // 1. Tailwind `gradient-text` (`bg-clip-text` + `bg-gradient-to-*`).
+    if allows("gradient-text") {
+        let has_clip = tokens.iter().any(|&t| t == "bg-clip-text");
+        let has_grad = tokens
+            .iter()
+            .any(|&t| t.starts_with("bg-gradient-to-") || t.starts_with("bg-[linear-gradient("));
+        if has_clip && has_grad {
+            if ignore_gradient {
+                skipped.push(SkipRecord {
+                    rule: "gradient-text".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower} class=\"{class_val}\">"),
+                    reason: "waived via data-impeccable-ignore".to_string(),
+                });
+            } else if is_brand || guards::selector_is_brand_mark(class_val) {
+                skipped.push(SkipRecord {
+                    rule: "gradient-text".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower} class=\"{class_val}\">"),
+                    reason: "gradient brand mark or logo".to_string(),
+                });
+            } else {
+                for (i, &t) in tokens.iter().enumerate() {
+                    if t == "bg-clip-text"
+                        || t == "text-transparent"
+                        || t.starts_with("bg-gradient-to-")
+                        || t.starts_with("from-")
+                        || t.starts_with("via-")
+                        || t.starts_with("to-")
+                    {
+                        remove_indices.insert(i);
+                    }
+                }
+                reasons.push((
+                    "gradient-text",
+                    format!("strip Tailwind gradient-text utilities on <{tag_lower}>"),
+                ));
+            }
+        }
+    }
+
+    // 2. Tailwind `side-tab` / `border-accent-on-rounded` (`rounded-*` + `border-l-4` etc.).
+    if allows("side-tab") || allows("border-accent-on-rounded") {
+        let has_rounded = tokens
+            .iter()
+            .any(|&t| t.starts_with("rounded") && t != "rounded-none" && t != "rounded-full");
+        let is_circle = tokens.iter().any(|&t| t == "rounded-full");
+        let has_other_boundary = tokens.iter().any(|&t| {
+            t == "border"
+                || t.starts_with("bg-")
+                || t.starts_with("shadow")
+        });
+        let side_tokens: Vec<(usize, &'static str)> = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &t)| {
+                if matches!(t, "border-l-2" | "border-l-4" | "border-l-8" | "border-r-2" | "border-r-4" | "border-r-8")
+                    || t.starts_with("border-l-[")
+                    || t.starts_with("border-r-[")
+                {
+                    Some((i, "side-tab"))
+                } else if matches!(t, "border-t-2" | "border-t-4" | "border-t-8" | "border-b-2" | "border-b-4" | "border-b-8")
+                    || t.starts_with("border-t-[")
+                    || t.starts_with("border-b-[")
+                {
+                    Some((i, "border-accent-on-rounded"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if has_rounded && !is_circle && !side_tokens.is_empty() {
+            let primary_rule = side_tokens[0].1;
+            if allows(primary_rule) {
+                let border_reason = meaningful_border
+                    .or_else(|| guards::selector_is_meaningful_border(class_val))
+                    .or_else(|| {
+                        if matches!(role, Some("alert" | "status" | "tab" | "tablist")) {
+                            Some("meaningful ARIA role border")
+                        } else if matches!(tag_lower, "blockquote" | "nav" | "tr" | "td" | "th") {
+                            Some("meaningful semantic element border")
+                        } else {
+                            None
+                        }
+                    });
+                if ignore_side_tab {
+                    skipped.push(SkipRecord {
+                        rule: primary_rule.to_string(),
+                        line,
+                        snippet: format!("<{tag_lower}>"),
+                        reason: "waived via data-impeccable-ignore".to_string(),
+                    });
+                } else if let Some(reason) = border_reason {
+                    skipped.push(SkipRecord {
+                        rule: primary_rule.to_string(),
+                        line,
+                        snippet: format!("<{tag_lower}>"),
+                        reason: reason.to_string(),
+                    });
+                } else if !has_other_boundary {
+                    skipped.push(SkipRecord {
+                        rule: primary_rule.to_string(),
+                        line,
+                        snippet: format!("<{tag_lower}>"),
+                        reason: "sole visual boundary of container".to_string(),
+                    });
+                } else {
+                    let mut removed_prefixes = Vec::new();
+                    for (idx, _) in &side_tokens {
+                        let t = tokens[*idx];
+                        remove_indices.insert(*idx);
+                        if t.starts_with("border-l-") {
+                            removed_prefixes.push("border-l-");
+                        } else if t.starts_with("border-r-") {
+                            removed_prefixes.push("border-r-");
+                        } else if t.starts_with("border-t-") {
+                            removed_prefixes.push("border-t-");
+                        } else if t.starts_with("border-b-") {
+                            removed_prefixes.push("border-b-");
+                        }
+                    }
+                    // Also remove matching side color token (`border-l-indigo-500`).
+                    for (i, &t) in tokens.iter().enumerate() {
+                        if removed_prefixes.iter().any(|p| t.starts_with(p)) {
+                            remove_indices.insert(i);
+                        }
+                    }
+                    reasons.push((
+                        primary_rule,
+                        format!("strip Tailwind side-accent border utilities on <{tag_lower}>"),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. Tailwind `dark-glow` (`shadow-[0_0_28px_rgba(...)]` or chromatic `shadow-indigo-500/50`).
+    if allows("dark-glow") {
+        let glow_indices: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &t)| is_tailwind_glow_token(t).then_some(i))
+            .collect();
+        if !glow_indices.is_empty() {
+            if ignore_dark_glow {
+                skipped.push(SkipRecord {
+                    rule: "dark-glow".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower}>"),
+                    reason: "waived via data-impeccable-ignore".to_string(),
+                });
+            } else if let Some(reason) = protected_glow
+                .or_else(|| is_brand.then_some("brand or logo mark treatment"))
+                .or_else(|| guards::selector_is_brand_mark(class_val).then_some("brand or logo mark treatment"))
+                .or_else(|| guards::selector_is_status_indicator(class_val).then_some("status or indicator element"))
+            {
+                skipped.push(SkipRecord {
+                    rule: "dark-glow".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower}>"),
+                    reason: reason.to_string(),
+                });
+            } else {
+                for idx in glow_indices {
+                    remove_indices.insert(idx);
+                }
+                reasons.push((
+                    "dark-glow",
+                    format!("strip Tailwind chromatic glow shadow utility on <{tag_lower}>"),
+                ));
+            }
+        }
+    }
+
+    // 4. Tailwind `pulsing-dot` (`animate-ping` / `animate-pulse` on small rounded dot).
+    if allows("pulsing-dot") {
+        let has_round = tokens.iter().any(|&t| t == "rounded-full");
+        let is_small = tokens
+            .iter()
+            .any(|&t| matches!(t, "w-1.5" | "w-2" | "w-2.5" | "w-3" | "h-1.5" | "h-2" | "h-2.5" | "h-3"));
+        let pulse_idxs: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &t)| matches!(t, "animate-ping" | "animate-pulse").then_some(i))
+            .collect();
+        if has_round && is_small && !pulse_idxs.is_empty() {
+            if ignore_pulsing_dot {
+                skipped.push(SkipRecord {
+                    rule: "pulsing-dot".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower}>"),
+                    reason: "waived via data-impeccable-ignore".to_string(),
+                });
+            } else if is_live_dot || guards::selector_is_live_status_dot(class_val) {
+                skipped.push(SkipRecord {
+                    rule: "pulsing-dot".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower}>"),
+                    reason: "live status or presence indicator".to_string(),
+                });
+            } else {
+                for idx in pulse_idxs {
+                    remove_indices.insert(idx);
+                }
+                reasons.push((
+                    "pulsing-dot",
+                    format!("strip decorative pulse animation utility on <{tag_lower}>"),
+                ));
+            }
+        }
+    }
+
+    if remove_indices.is_empty() {
+        return;
+    }
+
+    let kept: Vec<&str> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &t)| (!remove_indices.contains(&i)).then_some(t))
+        .collect();
+    let replacement = kept.join(" ");
+    let primary_rule = reasons[0].0;
+    let detail = reasons
+        .into_iter()
+        .map(|(_, d)| d)
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    edits.push(SpanEdit {
+        start: val_start,
+        end: val_end,
+        replacement,
+        rule: primary_rule.to_string(),
+        line,
+        action: "strip-tailwind-utilities".to_string(),
+        detail,
+    });
+}
+
+fn is_tailwind_glow_token(tok: &str) -> bool {
+    // NEVER touch focus/focus-visible/focus-within/hover/active state utilities.
+    if tok.contains(':') {
+        return false;
+    }
+    if let Some(inner) = tok.strip_prefix("shadow-[").and_then(|s| s.strip_suffix(']')) {
+        let normalized = inner.replace('_', " ");
+        let lower = normalized.to_ascii_lowercase();
+        // Check for zero-offset or chromatic blurred shadow.
+        if (lower.contains("rgba(") || lower.contains("rgb(") || lower.contains("hsl(") || lower.contains('#'))
+            && !lower.contains("0,0,0")
+            && !lower.contains("0, 0, 0")
+            && !lower.contains("255,255,255")
+        {
+            return true;
+        }
+    }
+    // Named Tailwind chromatic shadow colors (`shadow-indigo-500/50`, `shadow-cyan-400`).
+    const CHROMATIC_FAMILIES: &[&str] = &[
+        "red-", "orange-", "amber-", "yellow-", "lime-", "green-", "emerald-", "teal-", "cyan-",
+        "sky-", "blue-", "indigo-", "violet-", "purple-", "fuchsia-", "pink-", "rose-",
+    ];
+    if let Some(rest) = tok.strip_prefix("shadow-") {
+        if CHROMATIC_FAMILIES.iter().any(|f| rest.starts_with(f)) {
+            return true;
+        }
+    }
+    false
+}
+
+// ─── Em-dash overuse rewriter ─────────────────────────────────────────────────
+
+const EM_DASH_FORBIDDEN_ANCESTORS: &[&str] = &[
+    "code",
+    "pre",
+    "kbd",
+    "samp",
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "blockquote",
+    "cite",
+    "footer",
+    "figcaption",
+    "svg",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+];
+
+fn rewrite_em_dashes_html(
+    doc: &StaticDocument,
+    source: &str,
+    text_nodes: &[crate::html_spans::TextNodeSpan],
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    // Gate strictly on the engine's exact `check_em_dash_overuse` check over
+    // body prose (excluding code/table/quote/footer cells and list term-description
+    // separators so pricing matrices and glossary lists never trigger prose rewrites).
+    let mut visible_text = String::new();
+    for tn in text_nodes {
+        if tn.ancestor_tags.iter().any(|t| {
+            matches!(t.as_str(), "script" | "style" | "head" | "title" | "noscript")
+                || EM_DASH_FORBIDDEN_ANCESTORS.contains(&t.as_str())
+        }) {
+            continue;
+        }
+        let decoded = decode_em_dash_entities(&source[tn.start..tn.end]);
+        let in_li = tn.ancestor_tags.iter().any(|t| t == "li");
+        if in_li && is_list_term_separator(&decoded) {
+            continue;
+        }
+        visible_text.push_str(&decoded);
+        visible_text.push(' ');
+    }
+    if check_em_dash_overuse(Some(&visible_text)).is_empty() {
+        return;
+    }
+    if is_cjk_text(&visible_text) {
+        skipped.push(SkipRecord {
+            rule: "em-dash-overuse".to_string(),
+            line: 1,
+            snippet: "document body".to_string(),
+            reason: "CJK text (paired dash punctuation)".to_string(),
+        });
+        return;
+    }
+    // Check whole-body waiver.
+    if doc
+        .query_selector("body")
+        .is_some_and(|b| scoped_ignore_active(&b, "em-dash-overuse"))
+    {
+        skipped.push(SkipRecord {
+            rule: "em-dash-overuse".to_string(),
+            line: 1,
+            snippet: "<body>".to_string(),
+            reason: "waived via data-impeccable-ignore".to_string(),
+        });
+        return;
+    }
+
+    for tn in text_nodes {
+        let raw = &source[tn.start..tn.end];
+        if !contains_em_dash_token(raw) {
+            continue;
+        }
+        if tn
+            .ancestor_tags
+            .iter()
+            .any(|t| EM_DASH_FORBIDDEN_ANCESTORS.contains(&t.as_str()))
+        {
+            continue;
+        }
+        let in_li = tn.ancestor_tags.iter().any(|t| t == "li");
+        if in_li && is_list_term_separator(&decode_em_dash_entities(raw)) {
+            continue;
+        }
+        // Only rewrite prose inside body-level containers.
+        if !tn
+            .ancestor_tags
+            .iter()
+            .any(|t| matches!(t.as_str(), "p" | "li" | "div" | "span" | "dd" | "section" | "main" | "article"))
+        {
+            continue;
+        }
+        if let Some(rewritten) = rewrite_prose_em_dashes(raw) {
+            if rewritten != raw {
+                edits.push(SpanEdit {
+                    start: tn.start,
+                    end: tn.end,
+                    replacement: rewritten,
+                    rule: "em-dash-overuse".to_string(),
+                    line: line_of_offset(source, tn.start),
+                    action: "replace-prose-em-dashes".to_string(),
+                    detail: "replace body prose em-dashes with commas/parentheses".to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// Mirror `impeccable-core`'s `list_separator_dashes` shape: inside an `<li>`,
+/// a dash that separates a short leading term (`<= 6` words, `<= 60` chars, no
+/// sentence end) from a capitalized description (or starts right after a linked
+/// term element `<a>Term</a> — description`) acts as a structural colon, not
+/// prose em-dash punctuation.
+fn is_list_term_separator(decoded: &str) -> bool {
+    let trimmed = decoded.trim();
+    if trimmed.starts_with('—') {
+        return true;
+    }
+    let clean = trimmed.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let Some((term, rest)) = clean.split_once('—') else {
+        return false;
+    };
+    let term = term.trim();
+    let rest = rest.trim();
+    if term.is_empty()
+        || rest.is_empty()
+        || rest.contains('—')
+        || term.chars().count() > 60
+        || term.split_whitespace().count() > 6
+        || term.contains(['.', '!', '?', '。', '！', '？'])
+    {
+        return false;
+    }
+    rest.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() && !c.is_lowercase())
+}
+
+pub fn decode_em_dash_entities(s: &str) -> String {
+    s.replace("&mdash;", "—")
+        .replace("&#8212;", "—")
+        .replace("&#x2014;", "—")
+        .replace("&#X2014;", "—")
+}
+
+pub fn contains_em_dash_token(s: &str) -> bool {
+    s.contains('—')
+        || s.contains("&mdash;")
+        || s.contains("&#8212;")
+        || s.contains("&#x2014;")
+        || s.contains("&#X2014;")
+}
+
+/// Mechanically replace prose em-dashes in a single plain-text node while
+/// preserving every word and grammatical structure:
+/// - Paired parenthetical `A — B — C` -> `A (B) C` if `B` contains a comma,
+///   else `A, B, C`.
+/// - Single `A — B` -> `A, B`.
+/// - Skips attribution lines starting with `—`, CJK paired `——`, and short
+///   non-sentence fragments.
+pub fn rewrite_prose_em_dashes(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || is_cjk_text(trimmed) {
+        return None;
+    }
+    // Skip attribution lines (`— Jane Doe`).
+    if trimmed.starts_with('—')
+        || trimmed.starts_with("&mdash;")
+        || trimmed.starts_with("&#8212;")
+        || trimmed.starts_with("&#x2014;")
+    {
+        return None;
+    }
+    // Skip Chinese paired dash `——`.
+    if raw.contains("——") {
+        return None;
+    }
+    // Normalize HTML em-dash entities inside this prose node to handle uniformly.
+    let working = decode_em_dash_entities(raw);
+    let dash_positions: Vec<usize> = working.match_indices('—').map(|(i, _)| i).collect();
+    if dash_positions.is_empty() {
+        return None;
+    }
+
+    // Split into segments separated by `—`, preserving surrounding text.
+    let mut parts: Vec<&str> = Vec::with_capacity(dash_positions.len() + 1);
+    let mut prev = 0usize;
+    for &pos in &dash_positions {
+        parts.push(&working[prev..pos]);
+        prev = pos + '—'.len_utf8();
+    }
+    parts.push(&working[prev..]);
+
+    // Case 1: Exactly two em-dashes forming a parenthetical aside `left — mid — right`.
+    if parts.len() == 3 {
+        let left = parts[0].trim_end_matches(|c| c == ' ' || c == '\t');
+        let mid = parts[1].trim();
+        let right = parts[2].trim_start_matches(|c| c == ' ' || c == '\t');
+        if !left.is_empty() && !mid.is_empty() && !right.is_empty() {
+            let out = if mid.contains(',') {
+                format!("{left} ({mid}) {right}")
+            } else {
+                format!("{left}, {mid}, {right}")
+            };
+            return Some(out);
+        }
+    }
+
+    // General case: replace each prose em-dash between two non-empty clauses with `, `.
+    let mut out = String::with_capacity(working.len());
+    out.push_str(parts[0]);
+    for seg in &parts[1..] {
+        let left_trimmed = out.trim_end_matches(|c| c == ' ' || c == '\t').len();
+        let right_trimmed = seg.trim_start_matches(|c| c == ' ' || c == '\t');
+        if left_trimmed > 0 && !right_trimmed.is_empty() {
+            out.truncate(left_trimmed);
+            out.push_str(", ");
+            out.push_str(right_trimmed);
+        } else {
+            out.push('—');
+            out.push_str(seg);
+        }
+    }
+    Some(out)
+}

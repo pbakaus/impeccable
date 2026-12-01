@@ -537,6 +537,7 @@ dependencies = [
  "impeccable-context",
  "impeccable-core",
  "impeccable-detect",
+ "impeccable-distill",
  "impeccable-foundations-scan",
  "impeccable-hook",
  "impeccable-html",
@@ -690,6 +691,21 @@ version = "0.1.34"
 dependencies = [
  "impeccable-common",
  "impeccable-core",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "impeccable-distill"
+version = "0.1.33"
+dependencies = [
+ "ego-tree",
+ "impeccable-common",
+ "impeccable-core",
+ "impeccable-detect",
+ "impeccable-html",
  "once_cell",
  "regex",
  "serde",

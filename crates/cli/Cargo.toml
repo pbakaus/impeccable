@@ -25,6 +25,7 @@ impeccable-comp-verbs = { workspace = true }
 impeccable-agents = { workspace = true }
 impeccable-mcp = { workspace = true }
 impeccable-foundations-scan = { workspace = true }
+impeccable-distill = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }
 base64 = "0.22"

@@ -153,6 +153,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
         "detect" => detect(rest, io, &engines, pack.rule_pack),
+        // Hidden deterministic slop rewriter (REN-2619 climb 4). Never runs in hooks.
+        "distill-fix" => impeccable_distill::run(rest, io),
         "foundations" => crate::foundations::run(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
@@ -645,6 +647,7 @@ const KNOWN_VERBS: &[&str] = &[
     "-v",
     "engine-probe",
     "motion-capture",
+    "distill-fix",
     "ignores",
     "ignore",
     "login",

@@ -1,0 +1,44 @@
+.info-card {
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-left: 4px solid #3b82f6;
+  border-radius: 10px;
+  padding: 18px;
+}
+
+.pricing-tier {
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-top: 4px solid #6366f1;
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.inset-card {
+  background: #ffffff;
+  border-radius: 10px;
+  box-shadow: inset 4px 0 0 #4f46e5, 0 2px 6px rgba(0, 0, 0, 0.08);
+  padding: 18px;
+}
+
+.callout-warning {
+  background: #fffbeb;
+  border-left: 4px solid #d97706;
+  border-radius: 8px;
+  padding: 14px;
+}
+
+tr.row-critical td:first-child {
+  box-shadow: inset 3px 0 0 #dc2626;
+}
+
+.tab-trigger.is-selected {
+  border-left: 3px solid #2563eb;
+  border-radius: 6px;
+}
+
+blockquote {
+  border-left: 4px solid #64748b;
+  border-radius: 6px;
+  padding-left: 16px;
+}
