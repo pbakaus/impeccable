@@ -128,6 +128,25 @@ test('popup distinguishes a clean scan from no scan or a failed scan', async () 
   assert.equal(h.node('scan-error').textContent, 'Scan blocked');
 });
 
+// Which detector states scan.css shows Copy for your agent in: a rule showing it either names the state or excludes others.
+function copyShownIn(states) {
+  const css = readFileSync(path.join(SOURCE, 'shared/scan.css'), 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const shows = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, , body]) => /display:\s*(?!none)[\w-]+/.test(body))
+    .flatMap(([, selectors]) => selectors.split(/,(?![^(]*\))/).map((s) => s.trim()))
+    .filter((s) => /#btn-copy-all|\.scan-acts > \.btn/.test(s));
+  const covers = (selector, shown) => {
+    const named = [...selector.matchAll(/(?<!:not\()\[data-state="(\w+)"\]/g)].map((m) => m[1]);
+    const unnamed = [...selector.matchAll(/:not\(\[data-state="(\w+)"\]\)/g)].map((m) => m[1]);
+    return (named.length === 0 || named.includes(shown)) && !unnamed.includes(shown);
+  };
+  return states.filter((shown) => shows.some((s) => covers(s, shown)));
+}
+
+test('Copy for your agent shows wherever it works: after a scan that found something, and after a clean one', () => {
+  assert.deepEqual(copyShownIn(['rest', 'scanning', 'found', 'clean', 'blocked', 'failed']), ['found', 'clean']);
+});
+
 test('popup ignores background-tab and unscoped broadcasts', async () => {
   const h = await popup();
   for (const tabId of [8, undefined]) {
