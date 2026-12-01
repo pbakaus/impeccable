@@ -22,10 +22,14 @@ pure-exports = ["impeccable-core/vectors"]
 # bundle, which scans the live DOM instead and would only pay the parser's
 # weight for nothing.
 detect = ["dep:impeccable-detect", "dep:impeccable-html"]
+# SPIKE: align + the eight design views (exports_instruments.rs).
+instruments = []
+views = ["instruments", "dep:impeccable-comp"]
 
 [dependencies]
 impeccable-core = { workspace = true }
 impeccable-detect = { workspace = true, optional = true }
+impeccable-comp = { workspace = true, optional = true }
 impeccable-html = { workspace = true, optional = true, default-features = false }
 wasm-bindgen = "0.2"
 serde_json = { workspace = true }

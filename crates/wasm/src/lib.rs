@@ -6,6 +6,8 @@ pub mod dom_source;
 #[cfg(feature = "detect")]
 pub mod exports_detect;
 pub mod exports_driver;
+#[cfg(feature = "instruments")]
+pub mod exports_instruments;
 #[cfg(feature = "pure-exports")]
 pub mod exports_pure;
 pub mod exports_visual;
