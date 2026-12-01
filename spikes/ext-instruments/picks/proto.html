@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Alignment in the panel</title>
+<link rel="stylesheet" href="kinpaku.css">
+<style>
+@font-face { font-family: "Alumni Sans"; src: url(alumnisans.ttf); font-weight: 100 900; }
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: oklch(90% 0 0); font-family: var(--ks-font); color: var(--ks-text); }
+.shell { display: grid; grid-template-columns: 1080px 360px; height: 900px; }
+.stage { position: relative; overflow: hidden; background: #fff; border-right: 1px solid var(--ks-rule); }
+.stage iframe { border: 0; width: 1080px; height: 900px; display: block; }
+.panel { background: var(--ks-paper); display: flex; flex-direction: column; padding: 0 20px; }
+.chrome { display: flex; align-items: center; gap: 8px; height: 48px; font-weight: 600; font-size: 14px; color: var(--ks-ink); margin: 0 -8px; }
+.mark { width: 18px; height: 18px; border-radius: 4px; background: var(--ks-kinpaku); box-shadow: inset 0 0 0 1.5px var(--ks-ink); }
+.on { font-size: 13px; color: var(--ks-text-muted); margin: 6px 0 0; }
+.on b { color: var(--ks-ink); font-weight: 500; }
+.big { font-family: "Alumni Sans", var(--ks-font-wordmark); font-weight: 200; font-size: 44px; line-height: 1.02; color: var(--ks-ink); margin: 40px 0 14px; letter-spacing: -0.005em; text-wrap: balance; }
+.line { font-size: 14px; line-height: 1.5; color: var(--ks-text); margin: 0 0 20px; }
+.primary { display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; border-radius: 10px; background: var(--ks-kinpaku); color: var(--ks-on-gold); font-weight: 600; font-size: 14px; border: 0; width: 100%; box-shadow: var(--ks-cap-lift); }
+.links { display: flex; justify-content: space-between; margin-top: 12px; font-size: 13px; color: var(--ks-text-muted); }
+.seg { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 6px; background: var(--ks-paper-deep); box-shadow: var(--ks-track-recess); margin-top: 18px; }
+.seg span { text-align: center; font-size: 13px; padding: 6px 0; border-radius: 4px; color: var(--ks-text-muted); }
+.seg span.on-seg { background: var(--ks-paper-raised); color: var(--ks-ink); font-weight: 500; box-shadow: var(--ks-cap-lift); }
+.rows { margin: 0 0 18px; padding: 0; list-style: none; border-top: 1px solid var(--ks-rule); }
+.rows li { padding: 11px 0; border-bottom: 1px solid var(--ks-rule); display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+.rows .name { color: var(--ks-ink); font-size: 13.5px; font-weight: 500; }
+.rows .sel { grid-column: 1; font-family: var(--ks-mono); font-size: 11px; color: var(--ks-patina-deep); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rows .fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--ks-mono); font-size: 12px; color: var(--ks-ink); font-variant-numeric: tabular-nums; }
+.rows li.sel-row { background: var(--ks-paper-deep); margin: 0 -10px; padding: 11px 10px; border-radius: 3px; }
+.rows .why { grid-column: 1 / -1; font-size: 12.5px; color: var(--ks-text-muted); margin-top: 6px; line-height: 1.45; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--ks-rule); font-size: 13.5px; color: var(--ks-ink); }
+.switch { width: 34px; height: 20px; border-radius: 999px; background: var(--ks-gray); box-shadow: var(--ks-track-recess); position: relative; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 16px; width: 16px; height: 16px; border-radius: 50%; background: var(--ks-paper-raised); box-shadow: var(--ks-cap-lift); }
+.switch::before { content: ""; position: absolute; top: 8px; left: 22px; width: 4px; height: 4px; border-radius: 50%; background: var(--ks-kinpaku); box-shadow: var(--ks-led); z-index: 1; }
+.secondary { display: flex; align-items: center; justify-content: center; height: 40px; border-radius: 10px; background: var(--ks-paper-deep); color: var(--ks-ink); font-weight: 500; font-size: 14px; width: 100%; margin-top: 10px; }
+.steps { display: flex; gap: 6px; justify-content: flex-end; margin: -6px 0 18px; }
+.steps span { width: 26px; height: 26px; border-radius: 3px; display: grid; place-items: center; color: var(--ks-ink); box-shadow: var(--ks-cap-lift); background: var(--ks-paper-raised); font-size: 13px; }
+.spacer { flex: 1; }
+</style></head>
+<body>
+<div class="shell">
+  <div class="stage" id="stage"><iframe id="page" src="landing-off.html" scrolling="no"></iframe></div>
+  <aside class="panel" id="panel"></aside>
+</div>
+<script type="module">
+const d = new URLSearchParams(location.search).get('d') || 'A';
+const [m, guides] = await Promise.all([fetch('off-align.json').then((r) => r.json()), fetch('off-guides.json').then((r) => r.json())]);
+const name = (f) => ({ p: 'Lead paragraph', h3: 'Card heading' }[f.subject.selector.split('>').pop().trim().match(/^[a-z0-9]+/)?.[0]] ?? f.subject.label);
+const anchorName = (f) => /h1/.test(f.anchor.selector) ? 'the headline' : 'the card label';
+const arrow = { left: '←', right: '→', up: '↑', down: '↓' };
+const rows = (selected) => `<ul class="rows">${m.findings.map((f, i) => `<li class="${i === selected ? 'sel-row' : ''}"><span class="name">${name(f)}</span><span class="sel">${f.fix.selector}</span><span class="fix">${f.fix.px}px ${arrow[f.fix.direction]}</span>${i === selected ? `<span class="why">Move it ${f.fix.px}px ${f.fix.direction} to meet ${anchorName(f)}'s left edge.</span>` : ''}</li>`).join('')}</ul>`;
+const head = `<div class="chrome"><span class="mark"></span>Impeccable</div><p class="on">On <b>127.0.0.1:47811</b></p>`;
+const panel = {
+  A: `${head}<div class="seg"><span>Design</span><span class="on-seg">Alignment</span></div>
+      <h1 class="big">2 edges are off by a few pixels.</h1>${rows(-1)}
+      <button class="primary">Copy for your agent</button><div class="links"><span>Show guides</span><span>Check again</span></div>`,
+  B: `${head}<h1 class="big">Find the AI slop on any page.</h1><p class="line">Nothing found on this page.</p>
+      <button class="primary">Copy for your agent</button><div class="links"><span>Settings</span><span>Scan again</span></div>
+      <div class="spacer"></div>
+      <div class="switch-row"><span>Guides on the page</span><span class="switch"></span></div>
+      <p class="line" style="margin:-4px 0 22px;color:var(--ks-text-muted);font-size:13px">2 edges sit just off their guides.</p>`,
+  C: `${head}<h1 class="big">Find the AI slop on any page.</h1><p class="line">Nothing found on this page.</p>
+      <button class="primary">Copy for your agent</button>
+      <div class="secondary">Check alignment</div><div class="links"><span>Settings</span><span>Scan again</span></div>
+      <p class="line" style="margin-top:22px;color:var(--ks-text-muted);font-size:13px">2 edges are off. They're marked on the rulers.</p>`,
+  D: `${head}<h1 class="big">2 edges are off.</h1>${rows(0)}<div class="steps"><span>↑</span><span>↓</span></div>
+      <button class="primary">Copy for your agent</button><div class="links"><span>Settings</span><span>Check again</span></div>`,
+}[d];
+document.getElementById('panel').innerHTML = panel;
+
+const frame = document.getElementById('page');
+while (!(frame.contentDocument?.readyState === 'complete' && frame.contentDocument.URL.endsWith('landing-off.html'))) await new Promise((r) => setTimeout(r, 50));
+await frame.contentDocument.fonts.ready;
+const doc = frame.contentDocument;
+const NS = 'http://www.w3.org/2000/svg';
+const W = 1080, H = doc.documentElement.scrollHeight;
+const svg = doc.createElementNS(NS, 'svg');
+svg.setAttribute('width', W); svg.setAttribute('height', H);
+svg.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;z-index:2147483647;overflow:visible';
+doc.body.append(svg);
+const add = (tag, attrs, parent = svg) => { const n = doc.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); parent.append(n); return n; };
+const C = { patina: 'oklch(46% 0.08 188)', patinaFill: 'oklch(70% 0.12 188 / 0.10)', ink: 'oklch(13% 0 0)', gold: 'oklch(84% 0.19 80.46)', paper: 'oklch(99.5% 0 0)' };
+// A tag ends at x (it sits in the gutter left of the edge it names, never over the text).
+const tag = (x, y, text, fill = C.patina, color = '#fff') => {
+  const t = add('text', { x, y, fill: color, 'font-size': 11, 'font-family': 'ui-monospace, SF Mono, Menlo, monospace', 'font-weight': 600, 'dominant-baseline': 'middle', 'text-anchor': 'end' });
+  t.textContent = text;
+  const b = t.getBBox();
+  const r = doc.createElementNS(NS, 'rect');
+  for (const [k, v] of Object.entries({ x: b.x - 5, y: b.y - 2, width: b.width + 10, height: b.height + 4, rx: 3, fill })) r.setAttribute(k, v);
+  svg.insertBefore(r, t);
+};
+const edge = (f) => ({ anchorX: f.anchor.box.x, subX: f.subject.box.x, top: Math.min(f.anchor.box.y, f.subject.box.y) - 10, bottom: Math.max(f.anchor.box.y + f.anchor.box.h, f.subject.box.y + f.subject.box.h) + 10 });
+
+if (d === 'A') {
+  // Only the misses: the edge it should meet as an ink hairline, the edge that's off in patina, the gap named once.
+  for (const f of m.findings) {
+    const e = edge(f);
+    add('rect', { x: f.subject.box.x, y: f.subject.box.y, width: f.subject.box.w, height: f.subject.box.h, fill: C.patinaFill, stroke: 'none' });
+    add('line', { x1: e.anchorX, y1: e.top, x2: e.anchorX, y2: e.bottom, stroke: C.ink, 'stroke-width': 1, 'stroke-dasharray': '3 3' });
+    add('line', { x1: e.subX, y1: f.subject.box.y, x2: e.subX, y2: f.subject.box.y + f.subject.box.h, stroke: C.patina, 'stroke-width': 2 });
+    tag(e.anchorX - 10, f.subject.box.y + 12, `${arrow[f.fix.direction]} ${f.fix.px}px`);
+  }
+}
+if (d === 'B') {
+  // Every guide, quiet; the guides a miss sits beside light up, with a gold dot at the gap.
+  const hot = new Set(m.findings.map((f) => Math.round(f.anchor.box.x)));
+  for (const g of guides) {
+    const lit = g.vertical && hot.has(Math.round(g.pos));
+    const a = g.vertical ? { x1: g.pos, y1: 0, x2: g.pos, y2: H } : { x1: 0, y1: g.pos, x2: W, y2: g.pos };
+    add('line', { ...a, stroke: lit ? C.patina : 'oklch(13% 0 0 / 0.13)', 'stroke-width': lit ? 1.5 : 1, 'stroke-dasharray': g.kind === 'centre' ? '6 4' : '' });
+  }
+  for (const f of m.findings) {
+    const y = f.subject.box.y + Math.min(f.subject.box.h, 30) / 2;
+    add('circle', { cx: f.subject.box.x, cy: y, r: 3.5, fill: C.gold, stroke: 'oklch(13% 0 0 / 0.35)', 'stroke-width': 1 });
+    tag(f.anchor.box.x - 9, y, `${f.fix.px}px`, C.ink, '#fff');
+  }
+}
+if (d === 'C') {
+  // Nothing over the content: rulers on the page's top and left edges carry the guides; a miss is a patina pair of ticks.
+  const RW = 16;
+  add('rect', { x: 0, y: 0, width: W, height: RW, fill: 'oklch(95% 0 0 / 0.96)' });
+  add('rect', { x: 0, y: 0, width: RW, height: H, fill: 'oklch(95% 0 0 / 0.96)' });
+  add('line', { x1: 0, y1: RW, x2: W, y2: RW, stroke: 'oklch(13% 0 0 / 0.2)' });
+  add('line', { x1: RW, y1: 0, x2: RW, y2: H, stroke: 'oklch(13% 0 0 / 0.2)' });
+  for (let x = 0; x < W; x += 10) add('line', { x1: x, y1: RW - (x % 100 ? 3 : 7), x2: x, y2: RW, stroke: 'oklch(13% 0 0 / 0.25)' });
+  for (let y = 0; y < H; y += 10) add('line', { x1: RW - (y % 100 ? 3 : 7), y1: y, x2: RW, y2: y, stroke: 'oklch(13% 0 0 / 0.25)' });
+  for (const g of guides) {
+    if (g.vertical) add('line', { x1: g.pos, y1: 0, x2: g.pos, y2: RW, stroke: C.ink, 'stroke-width': 1.5 });
+    else add('line', { x1: 0, y1: g.pos, x2: RW, y2: g.pos, stroke: C.ink, 'stroke-width': 1.5 });
+  }
+  for (const f of m.findings) {
+    for (const x of [f.anchor.box.x, f.subject.box.x]) add('line', { x1: x, y1: 0, x2: x, y2: RW, stroke: C.patina, 'stroke-width': 2 });
+    add('line', { x1: 0, y1: f.subject.box.y, x2: RW, y2: f.subject.box.y, stroke: C.patina, 'stroke-width': 2 });
+    // A small bracket at the edge itself, nothing more.
+    const x = f.subject.box.x, y0 = f.subject.box.y, y1 = y0 + Math.min(f.subject.box.h, 24);
+    add('path', { d: `M${x - 6},${y0} H${x - 2} V${y1} H${x - 6}`, fill: 'none', stroke: C.patina, 'stroke-width': 1.5 });
+    tag(x - 12, y0 + 9, `${f.fix.px}`, C.patina);
+  }
+}
+if (d === 'D') {
+  // One at a time: the page dims except the miss and what it should meet; a loupe magnifies the gap.
+  const f = m.findings[0];
+  const pad = 10;
+  const u = { x: Math.min(f.anchor.box.x, f.subject.box.x) - pad, y: f.anchor.box.y - pad, r: Math.max(f.anchor.box.x + f.anchor.box.w, f.subject.box.x + f.subject.box.w) + pad, b: f.subject.box.y + f.subject.box.h + pad };
+  const mask = add('mask', { id: 'spot' }, add('defs', {}));
+  add('rect', { x: 0, y: 0, width: W, height: H, fill: '#fff' }, mask);
+  add('rect', { x: u.x, y: u.y, width: u.r - u.x, height: u.b - u.y, rx: 6, fill: '#000' }, mask);
+  add('rect', { x: 0, y: 0, width: W, height: H, fill: 'oklch(97.8% 0 0 / 0.78)', mask: 'url(#spot)' });
+  add('line', { x1: f.anchor.box.x, y1: u.y, x2: f.anchor.box.x, y2: u.b, stroke: C.ink, 'stroke-dasharray': '3 3' });
+  add('line', { x1: f.subject.box.x, y1: f.subject.box.y, x2: f.subject.box.x, y2: f.subject.box.y + f.subject.box.h, stroke: C.patina, 'stroke-width': 2 });
+  // The loupe: the same page at 6x, centred on the gap.
+  const Z = 6, S = 168, cx = f.anchor.box.x + 1.5, cy = f.subject.box.y + 12;
+  const loupe = document.createElement('div');
+  loupe.style.cssText = `position:absolute;left:${u.r + 28}px;top:${cy - S / 2}px;width:${S}px;height:${S}px;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 1px 1px oklch(13% 0 0 / 0.06), 0 6px 18px oklch(13% 0 0 / 0.14);outline:1px solid oklch(13% 0 0 / 0.12)`;
+  const zf = document.createElement('iframe');
+  zf.src = 'landing-off.html'; zf.scrolling = 'no';
+  zf.style.cssText = `border:0;width:1080px;height:900px;transform-origin:0 0;transform:translate(${S / 2 - cx * Z}px, ${S / 2 - cy * Z}px) scale(${Z})`;
+  loupe.append(zf);
+  const cap = document.createElement('div');
+  cap.textContent = `${f.fix.px}px`;
+  cap.style.cssText = 'position:absolute;right:8px;bottom:8px;font:600 11px ui-monospace,SF Mono,Menlo,monospace;color:#fff;background:oklch(46% 0.08 188);padding:2px 6px;border-radius:3px';
+  loupe.append(cap);
+  const zl = document.createElement('div');
+  zl.style.cssText = `position:absolute;left:${S / 2 - 1.5 * Z + Z * 0}px;top:0;bottom:0;border-left:1px dashed oklch(13% 0 0 / 0.7)`;
+  const zs = document.createElement('div');
+  zs.style.cssText = `position:absolute;left:${S / 2 + (f.subject.box.x - cx) * Z}px;top:0;bottom:0;border-left:2px solid oklch(46% 0.08 188)`;
+  loupe.append(zl, zs);
+  document.getElementById('stage').append(loupe);
+  await new Promise((r) => zf.addEventListener('load', r));
+}
+document.body.dataset.ready = '1';
+</script>
+</body></html>

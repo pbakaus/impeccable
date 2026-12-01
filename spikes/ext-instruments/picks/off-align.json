@@ -1,0 +1,301 @@
+{
+ "schema": 1,
+ "instrument": "align",
+ "target": {
+  "url": "http://127.0.0.1:47811/landing-off.html",
+  "viewport": {
+   "w": 1080,
+   "h": 800
+  },
+  "document": {
+   "w": 1080,
+   "h": 911
+  }
+ },
+ "devicePixelRatio": 1,
+ "findings": [
+  {
+   "instrument": "align",
+   "check": "align.left",
+   "severity": "warn",
+   "summary": "Move div.hero-copy > p.hero-lead:nth-of-type(2) 3px left so its left edge meets div.hero-copy > h1.hero-title.",
+   "group": "g1",
+   "subject": {
+    "selector": "div.hero-copy > p.hero-lead:nth-of-type(2)",
+    "label": "Ingest high-cardinality spans, correlate databa…",
+    "kind": "text",
+    "box": {
+     "x": 51,
+     "y": 347.39,
+     "w": 534.14,
+     "h": 78.59000000000003
+    },
+    "at": 51,
+    "measuredBy": "glyph origin"
+   },
+   "anchor": {
+    "selector": "div.hero-copy > h1.hero-title",
+    "label": "Trace every request without sampling loss",
+    "kind": "text",
+    "box": {
+     "x": 48,
+     "y": 168,
+     "w": 413.34,
+     "h": 161.58999999999997
+    },
+    "at": 48,
+    "measuredBy": "glyph origin"
+   },
+   "measure": {
+    "value": -3,
+    "unit": "px",
+    "window": [
+     0.5,
+     4
+    ]
+   },
+   "fix": {
+    "selector": "div.hero-copy > p.hero-lead:nth-of-type(2)",
+    "px": 3,
+    "direction": "left"
+   },
+   "why": "stacked in one column, 17.8px apart, on the page",
+   "crop": {
+    "rect": {
+     "x": 24,
+     "y": 218.49,
+     "w": 123,
+     "h": 223.49
+    },
+    "scale": 5.5
+   },
+   "marks": [
+    {
+     "type": "box",
+     "rect": {
+      "x": 51,
+      "y": 347.39,
+      "w": 534.14,
+      "h": 78.59000000000003
+     },
+     "role": "subject"
+    },
+    {
+     "type": "box",
+     "rect": {
+      "x": 48,
+      "y": 168,
+      "w": 413.34,
+      "h": 161.58999999999997
+     },
+     "role": "anchor"
+    },
+    {
+     "type": "line",
+     "x1": 48,
+     "y1": 218.49,
+     "x2": 48,
+     "y2": 441.98,
+     "role": "anchor"
+    },
+    {
+     "type": "line",
+     "x1": 51,
+     "y1": 218.49,
+     "x2": 51,
+     "y2": 441.98,
+     "role": "subject"
+    },
+    {
+     "type": "line",
+     "x1": 51,
+     "y1": 386.69,
+     "x2": 48,
+     "y2": 386.69,
+     "role": "delta"
+    },
+    {
+     "type": "label",
+     "x": 57,
+     "y": 222.49,
+     "text": "left 3px left",
+     "role": "delta"
+    }
+   ]
+  },
+  {
+   "instrument": "align",
+   "check": "align.left",
+   "severity": "warn",
+   "summary": "Move #card-2 > h3 2px left so its left edge meets #card-2 > span.card-kicker.",
+   "group": "g2",
+   "subject": {
+    "selector": "#card-2 > h3",
+    "label": "Diff deploys side by side",
+    "kind": "text",
+    "box": {
+     "x": 411,
+     "y": 732.78,
+     "w": 204.40999999999997,
+     "h": 21
+    },
+    "at": 411,
+    "measuredBy": "glyph origin"
+   },
+   "anchor": {
+    "selector": "#card-2 > span.card-kicker",
+    "label": "Diagnosis",
+    "kind": "text",
+    "box": {
+     "x": 409,
+     "y": 704.78,
+     "w": 74.22000000000003,
+     "h": 15
+    },
+    "at": 409,
+    "measuredBy": "glyph origin"
+   },
+   "measure": {
+    "value": -2,
+    "unit": "px",
+    "window": [
+     0.5,
+     4
+    ]
+   },
+   "fix": {
+    "selector": "#card-2 > h3",
+    "px": 2,
+    "direction": "left"
+   },
+   "why": "stacked in one column, 13px apart, inside #card-2",
+   "crop": {
+    "rect": {
+     "x": 385,
+     "y": 688.78,
+     "w": 122,
+     "h": 81
+    },
+    "scale": 5.5
+   },
+   "marks": [
+    {
+     "type": "box",
+     "rect": {
+      "x": 411,
+      "y": 732.78,
+      "w": 204.40999999999997,
+      "h": 21
+     },
+     "role": "subject"
+    },
+    {
+     "type": "box",
+     "rect": {
+      "x": 409,
+      "y": 704.78,
+      "w": 74.22000000000003,
+      "h": 15
+     },
+     "role": "anchor"
+    },
+    {
+     "type": "line",
+     "x1": 409,
+     "y1": 688.78,
+     "x2": 409,
+     "y2": 769.78,
+     "role": "anchor"
+    },
+    {
+     "type": "line",
+     "x1": 411,
+     "y1": 688.78,
+     "x2": 411,
+     "y2": 769.78,
+     "role": "subject"
+    },
+    {
+     "type": "line",
+     "x1": 411,
+     "y1": 743.28,
+     "x2": 409,
+     "y2": 743.28,
+     "role": "delta"
+    },
+    {
+     "type": "label",
+     "x": 417,
+     "y": 692.78,
+     "text": "left 2px left",
+     "role": "delta"
+    }
+   ]
+  }
+ ],
+ "stats": {
+  "considered": [
+   [
+    "text",
+    30
+   ],
+   [
+    "media",
+    0
+   ],
+   [
+    "surface",
+    24
+   ]
+  ],
+  "pairsCompared": 44,
+  "findingsPerCheck": [
+   [
+    "align.left",
+    2
+   ],
+   [
+    "align.right",
+    0
+   ],
+   [
+    "align.centre-x",
+    0
+   ],
+   [
+    "align.top",
+    0
+   ],
+   [
+    "align.bottom",
+    0
+   ],
+   [
+    "align.centre-y",
+    0
+   ],
+   [
+    "align.baseline",
+    0
+   ],
+   [
+    "align.grid",
+    0
+   ]
+  ],
+  "extra": [
+   [
+    "pairsAligned",
+    29
+   ],
+   [
+    "patternsSkipped",
+    0
+   ],
+   [
+    "groups",
+    2
+   ]
+  ]
+ }
+}
