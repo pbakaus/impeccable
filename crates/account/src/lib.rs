@@ -70,7 +70,7 @@ pub fn login(
     // leaves the machine signed in; replacing that sign-in is fine.)
     let started = {
         let _lock = store.lock()?;
-        store.state().map(|s| s.generation).unwrap_or(0)
+        store.recorded_state().map(|s| s.generation).unwrap_or(0)
     };
     let meta = oauth::metadata(&client, &account)?;
     let pending = oauth::start(&account, &meta)?;
@@ -84,7 +84,9 @@ pub fn login(
         .map_err(|e| format!("the account service did not accept the sign-in: {e}"))?;
     let (replaced, login) = {
         let lock = store.lock()?;
-        let previous = store.state();
+        // As recorded: a keychain sign-in this build can't use is still signed in, so
+        // its refresh meanwhile isn't mistaken for a logout.
+        let previous = store.recorded_state();
         // A logout since this attempt started, even one a newer sign-in
         // has followed, ends this attempt: it must not replace that sign-in.
         let signed_out_since = previous.as_ref().is_some_and(|s| {
@@ -491,6 +493,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                 None => {}
             }
             0
+        }
+        Err(SessionError::NotSignedIn) if Store::new(&account).keychain_unread() => {
+            io.err(&format!("Not signed in. {}\n", store::KEYCHAIN_UNREAD));
+            1
         }
         Err(SessionError::NotSignedIn) => {
             io.err("Not signed in. Run `npx impeccable login`.\n");

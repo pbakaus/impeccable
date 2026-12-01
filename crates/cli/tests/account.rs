@@ -780,6 +780,75 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     }
 }
 
+#[test]
+fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
+    // Catches (REN-2638): a source build under a real home read the keychain
+    // sign-in (directly, or in a refresh a scan started) and macOS prompted.
+    let fake = Fake::start();
+    let mut env = fake.env("keychain-unread");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]);
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    // The count below sees a used sign-in: whoami reads the plan with it.
+    let signed_before = fake.signed_requests();
+    assert!(impeccable(&env, &["whoami"]).status().unwrap().success());
+    assert!(fake.signed_requests() > signed_before);
+    // The same sign-in, as the release CLI keeps it: in the keychain.
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let state_path = account.dir().join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["backend"] = "keychain".into();
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    env.remove("IMPECCABLE_CREDENTIAL_STORE");
+    // Whatever the sign-in started in the background finishes with the old state first.
+    let mut signed_before = fake.signed_requests();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = fake.signed_requests();
+        if now == signed_before {
+            break;
+        }
+        signed_before = now;
+    }
+
+    // A verb that isn't about the account, and context; both start background workers.
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("index.html"), "<!doctype html><title>t</title><p>hi</p>").unwrap();
+    // Then every worker they can start, run here to the end rather than detached:
+    // the Pro refresh a scan starts, taste, switches, the setup report and the sign-in offer.
+    for args in [
+        &["detect", "index.html", "--json"][..],
+        &["context"][..],
+        &["pro-refresh"][..],
+        &["taste-refresh"][..],
+        &["switches-refresh"][..],
+        &["setup-report"][..],
+        &["sign-in-offer-refresh"][..],
+    ] {
+        let out = impeccable(&env, args).current_dir(&project).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.to_lowercase().contains("keychain"), "{args:?}: {err}");
+        if args[0] == "detect" || args[0] == "context" {
+            assert!(out.status.success(), "{args:?}: {err}");
+        }
+    }
+
+    let out = impeccable(&env, &["whoami"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("Not signed in. This impeccable was built from source"), "{err}");
+    let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signed_in"].as_bool(), Some(false));
+    // Nothing used the sign-in: no request carried its tokens.
+    assert_eq!(fake.signed_requests(), signed_before);
+}
+
 /// The kept answer to "does the service offer sign-in?", once the background refresh wrote it.
 fn wait_for_answer(env: &std::collections::HashMap<String, String>) -> String {
     let issuer = env["IMPECCABLE_ACCOUNT_URL"].trim_end_matches('/').to_string();
