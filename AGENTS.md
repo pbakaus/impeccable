@@ -1,6 +1,8 @@
 # Repository Guidelines
 
-**Branches.** `main` is what users install: the Claude Code plugin marketplace, submodules and direct copies read it. It moves only at a release. Branch from `next` and open every pull request against `next` (`gh pr create --base next`); CI fails a pull request into `main` from any branch but `next` or `hotfix/…`. Diff and merge-tree against `origin/next`.
+**Branches.** There is one branch, `main`. Branch from it and open every pull request against it. Merging to `main` publishes nothing by itself: users install the generated copies (`plugin/` and the harness folders, see below), and those change only in a skill release pull request. The engine and the CLI reach users only through their release tags and `npm publish`.
+
+**Unreleased features sit behind a flag, not on a branch.** Anything that would reveal accounts, sign-in or Pro before launch is off unless the account server says sign-in is open: `impeccable_sign_in_offered` in its `/.well-known/oauth-authorization-server` document. A missing field, no network, or any error counts as off. Skill text cannot read a flag, so a skill line about a gated feature keys on a line the engine prints only when the flag is on (for example `ACCOUNT: not signed in`), never on a check the agent runs itself.
 
 ## Project Structure & Module Organization
 
@@ -27,9 +29,9 @@ Run `bun run build` after changing anything in `skill/`, transformer code, or us
 
 ## Generated Provider Output Policy
 
-The root harness folders (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.devin/skills/`, `.dsh/skills/`, `.gemini/skills/`, `.github/skills/`, `.grok/skills/`, `.hermes/skills/`, `.kiro/skills/`, `.opencode/skills/`, `.pi/skills/`, `.qoder/skills/`, `.rovodev/skills/`, `.trae*/skills/`, `.vibe/skills/`) and `plugin/` stay tracked so `main` remains installable for direct GitHub, `npx skills`, and submodule users. They are still generated artifacts.
+The root harness folders (`.agents/skills/`, `.claude/skills/`, `.cursor/skills/`, `.devin/skills/`, `.dsh/skills/`, `.gemini/skills/`, `.github/skills/`, `.grok/skills/`, `.hermes/skills/`, `.kiro/skills/`, `.opencode/skills/`, `.pi/skills/`, `.qoder/skills/`, `.rovodev/skills/`, `.trae*/skills/`, `.vibe/skills/`) and `plugin/` stay tracked so `main` remains installable for direct GitHub, `npx skills`, and submodule users. They hold the last released skill, not the source on `main`.
 
-Normal development should be source-first: stage changes in `crates/`, `browser-bundle/`, `skill/`, `scripts/`, `cli/`, `extension/`, and `tests/`; leave generated harness churn unstaged unless the user asked for it. After source changes land on `next` (and when a release promotes it to `main`), `.github/workflows/sync-generated-output.yml` runs `bun run build:release` and commits generated provider output directly back to that branch. Treat generated harness diffs as release artifacts and keep them out of feature PRs unless they are the point of the PR. The two tracked engine assets under `crates/live/assets/` follow the rule-change workflow below instead.
+Normal development should be source-first: stage changes in `crates/`, `browser-bundle/`, `skill/`, `scripts/`, `cli/`, `extension/`, and `tests/`; leave generated harness churn unstaged. Only a skill release pull request regenerates and commits them: on its `release/…` branch, `.github/workflows/sync-generated-output.yml` runs `bun run build:release` and commits the output to that branch (it refuses to run on `main`). `release.mjs skill` refuses a tag while they differ from source. The two tracked engine assets under `crates/live/assets/` follow the rule-change workflow below instead.
 
 ## Sandbox gotchas for Codex agents
 
