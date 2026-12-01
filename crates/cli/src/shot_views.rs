@@ -11,12 +11,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use impeccable_comp::raster::{self, Image};
 use impeccable_comp::views;
 use impeccable_core::browser::dom::{tag_lower, Dom, ElId, Rect};
+use impeccable_core::instrument::{align, Options};
+use impeccable_core::instruments::{InstrumentFinding, Target};
 
 /// Every supported view name, in canonical sheet order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewKind {
     Boxes,
     Guides,
+    /// Hairlines-only guides ablation (no `measure align` highlights);
+    /// intentionally excluded from `ALL_VIEWS` and `DEFAULT_SHEET_VIEWS`.
+    GuidesHairlines,
     Gaps,
     Squint,
     Gray,
@@ -48,6 +53,7 @@ impl ViewKind {
         match self {
             ViewKind::Boxes => "boxes",
             ViewKind::Guides => "guides",
+            ViewKind::GuidesHairlines => "guides-hairlines",
             ViewKind::Gaps => "gaps",
             ViewKind::Squint => "squint",
             ViewKind::Gray => "gray",
@@ -60,7 +66,7 @@ impl ViewKind {
     pub fn label(self) -> &'static str {
         match self {
             ViewKind::Boxes => "BOXES",
-            ViewKind::Guides => "GUIDES",
+            ViewKind::Guides | ViewKind::GuidesHairlines => "GUIDES",
             ViewKind::Gaps => "GAPS",
             ViewKind::Squint => "SQUINT",
             ViewKind::Gray => "GRAY",
@@ -71,13 +77,17 @@ impl ViewKind {
     }
 
     pub fn needs_layout(self) -> bool {
-        matches!(self, ViewKind::Boxes | ViewKind::Guides | ViewKind::Gaps)
+        matches!(
+            self,
+            ViewKind::Boxes | ViewKind::Guides | ViewKind::GuidesHairlines | ViewKind::Gaps
+        )
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "boxes" => Some(ViewKind::Boxes),
             "guides" => Some(ViewKind::Guides),
+            "guides-hairlines" => Some(ViewKind::GuidesHairlines),
             "gaps" => Some(ViewKind::Gaps),
             "squint" => Some(ViewKind::Squint),
             "gray" | "grey" => Some(ViewKind::Gray),
@@ -143,6 +153,10 @@ pub fn render_view(
         ViewKind::Guides => {
             let d = dom.ok_or("guides view requires layout snapshot")?;
             Ok(render_guides(base, d, scale))
+        }
+        ViewKind::GuidesHairlines => {
+            let d = dom.ok_or("guides view requires layout snapshot")?;
+            Ok(render_guides_hairlines(base, d, scale))
         }
         ViewKind::Gaps => {
             let d = dom.ok_or("gaps view requires layout snapshot")?;
@@ -590,6 +604,165 @@ fn place_pill_candidates(
 }
 
 pub fn render_guides(base: &Image, dom: &dyn Dom, scale: f64) -> Image {
+    render_guides_inner(base, dom, scale, true)
+}
+
+pub fn render_guides_hairlines(base: &Image, dom: &dyn Dom, scale: f64) -> Image {
+    render_guides_inner(base, dom, scale, false)
+}
+
+fn format_px_compact(px: f64) -> String {
+    let a = px.abs();
+    if (a - a.round()).abs() < 0.05 {
+        format!("{}", a.round() as i32)
+    } else {
+        format!("{:.1}", a)
+    }
+}
+
+fn align_pill_info(f: &InstrumentFinding) -> (String, bool) {
+    let px = f.fix.as_ref().map(|x| x.px).unwrap_or_else(|| f.measure.value.abs());
+    let px_s = format_px_compact(px);
+    match f.check.as_str() {
+        "align.left" => (format!("L {px_s}PX"), true),
+        "align.right" => (format!("R {px_s}PX"), true),
+        "align.centre-x" => (format!("CX {px_s}PX"), true),
+        "align.grid" => {
+            let sr = &f.subject.rect;
+            let at = f.subject.at.unwrap_or(sr.x);
+            let is_right = (at - (sr.x + sr.w)).abs() < (at - sr.x).abs();
+            let prefix = if is_right { "R" } else { "L" };
+            (format!("{prefix} {px_s}PX"), true)
+        }
+        "align.top" => (format!("TOP {px_s}PX"), false),
+        "align.bottom" => (format!("BOT {px_s}PX"), false),
+        "align.centre-y" => (format!("CY {px_s}PX"), false),
+        "align.baseline" => (format!("BASE {px_s}PX"), false),
+        _ => (format!("{px_s}PX"), true),
+    }
+}
+
+fn draw_verified_align_highlights(
+    img: &mut Image,
+    findings: &[&InstrumentFinding],
+    scale: f64,
+    placed: &mut Vec<[f64; 4]>,
+) {
+    const MAX_HIGHLIGHTS: usize = 12;
+    let img_w = img.width as f64;
+    let img_h = img.height as f64;
+    let red_wash = [229.0, 45.0, 45.0, 26.0];
+    let red_stroke = [229.0, 45.0, 45.0, 235.0];
+    let red_line = [229.0, 45.0, 45.0, 245.0];
+    let red_pill = [196.0, 20.0, 24.0, 245.0];
+    let anchor_h = [0.0, 110.0, 240.0, 220.0];
+    let anchor_v = [12.0, 148.0, 115.0, 220.0];
+    let white = [255.0, 255.0, 255.0, 255.0];
+
+    // Order by distinct group first, then larger offset, so every independent
+    // verified alignment cluster gets a clear callout even on dense pages.
+    let mut ordered: Vec<(usize, bool, f64)> = Vec::with_capacity(findings.len());
+    let mut seen_groups: BTreeSet<&str> = BTreeSet::new();
+    for (idx, f) in findings.iter().enumerate() {
+        let first_in_group = seen_groups.insert(f.group.as_str());
+        ordered.push((idx, first_in_group, f.measure.value.abs()));
+    }
+    ordered.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.0.cmp(&b.0))
+    });
+
+    let line_t = (2.0 * scale).max(2.0);
+    let tick_t = (3.0 * scale).max(3.0);
+    let lscale = (2.0 * scale).max(2.0);
+
+    for (idx, _, _) in ordered.into_iter().take(MAX_HIGHLIGHTS) {
+        let f = findings[idx];
+        let sr = &f.subject.rect;
+        let sx = sr.x * scale;
+        let sy = sr.y * scale;
+        let sw = (sr.w * scale).max(2.0);
+        let sh = (sr.h * scale).max(2.0);
+
+        raster::fill_rect(img, sx, sy, sw, sh, red_wash);
+        raster::stroke_rect(img, sx, sy, sw, sh, red_stroke, line_t);
+
+        let (label, is_horiz) = align_pill_info(f);
+        let lw = raster::text_width(&label, lscale) + 6.0;
+        let lh = 7.0 * lscale + 6.0;
+
+        if let (Some(mv), Some(anc)) = (f.subject.at, f.anchor.as_ref()) {
+            let av = anc.at.unwrap_or(mv);
+            let ar = &anc.rect;
+            if is_horiz {
+                let y0 = (sr.y.min(ar.y) - 12.0).max(0.0) * scale;
+                let y1 = ((sr.y + sr.h).max(ar.y + ar.h) + 12.0).min(img_h / scale) * scale;
+                let span_h = (y1 - y0).max(4.0);
+                raster::fill_rect(img, av * scale - line_t / 2.0, y0, line_t, span_h, anchor_h);
+                raster::fill_rect(img, mv * scale - line_t / 2.0, y0, line_t, span_h, red_line);
+                let mid_y = (sy + sh / 2.0).clamp(4.0, (img_h - 4.0).max(4.0));
+                let x_lo = mv.min(av) * scale;
+                let x_hi = mv.max(av) * scale;
+                raster::fill_rect(img, x_lo, mid_y - tick_t / 2.0, (x_hi - x_lo).max(line_t), tick_t, red_line);
+            } else {
+                let x0 = (sr.x.min(ar.x) - 12.0).max(0.0) * scale;
+                let x1 = ((sr.x + sr.w).max(ar.x + ar.w) + 12.0).min(img_w / scale) * scale;
+                let span_w = (x1 - x0).max(4.0);
+                raster::fill_rect(img, x0, av * scale - line_t / 2.0, span_w, line_t, anchor_v);
+                raster::fill_rect(img, x0, mv * scale - line_t / 2.0, span_w, line_t, red_line);
+                let mid_x = (sx + sw / 2.0).clamp(4.0, (img_w - 4.0).max(4.0));
+                let y_lo = mv.min(av) * scale;
+                let y_hi = mv.max(av) * scale;
+                raster::fill_rect(img, mid_x - tick_t / 2.0, y_lo, tick_t, (y_hi - y_lo).max(line_t), red_line);
+            }
+        }
+
+        let is_right_edge = is_horiz
+            && (f.check == "align.right"
+                || (f.check == "align.grid"
+                    && f.subject
+                        .at
+                        .is_some_and(|at| (at - (sr.x + sr.w)).abs() < (at - sr.x).abs())));
+        let candidates = if is_horiz {
+            let edge_x = f.subject.at.unwrap_or(sr.x) * scale;
+            let mid_y = sy + sh / 2.0 - lh / 2.0;
+            if is_right_edge {
+                let outer_r = f
+                    .anchor
+                    .as_ref()
+                    .and_then(|a| a.at)
+                    .map(|av| av.max(f.subject.at.unwrap_or(sr.x + sr.w)))
+                    .unwrap_or(sr.x + sr.w)
+                    * scale;
+                vec![
+                    (outer_r + 8.0, mid_y),
+                    (edge_x - lw - 8.0, mid_y),
+                    (sx + sw - lw, sy - lh - 6.0),
+                    (sx + sw - lw, sy + sh + 6.0),
+                ]
+            } else {
+                vec![
+                    (edge_x - lw - 8.0, mid_y),
+                    (sx + sw + 8.0, mid_y),
+                    (sx, sy - lh - 6.0),
+                    (sx, sy + sh + 6.0),
+                ]
+            }
+        } else {
+            let cx = sx + sw / 2.0 - lw / 2.0;
+            vec![
+                (cx, sy - lh - 8.0),
+                (cx, sy + sh + 8.0),
+                (sx + sw + 8.0, sy),
+                (sx - lw - 8.0, sy),
+            ]
+        };
+        place_pill_candidates(img, placed, &label, &candidates, white, red_pill, lscale);
+    }
+}
+
+fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highlights: bool) -> Image {
     let mut img = views::fade_toward_white(base, 0.24);
     let css_w = base.width as f64 / scale.max(1e-6);
     let css_h = base.height as f64 / scale.max(1e-6);
@@ -745,9 +918,32 @@ pub fn render_guides(base: &Image, dom: &dyn Dom, scale: f64) -> Image {
         drawn_hy.push(c.pos);
     }
 
-    raster::draw_label(
+    let measurement = if with_align_highlights {
+        align::measure(dom, Target::default(), &Options::default()).ok()
+    } else {
+        None
+    };
+    let visible_findings: Vec<&InstrumentFinding> = measurement
+        .as_ref()
+        .map(|m| {
+            m.findings
+                .iter()
+                .filter(|f| {
+                    let r = &f.subject.rect;
+                    r.w >= 1.0 && r.h >= 1.0 && r.x + r.w > 0.0 && r.y + r.h > 0.0 && r.x < css_w && r.y < css_h
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let legend = if visible_findings.is_empty() {
+        "GUIDES L:BLUE R:INDIGO C:VIOLET ROW:TEAL"
+    } else {
+        "GUIDES L:BLUE R:INDIGO C:VIOLET ROW:TEAL OFF:RED"
+    };
+    let legend_sz = raster::draw_label(
         &mut img,
-        "GUIDES L:BLUE R:INDIGO C:VIOLET ROW:TEAL",
+        legend,
         6.0,
         4.0,
         [244.0, 246.0, 250.0, 255.0],
@@ -755,6 +951,10 @@ pub fn render_guides(base: &Image, dom: &dyn Dom, scale: f64) -> Image {
         1.5,
         3.0,
     );
+    if !visible_findings.is_empty() {
+        let mut placed: Vec<[f64; 4]> = vec![[6.0, 4.0, legend_sz.w, legend_sz.h]];
+        draw_verified_align_highlights(&mut img, &visible_findings, scale, &mut placed);
+    }
 
     img
 }
@@ -1125,8 +1325,13 @@ mod tests {
             parse_views("boxes,guides,squint").unwrap(),
             vec![ViewKind::Boxes, ViewKind::Guides, ViewKind::Squint]
         );
+        assert_eq!(
+            parse_views("guides-hairlines").unwrap(),
+            vec![ViewKind::GuidesHairlines]
+        );
         assert_eq!(parse_views("grey,gray").unwrap(), vec![ViewKind::Gray]);
         assert_eq!(parse_views("all").unwrap(), ALL_VIEWS.to_vec());
+        assert!(!ALL_VIEWS.contains(&ViewKind::GuidesHairlines));
         assert!(parse_views("nope").is_err());
         assert!(parse_views("").is_err());
     }
@@ -1147,5 +1352,58 @@ mod tests {
         assert!((parse_alpha("rgba(255, 0, 0, 0.5)") - 0.5).abs() < 1e-6);
         assert!((parse_alpha("rgb(255 0 0 / 50%)") - 0.5).abs() < 1e-6);
         assert_eq!(parse_alpha("rgb(10, 20, 30)"), 1.0);
+    }
+
+    #[test]
+    fn format_px_compact_drops_integer_decimals() {
+        assert_eq!(format_px_compact(2.0), "2");
+        assert_eq!(format_px_compact(-4.01), "4");
+        assert_eq!(format_px_compact(1.5), "1.5");
+    }
+
+    #[test]
+    fn draw_verified_align_highlights_paints_red_callout_and_label() {
+        use impeccable_core::instruments::{Crop, DocRect, Fix, Measure, Severity, Subject};
+
+        let mut img = raster::create_image(640, 480, [255, 255, 255, 255]);
+        let f = InstrumentFinding {
+            instrument: "align".into(),
+            check: "align.left".into(),
+            severity: Severity::Warn,
+            summary: "Move .b 2px left".into(),
+            group: "g1".into(),
+            measure: Measure { value: -2.0, unit: "px".into(), window: Some([0.5, 4.0]) },
+            fix: Some(Fix { selector: ".b".into(), px: 2.0, direction: "left".into() }),
+            why: "stacked".into(),
+            crop: Crop { rect: DocRect { x: 80.0, y: 40.0, w: 300.0, h: 160.0 }, scale: 2.0 },
+            marks: Vec::new(),
+            subject: Subject {
+                selector: ".b".into(),
+                label: "b".into(),
+                kind: "surface".into(),
+                rect: DocRect { x: 102.0, y: 120.0, w: 220.0, h: 40.0 },
+                at: Some(102.0),
+                measured_by: "border box".into(),
+            },
+            anchor: Some(Subject {
+                selector: ".a".into(),
+                label: "a".into(),
+                kind: "surface".into(),
+                rect: DocRect { x: 100.0, y: 60.0, w: 220.0, h: 40.0 },
+                at: Some(100.0),
+                measured_by: "border box".into(),
+            }),
+        };
+        assert_eq!(align_pill_info(&f), ("L 2PX".to_string(), true));
+
+        let mut placed = vec![[6.0, 4.0, 260.0, 18.0]];
+        draw_verified_align_highlights(&mut img, &[&f], 1.0, &mut placed);
+        let red_px = img
+            .data
+            .chunks_exact(4)
+            .filter(|p| p[0] > 180 && p[1] < 70 && p[2] < 70)
+            .count();
+        assert!(red_px > 200, "expected crisp red highlight + pill, got {red_px}");
+        assert_eq!(placed.len(), 2, "callout pill should be placed without collision");
     }
 }

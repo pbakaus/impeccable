@@ -174,3 +174,35 @@ fn views_and_sheet_render_deterministically() {
         assert!(!dir.join("default-sheet").join(omitted).exists(), "default sheet unexpectedly rendered {omitted}");
     }
 }
+
+#[test]
+fn guides_is_identical_to_hairlines_on_clean_page_and_highlights_verified_2px_shift() {
+    if !has_browser() {
+        eprintln!("skip: no installed browser found");
+        return;
+    }
+    let dir = scratch("guides-align");
+    let page = |shift: &str| {
+        format!(
+            r#"<!doctype html><style>
+              body {{ margin: 0; padding: 48px; background: #fff; }}
+              .b {{ width: 280px; height: 40px; background: #3a5bd9; margin-bottom: 16px; }}
+            </style>
+            <div class="b"></div><div class="b"></div><div class="b" style="{shift}"></div>"#
+        )
+    };
+    std::fs::write(dir.join("clean.html"), page("")).unwrap();
+    std::fs::write(dir.join("shifted.html"), page("margin-left: 2px")).unwrap();
+
+    let out_clean = run(&dir, &["clean.html", "--viewport", "640x480", "--view", "guides,guides-hairlines", "--out", "clean"]);
+    assert_eq!(out_clean.status.code(), Some(0), "{}", String::from_utf8_lossy(&out_clean.stderr));
+    let clean_g = std::fs::read(dir.join("clean/640x480-guides.png")).unwrap();
+    let clean_h = std::fs::read(dir.join("clean/640x480-guides-hairlines.png")).unwrap();
+    assert_eq!(clean_g, clean_h, "clean page guides must be byte-identical to hairlines-only");
+
+    let out_shift = run(&dir, &["shifted.html", "--viewport", "640x480", "--view", "guides,guides-hairlines", "--out", "shifted"]);
+    assert_eq!(out_shift.status.code(), Some(0), "{}", String::from_utf8_lossy(&out_shift.stderr));
+    let shift_g = std::fs::read(dir.join("shifted/640x480-guides.png")).unwrap();
+    let shift_h = std::fs::read(dir.join("shifted/640x480-guides-hairlines.png")).unwrap();
+    assert_ne!(shift_g, shift_h, "verified 2px shift must paint align highlight onto guides");
+}

@@ -30,7 +30,7 @@ const OUT_ROOT = process.env.VIEWS_EVAL_OUT || '/tmp/impeccable-views-eval-resul
 const LEDGER_PATH = process.env.IMPECCABLE_USAGE_LOG
   || '/Users/paulbakaus/wt/impeccable-evals/ren-2619-launch/output/usage-ledger.jsonl';
 
-const ALL_ARMS = ['raw', 'boxes', 'guides', 'gaps', 'squint', 'gray', 'notan', 'weight', 'mirror', 'sheet'];
+const ALL_ARMS = ['raw', 'boxes', 'guides-hairlines', 'guides', 'gaps', 'squint', 'gray', 'notan', 'weight', 'mirror', 'sheet'];
 
 // Verified rate cards from impeccable-evals/runner/workers/claude-backend.ts & runner/lib/usage-ledger.ts
 function getRates(model, now = new Date()) {
@@ -63,7 +63,7 @@ function getRates(model, now = new Date()) {
 const SYSTEM_PROMPT = `You are a visual UI design reviewer auditing a 1440x900 webpage capture for concrete layout or visual defects.
 
 Check for genuine, clearly visible defects among these categories:
-- alignment_shift: an element or block shifted off a shared alignment axis (left, right, top, or baseline) by ~2-8px relative to its aligned peers.
+- alignment_shift: an element or block shifted off a shared alignment axis (left, right, top, or baseline) by ~2-16px relative to its aligned peers.
 - off_scale_gap: a single sibling gap that is noticeably off-scale or inconsistent with its sibling spacing rhythm.
 - equalized_gaps: intra-group spacing (inside cards, headings, or nav groups) equalized with inter-group spacing so visual grouping breaks down.
 - demoted_contrast: a primary action button or key active control whose contrast is washed out / demoted into the background so it loses prominence and legibility.
@@ -84,12 +84,14 @@ Respond ONLY with valid JSON matching this schema (no markdown fences):
 }
 List at most 3 highest-confidence findings.`;
 
-// Fixed user prompt; views labelled ONLY by their names.
+// Fixed user prompt; views labelled ONLY by their names (both guides arms
+// carry the identical label "guides" so the prompt never leaks the ablation).
 function buildUserPrompt(arm) {
   if (arm === 'raw') {
     return 'Image 1: screenshot. Audit the webpage for any genuine visual or layout defect and respond with JSON only.';
   }
-  return `Image 1: screenshot. Image 2: ${arm}. Audit the webpage for any genuine visual or layout defect and respond with JSON only.`;
+  const label = arm === 'guides-hairlines' ? 'guides' : arm;
+  return `Image 1: screenshot. Image 2: ${label}. Audit the webpage for any genuine visual or layout defect and respond with JSON only.`;
 }
 
 // Load keys into a private map (never printed, never exported to child env).
@@ -126,7 +128,11 @@ function logLedger(entry) {
     schemaVersion: 1,
     eventId: randomUUID(),
     at: new Date().toISOString(),
-    context: { ticket: 'REN-2635', agent: 'impeccable-views', suite: 'shot-views-48' },
+    context: {
+      ticket: 'REN-2635',
+      agent: process.env.VIEWS_EVAL_AGENT || 'impeccable-instruments',
+      suite: process.env.VIEWS_EVAL_SUITE || 'shot-views-align-integration',
+    },
     ...entry,
   };
   fs.appendFileSync(LEDGER_PATH, JSON.stringify(rec) + '\n', { mode: 0o600 });
@@ -161,7 +167,8 @@ function shuffleSeeded(arr, seed) {
 
 function categoryForDefect(defectType) {
   switch (defectType) {
-    case 'shift': return 'alignment_shift';
+    case 'shift':
+    case 'structural_shift': return 'alignment_shift';
     case 'off_scale_gap': return 'off_scale_gap';
     case 'equalized_gaps': return 'equalized_gaps';
     case 'demoted_cta': return 'demoted_contrast';
@@ -463,6 +470,10 @@ function printModelReport(model, cases, arms, results) {
     ['shift 2px', (c) => c.defectType === 'shift' && c.magnitude === '2px'],
     ['shift 4px', (c) => c.defectType === 'shift' && c.magnitude === '4px'],
     ['shift 8px', (c) => c.defectType === 'shift' && c.magnitude === '8px'],
+    ['structural right-edge', (c) => c.defectType === 'structural_shift' && c.magnitude === 'right-edge'],
+    ['structural card-edge', (c) => c.defectType === 'structural_shift' && c.magnitude === 'card-edge'],
+    ['structural column-top', (c) => c.defectType === 'structural_shift' && c.magnitude === 'column-top'],
+    ['structural (all)', (c) => c.defectType === 'structural_shift'],
     ['off_scale_gap', (c) => c.defectType === 'off_scale_gap'],
     ['equalized_gaps', (c) => c.defectType === 'equalized_gaps'],
     ['demoted_cta', (c) => c.defectType === 'demoted_cta'],
@@ -470,11 +481,12 @@ function printModelReport(model, cases, arms, results) {
     ['clean (FP)', (c) => c.defectType === 'clean'],
   ];
 
-  console.log(`\n### ${model} — Localisation (loc/6; FP/6 for clean) by Defect Type & Size\n`);
+  console.log(`\n### ${model} — Localisation (loc/N; FP/N for clean) by Defect Type & Size\n`);
   console.log(`| Defect | ${arms.join(' | ')} |`);
   console.log(`|---|${arms.map(() => '---:').join('|')}|`);
   for (const [label, pred] of buckets) {
     const subCases = cases.filter(pred);
+    if (subCases.length === 0) continue;
     const cells = arms.map((arm) => {
       if (label === 'clean (FP)') {
         const fp = subCases.filter((c) => lookup.get(`${c.id}|${arm}`)?.score.falsePositive).length;
@@ -505,6 +517,7 @@ function parseArgs(argv) {
     cap: 15.0,
     concurrency: 3,
     cases: null,
+    preset: null,
     thinking: 'LOW',
     retryErrors: false,
   };
@@ -518,11 +531,34 @@ function parseArgs(argv) {
     else if (a === '--model' && argv[i + 1]) opts.models = [argv[++i].trim()];
     else if (a === '--arms' && argv[i + 1]) opts.arms = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--cases' && argv[i + 1]) opts.cases = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--preset' && argv[i + 1]) opts.preset = argv[++i].trim();
     else if (a === '--cap' && argv[i + 1]) opts.cap = parseFloat(argv[++i]);
     else if (a === '--thinking' && argv[i + 1]) opts.thinking = argv[++i].trim().toUpperCase();
     else if (a === '--concurrency' && argv[i + 1]) opts.concurrency = Math.max(1, parseInt(argv[++i], 10) || 3);
   }
   return opts;
+}
+
+function selectPresetCases(allCases, preset) {
+  if (preset !== 'align-eval') {
+    throw new Error(`Unknown preset "${preset}". Supported: align-eval`);
+  }
+  // 36-case balanced alignment + structural + clean + distractor suite:
+  //   all 18 original shifts (6x 2px, 6x 4px, 6x 8px)
+  // + all 6 structural alignment defects (2 right-edge, 2 card-edge, 2 column-top)
+  // + all 6 clean controls
+  // + 6 non-alignment distractors (first 2 each of off_scale_gap, demoted_cta, near_dup_radius)
+  const keepTypes = new Set(['shift', 'structural_shift', 'clean']);
+  const distractorLimits = { off_scale_gap: 2, demoted_cta: 2, near_dup_radius: 2 };
+  const distractorSeen = { off_scale_gap: 0, demoted_cta: 0, near_dup_radius: 0 };
+  return allCases.filter((c) => {
+    if (keepTypes.has(c.defectType)) return true;
+    if (c.defectType in distractorLimits && distractorSeen[c.defectType] < distractorLimits[c.defectType]) {
+      distractorSeen[c.defectType]++;
+      return true;
+    }
+    return false;
+  });
 }
 
 async function main() {
@@ -533,7 +569,9 @@ async function main() {
     process.exit(1);
   }
   const gt = JSON.parse(fs.readFileSync(gtPath, 'utf8'));
-  const cases = opts.cases ? gt.cases.filter((c) => opts.cases.includes(c.id)) : gt.cases;
+  let cases = gt.cases;
+  if (opts.preset) cases = selectPresetCases(cases, opts.preset);
+  if (opts.cases) cases = cases.filter((c) => opts.cases.includes(c.id));
 
   let grandEstNoCache = 0;
   let grandEstCache = 0;

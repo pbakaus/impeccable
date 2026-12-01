@@ -354,6 +354,44 @@ const RAW_CASES = [
     summary: 'Quickstart shell code card has oversized 22px rounded corners vs 4px radius across sibling panels.',
   },
 
+  // ===================== STRUCTURAL ALIGNMENT (6: 2 right-edge, 2 card-edge, 2 column-top) =====================
+  {
+    base: 'settings', defectType: 'structural_shift', magnitude: 'right-edge',
+    selector: '#toggle-2', css: '#toggle-2 { margin-right: 10px !important; }',
+    locationKeywords: ['deploy marker', 'second', 'middle', 'toggle', 'row', 'retention', 'right'],
+    summary: 'Middle notification row ("Deploy marker annotations") ends 10px short of the stacked toggle rows right edge.',
+  },
+  {
+    base: 'landing', defectType: 'structural_shift', magnitude: 'right-edge',
+    selector: '.panel-head span:last-child', css: '.panel-head span:last-child { margin-right: 8px !important; }',
+    locationKeywords: ['sample telemetry', 'panel', 'telemetry', 'header', 'right', 'hero'],
+    summary: 'Hero telemetry panel header label ("sample telemetry") ends 8px left of the right edge shared by the metrics and bar chart below it.',
+  },
+  {
+    base: 'settings', defectType: 'structural_shift', magnitude: 'card-edge',
+    selector: '#card-retention', css: '#card-retention { margin-right: 12px !important; }',
+    locationKeywords: ['retention', 'notification', 'second', 'middle', 'card', 'right'],
+    summary: 'Retention & notifications card ends 12px short of the right edge shared by the page header and sibling cards.',
+  },
+  {
+    base: 'pricing', defectType: 'structural_shift', magnitude: 'card-edge',
+    selector: '#plan-enterprise', css: '#plan-enterprise { margin-right: 10px !important; }',
+    locationKeywords: ['enterprise', 'third', 'right', 'card', 'plan', 'edge'],
+    summary: 'Enterprise pricing card ends 10px short of the page right margin shared by the header and guarantee row.',
+  },
+  {
+    base: 'landing', defectType: 'structural_shift', magnitude: 'column-top',
+    selector: '.hero-panel', css: '.hero-panel { margin-top: 14px !important; }',
+    locationKeywords: ['panel', 'telemetry', 'hero', 'right', 'column', 'top', 'down', 'vertical'],
+    summary: 'Hero telemetry card column starts 14px below the top of the adjacent hero copy column.',
+  },
+  {
+    base: 'pricing', defectType: 'structural_shift', magnitude: 'column-top',
+    selector: '.guarantee .g-item:nth-child(2)', css: '.guarantee .g-item:nth-child(2) { margin-top: 12px !important; }',
+    locationKeywords: ['instant export', 'middle', 'second', 'guarantee', 'column', 'top', 'down', 'vertical'],
+    summary: 'Middle guarantee column ("Instant export") starts 12px below its sibling columns in the bottom row.',
+  },
+
   // ===================== CLEAN CONTROLS (6) =====================
   { base: 'landing', defectType: 'clean', magnitude: 'none', selector: null, css: '', locationKeywords: [], summary: 'Clean control (landing).' },
   { base: 'pricing', defectType: 'clean', magnitude: 'none', selector: null, css: '', locationKeywords: [], summary: 'Clean control (pricing).' },
@@ -456,9 +494,12 @@ async function main() {
     }
 
     try {
+      const viewSpec = process.env.VIEWS_SPEC || 'all,guides-hairlines';
+      const args = ['shot', target, '--viewport', '1440x900', '--view', viewSpec, '--out', outDir];
+      if (!process.env.VIEWS_NO_SHEET) args.push('--sheet');
       await execFileAsync(
         BIN,
-        ['shot', target, '--viewport', '1440x900', '--view', 'all', '--sheet', '--out', outDir],
+        args,
         {
           env: {
             ...process.env,
@@ -480,6 +521,7 @@ async function main() {
       views: {
         boxes: path.join(outDir, '1440x900-boxes.png'),
         guides: path.join(outDir, '1440x900-guides.png'),
+        'guides-hairlines': path.join(outDir, '1440x900-guides-hairlines.png'),
         gaps: path.join(outDir, '1440x900-gaps.png'),
         squint: path.join(outDir, '1440x900-squint.png'),
         gray: path.join(outDir, '1440x900-gray.png'),
