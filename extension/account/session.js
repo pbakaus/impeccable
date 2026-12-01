@@ -102,6 +102,9 @@ function planOf(plan) {
 const CREATE_WHY = { 404: 'unavailable', 409: 'limit', 429: 'quota' };
 /** The server's refusal of a person whose account has no Impeccable Pro: it decides on every request, never this code. */
 const notPro = (answer) => answer?.status === 403 && answer.json?.error === 'not-pro';
+/** How long asking whether sign-in is offered may take, each read and its body: past it, no. */
+export const OFFER_DEADLINE_MS = 4000;
+const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
 
 /**
  * A session against the server `issuer()` names. `fetch` and `store` are the network and the disk; `launch` opens
@@ -298,9 +301,13 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       try {
         const at = issuer();
         const read = { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' };
-        const [door, meta] = await Promise.all([fetch(`${resourceFor(at)}/me?probe=1`, read), fetch(metadataUrl(at), read)]);
-        if (door.status !== 401 || !meta.ok) return false;
-        return (await meta.json().catch(() => null))?.impeccable_sign_in_offered === true;
+        // The door first: anything but a 401 is no at once. Each read has a deadline, its body included, so a slow
+        // server reads as no rather than holding the panel (and its Scan) on loading.
+        const door = await within(fetch(`${resourceFor(at)}/me?probe=1`, read));
+        if (door.status !== 401) return false;
+        const meta = await within(fetch(metadataUrl(at), read));
+        if (!meta.ok) return false;
+        return (await within(meta.json()))?.impeccable_sign_in_offered === true;
       } catch {
         return false;
       }

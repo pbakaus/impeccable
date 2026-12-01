@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 import { CLIENT_ID, PRODUCTION, authorizeUrl, challengeFor, issuerAllowed, readCallback, readMetadata } from '../extension/account/flow.js';
-import { createSession, idbStore } from '../extension/account/session.js';
+import { OFFER_DEADLINE_MS, createSession, idbStore } from '../extension/account/session.js';
 
 const ISSUER = PRODUCTION;
 const REDIRECT = 'https://ext.chromiumapp.org/callback';
@@ -87,8 +87,9 @@ describe('account sign-in flow', () => {
 // `use` is the one in use, which a test may change mid-way.
 const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
-// `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out.
-function harness({ grant = null, me = 401, offered = true, launched, issuers = [ISSUER], gated = true } = {}) {
+// `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
+// never answers.
+function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
   const gates = [];
@@ -103,7 +104,7 @@ function harness({ grant = null, me = 401, offered = true, launched, issuers = [
     const meta = offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
-      [`${at}/.well-known/oauth-authorization-server`]: () => json(200, meta),
+      [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
       [meta.token_endpoint]: (init) => {
         const body = new URLSearchParams(String(init.body));
         if (body.get('grant_type') === 'refresh_token' && !live.has(body.get('refresh_token'))) return json(400, { error: 'invalid_grant' });
@@ -169,6 +170,19 @@ describe('account session', () => {
       assert.equal(await session.available(), available);
     });
   }
+
+  // A server that never says whether it offers sign-in reads as no once the deadline passes, so the panel leaves
+  // loading for Scan rather than waiting on it.
+  it('takes metadata that never answers as sign-in off, at the deadline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session } = harness({ stalls: true });
+    let answer;
+    const asked = session.available().then((value) => { answer = value; });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    t.mock.timers.tick(OFFER_DEADLINE_MS);
+    await asked;
+    assert.equal(answer, false);
+  });
 
   // Catches a write said saved before its transaction committed: a rotated refresh token, or a sign-out, lost to an abort.
   it('says an account record is saved only once the disk committed it', async () => {
