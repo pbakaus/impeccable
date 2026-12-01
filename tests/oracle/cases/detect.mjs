@@ -60,7 +60,7 @@ const GIT_ENV = {
 };
 const git = (ws, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.defaultBranch=main', ...args], { cwd: ws, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
 const FLAGGED_CSS = '.a { font-family: Inter, sans-serif; }\n';
-function stageChangedRepo(ws, { dirty = true } = {}) {
+function stageChangedRepo(ws, { dirty = true, branch = false } = {}) {
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
     fs.writeFileSync(path.join(ws, rel), text);
@@ -72,6 +72,14 @@ function stageChangedRepo(ws, { dirty = true } = {}) {
   git(ws, 'init', '-q');
   git(ws, 'add', '.');
   git(ws, 'commit', '-qm', 'init');
+  // A committed UI file on a feature branch. A clean work tree makes bare
+  // `--changed` scan nothing; `--changed=main` still sees this file.
+  if (branch) {
+    git(ws, 'checkout', '-q', '-b', 'feature');
+    put('src/branch.css', FLAGGED_CSS);
+    git(ws, 'add', 'src/branch.css');
+    git(ws, 'commit', '-qm', 'branch');
+  }
   if (!dirty) return;
   put('src/modified.css', FLAGGED_CSS);
   fs.rmSync(path.join(ws, 'src/deleted.css'));
@@ -219,6 +227,8 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-changed-clean-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--json', '--changed'] },
     { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
     { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
+    { id: 'detect-changed-base-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false, branch: true }), args: ['--no-config', '--json', '--changed=main'] },
+    { id: 'detect-changed-base-bad-ref', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--json', '--changed=no-such-ref'] },
     { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },
     {
       id: 'detect-sarif', verb: 'detect',
