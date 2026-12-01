@@ -260,6 +260,13 @@ function Thumb({ url }: { url?: string }) {
       args: ['--no-config', '--json', `<REPO>/tests/fixtures/antipatterns/layout.html`, 'does-not-exist.html'],
       isolateHome: false,
     },
+    // #1713: a clean target next to one that cannot be scanned prints no
+    // `[]`, so the failed run cannot read as a clean one.
+    {
+      id: 'detect-missing-file-with-clean-json', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'clean.html'), '<!doctype html><title>t</title><p>Hi</p>\n'),
+      args: ['--no-config', '--json', 'clean.html', 'does-not-exist.html'],
+    },
     {
       id: 'detect-unreadable-file-json', verb: 'detect',
       setup: (ws) => {
