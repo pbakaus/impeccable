@@ -544,16 +544,18 @@ const SIBLING_DIR = ASSET.slice('impeccable-'.length).replace(/\.exe$/, '');
 // Args for a run that reaches the cached engine (a copy of cmd.exe on Windows).
 const CACHED_ARGS = WINDOWS ? ['/d', '/c', 'echo verified-engine'] : ['engine-probe'];
 
-async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, args = ['engine-probe'] }) {
+async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'] }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-sibling-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // A space and a parenthesis, as in C:\\Program Files (x86).
   const scripts = path.join(root, 'skill (scripts)');
   const home = path.join(root, 'home');
   const cache = path.join(root, 'ca (che)');
-  const sibling = path.join(scripts, 'bin', SIBLING_DIR, BIN);
+  // The stand-in engine sits in the sibling slot, or at the unversioned home path.
+  const sibling = slot === 'home' ? path.join(home, '.impeccable', 'bin', BIN) : path.join(scripts, 'bin', SIBLING_DIR, BIN);
   fs.mkdirSync(path.dirname(sibling), { recursive: true });
-  fs.mkdirSync(home);
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
   // A digest the cached engine does not hash to: running it proves the stamp
   // was honored in a path with a space and a parenthesis, without a rehash.
@@ -609,6 +611,25 @@ async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cache
 
 test('launcher runs a sibling engine that reports the pinned version', async t => {
   const result = await runWithSibling(t, { version: '0.0.0-test' });
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.match(result.stdout, /impeccable-engine 0\.0\.0-test/);
+  assert.equal(result.stderr, '');
+  assert.deepEqual(result.requests, []);
+});
+
+test('launcher skips a home engine from another version and runs the cached one', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-old', slot: 'home', cached: true, args: CACHED_ARGS });
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.match(result.stdout, /verified-engine/);
+  assert.doesNotMatch(result.stdout, /impeccable-engine/);
+  for (const part of [path.join('.impeccable', 'bin', BIN), '0.0.0-old', '0.0.0-test']) {
+    assert.ok(result.stderr.includes(part), result.stderr);
+  }
+  assert.deepEqual(result.requests, []);
+});
+
+test('launcher runs a home engine that reports the pinned version', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-test', slot: 'home' });
   assert.equal(result.status, 0, JSON.stringify(result));
   assert.match(result.stdout, /impeccable-engine 0\.0\.0-test/);
   assert.equal(result.stderr, '');

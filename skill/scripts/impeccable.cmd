@@ -13,7 +13,9 @@ rem - The unversioned user binary and the PATH candidate are validated with
 rem   the engine-probe handshake (see :probe) so the retired 3.x npm CLI,
 rem   whose bin is also named impeccable, is never exec'd. The sibling binary
 rem   must also report the version in VERSION: it is not tracked, so a skill
-rem   upgrade can leave an old engine in place. IMPECCABLE_BIN stays trusted.
+rem   upgrade can leave an old engine in place. The user binary outlives every
+rem   skill upgrade, so it must report that version too. IMPECCABLE_BIN stays
+rem   trusted.
 rem - Downloads and the version-pinned cache are verified via certutil
 rem   against engine-checksums.txt next to this file, and fail closed; a
 rem   .verified stamp lets later runs skip hashing the cache while it holds
@@ -52,7 +54,15 @@ set "home_bin=%USERPROFILE%\.impeccable\bin\impeccable.exe"
 if not exist "%home_bin%" goto no_home_bin
 if defined IMPECCABLE_LAUNCHER_PROBE goto no_home_bin
 call :probe "%home_bin%"
-if not "%probe_ok%"=="1" goto no_home_bin
+if not "%probe_ok%"=="1" goto home_bin_stale
+if not defined version goto home_bin_ok
+if "%probe_version%"=="%version%" goto home_bin_ok
+:home_bin_stale
+if not defined version goto no_home_bin
+if not defined probe_version set "probe_version=unknown"
+echo impeccable: skipping "%home_bin%": it reports engine %probe_version% but this skill pins %version%; delete it to stop this warning 1>&2
+goto no_home_bin
+:home_bin_ok
 set "run=%home_bin%"
 goto run
 :no_home_bin
