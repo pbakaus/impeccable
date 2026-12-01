@@ -1505,6 +1505,46 @@ pub fn extract_runner_error_message(output: &str, command: &str) -> Option<Strin
 // Subprocess runners
 // ---------------------------------------------------------------------------
 
+/// The spawned CLI keeps its own sandbox and permission checks unless the
+/// user opts out.
+fn bypass_permissions(env: &Env) -> bool {
+    impeccable_context::util::truthy_env(env, "IMPECCABLE_LIVE_COPY_AGENT_BYPASS_PERMISSIONS")
+}
+
+fn codex_args(cwd: &str, env: &Env, result_path: &str) -> Vec<String> {
+    let effort = match env.get("IMPECCABLE_LIVE_COPY_AGENT_EFFORT") {
+        Some(v) if !v.is_empty() => v.clone(),
+        _ => "low".to_string(),
+    };
+    let mut args: Vec<String> = vec!["exec".into(), "--cd".into(), cwd.to_string()];
+    if bypass_permissions(env) {
+        args.push("--dangerously-bypass-approvals-and-sandbox".into());
+    } else {
+        // The bypass flag also waived codex's git-repo requirement; a plain
+        // static folder has to keep working without it.
+        args.extend([
+            "--sandbox".into(),
+            "workspace-write".into(),
+            "--skip-git-repo-check".into(),
+        ]);
+    }
+    args.extend([
+        "--ephemeral".into(),
+        "--output-last-message".into(),
+        result_path.to_string(),
+        "-c".into(),
+        format!("model_reasoning_effort=\"{}\"", effort),
+    ]);
+    if let Some(model) = env.get("IMPECCABLE_LIVE_COPY_AGENT_MODEL") {
+        if !model.is_empty() {
+            args.push("--model".into());
+            args.push(model.clone());
+        }
+    }
+    args.push("-".into());
+    args
+}
+
 fn run_codex(
     prompt: &str,
     cwd: &str,
@@ -1513,20 +1553,22 @@ fn run_codex(
     log_path: &str,
     timeout_ms: Option<f64>,
 ) -> Result<(), String> {
-    let effort = match env.get("IMPECCABLE_LIVE_COPY_AGENT_EFFORT") {
-        Some(v) if !v.is_empty() => v.clone(),
-        _ => "low".to_string(),
+    let args = codex_args(cwd, env, result_path);
+    run_agent_process("codex", &args, prompt, cwd, env, log_path, timeout_ms, None)
+}
+
+fn claude_args(env: &Env) -> Vec<String> {
+    let mode = if bypass_permissions(env) {
+        "bypassPermissions"
+    } else {
+        "acceptEdits"
     };
     let mut args: Vec<String> = vec![
-        "exec".into(),
-        "--cd".into(),
-        cwd.to_string(),
-        "--dangerously-bypass-approvals-and-sandbox".into(),
-        "--ephemeral".into(),
-        "--output-last-message".into(),
-        result_path.to_string(),
-        "-c".into(),
-        format!("model_reasoning_effort=\"{}\"", effort),
+        "--print".into(),
+        "--permission-mode".into(),
+        mode.into(),
+        "--output-format".into(),
+        "json".into(),
     ];
     if let Some(model) = env.get("IMPECCABLE_LIVE_COPY_AGENT_MODEL") {
         if !model.is_empty() {
@@ -1534,8 +1576,7 @@ fn run_codex(
             args.push(model.clone());
         }
     }
-    args.push("-".into());
-    run_agent_process("codex", &args, prompt, cwd, env, log_path, timeout_ms, None)
+    args
 }
 
 fn run_claude(
@@ -1546,19 +1587,7 @@ fn run_claude(
     log_path: &str,
     timeout_ms: Option<f64>,
 ) -> Result<(), String> {
-    let mut args: Vec<String> = vec![
-        "--print".into(),
-        "--permission-mode".into(),
-        "bypassPermissions".into(),
-        "--output-format".into(),
-        "json".into(),
-    ];
-    if let Some(model) = env.get("IMPECCABLE_LIVE_COPY_AGENT_MODEL") {
-        if !model.is_empty() {
-            args.push("--model".into());
-            args.push(model.clone());
-        }
-    }
+    let args = claude_args(env);
     run_agent_process(
         "claude",
         &args,
@@ -1702,4 +1731,38 @@ fn run_agent_process(
             .unwrap_or_else(|| "null".to_string()),
     };
     Err(format!("{} exited with {}", command, what))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_pair(args: &[String], a: &str, b: &str) -> bool {
+        args.windows(2).any(|w| w[0] == a && w[1] == b)
+    }
+
+    #[test]
+    fn spawned_clis_keep_their_guards_by_default() {
+        let mut off = Env::new();
+        off.insert("IMPECCABLE_LIVE_COPY_AGENT_BYPASS_PERMISSIONS".into(), "0".into());
+        for env in [Env::new(), off] {
+            let codex = codex_args("/p", &env, "/r");
+            assert!(has_pair(&codex, "--sandbox", "workspace-write"));
+            assert!(codex.contains(&"--skip-git-repo-check".to_string()));
+            assert!(!codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+            let claude = claude_args(&env);
+            assert!(has_pair(&claude, "--permission-mode", "acceptEdits"));
+            assert!(!claude.contains(&"bypassPermissions".to_string()));
+        }
+    }
+
+    #[test]
+    fn bypass_is_opt_in() {
+        let mut env = Env::new();
+        env.insert("IMPECCABLE_LIVE_COPY_AGENT_BYPASS_PERMISSIONS".into(), "1".into());
+        let codex = codex_args("/p", &env, "/r");
+        assert!(codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(!codex.contains(&"--sandbox".to_string()));
+        assert!(claude_args(&env).contains(&"bypassPermissions".to_string()));
+    }
 }
