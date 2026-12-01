@@ -462,7 +462,10 @@ fn centred_width_gap(el: &StaticElement<'_>, style: &StyleValues) -> Option<f64>
     let calc = |v: &str| v.trim().strip_prefix("calc(").and_then(|v| v.strip_suffix(')')).map(str::to_string);
     // A bare `100% - 32px` is only valid as a `min()` arm, or inside `calc()`.
     let arms: Vec<String> = match width.strip_prefix("min(").and_then(|v| v.strip_suffix(')')) {
-        Some(args) => args.split(',').map(|a| calc(a).unwrap_or_else(|| a.to_string())).collect(),
+        Some(args) => impeccable_core::color::split_top_level_commas(args)
+            .into_iter()
+            .map(|a| calc(&a).unwrap_or(a))
+            .collect(),
         None => vec![calc(&width)?],
     };
     arms.iter()

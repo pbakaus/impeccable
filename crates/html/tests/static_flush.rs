@@ -572,4 +572,10 @@ fn logical_margins_and_invalid_widths() {
     assert_eq!(band("margin-inline: 24px 0;"), vec!["<section> \"b\": children flush against bg on right (no inset)".to_string()]);
     assert_eq!(band("width: calc(100%-32px); margin-inline: auto;"), flush);
     assert_eq!(band("width: 100% - 32px; margin-inline: auto;"), flush);
+    // An arm of a nested max() is not an arm of the min().
+    assert_eq!(band("width: min(900px, max(100%, 100% - 40px, 50%)); margin-inline: auto;"), flush);
+    assert_eq!(
+        band("--g: 32px; width: min(1160px, 100% - var(--g)); margin-inline: auto;"),
+        Vec::<String>::new()
+    );
 }
