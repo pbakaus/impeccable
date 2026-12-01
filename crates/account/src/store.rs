@@ -343,7 +343,7 @@ impl Store {
     /// A sign-in kept in the keychain reads as signed out in a build that may
     /// not use it, so nothing downstream ever asks the keychain for its secret.
     pub fn try_state(&self) -> Result<Option<State>, String> {
-        Ok(self.recorded_state()?.map(|mut state| {
+        Ok(self.try_recorded_state()?.map(|mut state| {
             if state.backend == Backend::Keychain && !keychain::AVAILABLE {
                 state.signed_in = false;
             }
@@ -356,12 +356,16 @@ impl Store {
         !keychain::AVAILABLE
             && self
                 .recorded_state()
-                .ok()
-                .flatten()
                 .is_some_and(|s| s.signed_in && s.backend == Backend::Keychain)
     }
 
-    fn recorded_state(&self) -> Result<Option<State>, String> {
+    /// The state as written, whatever this build may use: for the sign-in
+    /// lifecycle's generation checks, never to decide that a secret can be read.
+    pub fn recorded_state(&self) -> Option<State> {
+        self.try_recorded_state().ok().flatten()
+    }
+
+    fn try_recorded_state(&self) -> Result<Option<State>, String> {
         let Some(bytes) = read_private(&self.dir.join("state.json"))? else {
             return Ok(None);
         };
