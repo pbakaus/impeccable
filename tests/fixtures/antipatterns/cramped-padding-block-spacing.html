@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Logical Block Spacing: Should Flag vs Should Pass</title>
+  <style>
+    /* Issue #1746: block-axis padding and child margins inset text just
+       like their physical top/bottom equivalents in horizontal writing. */
+    body { margin: 0; padding: 24px; color: #222; background: #fff; font: 16px/1.5 system-ui; }
+    .grid { display: grid; grid-template-columns: 400px 400px; gap: 32px; }
+    h2 { font-size: 24px; line-height: 1.2; }
+    .band { box-sizing: border-box; width: 360px; margin: 24px 0; padding: 0 24px; background: #1e293b; color: #f8fafc; }
+    .band p { margin: 0; }
+    .flag-block-zero { padding-block: 0; }
+    .flag-block-start { padding-block-start: 24px; }
+    .flag-block-end { padding-block-end: 24px; }
+    .flag-block-reset { padding-block: 24px; padding-top: 0; }
+    .pass-block-single { padding-block: 64px; }
+    .pass-block-pair { padding-block: 24px 32px; }
+    .pass-block-longhands { padding-block-start: 24px; padding-block-end: 32px; }
+    .pass-block-margins, .pass-block-margin-longhands { display: flex; flex-direction: column; }
+    .pass-block-margins > div { margin-block: 24px 32px; }
+    .pass-block-margin-longhands > div { margin-block-start: 24px; margin-block-end: 32px; }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div data-col="flag">
+      <h2>Should flag: flush block edges</h2>
+      <section class="flag-block-zero band"><p>Zero block padding leaves both edges flush.</p></section>
+      <section class="flag-block-start band"><p>Only the top edge has padding.</p></section>
+      <section class="flag-block-end band"><p>Only the bottom edge has padding.</p></section>
+      <section class="flag-block-reset band"><p>A later physical declaration resets the top.</p></section>
+    </div>
+    <div data-col="pass">
+      <h2>Should pass: inset block edges</h2>
+      <section class="pass-block-single band"><p>One value insets both block edges.</p></section>
+      <section class="pass-block-pair band"><p>Two values inset the top and bottom.</p></section>
+      <section class="pass-block-longhands band"><p>Each logical longhand insets its edge.</p></section>
+      <section class="pass-block-margins band"><div><p>Child block margins stay inside a flex container.</p></div></section>
+      <section class="pass-block-margin-longhands band"><div><p>Child block margin longhands also inset text.</p></div></section>
+    </div>
+  </div>
+</body>
+</html>

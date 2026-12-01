@@ -594,3 +594,19 @@ fn logical_margins_and_invalid_widths() {
         Vec::<String>::new()
     );
 }
+
+/// Block-axis padding and margins must reach the top/bottom sides (#1746).
+#[test]
+fn the_block_spacing_fixture_reports_exactly_its_flag_column() {
+    let path = fixture("cramped-padding-block-spacing.html").expect("block spacing fixture");
+    let src = std::fs::read_to_string(path).unwrap();
+    let mut flagged: Vec<String> = scan(&src)
+        .iter()
+        .map(|snippet| snippet.split('"').nth(1).unwrap_or_default().to_string())
+        .collect();
+    flagged.sort();
+    assert_eq!(
+        flagged,
+        vec!["flag-block-end", "flag-block-reset", "flag-block-start", "flag-block-zero"],
+    );
+}
