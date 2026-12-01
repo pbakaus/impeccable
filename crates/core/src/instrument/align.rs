@@ -1054,36 +1054,29 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     aligned = true;
                     break;
                 }
-                // Two texts of wildly different sizes (e.g. nav label vs hero
-                // H1) are not baseline peers; spaced mixed-size texts (e.g.
-                // navbar brand and nav links) whose cap-height middles align
-                // are intentionally vertically centred (`align-items: center`).
+                // Baseline comparison applies to tight, single-line typographic
+                // lockups (`gap <= 32px`, `ratio <= 3.0`), not multi-line
+                // descriptions or widely separated columns; mixed-size peers
+                // whose centres meet are intentionally vertically centred.
                 if edge == Edge::Baseline {
-                    if a.text.as_ref().is_some_and(|t| t.single_symbol) || b.text.as_ref().is_some_and(|t| t.single_symbol) {
+                    if gap > 32.0 {
                         continue;
                     }
-                    let (fa, fb) = (a.font_size(), b.font_size());
+                    let (Some(ta), Some(tb)) = (&a.text, &b.text) else { continue };
+                    if ta.single_symbol || tb.single_symbol || ta.lines != 1 || tb.lines != 1 {
+                        continue;
+                    }
+                    let (fa, fb) = (ta.font_size, tb.font_size);
                     let ratio = fa.max(fb) / fa.min(fb).max(1.0);
-                    let max_ratio = if gap <= 24.0 && a.landmark.is_none() { 5.0 } else { 3.0 };
-                    if ratio > max_ratio {
+                    if ratio > 3.0 {
                         continue;
                     }
-                    if let (Some(ta), Some(tb)) = (&a.text, &b.text) {
-                        // A 1-line label intentionally centred vertically against
-                        // a multi-line description (`vertical-align: middle` or
-                        // `align-items: center`) differs on line-1 baseline by
-                        // half a line height by design.
-                        if ta.lines != tb.lines && (a.rect.cy() - b.rect.cy()).abs() < 1.5 {
+                    if (fa - fb).abs() >= 2.0 {
+                        let ca = ta.baseline - ta.cap_height / 2.0;
+                        let cb = tb.baseline - tb.cap_height / 2.0;
+                        if (ca - cb).abs() < MIN_CENTRE_DELTA || (a.rect.cy() - b.rect.cy()).abs() < MIN_CENTRE_DELTA {
                             aligned = true;
                             break;
-                        }
-                        if (fa - fb).abs() >= 2.0 {
-                            let ca = ta.baseline - ta.cap_height / 2.0;
-                            let cb = tb.baseline - tb.cap_height / 2.0;
-                            if (ca - cb).abs() < MIN_CENTRE_DELTA || (a.rect.cy() - b.rect.cy()).abs() < MIN_CENTRE_DELTA {
-                                aligned = true;
-                                break;
-                            }
                         }
                     }
                 }
@@ -1132,12 +1125,11 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     && gap <= 24.0
                     && (large_left_bearing(a) != large_left_bearing(b))
                     && (a.rect.l - b.rect.l).abs() <= 2.0;
-                // Relation-aware max delta: tight adjacent baselines allow up
-                // to 10px, optical side-bearing misses up to 18px, centre-y up
-                // to MAX_DELTA + 2px when escape reading is within window.
+                // Relation-aware max delta: optical side-bearing misses allow
+                // up to 18px, centre-y up to MAX_DELTA + 2px when escape
+                // reading is within window.
                 let within_window = d <= MAX_DELTA
                     || (edge == Edge::CentreY && nearest <= MAX_DELTA && d <= MAX_DELTA + 2.0)
-                    || (edge == Edge::Baseline && gap <= 40.0 && d <= 10.0)
                     || (optical_bearing && d <= 18.0);
                 if eligible && within_window && best.map(|bst| d < bst.3).unwrap_or(true) {
                     best = Some((edge, x, y, d, optical_bearing));
@@ -1415,6 +1407,12 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                 continue;
             }
             let col_top_diff = (rect1.t - rect2.t).abs();
+            // Skip grid/flex rows whose CSS column boxes already start at the
+            // exact same y (`align-items: start`), so font-metric differences
+            // between columns are not reported as layout slips.
+            if col_top_diff < 0.75 {
+                continue;
+            }
             let row_name = container_name(row.el);
             let why = if row_name.is_empty() {
                 format!("adjacent columns in one row, {}px apart", r1(hgap))
@@ -1424,13 +1422,6 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
             match (&a.text, &b.text) {
                 (Some(ta), Some(tb)) => {
                     if hgap > 80.0 {
-                        continue;
-                    }
-                    // Two top-aligned grid columns whose CSS boxes already meet
-                    // at 0px (`align-items: start`) with different font sizes
-                    // (e.g. a 13px monospace label beside 16px prose) differ in
-                    // baseline purely by font metrics, not a layout slip.
-                    if col_top_diff < 0.75 && (ta.font_size - tb.font_size).abs() >= 1.0 {
                         continue;
                     }
                     let ratio = ta.font_size.max(tb.font_size) / ta.font_size.min(tb.font_size).max(1.0);
@@ -1466,12 +1457,6 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     let (ti, bi) = if a.is_text() { (i, j) } else { (j, i) };
                     let (t_atom, b_atom) = (&atoms[ti], &atoms[bi]);
                     let Some(tt) = &t_atom.text else { continue };
-                    // Only compare a text column's cap-top against a card/media
-                    // column when the CSS column tops themselves actually differ
-                    // (not `align-items: start` where boxes already meet at 0px).
-                    if col_top_diff < 0.75 {
-                        continue;
-                    }
                     if min_col_h < 120.0 || b_atom.rect.h() < 100.0 {
                         continue;
                     }
@@ -1498,7 +1483,7 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     });
                 }
                 (None, None) => {
-                    if col_top_diff < 0.75 || min_col_h < 100.0 || a.rect.h().min(b.rect.h()) < 80.0 {
+                    if min_col_h < 100.0 || a.rect.h().min(b.rect.h()) < 80.0 {
                         continue;
                     }
                     let d = (a.rect.t - b.rect.t).abs();
