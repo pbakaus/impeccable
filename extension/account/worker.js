@@ -10,7 +10,6 @@ import { adopt, opensPanel } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
-import { offerPanel, signedIn as pointToolbar, withoutPro } from '../walks/toolbar.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, checkIns } from './waiting.js';
@@ -53,14 +52,17 @@ const proOf = (answer) => (answer.signedIn === false || answer.pro === false ? f
 /** A check-in for an `answer` that says signed in with Pro (waiting.js). */
 const checkedIn = (answer, how) => { if (proOf(answer) === true) void agent.checkIn(how); return answer; };
 
+/** Whether the account signed in had Pro at the last clear answer: null signed out, or not known. */
+let hadPro = null;
 /** What the popup is told of the account. */
 async function status() {
   const answer = await account();
   const signedIn = await session.signedIn().catch(() => false);
-  // The server says who has Impeccable Pro (`pro`), on this and every request: without it, the popup alone.
-  pointToolbar(signedIn && answer.pro !== false);
-  withoutPro(signedIn && answer.pro === false);
-  void agent.keep(signedIn ? proOf(answer) : false).catch(() => undefined);
+  const pro = signedIn ? proOf(answer) : null;
+  void agent.keep(signedIn ? pro : false).catch(() => undefined);
+  // Pro bought while signed in: its welcome page, as after a first sign-in with Pro (once, `welcomeSeen`).
+  if (hadPro === false && pro === true) void welcome(answer);
+  if (pro !== null || !signedIn) hadPro = pro;
   // A kept sign-in is said even while the server is out of reach, so it can still be signed out.
   return answer.ok && answer.signedIn === undefined && signedIn ? { ...answer, signedIn } : answer;
 }
@@ -122,7 +124,8 @@ async function asked({ persona, task, tabId }) {
 async function plan(message) {
   const ask = await asked(message);
   if (!ask.body) return { ok: false, why: ask.why };
-  const planned = await session.planWalk(ask.body);
+  // `early`: asked as the person paused writing, before they sent it (panel.js `askEarly`): the server counts the unused ones.
+  const planned = await session.planWalk(ask.body, { early: message.early === true });
   // The width the walk will run at: the one picked, unless this server's word on widths was never heard (`takesWidths`).
   return planned.ok && Object.hasOwn(SERVER_DEVICE, message.device) ? { ...planned, width: (await takesWidths()) === null ? 'desktop' : message.device } : planned;
 }
@@ -256,7 +259,7 @@ const ANSWERS = {
   async 'sign-out'() { await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null }); return status(); },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
-    if (server !== issuer) { await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+    if (server !== issuer) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
     issuer = server;
     await chrome.storage.local.set({ accountServer: server });
     return status().then(checkedIn);
@@ -269,7 +272,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!Object.hasOwn(ANSWERS, message.account)) { respond({ ok: false, why: 'unknown' }); return false; }
   // At once, while Chrome still counts the popup's click: whether the side panel opened is said in the answer.
   if (message.account === 'walk' && Number.isInteger(message.tabId)) {
-    offerPanel();
     const panel = chrome.sidePanel.open({ tabId: message.tabId }).then(() => true, () => false);
     void chosen.then(() => walk(message, panel)).then(respond, () => respond({ ok: false, why: 'failed' }));
     return true;

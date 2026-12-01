@@ -1,7 +1,7 @@
 /*
  * Impeccable extension: the shared surface.
  *
- * One system across the popup, the DevTools panel and the Elements sidebar,
+ * The extension's settings page (popup/settings.html) draws from it,
  * mirroring impeccable.style's "paper and instruments" tokens
  * (site/styles/kinpaku-tokens.css). Values are copied, never invented; when
  * the site's tokens move, move these with them.
@@ -29,13 +29,7 @@
  *             state, never competing with the gold.
  *   Failure   vermilion, and only for a scan that did not run.
  *
- * Theme. The brand has one light theme, so this has one too, in the popup
- * and in both DevTools themes. A paper panel inside dark DevTools is a
- * deliberate call: the panel is a sheet laid on the tool, so it carries an
- * ink toolbar seam and a hard outer edge to sit against the dark frame
- * rather than bleed into it. `.theme-dark` (set by panel.js and sidebar.js
- * from chrome.devtools.panels.themeName) tunes that seam; it does not
- * invert the surface.
+ * Theme. The brand has one light theme, so this has one too.
  *
  * Fonts. Extension pages cannot load web fonts, so the two site faces are
  * matched from system stacks: Avenir Next (with Segoe UI Variable and
@@ -190,28 +184,4 @@ body {
 :focus-visible {
   outline: 2px solid var(--ks-patina);
   outline-offset: 2px;
-}
-
-/* Dark DevTools: the panel stays paper, and the seam hardens so the sheet
-   reads as laid on the tool rather than bleeding into its frame. A hard top
-   edge gives the sheet a boundary against the dark chrome above it, and the
-   dividers inside step up so they still read next to that edge. */
-.theme-dark {
-  --ks-rule: oklch(13% 0 0 / 0.12);
-}
-
-/* The seam is drawn over the top of the sticky toolbar on purpose, which is
-   the only way a 2px edge stays put while the sheet scrolls under it. It is
-   paint and nothing else: pointer-events are off, so the toolbar's top row of
-   pixels stays clickable. */
-.theme-dark body::before {
-  content: "";
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: oklch(13% 0 0 / 0.55);
-  pointer-events: none;
-  z-index: 20;
 }

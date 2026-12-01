@@ -63,6 +63,9 @@ jobs:
         run: cargo install cross --locked
       - name: Build
         shell: bash
+        # Only this build may keep sign-ins in the OS keychain (REN-2638): a build
+        # from source never touches it. cross doesn't pass it on, but Linux has no keychain.
+        env: { IMPECCABLE_RELEASE_BUILD: "1" }
         run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release -p impeccable --target ${{ matrix.target }}
       - name: Smoke the binary
         if: ${{ !matrix.cross }}

@@ -44,10 +44,10 @@ export IMPECCABLE_CREDENTIAL_STORE=file
 unset CI IMPECCABLE_BIN IMPECCABLE_PRO DO_NOT_TRACK IMPECCABLE_NO_TELEMETRY
 
 failed=0
-# The Home and MCP URLs the CLI names for staging's issuer; another issuer skips those checks.
+# The Home URL the CLI names for staging's issuer; another issuer skips that check.
 case "$ISSUER" in
-  https://api.staging.impeccable.style) HOME_URL=https://app.staging.impeccable.style/app; MCP_URL=https://api.staging.impeccable.style/mcp ;;
-  *) HOME_URL=""; MCP_URL="" ;;
+  https://api.staging.impeccable.style) HOME_URL=https://app.staging.impeccable.style/app ;;
+  *) HOME_URL="" ;;
 esac
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1${2:+: $2}"; failed=1; }
@@ -84,6 +84,12 @@ check "install: the skill installs into the project" '[ $rc = 0 ] && [ -f "$R2/.
 acct() { (cd "$R2" && IMPECCABLE_NO_UPDATE_CHECK=1 exec "$BIN" context) < /dev/null 2>/dev/null | grep '^ACCOUNT:'; }
 check "context: says a fresh install is not signed in" '[ "$(acct)" = "ACCOUNT: not signed in" ]'
 [ $rc = 0 ] || info "install said: $(tail -2 "$H/install.out" | tr '\n' ' ' | cut -c1-200)"
+# Every upload kind starts off until a person turns it on at their terminal (REN-2530). The
+# seeded test person's yes, saved as `impeccable uploads on all` saves it, so the sign-in's scan
+# and the uploads below may go.
+acct_dir="$IMPECCABLE_HOME/account/$(printf '%s' "$ISSUER" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -c1-16)"
+mkdir -p "$acct_dir" && chmod 700 "$IMPECCABLE_HOME" "$IMPECCABLE_HOME/account" "$acct_dir"
+(umask 077; printf '{"on":["scan","health","design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
 (cd "$R2" && exec "$BIN" login --no-browser) > "$H/login.out" 2> "$H/login.err" &
 login_pid=$!
 url=""
@@ -103,9 +109,30 @@ check "context: says the install is signed in" '[ "$(acct)" = "ACCOUNT: signed i
 if [ $health = 1 ] && [ -z "$HOME_URL" ]; then
   info "setup: the Home link check runs against staging's issuer only"
 elif [ $health = 1 ]; then
-  check "setup: the sign-in's first scan names Foundations" 'grep -qF "See it in Foundations: $HOME_URL/-/foundations" "$H/login.err" && grep -q "^Added this repository to your account: " "$H/login.err"'
+  check "setup: the sign-in's first scan names Foundations" 'grep -q "^See it in Foundations:" "$H/login.err" && grep -qF "$HOME_URL/-/foundations" "$H/login.err" && grep -q "^Added this repository to your account: " "$H/login.err"'
   check "setup: a repository with no remote goes up under its folder's name" 'grep -q "Sent its name, finding counts and foundations checks" "$H/login.err"'
   grep -q "^Added this repository" "$H/login.err" || info "setup: login said: $(grep -v '^https://' "$H/login.err" | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# 1b. The same repository, pushed (REN-2047): login's scan added it under its local key. Once
+#     it has an origin, its next scan names that key as `was`, and the service's answer
+#     settles it, so the saved local id is gone afterwards. The remote is new on every run,
+#     so the service has nothing under the pushed key yet and moves the stream; its label
+#     is printed for a check of Foundations from the app.
+sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d" " -f1; }
+local_id="$IMPECCABLE_HOME/health/repos/$(printf '%s' "$(cd "$R2" && pwd -P)" | sha)"
+if [ $health = 1 ] && [ -f "$local_id" ]; then
+  carry="carry-$(date -u +%Y%m%d%H%M%S)-$$"
+  git -C "$R2" remote add origin "https://github.com/impeccable-e2e/$carry"
+  # The open engine under test, not staging's Pro build (a Pro scan runs in that build,
+  # which carries `was` only once it is built from an engine that has it).
+  (cd "$R2" && IMPECCABLE_PRO=off "$BIN" detect .) > "$H/carry.out" 2> "$H/carry.err"; rc=$?
+  check "carry: the pushed repository's scan runs" '[ $rc = 0 ] || [ $rc = 2 ]'
+  check "carry: the service answered the scan naming its local key (saved id settled)" '[ ! -e "$local_id" ]'
+  info "carry: repository label $carry"
+  while IFS= read -r line; do info "carry stderr: $line"; done < <(grep -E "^(Saved|Not saved|Design health|Foundations|This scan|Impeccable|Couldn)" "$H/carry.err" | cut -c1-200)
+elif [ $health = 1 ]; then
+  fail "carry: login's scan left a local id for the repository with no remote"
 fi
 
 # 2. whoami.
@@ -144,7 +171,11 @@ fi
 # The scan's notices (no secrets: product lines only), so a failure shows its cause.
 while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules)" "$H/detect.err" | cut -c1-200)
 if [ $health = 1 ]; then
-  check "health: the scan's counts were saved (one-time notice)" 'grep -q "counts were saved to your account" "$H/detect.err"'
+  # The notice is once per sign-in: step 1b's scan may have shown it first.
+  check "health: the one-time notice was shown" 'cat "$H/detect.err" "$H/carry.err" 2>/dev/null | grep -q "^Saved this scan.s counts to "'
+  # This scan's own save, whichever scan showed the notice: its JSON names where it went.
+  (cd "$R" && "$BIN" detect --json .) > "$H/saved.json" 2> "$H/saved.err"
+  check "health: this scan saved its counts" 'grep -q "\"savedTo\"" "$H/saved.json" && ! grep -qi "not saved" "$H/saved.err"'
   "$BIN" health status > "$H/health.out" 2>&1
   info "health status: $(head -1 "$H/health.out" | cut -c1-200)"
   check "health: status says on" 'grep -q "^Design health: on" "$H/health.out"'
@@ -192,6 +223,26 @@ if [ "$worlds" = 1 ]; then
   else
     check "world: a Pro world on Free names Pro and the pricing page" '[ $rc = 1 ] && grep -q "needs Pro\. See impeccable.style/pricing" "$H/worldpro.err" && [ ! -e "$W2/DESIGN.md" ]'
   fi
+fi
+
+# 4c. Taste for the kind of work (REN-2325, REN-2326): focused reads and a recorded call.
+#     Skipped where staging doesn't offer taste:write or the binary has no taste verb yet.
+case "$scopes" in *" taste:write "*) taste=1 ;; *) taste=0; info "staging does not offer taste:write; taste skipped" ;; esac
+if [ "$taste" = 1 ] && ! "$BIN" taste --help > /dev/null 2>&1; then taste=0; info "this binary has no taste verb; taste skipped"; fi
+if [ "$taste" = 1 ]; then
+  for kind in web slides motion; do
+    (cd "$R" && "$BIN" taste --focus "$kind" --json) > "$H/taste-$kind.json" 2> "$H/taste-$kind.err"; rc=$?
+    check "taste: --focus $kind reads (exit 0, JSON with a state, or taste is off)" '[ $rc = 0 ] && jq -e '"'"'(type == "object" and has("state")) or . == "Taste is off."'"'"' "$H/taste-$kind.json" >/dev/null'
+    info "taste $kind: state $(jq -r .state "$H/taste-$kind.json" 2>/dev/null) rules $(jq -r '.rules|length' "$H/taste-$kind.json" 2>/dev/null) paused $(jq -r '.paused // false' "$H/taste-$kind.json" 2>/dev/null) $(head -c 160 "$H/taste-$kind.err")"
+  done
+  "$BIN" taste --focus nope > /dev/null 2> "$H/taste-bad.err"; rc=$?
+  check "taste: an unknown kind is a usage error" '[ $rc != 0 ] && grep -q "web, slides or motion" "$H/taste-bad.err"'
+  stamp="e2e $(date -u +%Y%m%dT%H%M%S) $$"
+  note() { (cd "$R" && "$BIN" taste note --chose "Walk check $stamp: the plain list" --over "cards" --rule "Walk check $stamp: lists over cards in settings" --json) 2> "$H/taste-note.err"; }
+  first=$(note | jq -r .outcome 2>/dev/null); second=$(note | jq -r .outcome 2>/dev/null)
+  info "taste note: first $first, second $second $(head -c 160 "$H/taste-note.err")"
+  check "taste note: records, or says taste is paused or full" 'case "$first" in recorded|paused|full) true ;; *) false ;; esac'
+  check "taste note: the same call twice records once" '[ "$first" != recorded ] || [ "$second" = duplicate ]'
 fi
 
 # 5. Two sessions on one sign-in (pristine #4576): session B is a copy of A's stored
@@ -262,8 +313,8 @@ expire "$B"; as_home "$B" whoami > "$H/sb3.out" 2>&1; rc=$?
 check "sibling: after sign-out, B's refresh is refused" '[ $rc != 0 ] && grep -q "^Your sign-in expired" "$H/sb3.out"'
 info "sibling B after sign-out said: $(head -1 "$H/sb3.out" | cut -c1-160)"
 
-# 7. CLI-first setup (REN-1918): `loop connect --mcp-only` gives an agent staging's MCP
-#    server without the Loop app. It needs no sign-in.
+# 7. CLI-first setup (REN-1918, REN-2507): `loop connect --mcp-only` gives an agent the local
+#    server, pinned to staging, without the Loop app. It needs no sign-in of the agent's own.
 # A stand-in `claude` in a home of its own: it records its arguments and writes the entry
 # as Claude Code does. Nothing reaches this machine's real agents.
 AH="$H/agent-home"; mkdir -p "$AH/.claude" "$H/bin"
@@ -276,11 +327,9 @@ chmod +x "$H/bin/claude"
 env -u CLAUDE_CONFIG_DIR HOME="$AH" PATH="$H/bin:$PATH" IMPECCABLE_CLAUDE_BIN="$H/bin/claude" IMPECCABLE_CODEX_BIN="$H/bin/no-codex" \
   "$BIN" loop connect --mcp-only --agent claude --json > "$H/mcp.out" 2> "$H/mcp.err"; rc=$?
 check "setup: --mcp-only connects Claude Code without Loop" '[ $rc = 0 ] && [ "$(jq -r ".agents[0].result" "$H/mcp.out" 2>/dev/null)" = connected ]'
-if [ -n "$MCP_URL" ]; then
-  check "setup: the server is staging's" 'grep -qF "$MCP_URL" "$AH/.claude.json" 2>/dev/null'
-else
-  info "setup: the MCP URL check runs against staging's issuer only"
-fi
+check "setup: the server is the local one, on this issuer" '[ "$(jq -r ".mcpServers.impeccable.args[0]" "$AH/.claude.json" 2>/dev/null)" = mcp ] && [ "$(jq -r ".mcpServers.impeccable.env.IMPECCABLE_ACCOUNT_URL" "$AH/.claude.json" 2>/dev/null)" = "$ISSUER" ]'
+launcher=$(jq -r '.mcpServers.impeccable.command' "$AH/.claude.json" 2>/dev/null)
+check "setup: its launcher runs this engine" '[ -x "$launcher" ] && "$launcher" --version 2>/dev/null | grep -q .'
 [ $rc = 0 ] || info "setup: --mcp-only said: $(cat "$H/mcp.out" "$H/mcp.err" | tr '\n' ' ' | cut -c1-300)"
 
 finish

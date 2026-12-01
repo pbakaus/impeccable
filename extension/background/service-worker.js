@@ -1,19 +1,16 @@
 /**
- * Impeccable DevTools Extension - Service Worker
+ * Impeccable extension - Service Worker
  *
- * Routes messages between popup, DevTools panel, and content scripts.
- * Maintains per-tab state and updates the badge. Also owns the offscreen
- * document that hosts the WebAssembly rule core (a background-page iframe in
- * Firefox): the content script measures the page (a snapshot), that document
- * runs the rules over it, and the content script draws the result. Neither the
- * popup nor the DevTools panel see any of that; their messages are unchanged.
+ * Routes messages between the detector (Chrome's side panel, Firefox's popup:
+ * popup/popup.js) and content scripts. Maintains per-tab state and updates the
+ * badge. Also owns the offscreen document that hosts the WebAssembly rule core
+ * (a background-page iframe in Firefox): the content script measures the page
+ * (a snapshot), that document runs the rules over it, and the content script
+ * draws the result. The detector sees none of that, only its messages.
  */
 
 // Per-tab state: { tabId: { findings, overlaysVisible, injected } }
 const tabState = new Map();
-
-// Active DevTools panel connections: { tabId: Set<port> }
-const panelPorts = new Map();
 
 const OFFSCREEN_URL = 'offscreen/offscreen.html';
 
@@ -68,7 +65,7 @@ function cancelTabScans(tabId) {
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
   // Count total anti-pattern findings (an element may carry several), matching
-  // the popup and DevTools panel rather than the flagged-element count.
+  // the detector's count rather than the flagged-element count.
   const count = state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0;
   const text = count > 0 ? String(count) : '';
   chrome.action.setBadgeText({ text, tabId }).catch(() => {});
@@ -89,21 +86,12 @@ function updateBadge(tabId) {
   }
 }
 
-function notifyPanels(tabId, message) {
-  const ports = panelPorts.get(tabId);
-  if (ports) {
-    for (const port of ports) {
-      try { port.postMessage(message); } catch { /* port disconnected */ }
-    }
-  }
-}
-
+// The detector's Settings write these (popup/popup.js, the same defaults).
 async function getSettings() {
   return chrome.storage.sync.get({
     disabledRules: [],
     lineLengthMode: 'strict', // 'strict' = 80, 'lax' = 120
     spotlightBlur: true,      // dim/blur the page on hover-highlight
-    autoScan: 'panel',        // 'panel' = scan when Impeccable UI opens, 'devtools' = scan when DevTools opens
   });
 }
 
@@ -172,8 +160,7 @@ async function ensureOffscreenDocument() {
 }
 
 // Inject the content script on-demand. We removed the static content_scripts entry to
-// minimize the always-on footprint; the script is only loaded when the user explicitly
-// engages with the extension (DevTools panel/sidebar opened, popup scan, etc).
+// minimize the always-on footprint; the script is only loaded when the person scans.
 // The three detector pieces (snapshot producer, overlay UI, content script)
 // share the isolated world; each is idempotent.
 async function ensureContentScriptInjected(tabId, scanId) {
@@ -201,7 +188,6 @@ function reportScanFailure(tabId, message, scanId) {
   Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message });
   updateBadge(tabId);
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message }).catch(() => {});
-  notifyPanels(tabId, { action: 'scan-failed', message });
 }
 
 async function sendScanToTab(tabId) {
@@ -261,8 +247,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       state.injected = true;
       if (msg.stats) state.stats = msg.stats;
       updateBadge(tabId);
-      notifyPanels(tabId, { action: 'findings', findings: state.findings });
-      // Broadcast for popup
+      // Broadcast for the detector
       chrome.runtime.sendMessage({ action: 'findings-updated', tabId, findings: state.findings, url: state.url, scanComplete: state.scanComplete }).catch(() => {});
     }).then(() => sendResponse({ ok: true }));
   }
@@ -283,15 +268,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 
+  // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
+  // into view on a click.
+  else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector }).catch(() => {});
+    sendResponse({ ok: true });
+  }
+
+  else if (msg.action === 'unhighlight' && tabId) {
+    chrome.tabs.sendMessage(tabId, { action: 'unhighlight' }).catch(() => {});
+    sendResponse({ ok: true });
+  }
+
   else if (msg.action === 'page-pointer-active' && tabId) {
-    notifyPanels(tabId, { action: 'page-pointer-active' });
+    // The cursor back on the page takes the findings list's outline off.
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId }).catch(() => {});
     sendResponse({ ok: true });
   }
 
   else if (msg.action === 'overlays-toggled' && tabId) {
     const state = getState(tabId);
     state.overlaysVisible = msg.visible;
-    notifyPanels(tabId, { action: 'overlays-toggled', visible: msg.visible });
     chrome.runtime.sendMessage({ action: 'overlays-toggled-broadcast', tabId, visible: msg.visible }).catch(() => {});
     sendResponse({ ok: true });
   }
@@ -302,138 +299,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'detector-error' && tabId) {
     // The content script could not complete a scan (snapshot too large, the
-    // core refused the snapshot, ...). Tell the popup and any open panel.
+    // core refused the snapshot, ...). Tell the detector.
     void acceptScanMessage(tabId, msg.scanId, () => {
       reportScanFailure(tabId, msg.message || 'The detector could not run on this page.', msg.scanId);
     }).then(() => sendResponse({ ok: true }));
   }
 
   else if (msg.action === 'disabled-rules-changed') {
-    // Re-scan all tabs that have been injected
-    for (const [tid, state] of tabState) {
-      if (state.injected) sendScanToTab(tid);
-    }
+    // Re-scan every tab that has been scanned, and the one the detector shows (a restarted worker remembers none).
+    const tabs = new Set([...tabState].filter(([, state]) => state.injected).map(([tid]) => tid));
+    if (tabId) tabs.add(tabId);
+    for (const tid of tabs) sendScanToTab(tid);
     sendResponse({ ok: true });
   }
 
   return true;
 });
 
-// Track which tabs have DevTools open (via the devtools.js lifecycle port)
-const devtoolsTabs = new Set();
-
-async function tearDownTab(tabId) {
-  devtoolsTabs.delete(tabId);
-  const activeState = getState(tabId);
-  activeState.scanId = null;
-  await cancelTabScans(tabId);
-  if (tabState.get(tabId) !== activeState || activeState?.scanId !== null) return;
-  // Send the remove command and await it — this keeps the SW alive long enough
-  // to actually deliver the message (setTimeout doesn't survive SW termination in MV3).
-  try {
-    await chrome.tabs.sendMessage(tabId, { action: 'remove' });
-  } catch { /* tab might be closed or content script gone */ }
-  const state = tabState.get(tabId);
-  if (state !== activeState || state?.scanId !== null) return;
-  if (state) {
-    state.findings = [];
-    state.url = '';
-    state.scanComplete = false;
-    state.scanning = false;
-    state.scanError = null;
-    state.injected = false;
-    state.csInjected = false;
-  }
-  updateBadge(tabId);
-  panelPorts.delete(tabId);
-}
-
-// Handle long-lived connections from DevTools pages and panels
-chrome.runtime.onConnect.addListener((port) => {
-  // Lifecycle port from devtools.js -- tracks DevTools open/close
-  if (port.name.startsWith('impeccable-devtools-')) {
-    const tabId = parseInt(port.name.replace('impeccable-devtools-', ''), 10);
-    devtoolsTabs.add(tabId);
-
-    port.onMessage.addListener((msg) => {
-      if (msg.action === 'scan') sendScanToTab(tabId);
-      // 'ping' is just a keepalive; no action needed
-    });
-
-    port.onDisconnect.addListener(() => {
-      // Tear down immediately — defer with setTimeout doesn't work reliably in MV3
-      // because the SW can be terminated before the timer fires.
-      tearDownTab(tabId);
-    });
-  }
-
-  // Panel port from panel.js -- for forwarding findings/state
-  if (port.name.startsWith('impeccable-panel-')) {
-    const tabId = parseInt(port.name.replace('impeccable-panel-', ''), 10);
-    if (!panelPorts.has(tabId)) panelPorts.set(tabId, new Set());
-    panelPorts.get(tabId).add(port);
-
-    // Send current state to newly connected panel
-    const state = getState(tabId);
-    port.postMessage({ action: 'state', ...state });
-
-    // If no findings yet, the auto-scan from devtools.js may have been lost -- trigger one
-    if (!state.findings.length) {
-      sendScanToTab(tabId);
-    }
-
-    port.onMessage.addListener((msg) => {
-      if (msg.action === 'scan') {
-        sendScanToTab(tabId);
-      } else if (msg.action === 'toggle-overlays') {
-        chrome.tabs.sendMessage(tabId, { action: 'toggle-overlays' }).catch(() => {});
-      } else if (msg.action === 'highlight') {
-        chrome.tabs.sendMessage(tabId, { action: 'highlight', selector: msg.selector }).catch(() => {});
-      } else if (msg.action === 'unhighlight') {
-        chrome.tabs.sendMessage(tabId, { action: 'unhighlight' }).catch(() => {});
-      }
-    });
-
-    port.onDisconnect.addListener(() => {
-      panelPorts.get(tabId)?.delete(port);
-      if (panelPorts.get(tabId)?.size === 0) panelPorts.delete(tabId);
-    });
-  }
-
-  // Sidebar pane port (Elements panel sidebar) -- receives findings updates.
-  // Connecting the sidebar is a strong signal of "user engaged with Impeccable"
-  // so we trigger a scan if no findings exist yet (matches the panel port behavior).
-  if (port.name.startsWith('impeccable-sidebar-')) {
-    const tabId = parseInt(port.name.replace('impeccable-sidebar-', ''), 10);
-    if (!panelPorts.has(tabId)) panelPorts.set(tabId, new Set());
-    panelPorts.get(tabId).add(port);
-
-    const state = getState(tabId);
-    port.postMessage({ action: 'state', ...state });
-    if (!state.findings.length) sendScanToTab(tabId);
-
-    port.onDisconnect.addListener(() => {
-      panelPorts.get(tabId)?.delete(port);
-      if (panelPorts.get(tabId)?.size === 0) panelPorts.delete(tabId);
-    });
-  }
-});
-
 // On navigation, reset content-script state for any tracked tab (page reload destroys
-// the content script regardless of which UI surfaced it). Auto-rescan is gated separately
-// on DevTools being open AND the user having previously engaged.
+// the content script). The detector shows the page unscanned; the person scans again.
 chrome.webNavigation?.onCompleted?.addListener((details) => {
   if (details.frameId !== 0) return;
   void cancelTabScans(details.tabId);
   const state = tabState.get(details.tabId);
   if (!state) return;
 
-  // Capture engagement state BEFORE clearing (used by the auto-rescan branch).
-  const wasActive = state.injected || state.findings.length > 0;
-
-  // Always clear: the content script is gone after reload, full stop. Skipping this when
-  // DevTools wasn't open meant the popup-only flow saw a stale csInjected: true on the
-  // second click and silently no-op'd against a tab that had no listener.
+  // Always clear: the content script is gone after reload, full stop. A stale
+  // csInjected: true would make the next scan no-op against a tab with no listener.
   state.scanId = null;
   state.findings = [];
   state.url = '';
@@ -443,19 +335,11 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   state.injected = false;
   state.csInjected = false;
   updateBadge(details.tabId);
-  notifyPanels(details.tabId, { action: 'navigated' });
   chrome.runtime.sendMessage({ action: 'navigated', tabId: details.tabId }).catch(() => {});
-
-  // Auto-rescan only when DevTools is the driver — the popup is user-triggered and
-  // shouldn't fire scans the user didn't ask for.
-  if (devtoolsTabs.has(details.tabId) && wasActive) {
-    setTimeout(() => sendScanToTab(details.tabId), 300);
-  }
 });
 
 // Clean up state when tabs close
 chrome.tabs.onRemoved.addListener((tabId) => {
   void cancelTabScans(tabId);
   tabState.delete(tabId);
-  panelPorts.delete(tabId);
 });

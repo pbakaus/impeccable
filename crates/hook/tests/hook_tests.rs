@@ -77,7 +77,8 @@ fn build_completion_reminder_skips_native_projects() {
     }).to_string());
     let stop = hook::run_stop_hook(&rt(&t.path()), &stop_event(&t.path(), "owner"));
     assert!(stop.stdout.is_empty(), "{}", stop.stdout);
-    assert_eq!(stop.audit["skipped"], "native-platform");
+    // Only the reminder is skipped; the scan still runs over web code (#1644).
+    assert_eq!(stop.audit["skipped"], "no-touched-files");
 }
 
 #[test]
@@ -1284,6 +1285,12 @@ fn cache_round_trip_and_gc() {
     let keys = finding_cache_keys(&both);
     assert_eq!(dedupe_against_cache(&both, &keys, &mut cache2, "s", "/x/a.tsx").len(), 1);
     assert_eq!(finding_cache_keys(&[f("gradient-text", 5.0, "G", "d", "s")]), finding_cache_keys(&[g.clone()]));
+    // a line-less page copy of a located finding is that finding (#1597)
+    let page_copy = f("gradient-text", 0.0, "G", "d", "s");
+    let keys = finding_cache_keys(&[g.clone(), page_copy.clone()]);
+    assert_eq!(keys[0], keys[1]);
+    let keys = finding_cache_keys(&[page_copy.clone(), g.clone(), f("gradient-text", 9.0, "G", "d", "s")]);
+    assert_eq!((keys[0] == keys[1], keys[1] == keys[2]), (true, false));
     // same-line value-specific findings stay distinct
     let mut a = f("overused-font", 1.0, "O", "d", "font-family: Inter");
     a.extras.insert("ignoreValue".into(), json!("Inter"));
@@ -2532,14 +2539,14 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
 
     let codex: Value = serde_json::from_str(&t.read(".codex/hooks.json")).unwrap();
     let entry = &codex["hooks"]["PostToolUse"][0]["hooks"][0];
-    assert_eq!(entry["command"], json!("\".agents/skills/impeccable/scripts/impeccable\" hook"));
+    assert_eq!(entry["command"], json!("[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook"));
     assert_eq!(entry["commandWindows"], json!(r#"cmd /c if exist ".agents\skills\impeccable\scripts\impeccable.cmd" ".agents\skills\impeccable\scripts\impeccable.cmd" hook"#));
     assert_eq!(
         entry.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
         vec!["type", "command", "commandWindows", "timeout", "statusMessage"]
     );
     let stop = &codex["hooks"]["Stop"][0]["hooks"][0];
-    assert_eq!(stop["command"], json!("\".agents/skills/impeccable/scripts/impeccable\" hook"));
+    assert_eq!(stop["command"], json!("[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook"));
     assert_eq!(stop["commandWindows"], json!(r#"cmd /c if exist ".agents\skills\impeccable\scripts\impeccable.cmd" ".agents\skills\impeccable\scripts\impeccable.cmd" hook"#));
     assert_eq!(stop["timeout"], json!(30));
 
@@ -2547,7 +2554,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
     assert_eq!(
         cursor,
         json!({"version": 1, "hooks": {"postToolUse": [{
-            "command": "\".cursor/skills/impeccable/scripts/impeccable\" hook",
+            "command": "[ ! -f \".cursor/skills/impeccable/scripts/impeccable\" ] || \".cursor/skills/impeccable/scripts/impeccable\" hook",
             "matcher": "^Write$",
             "timeout": 5,
         }]}})
@@ -2555,7 +2562,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
     let github: Value = serde_json::from_str(&t.read(".github/hooks/impeccable.json")).unwrap();
     assert_eq!(
         github["hooks"]["postToolUse"][0]["bash"],
-        json!("\"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" hook")
+        json!("[ ! -f \"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" ] || \"$(git rev-parse --show-toplevel)/.github/skills/impeccable/scripts/impeccable\" hook")
     );
 
     // A second `on` is a no-op against the manifests it just wrote.
@@ -2566,7 +2573,7 @@ fn admin_on_writes_launcher_manifests_for_every_harness() {
 fn expected_user_claude_hook_command(home: &str) -> String {
     let launcher = jsp::join(&[home, ".claude", "skills", "impeccable", "scripts", "impeccable"]);
     let q = if cfg!(windows) {
-        serde_json::to_string(&launcher).unwrap()
+        serde_json::to_string(&launcher.replace('\\', "/")).unwrap()
     } else {
         format!("'{}'", launcher.replace('\'', "'\\''"))
     };
@@ -2766,7 +2773,7 @@ fn admin_on_moves_the_retired_cursor_gate_to_post_tool_use() {
             "preToolUse": [{"command": "./audit.sh", "matcher": "Shell"}],
             "stop": [{"command": "./notify.sh"}],
             "postToolUse": [{
-                "command": "\".cursor/skills/impeccable/scripts/impeccable\" hook",
+                "command": "[ ! -f \".cursor/skills/impeccable/scripts/impeccable\" ] || \".cursor/skills/impeccable/scripts/impeccable\" hook",
                 "matcher": "^Write$",
                 "timeout": 5,
             }],
@@ -2848,6 +2855,31 @@ fn admin_on_repairs_legacy_mjs_manifests_to_the_launcher_form() {
     assert_eq!(local["hooks"]["PostToolUse"][0]["hooks"][0]["command"], json!("echo other"));
     assert!(local["hooks"].get("Stop").is_none());
     assert_eq!(local["permissions"]["allow"], json!(["Bash(ls)"]));
+}
+
+/// A Grok manifest an earlier `hooks on` wrote carried Claude's description
+/// and no guard; a re-run leaves what a fresh install writes (#1307).
+#[test]
+fn admin_on_repairs_an_old_grok_manifest_to_the_installer_form() {
+    let t = Tmp::new();
+    let r = rt(&t.path());
+    std::fs::create_dir_all(t.0.join(".grok/skills/impeccable")).unwrap();
+    let bare = "\".grok/skills/impeccable/scripts/impeccable\" hook";
+    t.write(".grok/hooks/impeccable.json", &json!({
+        "description": impeccable_context::hook_wiring::CLAUDE_MANIFEST_DESCRIPTION,
+        "hooks": {
+            "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": bare, "timeout": 5, "statusMessage": "Checking UI changes" }] }],
+            "Stop": [{ "hooks": [{ "type": "command", "command": bare, "timeout": 30, "statusMessage": "Design deep pass" }] }]
+        }
+    }).to_string());
+    let (out, _, code) = admin_run(&r, &["on"]);
+    assert_eq!(code, 0, "{out}");
+    let repaired = t.read(".grok/hooks/impeccable.json");
+    assert!(!repaired.contains("\"description\""), "{repaired}");
+    if !cfg!(windows) {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests/grok-hooks.json");
+        assert_eq!(repaired.trim_end(), std::fs::read_to_string(fixture).unwrap().trim_end());
+    }
 }
 
 // ── Grok Build + Codex (#646, #603, upstream 35ae0733/bfe634e2/3c442af7/c9e7cd8a) ──
@@ -4113,7 +4145,7 @@ fn hooks_on_honors_claude_config_dir_for_user_only_installs() {
         assert!(out.contains("Installed or repaired hook manifests for: .claude"), "{out}");
         let manifest: Value = serde_json::from_str(&std::fs::read_to_string(account.join("settings.json")).unwrap()).unwrap();
         let command = manifest["hooks"]["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(command.replace("\\\\", "\\").contains(account.to_str().unwrap()), "{command}");
+        assert!(command.contains(&account.to_str().unwrap().replace('\\', "/")), "{command}");
         assert_eq!(manifest["permissions"]["allow"], json!(["Bash(ls)"]));
         assert!(!home.join(".claude/settings.json").exists());
         let (status, _, _) = admin_run(&r, &["status"]);
@@ -4253,6 +4285,111 @@ fn stop_skips_files_modified_before_the_session_started() {
     let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(started)));
     assert_eq!(deep.stdout, "");
     assert_eq!(audit_str(&deep.audit, "skipped"), Some("no-touched-files"));
+}
+
+#[test]
+fn stop_discovery_covers_only_the_turn_since_the_last_stop() {
+    // #1670: a resumed session began days ago. A page changed before its
+    // last Stop is not this turn's, a page written since is.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".test-home/.keep", "");
+    let session = uuid_v7(now_ms() - 3 * 86_400_000);
+    let first = hook::run_stop_hook(&r, &codex_stop(&cwd, &session));
+    assert_eq!(audit_str(&first.audit, "skipped"), Some("no-touched-files"));
+    // That Stop ended an earlier turn: a marker this fresh reads as a sibling copy.
+    for dir in std::fs::read_dir(format!("{cwd}/.test-home/.impeccable/hook-sessions")).unwrap().flatten() {
+        for marker in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            set_mtime(&marker.path().to_string_lossy(), now_ms() - 60_000);
+        }
+    }
+    let old = t.write("old.css", SIDE_TAB_CSS);
+    set_mtime(&old, now_ms() - 3_600_000);
+    let second = hook::run_stop_hook(&r, &codex_stop(&cwd, &session));
+    assert_eq!(second.stdout, "", "{:?}", second.audit);
+    t.write("new.css", SIDE_TAB_CSS);
+    let third = hook::run_stop_hook(&r, &codex_stop(&cwd, &session));
+    assert!(third.stdout.contains("new.css") && !third.stdout.contains("old.css"), "{}", third.stdout);
+}
+
+#[test]
+fn stop_discovery_keeps_its_window_when_the_file_cap_cut_it_short() {
+    // More shell-written files than one pass scans: the next pass reaches the rest.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".test-home/.keep", "");
+    let session = uuid_v7(now_ms() - 60_000);
+    for i in 0..21 {
+        let css = t.write(&format!("p{i:02}.css"), SIDE_TAB_CSS);
+        set_mtime(&css, now_ms() - 20_000 - i * 100);
+    }
+    let first = hook::run_stop_hook(&r, &codex_stop(&cwd, &session));
+    // The second pass ends a later turn, not a sibling copy of the first.
+    for dir in std::fs::read_dir(format!("{cwd}/.test-home/.impeccable/hook-sessions")).into_iter().flatten().flatten() {
+        for marker in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            set_mtime(&marker.path().to_string_lossy(), now_ms() - 10_000);
+        }
+    }
+    let second = hook::run_stop_hook(&r, &codex_stop(&cwd, &session));
+    let reported = (0..21).filter(|i| {
+        let name = format!("p{i:02}.css");
+        first.stdout.contains(&name) || second.stdout.contains(&name)
+    }).count();
+    assert_eq!(reported, 21, "{}\n{}", first.stdout, second.stdout);
+}
+
+#[test]
+fn stop_discovery_never_moves_its_window_past_files_it_did_not_return() {
+    // Catches (#1729 review, Greptile): discovery keeps only the newest 40 files,
+    // so a bulk edit of 45 scanned 20, then 20, then moved the window past the
+    // last 5, which no later Stop ever checked.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".test-home/.keep", "");
+    let session = uuid_v7(now_ms() - 60_000);
+    for i in 0..45 {
+        let css = t.write(&format!("b{i:02}.css"), SIDE_TAB_CSS);
+        set_mtime(&css, now_ms() - 30_000 - i * 100);
+    }
+    let mut said = String::new();
+    for _ in 0..4 {
+        said.push_str(&hook::run_stop_hook(&r, &codex_stop(&cwd, &session)).stdout);
+        // Each pass ends a later turn, not a sibling copy of the one before.
+        for dir in std::fs::read_dir(format!("{cwd}/.test-home/.impeccable/hook-sessions")).into_iter().flatten().flatten() {
+            for marker in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                set_mtime(&marker.path().to_string_lossy(), now_ms() - 25_000);
+            }
+        }
+    }
+    let unreported: Vec<String> = (0..45).map(|i| format!("b{i:02}.css")).filter(|n| !said.contains(n.as_str())).collect();
+    assert!(unreported.is_empty(), "never checked: {unreported:?}");
+}
+
+#[test]
+fn stop_marker_is_published_whole_for_a_sibling_copy() {
+    // The rewrite lands by rename: a sibling reads the held start, never an
+    // empty file, and no temp file is left behind.
+    use impeccable_hook::hook_sessions::{last_stop_ms, record_stop};
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write(".test-home/.keep", "");
+    let r = rt(&cwd);
+    let at = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+    let earlier = now_ms() - 60_000;
+    record_stop(&r, "s1", at(earlier));
+    let now = now_ms();
+    record_stop(&r, "s1", at(now));
+    assert_eq!(last_stop_ms(&r, "s1", at(now + 1_000)), Some(earlier), "a sibling keeps the earlier window");
+    assert_eq!(last_stop_ms(&r, "s1", at(now + 60_000)), Some(now), "the next turn starts at this pass");
+    let dirs: Vec<_> = std::fs::read_dir(format!("{cwd}/.test-home/.impeccable/hook-sessions")).unwrap().flatten().collect();
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(std::fs::read_dir(dirs[0].path()).unwrap().count(), 1, "only the marker");
 }
 
 #[test]

@@ -29,8 +29,16 @@ fn login(env: &HashMap<String, String>) {
     login_with(env, &[]);
 }
 
+/// Every upload kind switched on, as `impeccable uploads on all` at the person's terminal saves it.
+fn consent(env: &HashMap<String, String>) {
+    let account = impeccable_account::config::Account::from_env(env).unwrap();
+    impeccable_account::uploads::seed(&account, &impeccable_account::uploads::Kind::ALL);
+}
+
 /// `extra`: `--force` for a second sign-in to an account already signed in.
 fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
+    // The person's yes to every upload kind (REN-2530), saved before the sign-in so its scan may go too.
+    consent(env);
     let args: Vec<&str> = ["login", "--no-browser"].iter().chain(extra).copied().collect();
     let mut child = impeccable(env, Path::new(&env["IMPECCABLE_HOME"]), &args)
         .stdout(Stdio::piped())
@@ -117,6 +125,7 @@ fn a_full_scan_uploads_counts_the_service_accepts_and_detect_is_unchanged() {
     let first = run(&env, &root, &["detect", "--json", "."]);
     let body = scans(&fake).pop().expect("one upload");
     assert_eq!(body["coverage"], "full");
+    assert!(body.get("was").is_none(), "a repository that never had a local key names none");
     // The repo's name from its remote, not its folder's.
     assert_eq!(body["label"], "my-site", "{body}");
     assert_eq!(body["filesScanned"], 4);
@@ -205,16 +214,16 @@ fn ci_telemetry_opt_outs_and_sync_off_send_nothing() {
 }
 
 #[test]
-fn a_sign_in_without_the_scope_is_told_once_and_forget_turns_sync_off() {
-    // Catches: nagging on every scan when the scope was declined, and a forgotten trend restarting on the next scan.
+fn a_denied_scan_reports_each_failure_and_forget_turns_sync_off() {
+    // Each failed upload says why it did not land; forget must still stop future uploads.
     let (fake, env) = signed_in("health-forget");
     let root = repo(&env, None);
     fake.knobs.lock().unwrap().health_denied = true;
     let first = run(&env, &root, &["detect", "."]);
     let second = run(&env, &root, &["detect", "."]);
-    let hint = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.";
+    let hint = "Not saved to Impeccable: this sign-in can't save scans. Run npx impeccable login.";
     assert!(String::from_utf8_lossy(&first.stderr).contains(hint));
-    assert!(!String::from_utf8_lossy(&second.stderr).contains(hint));
+    assert!(String::from_utf8_lossy(&second.stderr).contains(hint));
     // A repo without a remote keeps a random id outside the work tree:
     // nothing is written into the repo, whose files it controls (review F4).
     assert!(!root.join(".impeccable").exists());
@@ -305,7 +314,7 @@ fn a_quiet_scan_leaves_the_notice_for_the_next_one() {
     assert!(String::from_utf8_lossy(&loud.stderr).contains(notice));
 
     fake.knobs.lock().unwrap().health_denied = true;
-    let hint = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.";
+    let hint = "Not saved to Impeccable: this sign-in can't save scans. Run npx impeccable login.";
     let quiet = run(&env, &root, &["detect", "--quiet", "."]);
     assert!(!String::from_utf8_lossy(&quiet.stderr).contains(hint));
     let loud = run(&env, &root, &["detect", "."]);
@@ -421,6 +430,89 @@ fn an_ignored_rule_starts_a_new_ruleset_however_it_is_spelled() {
     assert_ne!(all[0]["rules"], all[1]["rules"], "the ignore took effect");
     assert_ne!(all[0]["rulesetId"], all[1]["rulesetId"]);
     assert_eq!(all[1]["rulesetId"], all[2]["rulesetId"]);
+}
+
+#[test]
+fn a_repository_that_gains_an_origin_names_its_local_key_once() {
+    // Catches (REN-2047): a local repository pushed for the first time starting a
+    // second Foundations stream and city, with nothing telling the service which one it was.
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.health = true;
+        k.foundations = true;
+    }
+    let env = fake.env("health-was");
+    // As a person starts: a repository with a commit and no remote, signed in from inside it,
+    // so login's own scan gives it its local key.
+    let root = repo(&env, None);
+    git(&root, &["add", "-A"]);
+    git(&root, &["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "init"]);
+    login_in(&env, &root);
+    let local = scans(&fake)[0]["repoKey"].clone();
+    assert!(scans(&fake)[0].get("was").is_none(), "no origin yet, so nothing to hand over");
+
+    git(&root, &["remote", "add", "origin", "https://github.com/acme/my-site"]);
+    run(&env, &root, &["detect", "--json", "."]);
+    let pushed = scans(&fake).pop().unwrap();
+    assert_ne!(pushed["repoKey"], local);
+    assert_eq!(pushed["was"], local, "{pushed}");
+    assert_eq!(fake.record.lock().unwrap().foundations.last().unwrap()["was"], local);
+
+    // The service answered, so the next scan names no earlier key.
+    run(&env, &root, &["detect", "--json", "."]);
+    let next = scans(&fake).pop().unwrap();
+    assert_eq!(next["repoKey"], pushed["repoKey"]);
+    assert!(next.get("was").is_none(), "{next}");
+}
+
+/// A local repository signed in from inside, with a commit, then given an origin: (fake, env, root, local key).
+fn pushed_repo(name: &str, foundations: bool, critiques: bool) -> (Fake, HashMap<String, String>, PathBuf, serde_json::Value) {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.health = true;
+        k.foundations = foundations;
+        k.critiques = critiques;
+    }
+    let env = fake.env(name);
+    let root = repo(&env, None);
+    git(&root, &["add", "-A"]);
+    git(&root, &["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "init"]);
+    login_in(&env, &root);
+    let local = scans(&fake)[0]["repoKey"].clone();
+    git(&root, &["remote", "add", "origin", "https://github.com/acme/my-site"]);
+    (fake, env, root, local)
+}
+
+#[test]
+fn a_failed_upload_keeps_naming_the_local_key() {
+    // Catches (#1662 review, Greptile): the saved local id dropped by an upload the service never took.
+    let (fake, env, root, local) = pushed_repo("health-was-retry", false, false);
+    fake.route("POST", "/cli/v1/health/scans", 500, vec![], "{}");
+    run(&env, &root, &["detect", "--json", "."]);
+    fake.knobs.lock().unwrap().routes.clear();
+    run(&env, &root, &["detect", "--json", "."]);
+    let retried = scans(&fake).pop().unwrap();
+    assert_eq!(retried["was"], local, "{retried}");
+}
+
+#[test]
+fn a_critique_saved_first_hands_the_local_key_over() {
+    // Catches (#1662 review, Greptile): only Health and Foundations shown to carry `was` and end it.
+    let (fake, env, root, local) = pushed_repo("health-was-critique", false, true);
+    std::fs::write(root.join("report.md"), "# Critique\n").unwrap();
+    let meta = r#"{"target":"Home","total_score":24,"max_score":40,"p0_count":0,"p1_count":0}"#;
+    let out = impeccable(&env, &root, &["critique-storage", "write", "home", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", meta)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let critique = fake.record.lock().unwrap().critiques.last().cloned().unwrap();
+    assert_eq!(critique["was"], local, "{critique}");
+    run(&env, &root, &["detect", "--json", "."]);
+    let next = scans(&fake).pop().unwrap();
+    assert!(next.get("was").is_none(), "{next}");
 }
 
 #[test]
@@ -1191,6 +1283,7 @@ fn stale_design_and_foundations_grants_require_current_service_offering() {
 
 /// `login` run from `cwd`; returns what it printed to stderr.
 fn login_in(env: &HashMap<String, String>, cwd: &Path) -> String {
+    consent(env);
     let mut child = impeccable(env, cwd, &["login", "--no-browser"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1308,19 +1401,19 @@ fn a_repo_already_added_by_detect_is_not_scanned_again_at_sign_in() {
 }
 
 #[test]
-fn a_telemetry_opt_out_still_gets_the_sign_in_scan_and_is_told_what_was_sent() {
-    // Signing in is the consent for this one scan; the line says what left the machine.
+fn a_telemetry_opt_out_stops_the_sign_in_scan_even_with_its_switch_on() {
+    // Catches (REN-2534): signing in overriding DO_NOT_TRACK; the opt-out beats the scan's own switch.
     let fake = Fake::start();
     fake.knobs.lock().unwrap().health = true;
     let mut env = fake.env("first-signin-dnt");
     env.insert("DO_NOT_TRACK".into(), "1".into());
     let root = repo(&env, Some("https://github.com/acme/my-site"));
     let err = login_in(&env, &root);
-    assert!(err.contains("Sent its name, finding counts and foundations checks, never your code or file names."), "{err}");
-    assert_eq!(fake.hits("/cli/v1/health/scans"), 1);
-    // Later scans still honor the opt-out.
+    assert!(!err.contains("Sent its name"), "{err}");
+    assert_eq!(fake.hits("/cli/v1/health/scans"), 0);
+    // Later scans honor it too.
     run(&env, &root, &["detect", "--json", "."]);
-    assert_eq!(fake.hits("/cli/v1/health/scans"), 1);
+    assert_eq!(fake.hits("/cli/v1/health/scans"), 0);
 }
 
 #[test]
