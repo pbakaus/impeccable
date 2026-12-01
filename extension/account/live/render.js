@@ -3,33 +3,43 @@
 // the element's own. The original stays in the page, hidden, so restoring is showing it again.
 // A classic script for the content world; adds `render` to globalThis.ImpeccableLive.
 (() => {
-  let shown = null; // { el, wrapper, style }
-  let hideStyle = null;
+  let shown = null; // { el, wrapper, style, display: [value, priority] }
+
+  // The original is hidden by its own inline declaration, so even a page's `display: grid !important` loses; the exact
+  // value and priority it had come back on restore.
+  function hide(el) {
+    const display = [el.style.getPropertyValue('display'), el.style.getPropertyPriority('display')];
+    el.style.setProperty('display', 'none', 'important');
+    return display;
+  }
 
   // Removes the variant on show and puts its element back, so showing on another element never strands the first.
   function clear() {
     if (!shown) return;
     shown.wrapper.remove();
     shown.style.remove();
-    shown.el.removeAttribute('data-live-hidden');
+    const [value, priority] = shown.display;
+    if (value) shown.el.style.setProperty('display', value, priority);
+    else shown.el.style.removeProperty('display');
+    if (!shown.el.getAttribute('style')) shown.el.removeAttribute('style');
+    document.removeEventListener('submit', guard, true);
     shown = null;
   }
 
-  function restore() {
-    clear();
-    hideStyle?.remove();
-    hideStyle = null;
-  }
+  const restore = clear;
 
-  // A variant is a preview: its links and forms go nowhere.
+  // A variant is a preview: its links go nowhere, and no form it sits in is sent, by a click or Enter in a field.
   const inert = (e) => {
-    if (e.type === 'submit' || e.target.closest?.('a')) e.preventDefault();
+    if (e.target.closest?.('a')) e.preventDefault();
+  };
+  const guard = (e) => {
+    if (shown && (e.target.contains?.(shown.wrapper) || shown.wrapper.contains(e.submitter ?? null))) e.preventDefault();
   };
 
   // The copy repeats the element's ids, and `#id` resolves to the first in the document: the hidden original, whose
   // gradients and masks then paint nothing. An id something in the copy refers to gets the variant's suffix, and the
   // references follow, in attributes and in the variant's CSS. Other ids stay, so page CSS like #hero-title still applies.
-  const LISTS = ['for', 'aria-labelledby', 'aria-describedby', 'aria-controls'];
+  const LISTS = ['for', 'list', 'headers', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant'];
   const URL_REF = /url\(\s*(["']?)#([^"')\s]+)\1\s*\)/g;
   function isolateIds(root, id, css) {
     const wanted = new Set([...css.matchAll(URL_REF)].map((m) => m[2]));
@@ -41,6 +51,9 @@
         else for (const m of attr.value.matchAll(URL_REF)) wanted.add(m[2]);
       }
     }
+    // A copied radio or field keeps its name otherwise, joining the original's group: checking it would uncheck the
+    // person's real choice.
+    for (const n of all) if (n.hasAttribute('name') && /^(input|select|textarea|button)$/.test(n.localName)) n.setAttribute('name', `${n.getAttribute('name')}--${id}`);
     const own = new Map(all.filter((n) => n.id && wanted.has(n.id)).map((n) => [n.id, `${n.id}--${id}`]));
     if (!own.size) return css;
     const swap = (v) => own.get(v) ?? v;
@@ -72,18 +85,12 @@
     style.setAttribute('data-live-variant-style', safeId);
     style.textContent = isolateIds(wrapper, safeId, sanitize.css(variant.css, safeId, urls));
     wrapper.addEventListener('click', inert, true);
-    wrapper.addEventListener('submit', inert, true);
     clear();
-    if (!hideStyle) {
-      hideStyle = document.createElement('style');
-      hideStyle.setAttribute('data-live-hide', '');
-      hideStyle.textContent = '[data-live-hidden] { display: none !important; }';
-      document.head.append(hideStyle);
-    }
     document.head.append(style);
-    el.setAttribute('data-live-hidden', '');
+    const display = hide(el);
     el.after(wrapper);
-    shown = { el, wrapper, style };
+    shown = { el, wrapper, style, display };
+    document.addEventListener('submit', guard, true);
     return wrapper;
   }
 

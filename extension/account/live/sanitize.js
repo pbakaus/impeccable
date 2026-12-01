@@ -10,11 +10,17 @@
     'animate', 'set', 'animatemotion', 'animatetransform', 'discard',
   ]);
   // URL-loading attributes beyond src/srcset; href is rewritten to '#', not removed.
-  const DROP_ATTRS = new Set(['src', 'srcset', 'action', 'formaction', 'poster', 'background', 'ping', 'data', 'lowsrc', 'dynsrc', 'codebase', 'autofocus']);
+  // `form` would tie a preview control to a real form elsewhere on the page; `is` would run a page's custom element.
+  const DROP_ATTRS = new Set(['src', 'srcset', 'imagesrcset', 'action', 'formaction', 'form', 'is', 'poster', 'background', 'ping', 'data', 'lowsrc', 'dynsrc', 'codebase', 'autofocus']);
   const BAD_CSS = /url\s*\(|@import|expression\s*\(|behavior|image-set\s*\(|-moz-binding|\bsrc\s*\(/i;
   const isJsUrl = (v) => /javascript:|vbscript:/i.test(v.replace(/[\u0000- ]/g, ''));
-  // A same-document reference (#id) loads nothing: SVG textPath, use, gradients, clip-paths and masks need it.
-  const FRAGMENT = /^#[A-Za-z_][\w.:-]*$/;
+  // A same-document reference (#id) loads nothing: SVG textPath, use, gradients, clip-paths and masks need it. Under a
+  // page <base> pointing elsewhere, `#id` resolves against that other document, so then no fragment passes.
+  const SPELLED = /^#[A-Za-z_][\w.:-]*$/;
+  const sameBase = () => document.baseURI.split('#')[0] === document.URL.split('#')[0];
+  const FRAGMENT = { test: (v) => SPELLED.test(v) && sameBase() };
+  // A control that submits or resets becomes a plain button: the preview's form is never sent.
+  const SUBMITS = new Set(['submit', 'image', 'reset']);
   const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
   const urlValue = (token) => token.replace(/^url\(\s*/i, '').replace(/\s*\)$/, '').replace(/^(["'])(.*)\1$/, '$2');
   // A url() passes when it is a fragment or appears, as parsed, in the picked element's own captured CSS (`allow`),
@@ -36,7 +42,9 @@
     while (stack.length) {
       const el = stack.pop();
       for (const child of [...el.children]) {
-        if (DROP_TAGS.has(child.localName.toLowerCase())) { child.remove(); continue; }
+        // A custom element (a hyphenated name) would run the page's own constructor with attributes the model chose.
+        const tag = child.localName.toLowerCase();
+        if (DROP_TAGS.has(tag) || tag.includes('-')) { child.remove(); continue; }
         for (const attr of [...child.attributes]) {
           const name = attr.name.toLowerCase();
           const local = attr.localName.toLowerCase();
@@ -46,7 +54,13 @@
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
+          // SVG presentation attributes (filter, mask, fill, clip-path, cursor) load through url() as CSS does.
+          else if (/url\s*\(|\\/i.test(attr.value) && (attr.value.includes('\\') || badCss(attr.value, allow))) child.removeAttributeNode(attr);
         }
+        if ((tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
+          child.setAttribute('type', 'button');
+        }
+        if (child.style?.position === 'fixed') child.style.removeProperty('position');
         stack.push(child);
       }
     }
@@ -108,6 +122,8 @@
       if (rule instanceof CSSStyleRule) {
         const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
         if (!sels.length) continue;
+        // A fixed layer could cover the whole page, or pass for browser or extension UI.
+        if (rule.style.position === 'fixed') rule.style.removeProperty('position');
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }

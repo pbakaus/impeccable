@@ -92,7 +92,8 @@
     const css = matchedCss(el);
     const inline = [el, ...el.querySelectorAll('[style]')].map((n) => `\n*{${n.getAttribute('style') ?? ''}}`).join('');
     return {
-      url: location.href,
+      // Origin and path only: a query string or fragment can carry a token.
+      url: location.origin + location.pathname,
       selector: selectorFor(el),
       label: labelFor(el),
       html,
