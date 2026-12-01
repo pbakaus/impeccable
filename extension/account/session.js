@@ -288,14 +288,19 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   return {
     /**
-     * Whether the server takes extension sign-ins at all: its door asked with no token answers 401. A 404 (the door
-     * is off), any other answer, or no answer: no. `?probe=1` tells the server's logs this 401 from a real one; a
-     * `HEAD` would do it too, but the door answers that 404.
+     * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
+     * 401) and says it is offering sign-in (`impeccable_sign_in_offered: true` in its metadata, as the CLI reads it).
+     * Before launch nothing published may invite anyone to sign in, so a missing field, a 404, any other answer or no
+     * answer: no. `?probe=1` tells the server's logs this 401 from a real one; a `HEAD` would do it too, but the door
+     * answers that 404.
      */
     async available() {
       try {
-        const answer = await fetch(`${resourceFor(issuer())}/me?probe=1`, { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' });
-        return answer.status === 401;
+        const at = issuer();
+        const read = { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' };
+        const [door, meta] = await Promise.all([fetch(`${resourceFor(at)}/me?probe=1`, read), fetch(metadataUrl(at), read)]);
+        if (door.status !== 401 || !meta.ok) return false;
+        return (await meta.json().catch(() => null))?.impeccable_sign_in_offered === true;
       } catch {
         return false;
       }
