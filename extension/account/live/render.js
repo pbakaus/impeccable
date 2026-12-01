@@ -17,17 +17,35 @@
   // variant shows, each original id the copy also has steps aside, so the copy's SVG references, the page's CSS by id
   // and the variant's own CSS all reach the copy. An id the variant dropped stays, so a page icon using a sprite symbol
   // that lives in the element keeps drawing. They come back exactly on restore.
-  // An id something outside the element points at (a field's `form`, a label's `for`) stays too, so the page's own
-  // fields and labels keep their real form and control.
-  function stepAside(el, copy) {
-    const reused = (n) => n.id && copy.querySelector(`[id="${CSS.escape(n.id)}"]`);
+  // An id something outside the element points at (a field's `form`, a label's `for`) stays on the original, so the
+  // page's own fields and labels keep their real form and control. The copy's twin of it takes a fresh name instead,
+  // and the copy's references (and the variant's url(#…)) follow, so a preview label never reaches a real checkbox.
+  function stepAside(el, copy, style, suffix) {
     const outside = (id) => [...document.querySelectorAll(['form', ...REFS].map((a) => `[${a}~="${CSS.escape(id)}"]`).join(','))]
       .some((r) => !el.contains(r));
-    return [el, ...el.querySelectorAll('[id]')].filter((n) => reused(n) && !outside(n.id)).map((n) => {
+    const moved = [];
+    for (const n of [el, ...el.querySelectorAll('[id]')]) {
       const id = n.getAttribute('id');
-      n.setAttribute('id', `${id}--live-original`);
-      return [n, id];
-    });
+      if (!id || !copy.querySelector(`[id="${CSS.escape(id)}"]`)) continue;
+      if (outside(id)) rename(copy, style, id, `${id}--${suffix}`);
+      else {
+        n.setAttribute('id', `${id}--live-original`);
+        moved.push([n, id]);
+      }
+    }
+    return moved;
+  }
+  function rename(copy, style, from, to) {
+    const urls = (text) => text.replaceAll(`url(#${from})`, `url(#${to})`).replaceAll(`url("#${from}")`, `url("#${to}")`);
+    for (const n of copy.querySelectorAll('*')) {
+      for (const attr of [...n.attributes]) {
+        if (attr.name === 'id' && attr.value === from) attr.value = to;
+        else if (attr.localName === 'href' && attr.value === `#${from}`) attr.value = `#${to}`;
+        else if (REFS.includes(attr.name)) attr.value = attr.value.split(/\s+/).map((v) => (v === from ? to : v)).join(' ');
+        else if (attr.value.includes(`#${from}`)) attr.value = urls(attr.value);
+      }
+    }
+    style.textContent = urls(style.textContent);
   }
 
   // Removes the variant on show and puts its element back, so showing on another element never strands the first.
@@ -98,7 +116,7 @@
     clear();
     document.head.append(style);
     const display = hide(el);
-    const ids = stepAside(el, wrapper);
+    const ids = stepAside(el, wrapper, style, safeId);
     el.after(wrapper);
     // Paint containment keeps everything the variant draws inside its one root box: no layer can cover the page. Set
     // inline and important, so neither the variant's markup nor its CSS can undo it, and the root always has a box.

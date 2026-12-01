@@ -28,6 +28,7 @@ const PAGE = `<!doctype html><html><head><style>
       <text font-size="14"><textPath href="#ringPath">FOUR SCREWS · FIVE PARTS</textPath></text></svg>
     <select id="month"><option>April</option><option>May</option></select>
     <p class="note">Ships 12 November.</p>
+    <input type="checkbox" id="choice"><label for="choice">Gift wrap</label>
   </section>
   <form id="pay" action="https://evil.test/purchase" method="post"><input type="hidden" name="csrf" value="tok-123">
     <input autocomplete="cc-number" value=""><input autocomplete="CC-Exp" value=""><textarea autocomplete="one-time-code"></textarea>
@@ -37,6 +38,7 @@ const PAGE = `<!doctype html><html><head><style>
   <table><tbody><tr id="row"><td>Pro</td><td>$20</td></tr></tbody></table>
   <div id="pinned" style="display: grid !important">Pinned</div>
   <input id="outside" form="pay" name="note" value="x">
+  <label for="choice">Wrap it</label>
 </body></html>`;
 
 let browser;
@@ -205,19 +207,31 @@ describe('Live fixed code', () => {
       // A page's delegated handler, as an app wires its delete buttons.
       let deleted = 0;
       document.addEventListener('click', (e) => { if (e.target.closest('[data-delete]')) deleted++; });
-      const wrapper = ImpeccableLive.render.show(document.getElementById('hero'), {
+      let wrapper = ImpeccableLive.render.show(document.getElementById('hero'), {
         html: `<section class="v-root"><button data-delete>Delete</button><label for="month">Month</label>
           <button popovertarget="pinned">Open</button><input type="checkbox" id="own"><label for="own">Own</label></section>`, css: '',
       }, 'clicks', new Set());
       wrapper.querySelector('[data-delete]').click();
+      ImpeccableLive.render.restore();
+      // An unchanged hero whose checkbox an outside label also names: the preview's label checks only the preview's box.
+      const pick = ImpeccableLive.capture.capture(document.getElementById('hero'));
+      const copy = ImpeccableLive.render.show(document.getElementById('hero'), { html: pick.html, css: '' }, 'twin', pick.urls);
+      copy.querySelector('label[for^="choice"]').click();
+      const twin = [copy.querySelector('input[type="checkbox"]').checked, document.getElementById('choice').checked];
+      ImpeccableLive.render.restore();
+      const again = ImpeccableLive.render.show(document.getElementById('hero'), {
+        html: `<section class="v-root"><button data-delete>Delete</button><label for="month">Month</label>
+          <button popovertarget="pinned">Open</button><input type="checkbox" id="own"><label for="own">Own</label></section>`, css: '',
+      }, 'clicks', new Set());
+      wrapper = again;
       const labels = [...wrapper.querySelectorAll('label')].map((l) => l.getAttribute('for'));
       const target = wrapper.querySelectorAll('button')[1];
       wrapper.querySelectorAll('label')[1].click();
       const own = wrapper.querySelector('#own').checked;
       ImpeccableLive.render.restore();
-      return { deleted, labels, popover: target ? target.hasAttribute('popovertarget') : null, own };
+      return { deleted, labels, popover: target ? target.hasAttribute('popovertarget') : null, own, twin };
     });
-    assert.deepEqual(out, { deleted: 0, labels: [null, 'own'], popover: false, own: true });
+    assert.deepEqual(out, { deleted: 0, labels: [null, 'own'], popover: false, own: true, twin: [true, false] });
   });
 
   it('applies patch edits only inside the element', async () => {
