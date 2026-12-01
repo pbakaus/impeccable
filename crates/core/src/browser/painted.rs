@@ -1004,13 +1004,21 @@ fn shown_band(dom: &dyn Dom, el: ElId) -> Option<Option<Rect>> {
         if !b.all_finite() {
             continue;
         }
-        if clips(&crate::browser::text_geometry::overflow_x(dom, c)) {
-            left = js::math_max(left, b.left);
-            right = js::math_min(right, b.right);
+        let (x, y) = (crate::browser::text_geometry::overflow_x(dom, c), crate::browser::text_geometry::overflow_y(dom, c));
+        // `overflow: clip` paints out to its `overflow-clip-margin` (#1160 review).
+        let margin = if x == "clip" || y == "clip" {
+            dom.style(c, "overflowClipMargin").split_whitespace().map(js::parse_float).find(|n| n.is_finite()).filter(|n| *n > 0.0).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let past = |axis: &str| if axis == "clip" { margin } else { 0.0 };
+        if clips(&x) {
+            left = js::math_max(left, b.left - past(&x));
+            right = js::math_min(right, b.right + past(&x));
         }
-        if clips(&crate::browser::text_geometry::overflow_y(dom, c)) {
-            top = js::math_max(top, b.top);
-            bottom = js::math_min(bottom, b.bottom);
+        if clips(&y) {
+            top = js::math_max(top, b.top - past(&y));
+            bottom = js::math_min(bottom, b.bottom + past(&y));
         }
     }
     if right < left || bottom < top {
@@ -3575,6 +3583,12 @@ mod tests {
         d.set_styles(wrap, &[("overflowX", "hidden"), ("overflowY", "hidden")]);
         d.set_rect(card, 47.0, 97.0, 266.0, 260.0);
         assert_eq!(why(&d, card), Some(Unpainted::NotRendered), "clipped at the cover");
+        // #1160 review: `overflow: clip` paints out to its `overflow-clip-margin`,
+        // so 20px of the card show below the cover and it keeps its findings.
+        d.set_styles(wrap, &[("overflowX", "clip"), ("overflowY", "clip"), ("overflowClipMargin", "20px")]);
+        assert_eq!(why(&d, card), None, "the clip margin shows past the cover");
+        d.set_style(wrap, "overflowClipMargin", "0px");
+        assert_eq!(why(&d, card), Some(Unpainted::NotRendered), "clip with no margin");
 
         // A child at -2 inside an isolated wrapper, over a cover at -1.
         let (mut d, overlay, wrap, card, _) = build();
