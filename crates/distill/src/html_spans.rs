@@ -376,9 +376,49 @@ fn parse_tag_attrs(source: &str, mut i: usize) -> (Vec<AttrSpan>, usize, bool) {
     (attrs, len.saturating_sub(1), self_closing)
 }
 
+fn decode_basic_html_entities(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('&') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    std::borrow::Cow::Owned(
+        raw.replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&#x22;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// Strictly verify that a source `HtmlElementSpan` actually represents the exact
+/// same element as html5ever's `StaticElement`. Prevents minified single-line HTML
+/// pages from ever drifting off-by-one onto an unrelated element of the same tag.
+pub fn span_matches_dom_element(
+    el: &impeccable_html::dom::StaticElement<'_>,
+    span: &HtmlElementSpan,
+) -> bool {
+    if span.tag_lower != el.tag_lower() {
+        return false;
+    }
+    for key in ["id", "class", "style", "href", "src", "role", "aria-label", "name"] {
+        let dom_val = el.get_attribute(key);
+        let span_val = span.attr(key).map(|a| decode_basic_html_entities(&a.value));
+        match (dom_val, span_val) {
+            (None, None) => {}
+            (Some(d), Some(s)) if d == s.as_ref() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Align `StaticDocument` element `NodeId`s to indices in `HtmlSourceIndex::elements`.
-/// Matches by `(tag_lower, start_line)` in document order (falling back to
-/// document-order tag matching when line numbers agree).
+/// Requires BOTH `(tag_lower, start_line)` AND exact key-attribute identity
+/// (`span_matches_dom_element`) so a DOM-vs-scanner discrepancy on a minified line
+/// can never shift edits onto an unrelated sibling element.
 pub fn map_doc_nodes_to_spans(
     doc: &StaticDocument,
     index: &HtmlSourceIndex,
@@ -390,14 +430,17 @@ pub fn map_doc_nodes_to_spans(
     for el in doc.query_selector_all("*") {
         let tag = el.tag_lower();
         let line = el.source_line() as u32;
-        // First try exact `(tag, line)` at or after cursor.
+        let matches_exact = |j: usize| -> bool {
+            !used[j]
+                && index.elements[j].tag_lower == tag
+                && index.elements[j].start_line == line
+                && span_matches_dom_element(&el, &index.elements[j])
+        };
+        // Try at or after cursor first, then anywhere on the same line, then anywhere in file
+        // (with exact attribute match) if html5ever reported a slightly shifted line number.
         let found = (cursor..index.elements.len())
-            .find(|&j| !used[j] && index.elements[j].tag_lower == tag && index.elements[j].start_line == line)
-            .or_else(|| {
-                (0..index.elements.len()).find(|&j| {
-                    !used[j] && index.elements[j].tag_lower == tag && index.elements[j].start_line == line
-                })
-            });
+            .find(|&j| matches_exact(j))
+            .or_else(|| (0..index.elements.len()).find(|&j| matches_exact(j)));
         if let Some(j) = found {
             used[j] = true;
             map.insert(el.id(), j);

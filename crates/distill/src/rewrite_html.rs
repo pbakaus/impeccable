@@ -313,6 +313,58 @@ fn script_mentions_class(source: &str, cls: &str) -> bool {
     false
 }
 
+fn inline_style_is_non_painting_overlay(style_raw: &str) -> bool {
+    let trimmed = style_raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let decls = parse_inline_decls_spanned(trimmed, 0);
+    if decls.is_empty() {
+        return false;
+    }
+    decls.iter().all(|d| {
+        matches!(
+            d.prop_lower.as_str(),
+            "opacity"
+                | "transform"
+                | "will-change"
+                | "position"
+                | "inset"
+                | "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "z-index"
+                | "pointer-events"
+                | "display"
+                | "animation"
+                | "animation-delay"
+                | "animation-duration"
+                | "animation-name"
+                | "transition"
+                | "user-select"
+                | "overflow"
+                | "visibility"
+        )
+    })
+}
+
+fn is_gradient_text_animate_utility(tok: &str) -> bool {
+    let base = tok.rsplit(':').next().unwrap_or(tok);
+    base == "animate-gradient"
+        || base.starts_with("animate-gradient-")
+        || base == "animate-shimmer"
+        || base.starts_with("animate-shimmer-")
+        || base == "animate-shiny"
+        || base.starts_with("animate-shiny-")
+        || base == "animate-shine"
+        || base.starts_with("animate-shine-")
+        || matches!(
+            base,
+            "animate-text-gradient" | "animate-bg-gradient" | "animate-text-shimmer"
+        )
+}
+
 fn cleanup_dead_overlay_elements_in_doc(
     doc: &StaticDocument,
     source: &str,
@@ -332,10 +384,16 @@ fn cleanup_dead_overlay_elements_in_doc(
                 continue;
             };
             let span = &el_spans[span_idx];
-            let classes: Vec<&str> = el
-                .get_attribute("class")
-                .map(|c| c.split_whitespace().collect())
-                .unwrap_or_default();
+            let el_tag = el.tag_lower();
+            if span.tag_lower != el_tag {
+                continue;
+            }
+            // Defense-in-depth: read the class list straight from the matched source span
+            // so we NEVER edit an element whose source span doesn't literally carry `cls`.
+            let Some(class_attr) = span.attr("class") else {
+                continue;
+            };
+            let classes: Vec<&str> = class_attr.value.split_whitespace().collect();
             if !classes.contains(&cls.as_str()) {
                 continue;
             }
@@ -344,21 +402,28 @@ fn cleanup_dead_overlay_elements_in_doc(
                 .copied()
                 .filter(|&c| c != cls.as_str())
                 .collect();
-            let has_non_empty_style = el
-                .get_attribute("style")
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_functional_attr = el.get_attribute("id").is_some()
-                || el.get_attribute("role").is_some()
-                || el.get_attribute("tabindex").is_some()
+            let style_non_painting = span
+                .attr("style")
+                .map_or(true, |s| inline_style_is_non_painting_overlay(&s.value));
+            let has_functional_attr = span.attr("id").is_some()
+                || span.attr("role").is_some()
+                || span.attr("tabindex").is_some()
                 || span.attrs.iter().any(|a| a.name_lower.starts_with("on"));
 
-            let is_empty_overlay = matches!(el.tag_lower().as_str(), "div" | "span")
+            let close_tag_len = 3 + el_tag.len(); // `</tag>`
+            let source_inner_empty = span.full_end >= span.open_end + close_tag_len
+                && source[span.open_end..span.full_end - close_tag_len]
+                    .trim()
+                    .is_empty();
+
+            let is_empty_overlay = matches!(el_tag.as_str(), "div" | "span")
                 && el.children().is_empty()
                 && el.text_content().trim().is_empty()
+                && source_inner_empty
                 && !has_functional_attr
-                && !has_non_empty_style
+                && style_non_painting
                 && other_classes.iter().all(|c| is_non_painting_overlay_utility(c))
-                && is_tag_balanced(&source[span.full_start..span.full_end], &el.tag_lower());
+                && is_tag_balanced(&source[span.full_start..span.full_end], &el_tag);
 
             if is_empty_overlay {
                 let (start, end) =
@@ -372,8 +437,8 @@ fn cleanup_dead_overlay_elements_in_doc(
                     action: "remove-empty-decorative-element".to_string(),
                     detail: format!(
                         "remove dead decorative overlay `<{} class=\"{}\">`",
-                        el.tag_lower(),
-                        el.get_attribute("class").unwrap_or(cls)
+                        el_tag,
+                        class_attr.value
                     ),
                 });
                 continue;
@@ -385,9 +450,6 @@ fn cleanup_dead_overlay_elements_in_doc(
             if used_in_script {
                 continue;
             }
-            let Some(class_attr) = span.attr("class") else {
-                continue;
-            };
             if class_attr.value.contains('{') {
                 continue;
             }
@@ -405,8 +467,7 @@ fn cleanup_dead_overlay_elements_in_doc(
                     line: line_of_offset(source, class_attr.full_start),
                     action: "remove-dead-class".to_string(),
                     detail: format!(
-                        "remove dead class `{cls}` (and empty class attribute) from <{}>",
-                        el.tag_lower()
+                        "remove dead class `{cls}` (and empty class attribute) from <{el_tag}>"
                     ),
                 });
             } else {
@@ -417,7 +478,7 @@ fn cleanup_dead_overlay_elements_in_doc(
                     rule: rule_id.clone(),
                     line: line_of_offset(source, class_attr.value_start),
                     action: "remove-dead-class".to_string(),
-                    detail: format!("remove dead class `{cls}` from <{}>", el.tag_lower()),
+                    detail: format!("remove dead class `{cls}` from <{el_tag}>"),
                 });
             }
         }
@@ -966,6 +1027,7 @@ fn rewrite_inline_styles_and_tailwind(
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let brand_names = guards::extract_site_brand_names(doc);
     let mut handled_nodes: HashSet<ego_tree::NodeId> = HashSet::new();
     for el in doc.query_selector_all("[style], [class]") {
         if handled_nodes.contains(&el.id()) {
@@ -1038,6 +1100,8 @@ fn rewrite_inline_styles_and_tailwind(
                 };
                 let is_control_without_edge = guards::element_is_button_or_control(&el)
                     && !control_has_visible_non_shadow_edge(&el);
+                let is_brand = guards::element_is_wordmark_next_to_logo(&el)
+                    || guards::element_text_is_product_name(&el, &brand_names);
                 rewrite_tailwind_class_attr(
                     &class_attr.value,
                     class_attr.value_start,
@@ -1047,7 +1111,7 @@ fn rewrite_inline_styles_and_tailwind(
                     bare_span_tags,
                     &el.tag_lower(),
                     el.get_attribute("role"),
-                    guards::element_is_wordmark_next_to_logo(&el),
+                    is_brand,
                     guards::element_is_meaningful_border(&el),
                     guards::element_is_protected_glow(&el),
                     is_control_without_edge,
@@ -1363,9 +1427,106 @@ fn rewrite_inline_rule(
         return true;
     }
 
-    // Never leave behind an empty `style=""` attribute.
+    // Round 6 (#49): when inline `gradient-text` is removed, also check for dead
+    // gradient/shimmer animation classes (`animate-shiny`, `animate-gradient`, etc.)
+    // on the same element's `class="..."` attribute.
+    let removed_gradient_text = local_edits.iter().any(|e| e.rule == "gradient-text");
+    let mut dead_anim_class_edit: Option<(SpanEdit, bool)> = None;
+    if removed_gradient_text {
+        if let Some(class_attr) = span.attr("class") {
+            if !class_attr.value.contains('{') {
+                let toks: Vec<&str> = class_attr.value.split_whitespace().collect();
+                let tailwind_handles_gradient = toks.iter().any(|&t| t == "bg-clip-text")
+                    && toks.iter().any(|&t| {
+                        t.starts_with("bg-gradient-to-") || t.starts_with("bg-[linear-gradient(")
+                    });
+                if !tailwind_handles_gradient && toks.iter().any(|&t| is_gradient_text_animate_utility(t)) {
+                    let kept: Vec<&str> = toks
+                        .iter()
+                        .copied()
+                        .filter(|&t| !is_gradient_text_animate_utility(t))
+                        .collect();
+                    let line = line_of_offset(css_ctx.file_source, class_attr.full_start);
+                    if kept.is_empty() {
+                        let bytes = css_ctx.file_source.as_bytes();
+                        let mut s = class_attr.full_start;
+                        if s > 0 && (bytes[s - 1] == b' ' || bytes[s - 1] == b'\t') {
+                            s -= 1;
+                        }
+                        dead_anim_class_edit = Some((
+                            SpanEdit {
+                                start: s,
+                                end: class_attr.full_end,
+                                replacement: String::new(),
+                                rule: "gradient-text".to_string(),
+                                line,
+                                action: "strip-dead-animate-class".to_string(),
+                                detail: format!(
+                                    "remove dead gradient animation class attribute on <{}>",
+                                    el.tag_lower()
+                                ),
+                            },
+                            true,
+                        ));
+                    } else {
+                        dead_anim_class_edit = Some((
+                            SpanEdit {
+                                start: class_attr.value_start,
+                                end: class_attr.value_end,
+                                replacement: kept.join(" "),
+                                rule: "gradient-text".to_string(),
+                                line,
+                                action: "strip-dead-animate-class".to_string(),
+                                detail: format!(
+                                    "strip dead gradient animation class on <{}>",
+                                    el.tag_lower()
+                                ),
+                            },
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Never leave behind an empty `style=""` attribute, and unwrap bare `<span>`
+    // consistently (#45) when removing its inline gradient-text style leaves zero attributes.
     if all_deleted {
         let primary = &local_edits[0];
+        let class_also_emptied = dead_anim_class_edit
+            .as_ref()
+            .is_some_and(|(_, emptied)| *emptied);
+        let all_attrs_gone = span.attrs.len() == 1
+            || (span.attrs.len() == 2 && class_also_emptied);
+        if el.tag_lower() == "span"
+            && all_attrs_gone
+            && is_tag_balanced(&css_ctx.file_source[span.full_start..span.full_end], "span")
+        {
+            let close_len = "</span>".len();
+            if span.full_end >= span.open_end + close_len {
+                let close_s = span.full_end - close_len;
+                edits.push(SpanEdit {
+                    start: span.open_start,
+                    end: span.open_end,
+                    replacement: String::new(),
+                    rule: primary.rule.clone(),
+                    line: primary.line,
+                    action: "unwrap-bare-span".to_string(),
+                    detail: format!("{} (unwrapped bare <span>)", primary.detail),
+                });
+                edits.push(SpanEdit {
+                    start: close_s,
+                    end: span.full_end,
+                    replacement: String::new(),
+                    rule: primary.rule.clone(),
+                    line: line_of_offset(css_ctx.file_source, close_s),
+                    action: "unwrap-bare-span".to_string(),
+                    detail: "unwrap closing </span>".to_string(),
+                });
+                return true;
+            }
+        }
         let bytes = css_ctx.file_source.as_bytes();
         let mut attr_start = style_attr.full_start;
         if attr_start > 0 && (bytes[attr_start - 1] == b' ' || bytes[attr_start - 1] == b'\t') {
@@ -1380,10 +1541,16 @@ fn rewrite_inline_rule(
             action: "remove-empty-style-attr".to_string(),
             detail: format!("{} (removed empty style attribute)", primary.detail),
         });
+        if let Some((cls_edit, _)) = dead_anim_class_edit {
+            edits.push(cls_edit);
+        }
         return false;
     }
 
     edits.extend(local_edits);
+    if let Some((cls_edit, _)) = dead_anim_class_edit {
+        edits.push(cls_edit);
+    }
     false
 }
 
@@ -1448,9 +1615,13 @@ pub fn rewrite_tailwind_class_attr(
                     if t == "bg-clip-text"
                         || t == "text-transparent"
                         || t.starts_with("bg-gradient-to-")
+                        || t.starts_with("bg-[linear-gradient(")
+                        || t.starts_with("bg-[length:")
+                        || t.starts_with("bg-[size:")
                         || t.starts_with("from-")
                         || t.starts_with("via-")
                         || t.starts_with("to-")
+                        || is_gradient_text_animate_utility(t)
                     {
                         remove_indices.insert(i);
                     }

@@ -156,6 +156,87 @@ pub fn element_is_wordmark_next_to_logo(el: &StaticElement<'_>) -> bool {
     false
 }
 
+/// Extract normalized site/product brand names from `<title>`,
+/// `<meta property="og:site_name">`, `<meta name="application-name">`, and logo
+/// `<img alt="...">` so `gradient-text` skips hero wordmarks that name the product (#52, #59).
+pub fn extract_site_brand_names(doc: &impeccable_html::dom::StaticDocument) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push_candidate = |raw: &str| {
+        let norm = normalize_label_text(raw);
+        let words = norm.split_whitespace().count();
+        if norm.len() >= 2 && norm.len() <= 40 && words >= 1 && words <= 5 && !names.contains(&norm) {
+            names.push(norm);
+        }
+    };
+    let mut push_segmented = |raw: &str| {
+        push_candidate(raw);
+        for sep in [" | ", " — ", " – ", " - ", " : ", " · ", " • ", "|", "—", "–"] {
+            if raw.contains(sep) {
+                for part in raw.split(sep) {
+                    push_candidate(part);
+                }
+            }
+        }
+    };
+
+    if let Some(title) = doc.query_selector("title") {
+        push_segmented(&title.text_content());
+    }
+    for meta in doc.query_selector_all(
+        "meta[property=\"og:site_name\"], meta[name=\"application-name\"], meta[name=\"apple-mobile-web-app-title\"]",
+    ) {
+        if let Some(content) = meta.get_attribute("content") {
+            push_segmented(content);
+        }
+    }
+    for img in doc.query_selector_all("img[alt]") {
+        let Some(alt) = img.get_attribute("alt") else {
+            continue;
+        };
+        let is_logo_img = img.closest("header, nav, footer").is_some()
+            || ["class", "id", "alt"]
+                .iter()
+                .filter_map(|a| img.get_attribute(a))
+                .any(|v| has_any_token(v, &["logo", "brand", "wordmark"]));
+        if !is_logo_img {
+            continue;
+        }
+        let mut clean = normalize_label_text(alt);
+        for suffix in [" logo", " icon", " mark", " wordmark", " emblem"] {
+            if let Some(stripped) = clean.strip_suffix(suffix) {
+                clean = stripped.trim().to_string();
+            }
+        }
+        push_candidate(&clean);
+    }
+    names
+}
+
+/// Returns `true` when `el` (or its enclosing `<h1>` when `el` is an inline span
+/// inside a product-name `<h1>`, e.g. `<h1><span>Motor Speech</span> <span>Lab</span></h1>`)
+/// matches one of the site's extracted brand/product names (#52, #59).
+pub fn element_text_is_product_name(el: &StaticElement<'_>, brand_names: &[String]) -> bool {
+    if brand_names.is_empty() {
+        return false;
+    }
+    let own = normalize_label_text(&el.text_content());
+    if own.len() >= 2 && own.split_whitespace().count() <= 5 && brand_names.iter().any(|b| b == &own) {
+        return true;
+    }
+    if el.tag_lower() == "span" {
+        if let Some(h1) = el.closest("h1") {
+            let h1_norm = normalize_label_text(&h1.text_content());
+            if h1_norm.len() >= 2
+                && h1_norm.split_whitespace().count() <= 5
+                && brand_names.iter().any(|b| b == &h1_norm)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ─── Meaningful border guard (side-tab, border-accent-on-rounded) ─────────────
 
 const MEANINGFUL_BORDER_WORDS: &[&str] = &[
@@ -565,6 +646,15 @@ const FUNCTIONAL_GRID_WORDS: &[&str] = &[
     "whiteboard",
     "spreadsheet",
     "topology",
+    "frame",
+    "flow",
+    "window",
+    "demo",
+    "sandbox",
+    "playground",
+    "preview",
+    "mockup",
+    "showcase",
 ];
 
 pub fn selector_is_functional_grid(selector: &str) -> bool {
@@ -659,12 +749,14 @@ pub fn element_is_inside_illustration_or_card_art(el: &StaticElement<'_>) -> boo
         frame_anc = anc.parent_element();
     }
 
-    // Drawn-shape composition check on the immediate parent: if the parent has
-    // zero visible text AND contains >= 2 other positioned/aria-hidden shape
-    // siblings (or `<svg>`/`<img>`), the grid is part of a drawn illustration scene.
+    // Drawn-shape composition check on the immediate parent (#12): if the parent
+    // contains >= 2 other positioned `aria-hidden` geometric shape siblings (or
+    // `<svg>`/`<img>` graphics inside an overflow-hidden card-art box), the grid is
+    // part of a drawn illustration panel even if one drawn chip carries a short label.
     if let Some(parent) = el.parent_element() {
-        let parent_text_empty = parent.text_content().trim().is_empty();
-        if parent_text_empty {
+        let parent_text = parent.text_content();
+        let parent_text_short = parent_text.trim().len() <= 80;
+        if parent_text_short {
             let mut shape_siblings = 0usize;
             for sib in parent.children() {
                 if sib.id() == el.id() {
@@ -678,8 +770,14 @@ pub fn element_is_inside_illustration_or_card_art(el: &StaticElement<'_>) -> boo
                         .get_attribute("aria-hidden")
                         .is_some_and(|v| v.eq_ignore_ascii_case("true"))
                         || sib.get_attribute("class").is_some_and(|c| {
-                            c.split_whitespace()
-                                .any(|t| t == "absolute" || t.starts_with("bottom-") || t.starts_with("top-"))
+                            let toks: Vec<&str> = c.split_whitespace().collect();
+                            toks.contains(&"absolute")
+                                && toks.iter().any(|t| {
+                                    t.starts_with("bottom-")
+                                        || t.starts_with("top-")
+                                        || t.starts_with("inset-x-")
+                                        || t.starts_with("h-[")
+                                })
                         }));
                 if is_graphic || is_drawn_shape {
                     shape_siblings += 1;
@@ -688,6 +786,16 @@ pub fn element_is_inside_illustration_or_card_art(el: &StaticElement<'_>) -> boo
             if shape_siblings >= 2 {
                 return true;
             }
+        }
+        // Also refuse a grid overlay nested directly inside a `<span>` illustration
+        // panel (e.g. `<span class="relative block min-h-[154px] overflow-hidden">`, #12).
+        if parent.tag_lower() == "span"
+            && parent.get_attribute("class").is_some_and(|c| {
+                c.split_whitespace()
+                    .any(|t| t == "overflow-hidden" || t.starts_with("min-h-["))
+            })
+        {
+            return true;
         }
     }
     false

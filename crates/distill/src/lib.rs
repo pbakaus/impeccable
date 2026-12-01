@@ -463,16 +463,29 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
             let mut merged_edits = fr.outcome.edits.clone();
             merged_edits.extend(extra);
             let (new_rewritten, applied) = apply_span_edits(&fr.orig, merged_edits);
-            let changed = new_rewritten != fr.orig;
-            let diff = if changed {
-                unified_diff(&path_str, &fr.orig, &new_rewritten)
-            } else {
-                String::new()
-            };
-            fr.rewritten = new_rewritten;
-            fr.outcome.changed = changed;
-            fr.outcome.edits = applied;
-            fr.outcome.diff = diff;
+            if new_rewritten != fr.orig {
+                if let Err(_why) = verify_html_file_invariant(&fr.orig, &new_rewritten, &applied) {
+                    let rule_id = applied
+                        .first()
+                        .map(|e| e.rule.clone())
+                        .unwrap_or_else(|| "codex-grid-background".to_string());
+                    fr.rewritten = fr.orig.clone();
+                    fr.outcome.changed = false;
+                    fr.outcome.edits.clear();
+                    fr.outcome.diff.clear();
+                    fr.outcome.skipped.push(SkipRecord {
+                        rule: rule_id,
+                        line: 1,
+                        snippet: path_str,
+                        reason: "invariant".to_string(),
+                    });
+                } else {
+                    fr.rewritten = new_rewritten.clone();
+                    fr.outcome.changed = true;
+                    fr.outcome.edits = applied;
+                    fr.outcome.diff = unified_diff(&path_str, &fr.orig, &new_rewritten);
+                }
+            }
         }
     }
 
@@ -597,8 +610,28 @@ pub fn process_source(
         |tentative| detect_slop_rule_counts(tentative, path_str, ext),
     );
 
-    let (rewritten, applied) = apply_span_edits(source, verified_edits);
-    let changed = rewritten != source;
+    let (mut rewritten, mut applied) = apply_span_edits(source, verified_edits);
+    let mut changed = rewritten != source;
+    // Hard per-file invariant (Round 6): compare before & after DOM. Visible text,
+    // element tree, and class lists of every element outside explicit edit targets
+    // must be identical — otherwise revert the entire file and record skip "invariant".
+    if changed && matches!(ext, "html" | "htm" | "vue" | "svelte") {
+        if let Err(_why) = verify_html_file_invariant(source, &rewritten, &applied) {
+            let rule_id = applied
+                .first()
+                .map(|e| e.rule.clone())
+                .unwrap_or_else(|| "distill-fix".to_string());
+            rewritten = source.to_string();
+            applied.clear();
+            changed = false;
+            skipped.push(SkipRecord {
+                rule: rule_id,
+                line: 1,
+                snippet: path_str.to_string(),
+                reason: "invariant".to_string(),
+            });
+        }
+    }
     let diff = if changed {
         unified_diff(path_str, source, &rewritten)
     } else {
@@ -615,6 +648,232 @@ pub fn process_source(
             diff,
         },
     )
+}
+
+fn strip_tag_blocks(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find(&open) {
+        let start = pos + rel;
+        let next_b = lower.as_bytes().get(start + open.len()).copied();
+        if !matches!(next_b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+            out.push_str(&html[pos..start + open.len()]);
+            pos = start + open.len();
+            continue;
+        }
+        out.push_str(&html[pos..start]);
+        if let Some(end_rel) = lower[start..].find(&close) {
+            pos = start + end_rel + close.len();
+        } else {
+            pos = html.len();
+            break;
+        }
+    }
+    if pos < html.len() {
+        out.push_str(&html[pos..]);
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ElInvariantSnap {
+    tag: String,
+    id: Option<String>,
+    href: Option<String>,
+    src: Option<String>,
+    classes: Vec<String>,
+    text_empty: bool,
+}
+
+fn snapshot_doc_elements(clean_html: &str) -> (String, Vec<ElInvariantSnap>) {
+    let doc = StaticDocument::parse(clean_html);
+    let visible_text = doc
+        .query_selector("body")
+        .map(|b| impeccable_html::quality::collapse_ws(&b.text_content()).trim().to_string())
+        .unwrap_or_default();
+    let mut els = Vec::new();
+    for el in doc.query_selector_all("*") {
+        let tag = el.tag_lower();
+        if matches!(tag.as_str(), "script" | "style" | "noscript") {
+            continue;
+        }
+        let classes: Vec<String> = el
+            .get_attribute("class")
+            .map(|c| c.split_whitespace().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        els.push(ElInvariantSnap {
+            tag,
+            id: el.get_attribute("id").map(|s| s.to_string()),
+            href: el.get_attribute("href").map(|s| s.to_string()),
+            src: el.get_attribute("src").map(|s| s.to_string()),
+            classes,
+            text_empty: el.text_content().trim().is_empty(),
+        });
+    }
+    (visible_text, els)
+}
+
+fn is_strict_class_subset(after: &[String], before: &[String]) -> bool {
+    after.len() < before.len() && after.iter().all(|c| before.contains(c))
+}
+
+fn count_deleted_empty_tags_in_slice(slice: &str) -> usize {
+    let lower = slice.to_ascii_lowercase();
+    let mut count = 0usize;
+    for tag in ["<div", "<span"] {
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find(tag) {
+            let after = pos + rel + tag.len();
+            if matches!(
+                lower.as_bytes().get(after).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            ) {
+                count += 1;
+            }
+            pos = after;
+        }
+    }
+    count.max(1)
+}
+
+/// Hard per-file HTML invariant: verify that visible text, element tree, and
+/// class lists of every element outside explicit edit targets are identical
+/// between `before_html` and `after_html`.
+pub fn verify_html_file_invariant(
+    before_html: &str,
+    after_html: &str,
+    applied_edits: &[SpanEdit],
+) -> Result<(), &'static str> {
+    let clean_before = strip_tag_blocks(&strip_tag_blocks(before_html, "script"), "style");
+    let clean_after = strip_tag_blocks(&strip_tag_blocks(after_html, "script"), "style");
+    let (before_text, before_els) = snapshot_doc_elements(&clean_before);
+    let (after_text, after_els) = snapshot_doc_elements(&clean_after);
+
+    if before_text != after_text {
+        return Err("visible text changed");
+    }
+
+    let mut allowed_empty_del: usize = 0;
+    let mut allowed_span_unwrap: usize = 0;
+    let mut allowed_class_edits: usize = 0;
+    for e in applied_edits {
+        match e.action.as_str() {
+            "remove-empty-decorative-element" => {
+                if e.start < e.end && e.end <= before_html.len() {
+                    allowed_empty_del += count_deleted_empty_tags_in_slice(&before_html[e.start..e.end]);
+                } else {
+                    allowed_empty_del += 1;
+                }
+            }
+            "unwrap-bare-span" => {
+                if e.start < e.end
+                    && e.end <= before_html.len()
+                    && before_html[e.start..e.end]
+                        .trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("<span")
+                {
+                    allowed_span_unwrap += 1;
+                }
+            }
+            "strip-tailwind-utilities"
+            | "remove-empty-class-attr"
+            | "remove-dead-class"
+            | "strip-dead-animate-class" => {
+                allowed_class_edits += 1;
+            }
+            _ => {}
+        }
+    }
+
+    // Never allow edits to invent new elements.
+    if after_els.len() > before_els.len() {
+        return Err("element count grew");
+    }
+
+    let mut bi = 0usize;
+    let mut ai = 0usize;
+    while bi < before_els.len() && ai < after_els.len() {
+        let b = &before_els[bi];
+        let a = &after_els[ai];
+        if b.tag == a.tag
+            && b.id == a.id
+            && b.href == a.href
+            && b.src == a.src
+            && b.classes == a.classes
+        {
+            bi += 1;
+            ai += 1;
+            continue;
+        }
+        let excess_before = (before_els.len() - bi) > (after_els.len() - ai);
+        let next_exact_match = before_els.get(bi + 1).is_some_and(|nb| {
+            nb.tag == a.tag
+                && nb.id == a.id
+                && nb.href == a.href
+                && nb.src == a.src
+                && nb.classes == a.classes
+        });
+        if !next_exact_match
+            && b.tag == a.tag
+            && b.id == a.id
+            && b.href == a.href
+            && b.src == a.src
+            && b.text_empty == a.text_empty
+            && is_strict_class_subset(&a.classes, &b.classes)
+            && allowed_class_edits > 0
+        {
+            allowed_class_edits -= 1;
+            bi += 1;
+            ai += 1;
+            continue;
+        }
+        if excess_before && matches!(b.tag.as_str(), "div" | "span") && b.text_empty && allowed_empty_del > 0 {
+            allowed_empty_del -= 1;
+            bi += 1;
+            continue;
+        }
+        if excess_before && b.tag == "span" && b.id.is_none() && allowed_span_unwrap > 0 {
+            allowed_span_unwrap -= 1;
+            bi += 1;
+            continue;
+        }
+        if b.tag == a.tag
+            && b.id == a.id
+            && b.href == a.href
+            && b.src == a.src
+            && is_strict_class_subset(&a.classes, &b.classes)
+            && allowed_class_edits > 0
+        {
+            allowed_class_edits -= 1;
+            bi += 1;
+            ai += 1;
+            continue;
+        }
+        return Err("unexpected element or class mutation outside edit target");
+    }
+
+    while bi < before_els.len() {
+        let b = &before_els[bi];
+        if matches!(b.tag.as_str(), "div" | "span") && b.text_empty && allowed_empty_del > 0 {
+            allowed_empty_del -= 1;
+            bi += 1;
+        } else if b.tag == "span" && b.id.is_none() && allowed_span_unwrap > 0 {
+            allowed_span_unwrap -= 1;
+            bi += 1;
+        } else {
+            return Err("unaccounted trailing element deletion");
+        }
+    }
+
+    if ai < after_els.len() {
+        return Err("unaccounted extra elements after edit");
+    }
+
+    Ok(())
 }
 
 fn verify_edits_reduce_findings<F>(
@@ -1201,11 +1460,12 @@ body { background: #ffffff; color: #111827; }
         // Header `.grid-bg` rule AND empty `<div class="grid-bg"></div>` both removed (#1, #7).
         assert!(!out.contains(".grid-bg"), "grid-bg rule should be removed: {out}");
         assert!(!out.contains("<div class=\"grid-bg\"></div>"), "empty grid-bg div should be removed: {out}");
-        // Course card `::before`, orphan `--course-card-grid`, and leaf-only z-index lift removed (#6),
-        // while `.course-card div` keeps `position: relative` so descendants don't lose their anchor (#7).
+        // Course card `::before` and orphan `--course-card-grid` removed (#6), while
+        // EVERY descendant rule keeps `position: relative` so stretched links or positioned
+        // children never lose their anchor (#2, #7), stripping only `z-index: 1`.
         assert!(!out.contains(".course-card::before"), "course-card::before should be removed: {out}");
         assert!(!out.contains("--course-card-grid"), "orphan --course-card-grid should be removed: {out}");
-        assert!(!out.contains(".course-card h2, .course-card p"), "leaf-only orphan z-index lift rule should be removed: {out}");
+        assert!(out.contains(".course-card h2, .course-card p { position: relative; }"), "`.course-card h2, .course-card p` must keep `position: relative` while stripping `z-index: 1`: {out}");
         assert!(out.contains(".course-card div { position: relative; }"), "container `.course-card div` must keep `position: relative` while stripping `z-index: 1`: {out}");
 
         // Card art illustration grid must be refused (#5).
@@ -1404,5 +1664,198 @@ body { background: #0b0d13; color: #fff; }
         let (css_out, css_outcome) = process_source(css, "square.css", "css", None);
         assert!(!css_outcome.changed, "expected zero CSS edits, got: {:?}", css_outcome.edits);
         assert_eq!(css_out, css);
+    }
+
+    #[test]
+    fn uncoverroads_minified_single_line_regression_never_corrupts_offsets() {
+        // Regression built from uncoverroads.com (Round 5 blocker #6 and #53):
+        // minified single-line <body> containing 3 `grid-overlay` divs (including
+        // non-painting inline `style="opacity: 1;"` and `style="transform: translateY(-3%);"`),
+        // `text-gradient-glow`/`text-gradient-warm` spans, unrelated `mr-[0.3em]` / `text-2xl`
+        // spans, an `<h3>The Gap-Filler</h3>` + badge, and a mailto icon button.
+        let dir = std::env::temp_dir().join(format!("distill-r6-uncoverroads-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("index.html");
+        let css_file = dir.join("styles.css");
+        let css = r#".grid-overlay { background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 64px 64px; }
+.text-gradient-glow { background: linear-gradient(135deg, #fbbf24, #f97316); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.text-gradient-warm { background: linear-gradient(90deg, #f59e0b, #ef4444); -webkit-background-clip: text; background-clip: text; color: transparent; }
+"#;
+        let html = concat!(
+            "<!doctype html><html><head><title>Product</title><link rel=\"stylesheet\" href=\"./styles.css\"></head>",
+            "<body><main>",
+            "<section class=\"relative\"><div class=\"absolute inset-0 grid-overlay opacity-30\"></div>",
+            "<div class=\"absolute inset-0 grid-overlay\" style=\"opacity: 1;\"></div>",
+            "<div class=\"absolute inset-0 grid-overlay\" style=\"transform: translateY(-3%);\"></div>",
+            "<h1><span class=\"mr-[0.3em]\">not</span> <span class=\"text-gradient-glow italic inline-block\">ordinary</span></h1>",
+            "<div class=\"card\"><span class=\"text-2xl\">🗺️</span><h3>The Gap-Filler</h3><span class=\"badge\">Only when the day is light</span></div>",
+            "<div class=\"card\"><span class=\"text-2xl\">🧭</span><p><span class=\"text-gradient-warm italic inline-block\">Route magic</span></p></div>",
+            "<a href=\"mailto:hi@example.com\" class=\"h-7 w-7 rounded-full bg-primary flex items-center justify-center\"><svg><path d=\"M0 0\"/></svg></a>",
+            "</section></main></body></html>"
+        );
+        std::fs::write(&html_file, html).unwrap();
+        std::fs::write(&css_file, css).unwrap();
+
+        let opts = DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: None,
+            json: false,
+        };
+        let outcome = execute(&opts).unwrap();
+        assert!(outcome.summary.files_changed >= 2, "expected both css and html updated: {:?}", outcome);
+        let new_html = std::fs::read_to_string(&html_file).unwrap();
+        let new_css = std::fs::read_to_string(&css_file).unwrap();
+
+        assert!(!new_css.contains(".grid-overlay"), "grid-overlay rule should be removed: {new_css}");
+        assert!(!new_html.contains("grid-overlay"), "all empty grid-overlay divs should be removed: {new_html}");
+        assert!(!new_html.contains("style=\"opacity: 1;\""), "empty opacity overlay div should be removed: {new_html}");
+        assert!(!new_html.contains("style=\"transform: translateY(-3%);\""), "empty transform overlay div should be removed: {new_html}");
+        assert!(new_html.contains("<h3>The Gap-Filler</h3>"), "h3 content must be 100% preserved: {new_html}");
+        assert!(new_html.contains("Only when the day is light"), "badge must be 100% preserved: {new_html}");
+        assert!(new_html.contains("<span class=\"mr-[0.3em]\">not</span>"), "unrelated mr-[0.3em] class must be intact: {new_html}");
+        assert!(new_html.contains("<span class=\"text-2xl\">🗺️</span>"), "emoji span class must be intact: {new_html}");
+        assert!(new_html.contains("<span class=\"text-2xl\">🧭</span>"), "second emoji span class must be intact: {new_html}");
+        assert!(new_html.contains("class=\"h-7 w-7 rounded-full bg-primary flex items-center justify-center\""), "mailto button classes must be intact: {new_html}");
+        assert!(new_html.contains("<span class=\"italic inline-block\">ordinary</span>"), "dead text-gradient-glow stripped cleanly: {new_html}");
+        assert!(new_html.contains("<span class=\"italic inline-block\">Route magic</span>"), "dead text-gradient-warm stripped cleanly: {new_html}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_html_invariant_catches_text_tree_and_class_corruption() {
+        let before = "<!doctype html><html><body><div class=\"card\"><h3>The Gap-Filler</h3><span class=\"text-2xl\">Hi</span></div></body></html>";
+        let bad_del = "<!doctype html><html><body><div class=\"card\"><span class=\"text-2xl\">Hi</span></div></body></html>";
+        let fake_del = vec![SpanEdit {
+            start: 49,
+            end: 72,
+            replacement: String::new(),
+            rule: "codex-grid-background".to_string(),
+            line: 1,
+            action: "remove-empty-decorative-element".to_string(),
+            detail: String::new(),
+        }];
+        assert!(
+            verify_html_file_invariant(before, bad_del, &fake_del).is_err(),
+            "invariant must reject visible text / h3 deletion"
+        );
+
+        let bad_cls = "<!doctype html><html><body><div class=\"card\"><h3>The Gap-Filler</h3><span class=\"italic inline-block\">Hi</span></div></body></html>";
+        let fake_cls = vec![SpanEdit {
+            start: 85,
+            end: 93,
+            replacement: "italic inline-block".to_string(),
+            rule: "gradient-text".to_string(),
+            line: 1,
+            action: "remove-dead-class".to_string(),
+            detail: String::new(),
+        }];
+        assert!(
+            verify_html_file_invariant(before, bad_cls, &fake_cls).is_err(),
+            "invariant must reject foreign class overwrite"
+        );
+
+        let before_ok = "<!doctype html><html><body><span class=\"text-gradient-glow italic\">Hi</span></body></html>";
+        let after_ok = "<!doctype html><html><body><span class=\"italic\">Hi</span></body></html>";
+        let real_cls = vec![SpanEdit {
+            start: 40,
+            end: 65,
+            replacement: "italic".to_string(),
+            rule: "gradient-text".to_string(),
+            line: 1,
+            action: "remove-dead-class".to_string(),
+            detail: String::new(),
+        }];
+        assert!(
+            verify_html_file_invariant(before_ok, after_ok, &real_cls).is_ok(),
+            "invariant should allow legitimate strict-subset class strip"
+        );
+    }
+
+    #[test]
+    fn round6_codex_grid_canvas_frame_illustration_and_vue_drift_cleanup() {
+        let flow_html = r#"<!doctype html><html><head><style>
+.flow-frame {
+  border: 1px solid #d4d4d8;
+  overflow: hidden;
+  background-image: linear-gradient(rgba(0,0,0,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.06) 1px, transparent 1px);
+  background-position: -1px -1px;
+  background-size: 96px 64px;
+}
+</style></head><body><div class="flow-frame"><div class="flow-window"><h3>Pipeline</h3></div></div></body></html>"#;
+        let (flow_out, flow_outcome) = process_source(flow_html, "flow.html", "html", None);
+        assert!(!flow_outcome.changed, ".flow-frame canvas holding content children must be refused: {:?}", flow_outcome.edits);
+        assert_eq!(flow_out, flow_html);
+
+        let art_html = r#"<!doctype html><html><body>
+<div class="card"><span class="relative block min-h-[154px] flex-1 overflow-hidden bg-slate-900"><span aria-hidden="true" class="absolute inset-0 opacity-[0.22]" style="background-image:linear-gradient(#334155 1px, transparent 1px), linear-gradient(90deg, #334155 1px, transparent 1px);background-size:28px 28px"></span><span aria-hidden="true" class="absolute inset-x-0 bottom-0 h-[30px] bg-slate-700"></span><span aria-hidden="true" class="absolute bottom-[62px] right-[18px] h-[10px] w-[72px] bg-slate-500"></span><span class="relative text-xs">Node A</span></span></div>
+</body></html>"#;
+        let (art_out, art_outcome) = process_source(art_html, "engineforge.html", "html", None);
+        assert!(!art_outcome.changed, "card-art panel grid must be refused: {:?}", art_outcome.edits);
+        assert_eq!(art_out, art_html);
+
+        let vue_grid_html = r#"<!doctype html><html><head><style>
+.hero-bg-grid[data-v-46948a96] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px);
+  background-position: -1px -1px;
+  background-size: 40px 40px;
+  animation: grid-drift-46948a96 20s linear infinite;
+}
+@keyframes grid-drift-46948a96 { 0% { transform: translate(0, 0); } 100% { transform: translate(40px, 40px); } }
+</style></head><body><section><div class="hero-bg-grid" data-v-46948a96=""></div><h1>Welcome</h1></section></body></html>"#;
+        let (vue_out, vue_outcome) = process_source(vue_grid_html, "vue-grid.html", "html", None);
+        assert!(vue_outcome.changed, "expected vue hero-bg-grid removed: {:?}", vue_outcome.skipped);
+        assert!(!vue_out.contains(".hero-bg-grid"), "emptied .hero-bg-grid rule should be deleted: {vue_out}");
+        assert!(!vue_out.contains("grid-drift-46948a96"), "orphan grid-drift animation & keyframes should be deleted: {vue_out}");
+        assert!(!vue_out.contains("<div class=\"hero-bg-grid\""), "empty hero-bg-grid div should be deleted: {vue_out}");
+    }
+
+    #[test]
+    fn round6_gradient_text_product_name_guard_and_dead_code_cleanup() {
+        let brand_html = r#"<!doctype html><html><head>
+<title>Motor Speech Lab - Speech Therapy Made Fun</title>
+<meta property="og:site_name" content="PACT - Website Compliance Audit Tool">
+</head><body>
+<h1><span>Motor Speech</span> <span class="bg-gradient-to-r from-indigo-500 to-pink-500 bg-clip-text text-transparent">Lab</span></h1>
+<h2><span class="bg-gradient-to-r from-sky-400 to-indigo-500 bg-clip-text text-transparent">PACT</span></h2>
+</body></html>"#;
+        let (brand_out, brand_outcome) = process_source(brand_html, "brand-names.html", "html", None);
+        assert!(!brand_outcome.changed, "product-name gradient-text must be skipped: {:?}", brand_outcome.edits);
+        assert_eq!(brand_out, brand_html);
+
+        let clean_html = r##"<!doctype html><html><head><title>Docs</title><style>
+.AskAiButton_label__4YyvX::after {
+  content: attr(data-label);
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(90deg, #ff0080, #7928ca, #0070f3);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.AskAiButton_play__eJkPS .AskAiButton_label__4YyvX::after {
+  animation: AskAiButton_label-gradient-in__n3UzD 1.2s ease forwards;
+}
+@keyframes AskAiButton_label-gradient-in__n3UzD { 0% { opacity: 0; } 100% { opacity: 1; } }
+</style></head><body>
+<h1>Build with <span style="background: linear-gradient(90deg, #3b82f6, #8b5cf6); -webkit-background-clip: text; background-clip: text; color: transparent">API</span></h1>
+<p class="animate-shiny font-semibold" style="background: linear-gradient(90deg, #fff, #94a3b8); -webkit-background-clip: text; background-clip: text; color: transparent">Fast shipping</p>
+<h2 class="bg-gradient-to-r from-indigo-400 via-pink-500 to-amber-400 bg-clip-text text-transparent bg-[length:200%_auto] animate-gradient font-bold">Ship faster</h2>
+<button class="AskAiButton_play__eJkPS"><span class="AskAiButton_label__4YyvX" data-label="Ask AI">Ask AI</span></button>
+</body></html>"##;
+        let (clean_out, clean_outcome) = process_source(clean_html, "grad-r6.html", "html", None);
+        assert!(clean_outcome.changed, "expected Round 6 gradient-text cleanups: {:?}", clean_outcome.skipped);
+        assert!(clean_out.contains("<h1>Build with API</h1>"), "bare inline span should unwrap cleanly: {clean_out}");
+        assert!(!clean_out.contains("animate-shiny"), "dead animate-shiny class must be removed: {clean_out}");
+        assert!(clean_out.contains("class=\"font-semibold\""), "non-animation class kept: {clean_out}");
+        assert!(!clean_out.contains("animate-gradient"), "dead animate-gradient class must be removed: {clean_out}");
+        assert!(!clean_out.contains("bg-[length:200%_auto]"), "dead bg-[length:...] must be removed: {clean_out}");
+        assert!(clean_out.contains("<h2 class=\"font-bold\">Ship faster</h2>"), "h2 keeps font-bold: {clean_out}");
+        assert!(!clean_out.contains("AskAiButton_label__4YyvX::after"), "both ::after base & modifier rules must be deleted: {clean_out}");
+        assert!(!clean_out.contains("@keyframes AskAiButton_label-gradient-in__n3UzD"), "orphan ::after @keyframes must be deleted: {clean_out}");
     }
 }

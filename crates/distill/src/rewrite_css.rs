@@ -241,7 +241,9 @@ pub fn extract_trailing_single_class(selector: &str) -> Option<String> {
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
         .filter(|s| !s.is_empty())
         .last()?;
-    let cls = last_part.strip_prefix('.')?;
+    // Strip optional trailing Vue/Svelte scoped attribute qualifier (`[data-v-...]`).
+    let stripped = last_part.split('[').next().unwrap_or(last_part);
+    let cls = stripped.strip_prefix('.')?;
     if !cls.is_empty()
         && cls
             .chars()
@@ -331,18 +333,121 @@ pub fn rewrite_css_rules(
             &mut rule_edits,
             skipped,
         );
-        collapse_dead_css_rule(rule, ctx.file_source, rule_edits, edits);
+        collapse_dead_css_rule(rule, &matched_els, ctx.file_source, rule_edits, edits);
     }
 
-    // Round 4 dead-code cleanup passes across the stylesheet:
+    // Dead-code cleanup passes across the stylesheet:
     // 1. Remove zero `box-shadow: 0 0 0 0 ...` left on the base of a hover transition (#20).
     // 2. Remove `animation-delay` (and sibling `animation-*`) rules whose base animation was removed (#29).
-    // 3. Remove orphan custom properties (`--*`) whose sole reference was deleted (#6).
-    // 4. Remove orphan `position: relative; z-index: 1` lift rules left behind by a deleted `::before`/`::after` overlay (#6).
+    // 3. Remove orphan `::before`/`::after` modifier rules whose base pseudo-element was deleted (#56).
+    // 4. Remove orphan custom properties (`--*`) whose sole reference was deleted (#6, #23).
+    // 5. Remove orphan `z-index` lift declarations left behind by a deleted `::before`/`::after` overlay (#2, #6).
     cleanup_zero_hover_shadows(rules, ctx, edits);
     cleanup_orphan_animation_delays(rules, ctx, edits);
+    cleanup_orphan_pseudo_modifiers(rules, ctx, edits);
     cleanup_orphan_custom_props(rules, ctx, edits);
     cleanup_orphan_z_lifts(rules, ctx, edits);
+}
+
+/// Remove modifier rules targeting a `::before`/`::after` pseudo-element whose
+/// base rule (the sole `content:` provider) was deleted (#56, e.g.
+/// `.AskAiButton_play__eJkPS .AskAiButton_label__4YyvX::after { animation: ... }`).
+/// Deleting those modifier rules also lets `cleanup_orphan_keyframes` clean up
+/// their now-unreferenced `@keyframes`.
+fn cleanup_orphan_pseudo_modifiers(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    let mut deleted_pseudos: Vec<(String, String)> = Vec::new();
+    for rule in rules {
+        if !edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let Some(edit) = edits.iter().find(|e| {
+            e.replacement.is_empty() && e.start <= rule.rule_start && e.end >= rule.rule_end
+        }) else {
+            continue;
+        };
+        for part in split_top_level_commas(&rule.selector) {
+            let trimmed = part.trim();
+            if trimmed.ends_with("::before")
+                || trimmed.ends_with("::after")
+                || trimmed.ends_with(":before")
+                || trimmed.ends_with(":after")
+            {
+                if !deleted_pseudos.iter().any(|(s, _)| s == trimmed) {
+                    deleted_pseudos.push((trimmed.to_string(), edit.rule.clone()));
+                }
+            }
+        }
+    }
+    if deleted_pseudos.is_empty() {
+        return;
+    }
+
+    // Keep only deleted pseudo-elements that have NO remaining rule providing `content:`.
+    deleted_pseudos.retain(|(pseudo_sel, _)| {
+        !rules.iter().any(|r| {
+            !edit_covers_span(edits, r.rule_start, r.rule_end)
+                && split_top_level_commas(&r.selector).iter().any(|p| {
+                    let pt = p.trim();
+                    pt == pseudo_sel.as_str()
+                        || pt.strip_suffix(pseudo_sel.as_str()).is_some_and(|pre| {
+                            pre.chars()
+                                .last()
+                                .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                        })
+                })
+                && r.decls.iter().any(|d| d.prop_lower == "content")
+        })
+    });
+    if deleted_pseudos.is_empty() {
+        return;
+    }
+
+    let mut extra = Vec::new();
+    for rule in rules {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        if rule.decls.iter().any(|d| d.prop_lower == "content") {
+            continue;
+        }
+        let parts = split_top_level_commas(&rule.selector);
+        if parts.is_empty() {
+            continue;
+        }
+        let matched = deleted_pseudos.iter().find_map(|(pseudo_sel, rid)| {
+            let all_target_pseudo = parts.iter().all(|p| {
+                let pt = p.trim();
+                pt == pseudo_sel.as_str()
+                    || pt.strip_suffix(pseudo_sel.as_str()).is_some_and(|pre| {
+                        pre.chars()
+                            .last()
+                            .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                    })
+            });
+            all_target_pseudo.then_some((pseudo_sel.as_str(), rid.as_str()))
+        });
+        if let Some((pseudo_sel, rule_id)) = matched {
+            let (start, end) =
+                expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+            extra.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: rule_id.to_string(),
+                line: line_of_offset(ctx.file_source, rule.rule_start),
+                action: "remove-orphan-pseudo-rule".to_string(),
+                detail: format!(
+                    "remove orphaned pseudo-element modifier rule `{}` (`{pseudo_sel}` removed)",
+                    rule.selector
+                ),
+            });
+        }
+    }
+    edits.extend(extra);
 }
 
 /// Strip `<script>...</script>` blocks from HTML so JS flight payloads (e.g. Next.js
@@ -515,7 +620,7 @@ fn cleanup_zero_hover_shadows(
             }
         }
         if !local.is_empty() {
-            collapse_dead_css_rule(rule, ctx.file_source, local, &mut extra);
+            collapse_dead_css_rule(rule, &[], ctx.file_source, local, &mut extra);
         }
     }
     edits.extend(extra);
@@ -638,7 +743,7 @@ fn cleanup_orphan_animation_delays(
             }
         }
         if !local.is_empty() {
-            collapse_dead_css_rule(rule, ctx.file_source, local, &mut extra);
+            collapse_dead_css_rule(rule, &[], ctx.file_source, local, &mut extra);
         }
     }
     edits.extend(extra);
@@ -1035,59 +1140,21 @@ fn cleanup_orphan_z_lifts(
             all_descendants.then_some((host.as_str(), rid.as_str()))
         });
         if let Some((host, rule_id)) = matched_host {
-            // Round 5 safety (#7): do NOT strip `position: relative` when the selector
-            // targets container tags (`div`, `section`, `article`, `li`, `header`, `footer`,
-            // `main`, `nav`, `*`) or any element with an absolutely positioned descendant,
-            // because other children may anchor to `position: relative`. Only strip `z-index`
-            // in that case, or delete the rule only when it exclusively targets leaf text/button
-            // tags with zero positioned descendants.
-            let targets_container_or_anchored = parts.iter().any(|p| {
-                let leaf = p
-                    .trim()
-                    .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
-                    .last()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                matches!(
-                    leaf.as_str(),
-                    "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "li" | "ul" | "ol" | "aside" | "*"
-                )
-            }) || match_rule_elements(ctx.docs, &rule.selector).iter().any(|el| {
-                el.query_selector_all("*").iter().any(|desc| {
-                    let pos = sv(desc.style(), "position").to_ascii_lowercase();
-                    pos == "absolute" || pos == "fixed"
-                })
-            });
-
-            if targets_container_or_anchored {
-                if let Some(z_decl) = rule.decls.iter().find(|d| d.prop_lower == "z-index") {
-                    push_decl_delete(
-                        ctx.file_source,
-                        z_decl,
-                        rule_id,
-                        "remove-orphan-z-lift",
-                        format!(
-                            "remove orphaned `z-index` on `{}` (keeping `position: relative` anchor; overlay on `{host}` removed)",
-                            rule.selector
-                        ),
-                        &mut extra,
-                    );
-                }
-            } else {
-                let (start, end) =
-                    expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
-                extra.push(SpanEdit {
-                    start,
-                    end,
-                    replacement: String::new(),
-                    rule: rule_id.to_string(),
-                    line: line_of_offset(ctx.file_source, rule.rule_start),
-                    action: "remove-orphan-z-lift".to_string(),
-                    detail: format!(
-                        "remove orphaned child `z-index` lift rule `{}` (overlay on `{host}` removed)",
+            // Round 6 safety (#2, #7): ALWAYS keep `position: relative` so no positioned
+            // descendant or stretched-link `::after` can lose its positioning anchor;
+            // strip only the orphaned `z-index` lift declaration.
+            if let Some(z_decl) = rule.decls.iter().find(|d| d.prop_lower == "z-index") {
+                push_decl_delete(
+                    ctx.file_source,
+                    z_decl,
+                    rule_id,
+                    "remove-orphan-z-lift",
+                    format!(
+                        "remove orphaned `z-index` on `{}` (keeping `position: relative` anchor; overlay on `{host}` removed)",
                         rule.selector
                     ),
-                });
+                    &mut extra,
+                );
             }
         }
     }
@@ -1099,6 +1166,7 @@ fn cleanup_orphan_z_lifts(
 /// `pointer-events: none` absolute/fixed decorative overlay rule.
 fn collapse_dead_css_rule(
     rule: &CssRuleSpan,
+    matched_els: &[StaticElement<'_>],
     file_source: &str,
     rule_edits: Vec<SpanEdit>,
     out: &mut Vec<SpanEdit>,
@@ -1155,13 +1223,47 @@ fn collapse_dead_css_rule(
         ) && !d.value_raw.eq_ignore_ascii_case("none")
             && !d.value_raw.eq_ignore_ascii_case("transparent")
     });
-    let is_decorative_overlay = remaining_decls.iter().any(|d| {
-        d.prop_lower == "pointer-events" && d.value_raw.eq_ignore_ascii_case("none")
-    }) && remaining_decls.iter().any(|d| {
+    let is_abs_or_fixed = remaining_decls.iter().any(|d| {
         d.prop_lower == "position"
             && (d.value_raw.eq_ignore_ascii_case("absolute")
                 || d.value_raw.eq_ignore_ascii_case("fixed"))
     });
+    let is_decorative_overlay = is_abs_or_fixed
+        && remaining_decls.iter().any(|d| {
+            d.prop_lower == "pointer-events" && d.value_raw.eq_ignore_ascii_case("none")
+        });
+    // Also collapse an emptied absolute/fixed decorative box (e.g. `.hero-bg-grid`
+    // left with only `position: absolute; inset: ...; animation: grid-drift ...`, #5)
+    // when every matched DOM element is an empty `<div>`/`<span>`.
+    let only_overlay_decls = remaining_decls.iter().all(|d| {
+        matches!(
+            d.prop_lower.as_str(),
+            "position"
+                | "inset"
+                | "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "width"
+                | "height"
+                | "opacity"
+                | "z-index"
+                | "pointer-events"
+                | "overflow"
+                | "transform"
+                | "will-change"
+                | "display"
+        ) || d.prop_lower.starts_with("animation")
+    });
+    let all_matched_empty_boxes = !matched_els.is_empty()
+        && matched_els.iter().all(|el| {
+            matches!(el.tag_lower().as_str(), "div" | "span")
+                && el.children().is_empty()
+                && el.text_content().trim().is_empty()
+        });
+    let is_empty_animated_overlay =
+        is_abs_or_fixed && only_overlay_decls && all_matched_empty_boxes;
+
     let removed_paint = rule_edits.iter().any(|e| {
         matches!(
             e.rule.as_str(),
@@ -1176,7 +1278,7 @@ fn collapse_dead_css_rule(
 
     let should_delete_whole_rule = all_deleted
         || (removed_paint && !has_remaining_paint && is_pseudo && has_empty_content)
-        || (removed_paint && !has_remaining_paint && is_decorative_overlay);
+        || (removed_paint && !has_remaining_paint && (is_decorative_overlay || is_empty_animated_overlay));
 
     if should_delete_whole_rule {
         let primary = &rule_edits[0];
@@ -1361,15 +1463,29 @@ fn check_rule_gradient_text(
         });
         return;
     }
+    let is_product_name = !matched_els.is_empty() && {
+        let mut brand_names: Vec<String> = Vec::new();
+        for doc in ctx.docs {
+            for b in guards::extract_site_brand_names(doc) {
+                if !brand_names.contains(&b) {
+                    brand_names.push(b);
+                }
+            }
+        }
+        matched_els
+            .iter()
+            .any(|el| guards::element_text_is_product_name(el, &brand_names))
+    };
     if guards::selector_is_brand_mark(&rule.selector)
         || matched_els.iter().any(guards::element_is_brand_mark)
         || matched_els.iter().any(guards::element_is_wordmark_next_to_logo)
+        || is_product_name
     {
         skipped.push(SkipRecord {
             rule: "gradient-text".to_string(),
             line,
             snippet: rule.selector.clone(),
-            reason: "gradient brand mark or wordmark next to logo".to_string(),
+            reason: "gradient brand mark, product name, or wordmark next to logo".to_string(),
         });
         return;
     }
@@ -3303,14 +3419,31 @@ fn check_rule_grid_background(
         });
         return;
     }
-    if guards::selector_is_functional_grid(&rule.selector)
+    let is_pseudo = rule.selector.contains("::before")
+        || rule.selector.contains("::after")
+        || rule.selector.contains(":before")
+        || rule.selector.contains(":after");
+    // Refuse grids applied directly to a bordered/framed canvas element holding
+    // content children (e.g. `.flow-frame` product demo holding `.flow-window`, #11).
+    let is_framed_content_canvas = !is_pseudo
+        && !matched_els.is_empty()
+        && matched_els
+            .iter()
+            .any(|el| !el.children().is_empty() && !el.text_content().trim().is_empty())
+        && rule.decls.iter().any(|d| d.prop_lower.starts_with("border"))
+        && rule
+            .decls
+            .iter()
+            .any(|d| d.prop_lower == "overflow" && d.value_raw.eq_ignore_ascii_case("hidden"));
+    if is_framed_content_canvas
+        || guards::selector_is_functional_grid(&rule.selector)
         || matched_els.iter().any(guards::element_is_functional_grid)
     {
         skipped.push(SkipRecord {
             rule: "codex-grid-background".to_string(),
             line,
             snippet: rule.selector.clone(),
-            reason: "functional canvas, blueprint, map, or measurement grid".to_string(),
+            reason: "functional canvas, framed demo, illustration, or measurement grid".to_string(),
         });
         return;
     }
@@ -3358,7 +3491,15 @@ fn check_rule_grid_background(
         for d in &rule.decls {
             if matches!(
                 d.prop_lower.as_str(),
-                "background-size" | "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask"
+                "background-size"
+                    | "background-position"
+                    | "background-position-x"
+                    | "background-position-y"
+                    | "background-repeat"
+                    | "mask-image"
+                    | "-webkit-mask-image"
+                    | "mask"
+                    | "-webkit-mask"
             ) {
                 push_decl_delete(
                     ctx.file_source,
