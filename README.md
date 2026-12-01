@@ -83,6 +83,8 @@ npx impeccable detect https://example.com    # scan a rendered page (uses your i
 npx impeccable detect --json .               # machine-readable output
 npx impeccable detect --github src/          # GitHub Actions annotations
 npx impeccable detect --sarif src/           # SARIF 2.1.0 for code scanning
+npx impeccable detect --json src/ > detect-baseline.json   # once, the findings you already have
+npx impeccable detect --baseline detect-baseline.json src/ # report only findings that are new
 npx impeccable detect --list-rules           # every rule with its id and description
 npx impeccable detect --report-unused-ignores src/  # inline ignores that waive nothing
 ```
@@ -103,6 +105,8 @@ steps:
 ```
 
 Exit code `2` (findings) still uploads the log; exit code `1` (a target couldn't be scanned) fails the step, and the log it wrote says `executionSuccessful: false` so it is never read as a clean scan. `category` keeps this upload beside CodeQL instead of replacing it. Run it from the repository root: paths are written relative to `GITHUB_WORKSPACE`, and a file outside it becomes a `file://` URI. A clean scan still prints a log with an empty `results` array, which is what closes alerts that were fixed. HTML findings without a line are anchored to the file. The upload action fills `partialFingerprints.primaryLocationLineHash`; detect leaves it unset.
+
+Where the job is not GitHub code scanning, `--baseline` is that same gate. A finding already in the saved `--json` scan is left out of text, JSON, `--github` and `--sarif`, and does not count toward exit code 2, including after its line moves. A new copy of a pattern still counts.
 
 Source files like JSX and TSX get the pattern rules only. Rules that need a rendered page, such as low contrast and tiny text, run when you scan a URL, so point the CLI at your dev server too: `npx impeccable detect http://localhost:5173`. An HTML file scan reads the pixels of a local background image that is the ground behind text, so white copy on a near-white photo fails a CI gate without a browser. An image that only decorates its box is left alone, and a remote image is never fetched.
 

@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "\n<WS>/new.html\n  line 1: [side-tab] border-left: 8px + border-radius: 12px\n    → A bar down one side of a rounded box. Use a full border, a background tint, or a leading icon or label instead.\n\n1 anti-pattern found.\n1 finding matched the baseline and was not reported.\n",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}

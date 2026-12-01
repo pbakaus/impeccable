@@ -9,6 +9,9 @@ use impeccable_core::findings::Finding;
 use impeccable_core::registry::{all_antipatterns, filter_by_scopes, rule_scopes};
 use serde_json::Value;
 
+use crate::baseline::{
+    load_baseline, matched_line, BASELINE_LIST_RULES_CONFLICT, BASELINE_VALUE_ERROR,
+};
 use crate::config::{
     filter_detection_findings, normalize_ignore_rule, read_detection_config, should_ignore_detection_file,
     DetectionConfig,
@@ -52,6 +55,10 @@ Options:
                       finding. Not with --json, --sarif or --list-rules
   --sarif             Write a SARIF 2.1.0 log for code scanning.
                       Not with --json, --github or --list-rules
+  --baseline <file>   Report only findings absent from an earlier
+                      --json scan saved in <file>. A finding matches
+                      on rule, path and snippet; the line is ignored.
+                      Not with --list-rules, --before or --kept
   --list-rules        Print the detector rule catalog and exit. --json
                       for JSON, --quiet for ids only. Takes no targets
   --scope <name>      Only report rules in the given design domain
@@ -99,6 +106,8 @@ Output streams:
   --github writes Actions annotations to stdout (no human findings).
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
+  --baseline omits findings present in the saved report. Text mode,
+  including --quiet, adds how many matched and were not reported.
   --list-rules writes the catalog to stdout (no scan).
 
 Exit status:
@@ -107,6 +116,8 @@ Exit status:
   2  Scan completed with primary findings
   Operational failure takes precedence when a multi-target scan is partial.
   --changed outside a git work tree exits 1 with an error and scans nothing.
+  --baseline: matched findings are not reported and do not count toward
+  exit 2. A missing, unreadable or non-array file exits 1 and scans nothing.
   --kept: 0 wiring kept, 1 a wiring item is missing, 2 a file could not be
   compared (no --before inventory); 2 takes precedence. --before: 0 saved,
   1 a file could not be recorded.
@@ -145,6 +156,8 @@ Examples:
   impeccable detect --json --changed
   impeccable detect --github src/
   impeccable detect --sarif src/
+  impeccable detect --json src/ > detect-baseline.json
+  impeccable detect --baseline detect-baseline.json src/
   impeccable detect --list-rules
   impeccable detect --report-unused-ignores src/
   impeccable detect --no-config src/
@@ -800,6 +813,9 @@ fn detect_cli(
         ));
         return Err(Exit(1));
     }
+    // Spliced out before targets are collected, so the report path is not
+    // scanned. The file is read after --help and the conflict checks.
+    let baseline_arg = take_value_flag(&mut args, "--baseline");
     let cdp_value = take_value_flag(&mut args, "--cdp");
     let target_filter = take_value_flag(&mut args, "--target");
     let cdp = match cdp_value {
@@ -884,6 +900,9 @@ fn detect_cli(
                 other.push(flag);
             }
         }
+        if baseline_arg.is_some() {
+            other.push("--baseline");
+        }
         if let Some(message) = usage_error(mode, &targets, &other) {
             io.err(&message);
             return Err(Exit(1));
@@ -900,6 +919,10 @@ fn detect_cli(
         }
         if sarif_mode {
             io.err(SARIF_LIST_RULES_CONFLICT);
+            return Err(Exit(1));
+        }
+        if baseline_arg.is_some() {
+            io.err(BASELINE_LIST_RULES_CONFLICT);
             return Err(Exit(1));
         }
         if cdp.is_some() || !targets.is_empty() || changed_mode {
@@ -940,6 +963,23 @@ fn detect_cli(
         io.err("Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
         return Err(Exit(1));
     }
+    // A bad report is an operational failure before anything is scanned.
+    // --help and the conflict checks above win, so a missing file combined
+    // with those flags never reaches this read.
+    let baseline = match &baseline_arg {
+        None => None,
+        Some(None) => {
+            io.err(BASELINE_VALUE_ERROR);
+            return Err(Exit(1));
+        }
+        Some(Some(path)) => match load_baseline(path, &cwd) {
+            Ok(baseline) => Some(baseline),
+            Err(message) => {
+                io.err(&message);
+                return Err(Exit(1));
+            }
+        },
+    };
     // Resolved before the scan so stdin is never read under --changed.
     let changed: Option<Vec<String>> = if changed_mode {
         match crate::changed::changed_ui_files(&cwd, &detection_config.extensions) {
@@ -1174,6 +1214,15 @@ fn detect_cli(
     // Unused-ignore findings join after the design-health snapshot: they
     // are not catalog rules, so they must not count toward the repo's health.
     all.extend(unused_reports);
+    // A report filter, not a change to what the scan found: design health
+    // already copied `all`. Unused-ignore findings match like any other.
+    let matched = if let Some(baseline) = &baseline {
+        let (kept, matched) = baseline.filter(std::mem::take(&mut all));
+        all = kept;
+        matched
+    } else {
+        0
+    };
     let (primary, advisory) = partition_advisory(&all);
     let (primary_len, advisory_len) = (primary.len(), advisory.len());
     let unused_len = count_unused_ignores(&primary);
@@ -1214,9 +1263,11 @@ fn detect_cli(
                 );
                 ctx.io.err(&format!("{note}\n"));
             }
+            print_baseline_note(ctx.io, matched);
         } else {
             let text = format_findings(&all, false, stderr_tty);
             ctx.io.err(&format!("{text}\n"));
+            print_baseline_note(ctx.io, matched);
             print_design_notes(&mut ctx, true);
         }
         return Ok(exit_code);
@@ -1231,8 +1282,22 @@ fn detect_cli(
         emit_sarif(&mut ctx, &all, &scopes, no_advisory);
     } else if !github_mode && !quiet_mode {
         print_design_notes(&mut ctx, false);
+        print_baseline_note(ctx.io, matched);
+    } else if quiet_mode && !github_mode {
+        // `--github` is machine output even when `--quiet` is also set. The
+        // non-empty branch above already skips the matched line; this one
+        // must too, or a fully matched scan prints it on stderr.
+        print_baseline_note(ctx.io, matched);
     }
     Ok(exit_code)
+}
+
+/// Text mode and `--quiet` only. `--json`, `--github` and `--sarif` stay
+/// machine-readable, so a matched count of zero prints nothing either.
+fn print_baseline_note(io: &mut Io, matched: usize) {
+    if matched > 0 {
+        io.err(&format!("{}\n", matched_line(matched)));
+    }
 }
 
 /// `--sarif` writes a log on every completed scan, including a clean one.

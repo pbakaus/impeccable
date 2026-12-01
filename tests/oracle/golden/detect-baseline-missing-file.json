@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Error: --baseline cannot read no-such.json: ENOENT: no such file or directory, open 'no-such.json'\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}
