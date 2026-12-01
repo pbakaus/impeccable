@@ -101,16 +101,21 @@ pub struct Npmrc {
     pub scopes: Vec<String>,
 }
 
+/// Settings in the order npm reads them: a later line for the same key wins,
+/// so a project pointing back at npm undoes a user file pointing elsewhere.
 pub fn parse_npmrc(text: &str) -> Npmrc {
-    let mut out = Npmrc::default();
+    let mut registries = BTreeMap::new();
     for l in text.lines().map(str::trim) {
         let Some((key, url)) = l.split_once('=') else {
             continue;
         };
         let (key, url) = (key.trim(), url.trim());
-        if url.is_empty() || is_npm(url) {
-            continue;
+        if !url.is_empty() && (key == "registry" || key.ends_with(":registry")) {
+            registries.insert(key.to_string(), url.to_string());
         }
+    }
+    let mut out = Npmrc::default();
+    for (key, url) in registries.iter().filter(|(_, url)| !is_npm(url)) {
         if key == "registry" {
             out.elsewhere = true;
         } else if let Some(scope) = key.strip_suffix(":registry").filter(|k| k.starts_with('@')) {
@@ -128,9 +133,9 @@ fn is_npm(url: &str) -> bool {
     host.eq_ignore_ascii_case("registry.npmjs.org")
 }
 
-/// The routing npm itself would use: the project's `.npmrc`, the user's
-/// (`npm_config_userconfig`, else `~/.npmrc`), a global one the environment
-/// names, and `npm_config_*` variables. A private name never reaches npm.
+/// The routing npm itself would use, in its order: a global `.npmrc` the
+/// environment names, the user's (`npm_config_userconfig`, else `~/.npmrc`),
+/// the project's, then `npm_config_*` variables, each later one winning.
 pub fn effective_npmrc(root: &Path, env: &HashMap<String, String>) -> Npmrc {
     let npm_config = |k: &str| {
         env.iter()
@@ -142,7 +147,7 @@ pub fn effective_npmrc(root: &Path, env: &HashMap<String, String>) -> Npmrc {
         .find_map(|k| env.get(*k).filter(|v| !v.is_empty()))
         .map(|h| Path::new(h).join(".npmrc"));
     let mut text = String::new();
-    for path in [Some(root.join(".npmrc")), npm_config("userconfig").or(home), npm_config("globalconfig")]
+    for path in [npm_config("globalconfig"), npm_config("userconfig").or(home), Some(root.join(".npmrc"))]
         .into_iter()
         .flatten()
     {
@@ -609,6 +614,31 @@ mod tests {
         assert!(effective_npmrc(&root, &env(&[("NPM_CONFIG_USERCONFIG", &user.to_string_lossy())])).elsewhere);
         assert!(parse_npmrc("registry=https://proxy.corp/registry.npmjs.org/\n").elsewhere);
         assert!(!parse_npmrc("registry=https://registry.npmjs.org\n").elsewhere);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Catches (#1729 review) exclusions unioned across files: npm reads global,
+    // then user, then project, then the environment, and a later setting wins.
+    #[test]
+    fn a_later_npm_setting_overrides_an_earlier_one() {
+        let root = std::env::temp_dir().join(format!("npmrc-order-{}", std::process::id()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = |pairs: &[(&str, &str)]| {
+            let mut env = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+            env.extend(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            env
+        };
+        // The user's file points private; the project points back at npm.
+        std::fs::write(home.join(".npmrc"), "registry=https://npm.internal.example/\n@acme:registry=https://npm.acme.dev/\n").unwrap();
+        std::fs::write(root.join(".npmrc"), "registry=https://registry.npmjs.org/\n@acme:registry=https://registry.npmjs.org/\n").unwrap();
+        assert_eq!(effective_npmrc(&root, &env(&[])), Npmrc::default());
+        // The reverse: the project points private over a public user file.
+        std::fs::write(home.join(".npmrc"), "registry=https://registry.npmjs.org/\n").unwrap();
+        std::fs::write(root.join(".npmrc"), "registry=https://npm.internal.example/\n").unwrap();
+        assert!(effective_npmrc(&root, &env(&[])).elsewhere);
+        // The environment comes last of all.
+        assert!(!effective_npmrc(&root, &env(&[("npm_config_registry", "https://registry.npmjs.org/")])).elsewhere);
         let _ = std::fs::remove_dir_all(root);
     }
 
