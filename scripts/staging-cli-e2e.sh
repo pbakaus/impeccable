@@ -44,6 +44,11 @@ export IMPECCABLE_CREDENTIAL_STORE=file
 unset CI IMPECCABLE_BIN IMPECCABLE_PRO DO_NOT_TRACK IMPECCABLE_NO_TELEMETRY
 
 failed=0
+# The Home URL the CLI names for staging's issuer; another issuer skips that check.
+case "$ISSUER" in
+  https://api.staging.impeccable.style) HOME_URL=https://app.staging.impeccable.style/app ;;
+  *) HOME_URL="" ;;
+esac
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1${2:+: $2}"; failed=1; }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
@@ -58,10 +63,34 @@ scopes=" $(printf '%s' "$meta" | jq -r '.scopes_supported|join(" ")') "
 case "$scopes" in *" rules:read "*) pass "preflight: staging offers rules:read" ;; *) fail "preflight: staging offers rules:read"; finish 2 ;; esac
 health=0
 case "$scopes" in *" health:write "*) pass "preflight: staging offers health:write"; health=1 ;; *) info "staging does not offer health:write; design health skipped" ;; esac
+critiques=0
+case "$scopes" in *" critiques:write "*) pass "preflight: staging offers critiques:write"; critiques=1 ;; *) info "staging does not offer critiques:write; critique saves skipped" ;; esac
 
 # 1. Sign in: the CLI prints the authorize URL and waits on its loopback; pristine's
-#    command approves it as the seeded person and delivers the code there.
-"$BIN" login --no-browser > "$H/login.out" 2> "$H/login.err" &
+#    command approves it as the seeded person and delivers the code there. The host
+#    approves one sign-in per run, so this one also carries the CLI-first checks
+#    (REN-1918): it runs inside a fresh repository, which login scans and adds to the
+#    account, naming Foundations. The repository has no remote, so it goes up unnamed
+#    and staging's Foundations shows what such a repository is called (REN-2028).
+R2="$H/first-repo"; mkdir -p "$R2"
+printf '%s\n' '<!doctype html><html><head><title>first</title></head><body><h1>First</h1><p style="color:#9ca3af;background:#6d28d9">Grey on purple</p></body></html>' > "$R2/index.html"
+git -C "$R2" init -q
+git -C "$R2" add -A && git -C "$R2" -c user.email=e2e@example.invalid -c user.name=e2e commit -qm init
+# A person installs before they sign in, so this run does too: the sign-in then reports this
+# machine's setup, and Home's "Agent connected" line has a machine from this run to show.
+(cd "$R2" && exec "$BIN" install --yes --providers=claude --scope=project) < /dev/null > "$H/install.out" 2>&1; rc=$?
+check "install: the skill installs into the project" '[ $rc = 0 ] && [ -f "$R2/.claude/skills/impeccable/SKILL.md" ]'
+# init's sign-in line reads context's account line, so the agent spends no call on whoami.
+acct() { (cd "$R2" && IMPECCABLE_NO_UPDATE_CHECK=1 exec "$BIN" context) < /dev/null 2>/dev/null | grep '^ACCOUNT:'; }
+check "context: says a fresh install is not signed in" '[ "$(acct)" = "ACCOUNT: not signed in" ]'
+[ $rc = 0 ] || info "install said: $(tail -2 "$H/install.out" | tr '\n' ' ' | cut -c1-200)"
+# Every upload kind starts off until a person turns it on at their terminal (REN-2530). The
+# seeded test person's yes, saved as `impeccable uploads on all` saves it, so the sign-in's scan
+# and the uploads below may go.
+acct_dir="$IMPECCABLE_HOME/account/$(printf '%s' "$ISSUER" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -c1-16)"
+mkdir -p "$acct_dir" && chmod 700 "$IMPECCABLE_HOME" "$IMPECCABLE_HOME/account" "$acct_dir"
+(umask 077; printf '{"on":["scan","health","design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
+(cd "$R2" && exec "$BIN" login --no-browser) > "$H/login.out" 2> "$H/login.err" &
 login_pid=$!
 url=""
 for _ in $(seq 1 100); do url=$(grep -m1 '^https://' "$H/login.out" 2>/dev/null); [ -n "$url" ] && break; sleep 0.2; done
@@ -76,6 +105,14 @@ for _ in $(seq 1 3100); do kill -0 "$login_pid" 2>/dev/null || break; sleep 0.2;
 if kill -0 "$login_pid" 2>/dev/null; then fail "login: the CLI finished signing in" "still running 620 s after the approval"; finish; fi
 wait "$login_pid"; rc=$?; login_pid=""
 check "login: the CLI finished signing in" '[ $rc = 0 ]'
+check "context: says the install is signed in" '[ "$(acct)" = "ACCOUNT: signed in" ]'
+if [ $health = 1 ] && [ -z "$HOME_URL" ]; then
+  info "setup: the Home link check runs against staging's issuer only"
+elif [ $health = 1 ]; then
+  check "setup: the sign-in's first scan names Foundations" 'grep -q "^See it in Foundations:" "$H/login.err" && grep -qF "$HOME_URL/-/foundations" "$H/login.err" && grep -q "^Added this repository to your account: " "$H/login.err"'
+  check "setup: a repository with no remote goes up under its folder's name" 'grep -q "Sent its name, finding counts and foundations checks" "$H/login.err"'
+  grep -q "^Added this repository" "$H/login.err" || info "setup: login said: $(grep -v '^https://' "$H/login.err" | tr '\n' ' ' | cut -c1-300)"
+fi
 
 # 2. whoami.
 "$BIN" whoami > "$H/whoami.out" 2>&1; rc=$?
@@ -113,7 +150,7 @@ fi
 # The scan's notices (no secrets: product lines only), so a failure shows its cause.
 while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules)" "$H/detect.err" | cut -c1-200)
 if [ $health = 1 ]; then
-  check "health: the scan's counts were saved (one-time notice)" 'grep -q "counts were saved to your account" "$H/detect.err"'
+  check "health: the scan's counts were saved (one-time notice)" 'grep -q "^Saved this scan.s counts to " "$H/detect.err"'
   "$BIN" health status > "$H/health.out" 2>&1
   info "health status: $(head -1 "$H/health.out" | cut -c1-200)"
   check "health: status says on" 'grep -q "^Design health: on" "$H/health.out"'
@@ -163,6 +200,26 @@ if [ "$worlds" = 1 ]; then
   fi
 fi
 
+# 4c. Taste for the kind of work (REN-2325, REN-2326): focused reads and a recorded call.
+#     Skipped where staging doesn't offer taste:write or the binary has no taste verb yet.
+case "$scopes" in *" taste:write "*) taste=1 ;; *) taste=0; info "staging does not offer taste:write; taste skipped" ;; esac
+if [ "$taste" = 1 ] && ! "$BIN" taste --help > /dev/null 2>&1; then taste=0; info "this binary has no taste verb; taste skipped"; fi
+if [ "$taste" = 1 ]; then
+  for kind in web slides motion; do
+    (cd "$R" && "$BIN" taste --focus "$kind" --json) > "$H/taste-$kind.json" 2> "$H/taste-$kind.err"; rc=$?
+    check "taste: --focus $kind reads (exit 0, JSON with a state, or taste is off)" '[ $rc = 0 ] && jq -e '"'"'(type == "object" and has("state")) or . == "Taste is off."'"'"' "$H/taste-$kind.json" >/dev/null'
+    info "taste $kind: state $(jq -r .state "$H/taste-$kind.json" 2>/dev/null) rules $(jq -r '.rules|length' "$H/taste-$kind.json" 2>/dev/null) paused $(jq -r '.paused // false' "$H/taste-$kind.json" 2>/dev/null) $(head -c 160 "$H/taste-$kind.err")"
+  done
+  "$BIN" taste --focus nope > /dev/null 2> "$H/taste-bad.err"; rc=$?
+  check "taste: an unknown kind is a usage error" '[ $rc != 0 ] && grep -q "web, slides or motion" "$H/taste-bad.err"'
+  stamp="e2e $(date -u +%Y%m%dT%H%M%S) $$"
+  note() { (cd "$R" && "$BIN" taste note --chose "Walk check $stamp: the plain list" --over "cards" --rule "Walk check $stamp: lists over cards in settings" --json) 2> "$H/taste-note.err"; }
+  first=$(note | jq -r .outcome 2>/dev/null); second=$(note | jq -r .outcome 2>/dev/null)
+  info "taste note: first $first, second $second $(head -c 160 "$H/taste-note.err")"
+  check "taste note: records, or says taste is paused or full" 'case "$first" in recorded|paused|full) true ;; *) false ;; esac'
+  check "taste note: the same call twice records once" '[ "$first" != recorded ] || [ "$second" = duplicate ]'
+fi
+
 # 5. Two sessions on one sign-in (pristine #4576): session B is a copy of A's stored
 #    sign-in. Each forced refresh rotates the refresh token, so B's second refresh
 #    presents a token A already used. Before #4576 that revoked the whole grant.
@@ -189,13 +246,65 @@ expire "$B"; as_home "$B" whoami > "$H/sb2.out" 2>&1; rc=$?
 check "sibling: B refreshes again" '[ $rc = 0 ] && grep -q "^Signed in to " "$H/sb2.out"'
 [ $rc = 0 ] || info "sibling B second refresh said: $(head -1 "$H/sb2.out" | cut -c1-160)"
 
+# 5b. Still signed in: status reads the account's setup, and a second login opens nothing.
+(cd "$R2" && exec "$BIN" status) > "$H/status.out" 2> "$H/status.err"; rc=$?
+# A finished setup has no Next line, so any of the setup read's lines will do.
+check "setup: status reads the account's setup" '[ $rc = 0 ] && grep -qE "^(Connected|Not connected yet|Next): " "$H/status.err" "$H/status.out"'
+[ $rc = 0 ] || info "setup: status said: $(head -2 "$H/status.err" | tr '\n' ' ' | cut -c1-200)"
+# A second login must neither print a link nor wait: bounded at 30 s.
+(cd "$R2" && exec "$BIN" login --no-browser) > "$H/login3.out" 2> "$H/login3.err" &
+p=$!
+for _ in $(seq 1 150); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
+if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null; fi
+wait "$p"; rc=$?
+check "setup: a second login says so and opens nothing" '[ $rc = 0 ] && ! grep -q "^https://" "$H/login3.out" && grep -q "^Already signed in to " "$H/login3.err"'
+
+# 5c. Journey 3: a saved critique says where it went, in one line after its path.
+critique() {
+  printf '# Critique\nThe header crowds the first screen.\n' > "$R2/critique-body.md"
+  (cd "$R2" && IMPECCABLE_CRITIQUE_META='{"target":"the homepage","total_score":28,"max_score":40,"na_heuristics":"","p0_count":1,"p1_count":2}' \
+    exec "$BIN" critique-storage write index.html critique-body.md) > "$H/$1.out" 2> "$H/$1.err"
+}
+if [ $critiques = 1 ]; then
+  : > "$R2/index.html"
+  critique critique1; rc=$?
+  saved=$(sed -n 2p "$H/critique1.out")
+  check "critique: a signed-in save prints its app link" '[ $rc = 0 ] && [ -f "$(sed -n 1p "$H/critique1.out")" ] && case "$saved" in "Saved to Impeccable: https://"*) true ;; *) false ;; esac'
+  info "critique: the save said: ${saved:-nothing} $(head -c 200 "$H/critique1.err" | tr '\n' ' ')"
+fi
+
 # 6. Sign out (A). That revokes the grant, so B's next refresh must fail too.
 "$BIN" logout > "$H/logout.out" 2>&1; rc=$?
 check "logout: exits 0" '[ $rc = 0 ]'
 "$BIN" whoami > "$H/whoami2.out" 2>&1
 check "logout: whoami says not signed in" 'grep -q "^Not signed in" "$H/whoami2.out"'
+if [ $critiques = 1 ]; then
+  critique critique2; rc=$?
+  check "critique: a signed-out save suggests signing in" '[ $rc = 0 ] && [ "$(sed -n 2p "$H/critique2.out")" = "Keep this critique'"'"'s history: npx impeccable login" ]'
+  critique critique3
+  check "critique: the suggestion is once a day per project" '[ -z "$(sed -n 2p "$H/critique3.out")" ]'
+fi
 expire "$B"; as_home "$B" whoami > "$H/sb3.out" 2>&1; rc=$?
 check "sibling: after sign-out, B's refresh is refused" '[ $rc != 0 ] && grep -q "^Your sign-in expired" "$H/sb3.out"'
 info "sibling B after sign-out said: $(head -1 "$H/sb3.out" | cut -c1-160)"
+
+# 7. CLI-first setup (REN-1918, REN-2507): `loop connect --mcp-only` gives an agent the local
+#    server, pinned to staging, without the Loop app. It needs no sign-in of the agent's own.
+# A stand-in `claude` in a home of its own: it records its arguments and writes the entry
+# as Claude Code does. Nothing reaches this machine's real agents.
+AH="$H/agent-home"; mkdir -p "$AH/.claude" "$H/bin"
+cat > "$H/bin/claude" <<'SH'
+#!/bin/sh
+printf '%s\t' "$@" >> "$HOME/claude.calls"; echo >> "$HOME/claude.calls"
+if [ "$1" = mcp ] && [ "$2" = add-json ]; then printf '{"mcpServers":{"%s":%s}}\n' "$5" "$6" > "$HOME/.claude.json"; fi
+SH
+chmod +x "$H/bin/claude"
+env -u CLAUDE_CONFIG_DIR HOME="$AH" PATH="$H/bin:$PATH" IMPECCABLE_CLAUDE_BIN="$H/bin/claude" IMPECCABLE_CODEX_BIN="$H/bin/no-codex" \
+  "$BIN" loop connect --mcp-only --agent claude --json > "$H/mcp.out" 2> "$H/mcp.err"; rc=$?
+check "setup: --mcp-only connects Claude Code without Loop" '[ $rc = 0 ] && [ "$(jq -r ".agents[0].result" "$H/mcp.out" 2>/dev/null)" = connected ]'
+check "setup: the server is the local one, on this issuer" '[ "$(jq -r ".mcpServers.impeccable.args[0]" "$AH/.claude.json" 2>/dev/null)" = mcp ] && [ "$(jq -r ".mcpServers.impeccable.env.IMPECCABLE_ACCOUNT_URL" "$AH/.claude.json" 2>/dev/null)" = "$ISSUER" ]'
+launcher=$(jq -r '.mcpServers.impeccable.command' "$AH/.claude.json" 2>/dev/null)
+check "setup: its launcher runs this engine" '[ -x "$launcher" ] && "$launcher" --version 2>/dev/null | grep -q .'
+[ $rc = 0 ] || info "setup: --mcp-only said: $(cat "$H/mcp.out" "$H/mcp.err" | tr '\n' ' ' | cut -c1-300)"
 
 finish

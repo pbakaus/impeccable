@@ -34,6 +34,12 @@ pub struct Knobs {
     pub critiques_denied: bool,
     /// `scopes_supported` lists `worlds:read`.
     pub worlds: bool,
+    /// The service's CLI sign-in also serves /mcp (`impeccable_cli_mcp`), listing the MCP scopes.
+    pub cli_mcp: bool,
+    /// The service stops offering sign-in (`impeccable_sign_in_offered` false), as production does before launch.
+    pub sign_in_closed: bool,
+    /// Journeys switched on: `scopes_supported` lists `journeys:start`.
+    pub journeys: bool,
     /// The grant lacks `health:write` (the person unchecked it): uploads 403.
     pub health_denied: bool,
     /// Extra routes, answered before the built-in ones:
@@ -65,6 +71,9 @@ impl Gate {
 #[derive(Default)]
 pub struct Record {
     pub hits: HashMap<String, usize>,
+    /// Requests that used a sign-in: a bearer token, or a refresh token at `/oauth/token`.
+    pub signed: usize,
+    pub taste_calls: Vec<serde_json::Value>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
     /// The `scope` of each authorize request.
@@ -73,11 +82,23 @@ pub struct Record {
     pub scans: Vec<serde_json::Value>,
     pub foundations: Vec<serde_json::Value>,
     pub critiques: Vec<serde_json::Value>,
+    pub captures: Vec<serde_json::Value>,
+    capture_reservations: HashMap<String, (String, usize, bool)>,
+    /// Each prototype record, as `POST /cli/v1/prototypes` parsed it.
+    pub prototypes: Vec<serde_json::Value>,
     /// Each body the service refused, with why.
     pub refused: Vec<(String, serde_json::Value)>,
     pub forgets: usize,
     pub setups: Vec<serde_json::Value>,
+    /// The `Impeccable-Project` header of each setup read (`GET /cli/v1/setup`).
+    pub setup_projects: Vec<Option<String>>,
     pub designs: Vec<serde_json::Value>,
+    /// The query of each browser landing on Your setup.
+    pub setup_landings: Vec<String>,
+    /// The query of each `GET /cli/v1/agents`.
+    pub agents_reads: Vec<String>,
+    /// Each JSON body sent to an extra route ([`Fake::route`]), with its path.
+    pub bodies: Vec<(String, serde_json::Value)>,
     codes: HashMap<String, (String, String, String)>,
     grant_scopes: HashMap<u64, String>,
     live_refresh: HashSet<String>,
@@ -153,6 +174,10 @@ impl Fake {
         *self.record.lock().unwrap().hits.get(path).unwrap_or(&0)
     }
 
+    pub fn signed_requests(&self) -> usize {
+        self.record.lock().unwrap().signed
+    }
+
     pub fn route(
         &self,
         method: &str,
@@ -209,6 +234,11 @@ impl Fake {
                 "file".to_string(),
             ),
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            // A loaded Windows runner has taken over git's 2 s to answer (REN-2117).
+            (
+                "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
+                "15000".to_string(),
+            ),
             // Windows allows the file backend only inside the user profile.
             (
                 "USERPROFILE".to_string(),
@@ -279,8 +309,17 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         .hits
         .entry(path.to_string())
         .or_default() += 1;
+    if path == "/app/-/setup" {
+        record.lock().unwrap().setup_landings.push(query.to_string());
+    }
+    if path == "/cli/v1/agents" {
+        record.lock().unwrap().agents_reads.push(query.to_string());
+    }
     if path == "/cli/v1/taste" {
         record.lock().unwrap().taste_reads.push((query.to_string(), headers.get("if-none-match").cloned()));
+    }
+    if path == "/cli/v1/taste/calls" {
+        record.lock().unwrap().taste_calls.push(serde_json::from_slice(&body).unwrap());
     }
     let q: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
@@ -290,13 +329,18 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         .get("authorization")
         .and_then(|a| a.strip_prefix("Bearer "))
         .map(str::to_string);
+    if bearer.is_some() || form.contains_key("refresh_token") {
+        record.lock().unwrap().signed += 1;
+    }
 
-    let custom = knobs
-        .lock()
-        .unwrap()
-        .routes
-        .get(&(method.clone(), path.to_string()))
-        .cloned();
+    let custom = {
+        let k = knobs.lock().unwrap();
+        k.routes.get(&(method.clone(), target.to_string()))
+            .or_else(|| k.routes.get(&(method.clone(), path.to_string()))).cloned()
+    };
+    if method == "GET" && path == "/cli/v1/setup" {
+        record.lock().unwrap().setup_projects.push(headers.get("impeccable-project").cloned());
+    }
     let (status, extra, out): (u16, Vec<(String, String)>, Vec<u8>) = if let Some(c) = custom {
         let authorized = bearer
             .as_ref()
@@ -304,10 +348,76 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         if path.starts_with("/cli/") && !authorized {
             (401, vec![], vec![])
         } else {
+            if let Ok(sent) = serde_json::from_slice(&body) {
+                record.lock().unwrap().bodies.push((path.to_string(), sent));
+            }
             c
         }
     } else {
         match (method.as_str(), path) {
+            ("POST", _) if path.starts_with("/cli/v1/critiques/") && path.contains("/captures") => {
+                let (enabled, denied) = {
+                    let k = knobs.lock().unwrap();
+                    (k.critiques, k.critiques_denied)
+                };
+                let mut r = record.lock().unwrap();
+                if !enabled {
+                    (404, vec![], vec![])
+                } else if !bearer.as_ref().is_some_and(|t| r.access.contains(t)) {
+                    (401, vec![], vec![])
+                } else if denied || !r.has_scope(bearer.as_deref(), "critiques:write") {
+                    (403, vec![], vec![])
+                } else if method == "POST" && path == "/cli/v1/critiques/captures" {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(v.as_object().unwrap().len(), 3);
+                    assert_eq!(v["contentType"], "image/webp");
+                    let hash = v["sha256"].as_str().unwrap();
+                    assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                    let bytes = v["bytes"].as_u64().unwrap() as usize;
+                    assert!((12..=300 * 1024).contains(&bytes));
+                    let held = r.capture_reservations.iter().find(|(_, (h, _, done))| h == hash && *done).map(|(k, _)| k.clone());
+                    if let Some(key) = held {
+                        json(200, serde_json::json!({"key": key}))
+                    } else {
+                        let key = format!("frame-{}", r.capture_reservations.len());
+                        r.capture_reservations.insert(key.clone(), (hash.to_string(), bytes, false));
+                        json(200, serde_json::json!({"key": key, "uploadUrl": format!("{issuer}/cli/v1/critiques/captures/{key}")}))
+                    }
+                } else if path.starts_with("/cli/v1/critiques/captures/") {
+                    let key = path.strip_prefix("/cli/v1/critiques/captures/").unwrap();
+                    let (hash, size, done) = r.capture_reservations.get_mut(key).expect("reserved key");
+                    assert_eq!(headers.get("content-type").map(String::as_str), Some("image/webp"));
+                    assert_eq!(headers["content-length"].parse::<usize>().unwrap(), body.len());
+                    assert_eq!(*size, body.len());
+                    assert!(body.len() <= 300 * 1024 && body.len() >= 12);
+                    assert_eq!(&body[..4], b"RIFF");
+                    assert_eq!(&body[8..12], b"WEBP");
+                    assert_eq!(*hash, sha256_hex(&body));
+                    *done = true;
+                    json(200, serde_json::json!({"key": key}))
+                } else {
+                    let id = path.strip_prefix("/cli/v1/critiques/").unwrap().strip_suffix("/captures").unwrap();
+                    if !r.critiques.iter().any(|c| c["critiqueId"] == id) {
+                        json(404, serde_json::json!({}))
+                    } else {
+                        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        assert_eq!(v.as_object().unwrap().len(), 1);
+                        let captures = v["captures"].as_array().unwrap();
+                        assert!((1..=8).contains(&captures.len()));
+                        for c in captures {
+                            assert!(c.as_object().unwrap().keys().all(|k| ["key", "viewport", "width", "height", "label"].contains(&k.as_str())));
+                            assert!(r.capture_reservations.get(c["key"].as_str().unwrap()).is_some_and(|(_, _, done)| *done));
+                            assert!(matches!(c["viewport"].as_str(), Some("desktop" | "phone")));
+                            assert!(c["width"].as_u64().is_some_and(|n| n > 0));
+                            assert!(c["height"].as_u64().is_some_and(|n| n > 0));
+                            if let Some(label) = c.get("label") { assert!(label.as_str().is_some_and(|s| !s.is_empty())); }
+                            r.captures.push(c.clone());
+                        }
+                        json(200, serde_json::json!({"attached": captures.len()}))
+                    }
+                }
+            }
+
             ("GET", "/.well-known/oauth-authorization-server") => json(
                 200,
                 serde_json::json!({
@@ -327,8 +437,16 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         if k.design { scopes.push("design:write"); }
                         if k.critiques { scopes.push("critiques:write"); }
                         if k.worlds { scopes.push("worlds:read"); }
+                        if k.journeys { scopes.push("journeys:start"); }
+                        if k.cli_mcp {
+                            for s in ["needs-you:read", "needs-you:write", "personas:read", "personas:write", "taste:read", "taste:write", "journeys:start", "artifacts:write"] {
+                                if !scopes.contains(&s) { scopes.push(s); }
+                            }
+                        }
                         scopes
                     }),
+                    "impeccable_cli_mcp": knobs.lock().unwrap().cli_mcp,
+                    "impeccable_sign_in_offered": !knobs.lock().unwrap().sign_in_closed,
                 }),
             ),
             ("GET", "/app/oauth/authorize") => {
@@ -344,9 +462,11 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "critiques:write" => k.critiques,
                         "setup:write" => k.setup,
                         "foundations:write" => k.foundations,
-                        "taste:read" => k.taste,
+                        "taste:read" => k.taste || k.cli_mcp,
                         "design:write" => k.design,
                         "worlds:read" => k.worlds,
+                        "journeys:start" => k.journeys || k.cli_mcp,
+                        "needs-you:read" | "needs-you:write" | "personas:read" | "personas:write" | "taste:write" | "artifacts:write" => k.cli_mcp,
                         _ => false,
                     })
                 };
@@ -491,6 +611,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     assert_eq!(v["repoKey"].as_str().unwrap().len(), 64);
                     assert!(v["productType"].is_null());
                     assert!(v["scannedAt"].as_str().unwrap().ends_with('Z'));
+                    assert!(parse_label(v.get("label")).is_ok(), "{v}");
                     // The service refuses the whole upload over one unknown id.
                     for (id, state) in v["items"].as_object().unwrap() {
                         assert!(FOUNDATION_IDS.contains(&id.as_str()), "{id}");
@@ -558,7 +679,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     }
                 }
             }
-            ("POST", "/cli/v1/critiques" | "/cli/v1/critiques/forget") => {
+            ("POST", "/cli/v1/critiques" | "/cli/v1/critiques/forget" | "/cli/v1/prototypes") => {
                 let k = knobs.lock().unwrap();
                 if !k.critiques {
                     (404, vec![], vec![])
@@ -576,6 +697,18 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     (403, vec![], vec![])
                 } else if path.ends_with("/forget") {
                     json(200, serde_json::json!({"forgot": 1}))
+                } else if path.ends_with("/prototypes") {
+                    // As the service parses it: these keys only, nothing of the variants.
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let o = v.as_object().unwrap();
+                    assert!(o.keys().all(|k| ["prototypeId", "target", "repoKey", "variants", "createdAt"].contains(&k.as_str())), "{v}");
+                    assert_eq!(v["prototypeId"].as_str().unwrap().split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+                    assert!((1..=24).contains(&v["variants"].as_u64().unwrap()));
+                    assert!(v["createdAt"].as_str().unwrap().ends_with('Z'));
+                    let mut r = record.lock().unwrap();
+                    let repeat = r.prototypes.iter().any(|p| p["prototypeId"] == v["prototypeId"]);
+                    r.prototypes.push(v);
+                    json(200, serde_json::json!({"outcome": if repeat { "repeat" } else { "recorded" }}))
                 } else {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
                     let allowed = [
@@ -583,13 +716,18 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "critiqueId",
                         "createdAt",
                         "target",
+                        "title",
                         "repoKey",
                         "label",
+                        "branch",
+                        "headSha",
+                        "pr",
                         "score",
                         "na",
                         "heuristics",
                         "counts",
                         "body",
+                        "kind",
                     ];
                     assert!(v
                         .as_object()
@@ -599,8 +737,27 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     assert_eq!(v["version"], 1);
                     let na = v["na"].as_array().unwrap();
                     let max = v["score"]["max"].as_u64().unwrap();
-                    assert_eq!(max, 4 * (10 - na.len() as u64));
+                    // As the service parses it: an audit is out of 20 with nothing n/a.
+                    match v.get("kind").and_then(|k| k.as_str()) {
+                        Some("audit") => assert!(max == 20 && na.is_empty()),
+                        None => assert_eq!(max, 4 * (10 - na.len() as u64)),
+                        Some(other) => panic!("unknown kind {other}"),
+                    }
                     assert!(v["score"]["total"].as_u64().unwrap() <= max);
+                    // As the service parses it: all ten rows, n/a as null, adding up to the total.
+                    if let Some(rows) = v["heuristics"].as_array() {
+                        assert_eq!(rows.len(), 10);
+                        let mut sum = 0;
+                        for (i, row) in rows.iter().enumerate() {
+                            assert_eq!(row["n"].as_u64(), Some(i as u64 + 1));
+                            if na.contains(&row["n"]) {
+                                assert!(row["score"].is_null());
+                            } else {
+                                sum += row["score"].as_u64().filter(|s| *s <= 4).unwrap();
+                            }
+                        }
+                        assert_eq!(sum, v["score"]["total"].as_u64().unwrap());
+                    }
                     for k in ["p0", "p1"] {
                         assert!(v["counts"][k].as_u64().unwrap() <= 100);
                     }
@@ -618,8 +775,13 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                             serde_json::json!({"error": "invalid_request", "field": field}),
                         )
                     } else {
-                        record.lock().unwrap().critiques.push(v);
-                        json(200, serde_json::json!({"outcome": "recorded"}))
+                        let n = {
+                            let mut r = record.lock().unwrap();
+                            r.critiques.push(v);
+                            r.critiques.len()
+                        };
+                        // As the service answers while the critiques page is served.
+                        json(200, serde_json::json!({"outcome": "recorded", "url": format!("{issuer}/app/-/critiques?report=fake{n}")}))
                     }
                 }
             }
@@ -890,6 +1052,19 @@ fn parse_critique_label(body: &serde_json::Value) -> Result<(), &'static str> {
     if parse_label(body.get("label"))?.is_some() && body.get("repoKey").is_none_or(|v| v.is_null())
     {
         return Err("label");
+    }
+    // Where a local critique ran (REN-2377): each refused by its own name, each only with repoKey.
+    let keyed = body.get("repoKey").is_some_and(|v| !v.is_null());
+    if let Some(b) = body.get("branch") {
+        let ok = b.as_str().is_some_and(|b| (1..=255).contains(&b.chars().count()) && !b.chars().any(char::is_control));
+        if !ok || !keyed { return Err("branch"); }
+    }
+    if let Some(h) = body.get("headSha") {
+        let ok = h.as_str().is_some_and(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        if !ok || !keyed { return Err("headSha"); }
+    }
+    if let Some(n) = body.get("pr") {
+        if !n.as_u64().is_some_and(|n| n >= 1) || !keyed { return Err("pr"); }
     }
     Ok(())
 }

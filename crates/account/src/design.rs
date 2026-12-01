@@ -39,6 +39,9 @@ pub(super) fn run(args: &[String], io: &mut Io) -> i32 {
             } else {
                 "DESIGN.md sync: off.\n"
             });
+            if on {
+                if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Design) { io.out(&line); }
+            }
             0
         }
         Err(e) => {
@@ -52,17 +55,28 @@ pub(super) fn run(args: &[String], io: &mut Io) -> i32 {
 
 /// One elapsed-time budget for this contents upload, separate from health.
 const UPLOAD_BUDGET: Duration = Duration::from_secs(2);
+
+/// The budget contains git's answers, so a test that raises git's deadline
+/// raises it to match (`health::test_git_deadline`, REN-2117).
+fn upload_budget() -> Duration {
+    super::test_git_deadline().map_or(UPLOAD_BUDGET, |git| git.max(UPLOAD_BUDGET))
+}
+
 fn remaining(started: std::time::Instant) -> Option<Duration> {
-    UPLOAD_BUDGET
+    upload_budget()
         .checked_sub(started.elapsed())
         .filter(|d| !d.is_zero())
 }
 
 pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
+    // Its own switch (REN-2530), checked here as well as by the caller.
+    if !crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(std::path::Path::new(&scan.root))) {
+        return;
+    }
     let started = std::time::Instant::now();
     let env = io.env.clone();
     let Some(local) =
-        crate::session::read_within(UPLOAD_BUDGET, move || Local::read(&env)).flatten()
+        crate::session::read_within(upload_budget(), move || Local::read(&env)).flatten()
     else {
         return;
     };
@@ -83,6 +97,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     let original = session.state.clone();
     let login = original.login;
     let root = scan.root.clone();
+    let about = std::path::PathBuf::from(&scan.root);
     let env = io.env.clone();
     let Some(wait) = remaining(started) else {
         return;
@@ -106,9 +121,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         "changedAt": impeccable_context::util::iso_from_ms(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64),
         "text": text, "sidecar": sidecar,
     });
-    if let Some(label) = &repo.label {
-        body["label"] = label.clone().into();
-    }
+    crate::health::name_body(&mut body, repo.label.as_deref());
     if serde_json::to_vec(&body).map_or(true, |b| b.len() > BODY_BYTES) {
         return;
     }
@@ -175,6 +188,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     let home = account.home.clone();
     let env = io.env.clone();
     let expected = digest.clone();
+    let here = io.cwd.clone();
     let Some(wait) = remaining(started) else {
         return;
     };
@@ -192,7 +206,8 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
             cache_lock.try_lock().ok()?;
             let cached = std::fs::read_to_string(&path).ok().as_deref() == Some(&expected);
             let admission = crate::store::Store::design_lock_for(&home, Duration::ZERO).ok()?;
-            if !enabled_generation(&env, generation) {
+            // Under the lock `uploads off design` also takes, so a switch turned off meanwhile stops this upload.
+            if !enabled_generation(&env, generation) || !crate::uploads::allowed_in(&env, &here, crate::uploads::Kind::Design, Some(&about)) {
                 return None;
             }
             Some((path, cache_lock, admission, cached))
@@ -222,12 +237,20 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         token,
         body,
     );
-    if !answer
-        .ok()
-        .is_some_and(|v| matches!(v["outcome"].as_str(), Some("recorded" | "repeat")))
-    {
-        return;
-    }
+    let landed = match answer {
+        Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
+            crate::receipt::landed(&v, crate::receipt::page(&account, "design", None))
+        }
+        Ok(_) => {
+            crate::receipt::failed(io, "the design document upload was not confirmed", quiet);
+            return;
+        }
+        Err(error) => {
+            crate::receipt::failed_upload(io, "DESIGN.md", &error, quiet);
+            return;
+        }
+    };
+    crate::receipt::saved(io, landed, quiet);
     crate::upload_notice::emit(
         io,
         &account,
@@ -500,6 +523,7 @@ mod notice_regressions {
         let lock = store.lock().unwrap();
         store.save(&lock, &state, &secret).unwrap();
         drop(lock);
+        crate::uploads::seed(&account, &[crate::uploads::Kind::Design]);
         let (repo, text, sidecar) = prepare(&root.to_string_lossy(), &env, Repo::of).unwrap();
         let marker = hex(&hash(&[&account.issuer, "1", &repo.key, "0"]));
         let path = home.join("health/repos").join(format!("{marker}.design"));
@@ -518,7 +542,7 @@ mod notice_regressions {
         after_scan(&mut io, &scan, true);
         assert!(cap.stderr.borrow().is_empty());
         after_scan(&mut io, &scan, false);
-        assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("Uploaded your DESIGN.md"));
+        assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("Saved your DESIGN.md"));
         let first = cap.stderr.borrow().clone();
         after_scan(&mut io, &scan, false);
         assert_eq!(*cap.stderr.borrow(), first);

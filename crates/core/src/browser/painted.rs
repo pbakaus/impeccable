@@ -960,7 +960,9 @@ fn buried_by_an_opaque_sibling(dom: &dyn Dom, el: ElId, root: ElId) -> bool {
             let Some(z) = branch_z(dom, sib, sib) else {
                 continue;
             };
-            if !(z > own || (z == own && after)) {
+            // At one level a later sibling paints after only once a flex or grid
+            // parent's CSS `order` agrees (#1160 review).
+            if !(z > own || (z == own && after && later_sibling_paints_after(dom, parent, branch, sib))) {
                 continue;
             }
             // A hidden panel keeps its fill and its bounds but paints nothing.
@@ -968,8 +970,11 @@ fn buried_by_an_opaque_sibling(dom: &dyn Dom, el: ElId, root: ElId) -> bool {
                 continue;
             }
             let r = dom.rect(sib);
-            let opaque = super::element_checks::parse_rgb_or_any(&dom.style(sib, "backgroundColor"))
-                .is_some_and(|c| c.alpha_or_one() >= 0.95)
+            // A fill clipped to the letters (`background-clip: text`) paints only inside them.
+            let text_clipped = ["backgroundClip", "webkitBackgroundClip"].iter().any(|p| dom.style(sib, p).contains("text"));
+            let opaque = !text_clipped
+                && super::element_checks::parse_rgb_or_any(&dom.style(sib, "backgroundColor"))
+                    .is_some_and(|c| c.alpha_or_one() >= 0.95)
                 && effective_opacity_dom(dom, sib) >= 0.95;
             if opaque && r.all_finite() && holds(&r, &d) && shown.as_ref().map_or(true, |b| holds(&r, b)) {
                 return true;
@@ -3463,7 +3468,7 @@ mod tests {
         let (d, _, _, card, status) = build(false, false);
         assert_eq!(text(&d, status), None, "not inert");
         assert_eq!(why(&d, card), None, "not inert");
-        let (mut d, overlay, _, card, status) = build(true, false);
+        let (mut d, overlay, wrap, card, status) = build(true, false);
         d.set_style(overlay, "backgroundColor", "rgba(255, 255, 255, 0.5)");
         assert_eq!(text(&d, status), None, "translucent overlay");
         assert_eq!(why(&d, card), None, "translucent overlay");
@@ -3477,6 +3482,23 @@ mod tests {
         assert_eq!(text(&d, status), None, "unrecorded z-index");
         d.set_style(overlay, "zIndex", "auto");
         assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "same level, overlay later");
+        // #1160 review: a fill clipped to the overlay's letters covers nothing.
+        d.set_style(overlay, "backgroundClip", "text");
+        assert_eq!(text(&d, status), None, "background-clip: text");
+        d.set_style(overlay, "backgroundClip", "");
+        d.set_style(overlay, "webkitBackgroundClip", "text");
+        assert_eq!(text(&d, status), None, "-webkit-background-clip: text");
+        d.set_style(overlay, "webkitBackgroundClip", "");
+        // #1160 review: in a grid, CSS `order` decides which of two siblings at
+        // one level paints last, not their source order.
+        let app = Dom::parent(&d, wrap).unwrap();
+        d.set_style(app, "display", "grid");
+        for (e, order) in [(overlay, "1"), (wrap, "2")] {
+            d.set_styles(e, &[("position", "relative"), ("zIndex", "0"), ("order", order)]);
+        }
+        assert_eq!(text(&d, status), None, "the inert view paints after the overlay by order");
+        d.set_style(wrap, "order", "1");
+        assert_eq!(text(&d, status), Some(Unpainted::NotRendered), "same order, overlay later");
         let (mut d, overlay, _, _, status) = build(true, true);
         d.set_style(overlay, "zIndex", "auto");
         assert_eq!(text(&d, status), None, "same level, overlay earlier");

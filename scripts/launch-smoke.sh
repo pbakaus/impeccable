@@ -90,6 +90,13 @@ for s in rules:read health:write setup:write foundations:write design:write crit
 done
 offers() { case "$scopes" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+# Every upload kind starts off until a person turns it on at their terminal (REN-2530). This run
+# is that person's yes, saved as `impeccable uploads on all` saves it, so its scans and uploads go.
+imp_home="${IMPECCABLE_HOME:-$HOME/.impeccable}"
+acct_dir="$imp_home/account/$(printf '%s' "$ISSUER" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -c1-16)"
+mkdir -p "$acct_dir" && chmod 700 "$imp_home" "$imp_home/account" "$acct_dir"
+(umask 077; printf '{"on":["scan","health","design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
+
 # 1. Sign in. Production: a person opens the printed link and approves. Staging: the seeded person.
 imp login --no-browser > "$H/login.out" 2> "$H/login.err" &
 login_pid=$!
@@ -138,9 +145,9 @@ if [ "$EXPECT_PRO" = 1 ]; then
   check "detect: no 'Pro rules are off' line" '! grep -qE "Pro rules are off|Pro rules aren" "$H/detect.err"'
 fi
 if offers design:write; then
-  check "DESIGN.md: first-upload notice" 'grep -q "Uploaded your DESIGN.md to your Impeccable account." "$H/detect.err"'
+  check "DESIGN.md: first-upload notice" 'grep -q "Saved your DESIGN.md to your account" "$H/detect.err"'
   (cd "$H/repo" && imp detect . > /dev/null 2> "$H/detect2.err")
-  check "DESIGN.md: notice not repeated" '! grep -q "Uploaded your DESIGN.md" "$H/detect2.err"'
+  check "DESIGN.md: notice not repeated" '! grep -q "Saved your DESIGN.md" "$H/detect2.err"'
 fi
 
 # 5. Critique history: one saved report, its first-upload notice.
@@ -151,7 +158,7 @@ if offers critiques:write; then
   (cd "$H/repo" && IMPECCABLE_CRITIQUE_META='{"target":"Smoke","total_score":24,"max_score":32,"na_heuristics":"3,7","p0_count":0,"p1_count":1}' \
     imp critique-storage write smoke "$H/report.md" > "$H/crit.out" 2> "$H/crit.err"); rc=$?
   check "critique: saved" '[ $rc = 0 ]'
-  check "critique: first-upload notice" 'grep -q "Uploaded this critique report to your Impeccable account." "$H/crit.out" "$H/crit.err"'
+  check "critique: first-upload notice" 'grep -q "Saved this critique report to your account" "$H/crit.out" "$H/crit.err"'
 fi
 
 # 6. Setup status reports on by default.
@@ -174,7 +181,7 @@ if [ "$LOOP" = 1 ]; then
     PATH="$H/bin:/usr/bin:/bin" imp loop connect > "$H/connect.out" 2>&1; rc=$?
     check "loop connect: exits 0" '[ $rc = 0 ]'
     check "loop connect: Claude Code connected" 'grep -q "^Claude Code: connected" "$H/connect.out"'
-    mcp=$(jq -r '.mcpServers.impeccable.url // empty' "$HOME/.claude.json" 2>/dev/null)
+    mcp=$(jq -r '.mcpServers.impeccable.command // empty' "$HOME/.claude.json" 2>/dev/null)
     check "loop connect: MCP server registered" '[ -n "$mcp" ]'
     info "loop connect: MCP server $mcp"
     PATH="$H/bin:/usr/bin:/bin" imp loop disconnect > "$H/disconnect.out" 2>&1; rc=$?
