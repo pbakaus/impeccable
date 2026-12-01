@@ -453,14 +453,21 @@ fn centred_width_gap(el: &StaticElement<'_>, style: &StyleValues) -> Option<f64>
         ),
         d => matches!(d, "block" | "flow-root" | "flex" | "grid" | "list-item" | "table"),
     };
-    // A flex item may grow past its width (and its auto margins then take
-    // no space), and a minimum width may widen it back to the edges.
-    let flex_item = el.parent_element().is_some_and(|p| {
-        matches!(js::to_lower_case(js::trim(sv(p.style(), "display"))).as_str(), "flex" | "inline-flex")
+    // An item of a flex row may grow past its width (and its auto margins
+    // then take no space), and a minimum width may widen it back to the
+    // edges. A column's growth is vertical, and a zero minimum widens nothing.
+    let row_item = el.parent_element().is_some_and(|p| {
+        let ps = p.style();
+        matches!(js::to_lower_case(js::trim(sv(ps, "display"))).as_str(), "flex" | "inline-flex")
+            && !js::to_lower_case(js::trim(sv(ps, "flexDirection"))).starts_with("column")
     });
+    let min_width = lower("minWidth");
+    let widens = !(min_width.is_empty()
+        || min_width == "auto"
+        || (!min_width.contains('(') && parse_float(&min_width) == 0.0));
     if !block
-        || flex_item
-        || !matches!(lower("minWidth").as_str(), "" | "auto" | "0" | "0px")
+        || row_item
+        || widens
         || !matches!(lower("float").as_str(), "" | "none")
         || matches!(lower("position").as_str(), "absolute" | "fixed")
     {

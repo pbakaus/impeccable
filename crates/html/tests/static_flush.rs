@@ -583,6 +583,12 @@ fn logical_margins_and_invalid_widths() {
         "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
     ));
     assert_eq!(flex_band, flush);
+    let column_band = scan(&page(
+        ".b { background: #1e293b; padding: 24px 0; display: flex; flex-direction: column; } .c { width: calc(100% - 32px); margin-inline: auto; }",
+        "<section class=\"b\"><div class=\"c\"><p>Copy inside the band</p></div></section>",
+    ));
+    assert_eq!(column_band, Vec::<String>::new());
+    assert_eq!(band("width: calc(100% - 32px); min-width: 0%; margin-inline: auto;"), Vec::<String>::new());
     assert_eq!(
         band("--g: 32px; width: min(1160px, 100% - var(--g)); margin-inline: auto;"),
         Vec::<String>::new()
