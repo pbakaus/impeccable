@@ -233,6 +233,10 @@ fn the_text_geometry_rules_measure_the_text() {
             "inherits-tight",
             "inherits-px",
             "declared-unitless-tight",
+            // Absolute units resolve at 96px to the inch: 12pt over 15.5pt
+            // is 1.29x and 0.2in over 0.256in is 1.28x.
+            "print-pt-run",
+            "print-in-run",
         ],
         &[
             "inherits-unitless",
@@ -244,10 +248,14 @@ fn the_text_geometry_rules_measure_the_text() {
             "bold-ticker-link",
             "clamped-exact-title",
             "clamped-video-title",
+            // Print-sheet leading in cm, in and pt clears the floor.
+            "print-cm-copy",
+            "print-in-copy",
+            "print-pt-copy",
         ],
         "tight-leading",
     );
-    assert_eq!(leading.len(), 13, "the thirteen flag cases: {leading:?}");
+    assert_eq!(leading.len(), 15, "the fifteen flag cases: {leading:?}");
     // The same short runs in a row that does not wrap, and in grid cells,
     // wrap inside their items and keep the floor.
     let runs = findings(&engine, port, "tight-leading-runs.html", "tight-leading");

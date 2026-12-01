@@ -2,40 +2,63 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <link rel="stylesheet" href="../shared/kinpaku.css">
+  <link rel="stylesheet" href="../shared/panel-kit.css">
+  <link rel="stylesheet" href="../shared/scan.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header>
-    <span class="ks-mark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="currentColor">
-        <path d="M7 1 L18 1 L8 31 L7 31 Q1 31 1 25 L1 7 Q1 1 7 1 Z"/>
-        <path d="M22 1 L25 1 Q31 1 31 7 L31 25 Q31 31 25 31 L12 31 Z"/>
-      </svg>
-    </span>
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 2.5 L13.5 2.5 L5.5 21.5 L5 21.5 Q2.5 21.5 2.5 19 L2.5 5 Q2.5 2.5 5 2.5 Z"/><path d="M16.5 2.5 L19 2.5 Q21.5 2.5 21.5 5 L21.5 19 Q21.5 21.5 19 21.5 L8.5 21.5 Z"/></svg>
     <h1>Impeccable</h1>
   </header>
 
-  <div class="count-display" id="count-display">
-    <span class="count-number" id="count-number">0</span>
-    <span class="count-label" id="count-label">anti-patterns</span>
-  </div>
-
-  <div class="actions">
-    <button class="btn btn-primary" id="btn-scan">Scan page</button>
-    <button class="btn btn-secondary" id="btn-copy-all" disabled>Copy all findings</button>
-    <button class="btn btn-secondary" id="btn-toggle">Hide overlays</button>
-  </div>
-
-  <p class="copy-status" id="copy-status" role="status" aria-live="polite"></p>
-
-  <p class="scan-error" id="scan-error" hidden></p>
-
-  <footer>
-    <a href="https://impeccable.style" id="link-site">impeccable.style</a>
-  </footer>
+  <main id="panel-scan" class="scan" data-state="rest">
+    <h2 class="scan-hd">Find the AI slop on any page.</h2>
+    <div class="count" id="count-display">
+      <span class="count-number" id="count-number">0</span>
+      <span class="count-label" id="count-label">anti-patterns</span>
+    </div>
+    <p class="scan-clean">Nothing found on this page.</p>
+    <p class="scan-line" id="scan-error" role="status" aria-live="polite"></p>
+    <button class="btn btn-gold btn-big scan-go" id="btn-scan" type="button" aria-busy="false">
+      <span id="scan-label">Scan this page</span>
+      <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <svg class="ic arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+    </button>
+    <ul class="rule-chips" id="rule-chips"></ul>
+    <div class="findings-list" id="findings-list"></div>
+    <div class="scan-acts">
+      <button class="btn btn-gold" id="btn-copy-all" type="button" disabled>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>
+        <span id="copy-label">Copy for your agent</span>
+      </button>
+      <button class="btn btn-quiet" id="btn-toggle" type="button" disabled>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span id="toggle-label">Hide outlines</span>
+      </button>
+      <button class="btn btn-quiet" id="btn-settings" type="button" aria-expanded="false" aria-controls="scan-prefs">Settings</button>
+    </div>
+    <div class="scan-prefs" id="scan-prefs" hidden>
+      <div class="pref">
+        <span id="pref-line">Longest line</span>
+        <div class="pref-seg" role="radiogroup" aria-labelledby="pref-line">
+          <button id="line-80" type="button" role="radio" aria-checked="true">80</button>
+          <button id="line-120" type="button" role="radio" aria-checked="false" tabindex="-1">120</button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="pref-blur">Blur the page around a highlight</span>
+        <button class="switch" id="blur-switch" type="button" role="switch" aria-checked="true" aria-labelledby="pref-blur"></button>
+      </div>
+      <div class="rules-off" id="rules-off" hidden>
+        <h3 class="fl-h">Rules turned off</h3>
+        <ul class="off-list" id="rules-off-list"></ul>
+      </div>
+    </div>
+  </main>
 
   <script src="../shared/findings-report.js"></script>
+  <script src="../shared/findings-list.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
