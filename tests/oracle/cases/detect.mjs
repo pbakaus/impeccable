@@ -220,6 +220,7 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
     { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
     { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },
+    { id: 'detect-gitlab-json', verb: 'detect', args: ['--gitlab', '--json'] },
     {
       id: 'detect-sarif', verb: 'detect',
       setup: (ws) => fs.writeFileSync(
@@ -244,6 +245,19 @@ function Thumb({ url }: { url?: string }) {
         '',
         '"version": "<ENGINE>"',
       ]],
+    },
+    {
+      id: 'detect-gitlab', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(
+        path.join(ws, 'card.html'),
+        '<div style="border-left: 4px solid #ff0000; border-radius: 10px">x</div>\n',
+      ),
+      args: ['--no-config', '--gitlab', 'card.html'],
+    },
+    {
+      id: 'detect-gitlab-clean', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'ok.css'), 'body { margin: 0; }\n'),
+      args: ['--no-config', '--gitlab', 'ok.css'],
     },
     { id: 'detect-list-rules', verb: 'detect', args: ['--list-rules'] },
     { id: 'detect-list-rules-json', verb: 'detect', args: ['--list-rules', '--json'] },
