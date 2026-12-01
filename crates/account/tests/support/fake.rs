@@ -76,6 +76,8 @@ pub struct Record {
     pub taste_calls: Vec<serde_json::Value>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
+    /// The `successor_token` each revoke named, if any, in `revoked`'s order.
+    pub successors: Vec<Option<String>>,
     /// The `scope` of each authorize request.
     pub scopes: Vec<String>,
     /// Each health upload that passed the service's checks.
@@ -523,6 +525,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                 let mut r = record.lock().unwrap();
                 r.end_grant_of(&token);
                 r.revoked.push(token);
+                r.successors.push(form.get("successor_token").cloned());
                 (200, vec![], vec![])
             }
             ("GET", "/cli/v1/entitlement") => {

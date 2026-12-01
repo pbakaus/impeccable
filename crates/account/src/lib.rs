@@ -82,7 +82,7 @@ pub fn login(
         .map_err(|e| e.to_string())?;
     let tokens = oauth::exchange(&client, &account, &meta.token_endpoint, &pending, &code)
         .map_err(|e| format!("the account service did not accept the sign-in: {e}"))?;
-    let (replaced, login) = {
+    let (replaced, heir, login) = {
         let lock = store.lock()?;
         // As recorded: a keychain sign-in this build can't use is still signed in, so
         // its refresh meanwhile isn't mistaken for a logout.
@@ -95,13 +95,19 @@ pub fn login(
         if signed_out_since {
             drop(lock);
             if let Some(endpoint) = &meta.revocation_endpoint {
-                let _ = oauth::revoke(&client, endpoint, &tokens.refresh_token);
+                let _ = oauth::revoke(&client, endpoint, &tokens.refresh_token, None);
             }
             return Err("you signed out while this sign-in was waiting".into());
         }
         let replaced = previous
             .as_ref()
             .and_then(|s| Some((s.revocation_endpoint.clone()?, store.secret(s)?)));
+        // The new sign-in's refresh token goes with the revoke only to the
+        // service that issued it, so the old grant's questions move to it.
+        let heir = replaced
+            .as_ref()
+            .filter(|(endpoint, _)| meta.revocation_endpoint.as_deref() == Some(endpoint.as_str()))
+            .map(|_| tokens.refresh_token.clone());
         let generation = previous.as_ref().map(|s| s.generation).unwrap_or(0) + 1;
         // A new sign-in may be another person: their taste is never the last one's.
         store.clear_taste(&lock);
@@ -131,12 +137,13 @@ pub fn login(
         // once the new sign-in is saved: a failed save leaves the previous
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
-        (replaced, generation)
+        (replaced, heir, generation)
     };
     callback.signed_in();
-    // The grant this sign-in replaced is ended at the service too.
+    // The grant this sign-in replaced is ended at the service too, and hands
+    // its questions to this one (REN-2610): an answer still reaches the agent.
     if let Some((endpoint, old)) = replaced {
-        let _ = oauth::revoke(&client, &endpoint, &old.refresh_token);
+        let _ = oauth::revoke(&client, &endpoint, &old.refresh_token, heir.as_deref());
     }
     let entitlement = Session::load(&account).and_then(|mut s| session::entitlement(&mut s));
     Ok(LoggedIn {
@@ -168,7 +175,7 @@ pub fn logout(env: &HashMap<String, String>) -> Result<Option<Account>, String> 
         (was, revoke)
     };
     if let Some((endpoint, refresh_token)) = revoke {
-        let _ = oauth::revoke(&http::Client::new(&account), &endpoint, &refresh_token);
+        let _ = oauth::revoke(&http::Client::new(&account), &endpoint, &refresh_token, None);
     }
     Ok(was.then_some(account))
 }

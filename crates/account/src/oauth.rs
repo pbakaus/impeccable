@@ -569,13 +569,23 @@ pub fn refresh(
 }
 
 /// RFC 7009: revoking the refresh token ends the grant. Best effort; the
-/// local sign-in is already gone when this runs.
-pub fn revoke(client: &Client, endpoint: &str, refresh_token: &str) -> Result<(), ApiError> {
-    let form = [
+/// local sign-in is already gone when this runs. `successor`: the refresh
+/// token of the sign-in that replaces it, so the service moves the old
+/// grant's open questions to the new one instead of stranding their answers.
+pub fn revoke(
+    client: &Client,
+    endpoint: &str,
+    refresh_token: &str,
+    successor: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut form = vec![
         ("token", refresh_token),
         ("token_type_hint", "refresh_token"),
         ("client_id", CLIENT_ID),
     ];
+    if let Some(successor) = successor {
+        form.push(("successor_token", successor));
+    }
     client.post_form_empty(endpoint, &form)
 }
 
