@@ -137,35 +137,54 @@ pub fn serve_session(
     socket: Option<&std::path::Path>,
     here: Option<(&std::collections::HashMap<String, String>, &std::path::Path)>,
 ) {
-    serve_all(input, out, err, upstream, socket, here, None, true);
+    // The door is taken here (cheap); finding the session (`ps`, a Loop record, git, a claim) runs on its own thread.
+    let setup = here.and_then(|(env, cwd)| {
+        let door = upstream.claims_door()?;
+        let (env, cwd) = (env.clone(), cwd.to_path_buf());
+        Some(Box::new(move || observe(&env, &cwd, door)) as Setup)
+    });
+    serve_all(input, out, err, upstream, socket, here, None, setup);
 }
 
 /// `serve` with an observer already made (tests): its claim, receipts and header, without finding a harness.
 pub fn serve_observed(input: impl BufRead, out: &mut dyn Write, err: &mut dyn Write, upstream: &mut dyn Upstream, observer: claims::Observer) {
-    serve_all(input, out, err, upstream, None, None, Some(observer), false);
+    serve_all(input, out, err, upstream, None, None, Some(observer), None);
 }
 
-/// This session's observer: its harness, found from one process list, and the Loop record that names it.
+/// `serve` with this session's observer found by `setup` (tests): started at `initialize`, off the serving thread.
+pub fn serve_observing(
+    input: impl BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    upstream: &mut dyn Upstream,
+    setup: impl FnOnce() -> Option<claims::Observer> + Send + 'static,
+) {
+    serve_all(input, out, err, upstream, None, None, None, Some(Box::new(setup)));
+}
+
+/// Finds this session's observer, off the serving thread.
+type Setup = Box<dyn FnOnce() -> Option<claims::Observer> + Send>;
+
+/// This session's observer: its harness, found from one process list, and the Loop record that names it. The
+/// repository is read (git, under the critiques' deadline) only once that record is found.
 #[cfg(unix)]
-fn observe(env: &HashMap<String, String>, cwd: &std::path::Path, upstream: &dyn Upstream) -> Option<claims::Observer> {
-    let door = upstream.claims_door()?;
+fn observe(env: &HashMap<String, String>, cwd: &std::path::Path, door: Box<dyn claims::Door>) -> Option<claims::Observer> {
     let harness = claims::this_harness(&presence::snapshot())?;
-    let project = impeccable_account::health::repo_key(&cwd.display().to_string(), env)
-        .map(|(key, _)| key)
-        .filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_default();
     let place = claims::Place {
         home: impeccable_account::config::impeccable_home(env)?,
         loop_root: claims::loop_root(env)?,
         cwd: cwd.to_path_buf(),
-        project,
-        branch: claims::branch(cwd),
+        project: String::new(),
+        branch: None,
         renew_every: Duration::from_secs(20),
     };
-    claims::Observer::start(door, &harness, place)
+    claims::observe(door, &harness, place, |cwd| {
+        let (key, branch) = impeccable_account::health::repo_key_and_branch(&cwd.display().to_string(), env).unwrap_or_default();
+        (if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) { key } else { String::new() }, branch)
+    })
 }
 #[cfg(not(unix))]
-fn observe(_env: &HashMap<String, String>, _cwd: &std::path::Path, _upstream: &dyn Upstream) -> Option<claims::Observer> {
+fn observe(_env: &HashMap<String, String>, _cwd: &std::path::Path, _door: Box<dyn claims::Door>) -> Option<claims::Observer> {
     None
 }
 
@@ -178,11 +197,13 @@ fn serve_all(
     socket: Option<&std::path::Path>,
     here: Option<(&std::collections::HashMap<String, String>, &std::path::Path)>,
     mut observer: Option<claims::Observer>,
-    discover: bool,
+    mut setup: Option<Setup>,
 ) {
     let mut agent: Option<String> = None;
     let mut presence: Option<presence::Presence> = None;
-    let mut observe_after = false;
+    // The session being found, and the name it gave itself meanwhile.
+    let mut finding: Option<std::sync::mpsc::Receiver<Option<claims::Observer>>> = None;
+    let mut named_meanwhile: Option<String> = None;
     // The relay connection, kept only while this agent holds the browser (its last call wasn't refused as busy).
     let mut link: Option<browser::Link> = None;
     // Which relay socket was there at the last tools/list (its device, inode and change time, so a relay
@@ -192,6 +213,19 @@ fn serve_all(
     let relay_there = || socket.and_then(browser::socket_identity);
     for line in input.lines() {
         let Ok(line) = line else { break };
+        if let Some(found) = finding.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            match found {
+                Ok(o) => {
+                    observer = o;
+                    finding = None;
+                    if let (Some(o), Some(from)) = (observer.as_mut(), named_meanwhile.take()) {
+                        o.named(&from);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => finding = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -204,16 +238,24 @@ fn serve_all(
             if let (Some((env, cwd)), None) = (here, &presence) {
                 presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
             }
-            // Found after the reply below: a `ps`, a git read and a claim never hold up the agent's start.
-            observe_after = here.is_some() && discover && observer.is_none();
+            // Found on its own thread: a `ps`, a git read and a claim never hold up the agent's start or its calls.
+            if let Some(setup) = setup.take() {
+                let (found, finds) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = found.send(setup());
+                });
+                finding = Some(finds);
+            }
         }
         // The name the session gives itself, before a missing one is filled with the harness's.
         if let Some(from) = named_by(&request) {
             if let Some(p) = presence.as_mut() {
                 p.named(&from);
             }
-            if let Some(o) = observer.as_mut() {
-                o.named(&from);
+            match observer.as_mut() {
+                Some(o) => o.named(&from),
+                None if finding.is_some() && named_meanwhile.is_none() => named_meanwhile = Some(from),
+                None => {}
             }
         }
         let tool = request.pointer("/params/name").and_then(Value::as_str).map(str::to_string);
@@ -271,8 +313,8 @@ fn serve_all(
                 if let Some(result) = reply.get("result").filter(|_| tool == "needs_you.answer") {
                     handed = claims::deliveries(result);
                 }
-                if let Some(note) = o.take_note() {
-                    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                    if let Some(note) = o.take_note() {
                         content.push(json!({ "type": "text", "text": note }));
                     }
                 }
@@ -282,11 +324,6 @@ fn serve_all(
                 if let Some(o) = observer.as_mut() {
                     o.received(&handed);
                 }
-            }
-        }
-        if std::mem::take(&mut observe_after) {
-            if let Some((env, cwd)) = here {
-                observer = observe(env, cwd, upstream);
             }
         }
     }
@@ -562,7 +599,7 @@ impl Upstream for Service {
     }
 
     fn claims_door(&self) -> Option<Box<dyn claims::Door>> {
-        Some(Box::new(ClaimsDoor { env: self.env.clone() }))
+        Some(Box::new(ClaimsDoor { env: self.env.clone(), offered: Default::default() }))
     }
 
     fn set_instance(&mut self, instance: Option<String>) {
@@ -571,7 +608,7 @@ impl Upstream for Service {
 
     fn credential_store(&self) -> Option<&'static str> {
         let account = Account::from_env(&self.env).ok()?;
-        match impeccable_account::store::Store::new(&account).state()?.backend {
+        match impeccable_account::store::Store::new(&account).state().filter(|s| s.signed_in)?.backend {
             impeccable_account::store::Backend::Keychain => Some("keychain"),
             impeccable_account::store::Backend::File => Some("file"),
         }
@@ -622,10 +659,15 @@ impl Upstream for Service {
 /// dialog: without a sign-in the claim simply isn't taken.
 struct ClaimsDoor {
     env: HashMap<String, String>,
+    /// The service's claims switch as last read, and when.
+    offered: std::sync::Mutex<Option<(Instant, bool)>>,
 }
 
+/// How long a read of the claims switch is kept.
+const CLAIMS_OFFER_KEEP: Duration = Duration::from_secs(60);
+
 impl claims::Door for ClaimsDoor {
-    fn post(&mut self, body: &Value) -> Result<Value, claims::Refused> {
+    fn post(&self, body: &Value) -> Result<Value, claims::Refused> {
         let account = Account::from_env(&self.env).map_err(|_| claims::Refused::Other)?;
         let url = format!("{}/cli/v1/needs-you/claims", account.issuer);
         let mut session = Session::load_quietly(&account).map_err(|_| claims::Refused::Other)?;
@@ -640,6 +682,24 @@ impl claims::Door for ClaimsDoor {
 
     fn issuer(&self) -> Option<String> {
         Account::from_env(&self.env).ok().map(|a| a.issuer)
+    }
+
+    /// `impeccable_needs_you_claims: true` in the signed-in issuer's OAuth metadata. Missing, false, another issuer
+    /// or any error reads as off; without a sign-in nothing is asked. Only the service's own answer is kept a minute.
+    fn claims_offered(&self) -> bool {
+        let kept = *self.offered.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, on)) = kept.filter(|(at, _)| at.elapsed() < CLAIMS_OFFER_KEEP) {
+            return on;
+        }
+        let Ok(account) = Account::from_env(&self.env) else { return false };
+        if !impeccable_account::store::Store::new(&account).state().is_some_and(|s| s.signed_in) {
+            return false;
+        }
+        let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
+        let Ok(doc) = impeccable_account::http::Client::with_deadline(&account, Duration::from_secs(2)).get_json(&url, None) else { return false };
+        let on = doc["issuer"].as_str() == Some(account.issuer.as_str()) && doc["impeccable_needs_you_claims"] == json!(true);
+        *self.offered.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), on));
+        on
     }
 }
 

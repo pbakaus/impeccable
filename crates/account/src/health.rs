@@ -716,6 +716,11 @@ pub fn repo_key(root: &str, env: &std::collections::HashMap<String, String>) -> 
     critique_repo(root, env)
 }
 
+/// [`repo_key`]'s key and the branch checked out (`None` when detached), from the same deadline-bounded git reads.
+pub fn repo_key_and_branch(root: &str, env: &std::collections::HashMap<String, String>) -> Option<(String, Option<String>)> {
+    critique_repo_at(root, env).map(|r| (r.key, r.branch))
+}
+
 /// Critiques use the same repo identity, including for native projects and subdirectories.
 pub(crate) fn critique_repo(
     root: &str,

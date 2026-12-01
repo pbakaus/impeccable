@@ -79,6 +79,52 @@ fn answers_at_once_when_the_browser_does_not_open() {
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
+// Catches the file-store note claiming a sign-in exists after the person signed out (the record keeps its backend).
+#[test]
+fn notes_a_file_sign_in_only_while_signed_in() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-file-note");
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let said = |env: &std::collections::HashMap<String, String>| talk(env, true, &init)["result"]["instructions"].as_str().unwrap_or("").to_string();
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(said(&env).contains(impeccable_mcp::FILE_STORE_NOTE));
+    impeccable_account::logout(&env).unwrap();
+    assert!(!said(&env).contains(impeccable_mcp::FILE_STORE_NOTE));
+}
+
+// Catches claims sent to a service that hasn't switched them on: only `impeccable_needs_you_claims: true` from the
+// signed-in issuer's own metadata opens the door, and nothing is asked without a sign-in.
+#[test]
+fn claims_are_offered_only_when_the_service_says_so() {
+    use impeccable_mcp::Upstream;
+    let fake = Fake::start();
+    let env = fake.env("mcp-claims-offered");
+    let offered = || service(env.clone(), false, Box::new(|_: &str| false)).claims_door().unwrap().claims_offered();
+    let metadata = |issuer: &str, on: Value| {
+        fake.route("GET", "/.well-known/oauth-authorization-server", 200, vec![("content-type", "application/json".into())],
+            json!({ "issuer": issuer, "impeccable_needs_you_claims": on }).to_string());
+    };
+    metadata(&fake.url, json!(true));
+    let asked = fake.hits("/.well-known/oauth-authorization-server");
+    assert!(!offered());
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), asked);
+    fake.knobs.lock().unwrap().routes.clear();
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(!offered(), "missing field");
+    metadata(&fake.url, json!("true"));
+    assert!(!offered(), "not a boolean");
+    metadata("https://elsewhere.example", json!(true));
+    assert!(!offered(), "another issuer");
+    metadata(&fake.url, json!(true));
+    assert!(offered());
+    // A failed read is not kept: the same door asks again (a held claim's renewals don't stop for a minute).
+    let door = service(env.clone(), false, Box::new(|_: &str| false)).claims_door().unwrap();
+    fake.route("GET", "/.well-known/oauth-authorization-server", 500, vec![], "");
+    assert!(!door.claims_offered());
+    metadata(&fake.url, json!(true));
+    assert!(door.claims_offered());
+}
+
 /// Records what reaches the service.
 struct Seen(Vec<Value>);
 impl impeccable_mcp::Upstream for Seen {

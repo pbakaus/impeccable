@@ -7,8 +7,10 @@
 //! - **Handles:** a random instance handle that lives only in this process's memory, and the installation handle kept
 //!   once in `<IMPECCABLE_HOME>/installation`. Neither appears in a tool's arguments or results, so a model can't pass
 //!   or forge one. Calls to `/mcp` carry the instance as `Impeccable-Instance` while a claim is held.
-//! - **Rebind:** `<IMPECCABLE_HOME>/running/session-<sha256(harness + session)>.json` keeps the inbox's name and
-//!   project, so a restarted MCP in the same harness session claims the same inbox before the agent names itself.
+//! - **Rebind:** `<IMPECCABLE_HOME>/running/session-<sha256(harness + session)>.json` keeps the inbox's name only, so
+//!   an MCP restarted after a crash in the same harness session claims the same inbox before the agent names itself.
+//!   It goes when the session releases its claim or the door turns off.
+//! - **Switch:** nothing is sent (or written) while the service's metadata doesn't say claims are on.
 //! - **Wake proof:** Loop's `claims/<sha256(harness + session)>.json` names the claim Loop may wake, checked against
 //!   Loop's own sign-in. It never holds a handle.
 use serde_json::{json, Value};
@@ -42,10 +44,12 @@ pub enum Refused {
 }
 
 /// `POST /cli/v1/needs-you/claims` under the CLI's own sign-in. Its own trait so the renewal thread can hold one.
-pub trait Door: Send {
-    fn post(&mut self, body: &Value) -> Result<Value, Refused>;
+pub trait Door: Send + Sync {
+    fn post(&self, body: &Value) -> Result<Value, Refused>;
     /// The account service's issuer origin, as Loop's sign-in names it.
     fn issuer(&self) -> Option<String>;
+    /// Whether the service has claims on (`NEEDS_YOU_CLAIMS`). While it doesn't, nothing is sent.
+    fn claims_offered(&self) -> bool;
 }
 
 /// The harness process this session runs in, as found at `initialize`.
@@ -261,21 +265,43 @@ impl Held {
     }
 }
 
-/// What the renewal thread and the serving thread share.
+/// What the renewal thread and the serving thread share. Never held across a call to the door.
 struct Shared {
-    door: Box<dyn Door>,
     held: Option<Held>,
     /// The door said it's off (`NEEDS_YOU_CLAIMS`): nothing more is tried.
     off: bool,
+    proof: PathBuf,
+    rebind: PathBuf,
 }
 
 impl Shared {
-    /// The claim is gone: Loop must not wake this session on it, and the next Needs-you call claims again.
-    fn lose(&mut self, proof: &Path, why: &Result<Value, Refused>) {
+    /// The claim is gone: Loop must not wake this session on it, and the next Needs-you call claims again. A door
+    /// that's off takes the rebind file with it.
+    fn lose(&mut self, why: &Result<Value, Refused>) {
         self.held = None;
-        self.off |= why == &Err(Refused::Off);
-        let _ = std::fs::remove_file(proof);
+        let _ = std::fs::remove_file(&self.proof);
+        if why == &Err(Refused::Off) {
+            self.off = true;
+            let _ = std::fs::remove_file(&self.rebind);
+        }
     }
+
+    /// Whether `sent` is still the claim held: an answer about an older one changes nothing.
+    fn still(&self, sent: &Held) -> bool {
+        self.held.as_ref().is_some_and(|h| h.claim == sent.claim && h.generation == sent.generation)
+    }
+}
+
+fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// One claims body to the door, only while the service has claims on; otherwise nothing is sent.
+fn send(door: &dyn Door, body: &Value) -> Result<Value, Refused> {
+    if !door.claims_offered() {
+        return Err(Refused::Other);
+    }
+    door.post(body)
 }
 
 /// Where this session's files go, and who it is.
@@ -295,14 +321,22 @@ pub struct Place {
     pub renew_every: Duration,
 }
 
+/// This session's observer, when a Loop record names its harness. Only then does `repo` read the folder's project
+/// key and branch (git).
+pub fn observe(door: Box<dyn Door>, harness: &Harness, mut place: Place, repo: impl FnOnce(&Path) -> (String, Option<String>)) -> Option<Observer> {
+    harness_session(&place.loop_root, harness)?;
+    (place.project, place.branch) = repo(&place.cwd);
+    Observer::start(door, harness, place)
+}
+
 /// One session's claim on its inbox.
 pub struct Observer {
+    door: Arc<dyn Door>,
     shared: Arc<Mutex<Shared>>,
     harness: &'static str,
     session: String,
     place: Place,
     instance: String,
-    installation: String,
     name: Option<String>,
     /// The door said it's off: nothing more is tried.
     done: bool,
@@ -324,15 +358,22 @@ impl Observer {
     pub fn start(door: Box<dyn Door>, harness: &Harness, place: Place) -> Option<Observer> {
         let session = harness_session(&place.loop_root, harness)?;
         let instance = random_handle()?;
-        let installation = installation(&place.home)?;
         let every = place.renew_every;
+        let hash = session_hash(harness.name, &session);
+        let shared = Shared {
+            held: None,
+            off: false,
+            proof: place.loop_root.join("claims").join(format!("{hash}.json")),
+            rebind: place.home.join("running").join(format!("session-{hash}.json")),
+        };
+        let earlier = read_private(&shared.rebind).and_then(|r| r["name"].as_str().map(str::to_string));
         let mut me = Observer {
-            shared: Arc::new(Mutex::new(Shared { door, held: None, off: false })),
+            door: Arc::from(door),
+            shared: Arc::new(Mutex::new(shared)),
             harness: harness.name,
             session,
             place,
             instance,
-            installation,
             name: None,
             done: false,
             not_before: None,
@@ -342,7 +383,6 @@ impl Observer {
             stop: None,
             renewer: None,
         };
-        let earlier = read_private(&me.rebind_path()).and_then(|r| r["name"].as_str().map(str::to_string));
         if let Some(name) = harness.session_name.clone().or(earlier) {
             me.name = Some(name);
             me.claim();
@@ -361,15 +401,12 @@ impl Observer {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.shared)
     }
 
-    fn rebind_path(&self) -> PathBuf {
-        self.place.home.join("running").join(format!("session-{}.json", session_hash(self.harness, &self.session)))
-    }
-
+    #[cfg(test)]
     fn proof_path(&self) -> PathBuf {
-        self.place.loop_root.join("claims").join(format!("{}.json", session_hash(self.harness, &self.session)))
+        self.lock().proof.clone()
     }
 
     /// A Needs-you call named the session: the inbox takes that name if it has none yet, and a claim that isn't held
@@ -390,8 +427,7 @@ impl Observer {
         let lost = {
             let mut s = self.lock();
             if s.held.as_ref().is_some_and(|h| !h.live()) {
-                let gone = Err(Refused::Lapsed);
-                s.lose(&self.proof_path(), &gone);
+                s.lose(&Err(Refused::Lapsed));
             }
             s.held.is_none()
         };
@@ -413,13 +449,18 @@ impl Observer {
         if self.not_before.is_some_and(|t| std::time::Instant::now() < t) {
             return;
         }
+        // Switched off, nothing is written either, the installation handle included.
+        if !self.door.claims_offered() {
+            return;
+        }
+        let Some(installation) = installation(&self.place.home) else { return };
         let folder = self.place.cwd.file_name().and_then(|f| f.to_str()).map(str::to_string);
         let mut context = json!({ "harness": self.harness });
         if let Some(b) = &self.place.branch { context["branch"] = json!(b); }
         if let Some(f) = folder { context["folder"] = json!(f); }
-        let body = json!({ "action": "claim", "instance": self.instance, "installation": self.installation, "name": name,
+        let body = json!({ "action": "claim", "instance": self.instance, "installation": installation, "name": name,
             "project": self.place.project, "session": self.session, "context": context });
-        let answer = self.lock().door.post(&body);
+        let answer = self.door.post(&body);
         match answer {
             Ok(v) => {
                 self.not_before = None;
@@ -432,13 +473,20 @@ impl Observer {
                 let lease = v["leaseSeconds"].as_u64().filter(|s| *s >= 3).map(Duration::from_secs).unwrap_or(LEASE_FALLBACK);
                 self.every = self.every.min(lease / RENEW_SHARE);
                 let held = Held { claim, generation, user: v["userId"].as_str().map(str::to_string), renewed: std::time::Instant::now(), lease };
-                self.lock().held = Some(held.clone());
-                let rebind = json!({ "claim": held.claim, "generation": held.generation, "name": name, "project": self.place.project });
-                write_private(&self.rebind_path(), rebind.to_string().as_bytes());
+                let rebind = {
+                    let mut s = self.lock();
+                    s.held = Some(held.clone());
+                    s.rebind.clone()
+                };
+                // The name is all a restart needs: it claims afresh.
+                write_private(&rebind, json!({ "name": name }).to_string().as_bytes());
                 self.prove(&held);
                 self.renew_in_background();
             }
-            Err(Refused::Off) => self.done = true,
+            Err(Refused::Off) => {
+                self.done = true;
+                self.lock().lose(&answer);
+            }
             Err(Refused::Conflict) => {
                 self.not_before = Some(std::time::Instant::now() + LEASE_FALLBACK);
                 if !std::mem::replace(&mut self.told, true) {
@@ -451,10 +499,11 @@ impl Observer {
 
     /// Loop's wake proof for the claim held.
     fn prove(&self, held: &Held) {
-        let (Some(user), Some(issuer)) = (held.user.clone(), self.lock().door.issuer()) else { return };
+        let (Some(user), Some(issuer)) = (held.user.clone(), self.door.issuer()) else { return };
         let proof = json!({ "harness": self.harness, "session": self.session, "claimId": held.claim,
             "generation": held.generation, "userId": user, "issuer": issuer });
-        write_private(&self.proof_path(), proof.to_string().as_bytes());
+        let path = self.lock().proof.clone();
+        write_private(&path, proof.to_string().as_bytes());
     }
 
     fn renew_in_background(&mut self) {
@@ -462,24 +511,27 @@ impl Observer {
             return;
         }
         let (tx, rx) = mpsc::channel::<()>();
-        let (shared, instance, every, proof) = (Arc::clone(&self.shared), self.instance.clone(), self.every, self.proof_path());
+        let (shared, door, instance, every) = (Arc::clone(&self.shared), Arc::clone(&self.door), self.instance.clone(), self.every);
         self.stop = Some(tx);
         self.renewer = Some(std::thread::spawn(move || loop {
             match rx.recv_timeout(every) {
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => return,
             }
-            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(held) = s.held.clone() else { continue };
+            let Some(held) = lock(&shared).held.clone() else { continue };
             let body = json!({ "action": "renew", "claim": held.claim, "generation": held.generation, "instance": instance });
-            let answer = s.door.post(&body);
+            let answer = send(&*door, &body);
+            let mut s = lock(&shared);
+            if !s.still(&held) {
+                continue;
+            }
             match &answer {
                 Ok(_) => {
                     if let Some(h) = s.held.as_mut() { h.renewed = std::time::Instant::now(); }
                 }
-                Err(Refused::Lapsed | Refused::Off) => s.lose(&proof, &answer),
+                Err(Refused::Lapsed | Refused::Off) => s.lose(&answer),
                 // Unreachable: the claim holds only as long as its last confirmed lease.
-                Err(_) if !held.live() => s.lose(&proof, &answer),
+                Err(_) if !held.live() => s.lose(&answer),
                 Err(_) => {}
             }
         }));
@@ -487,13 +539,15 @@ impl Observer {
 
     /// Record that the agent was handed these deliveries.
     pub fn received(&mut self, deliveries: &[String]) {
-        let mut s = self.lock();
-        let Some(held) = s.held.clone() else { return };
+        let Some(held) = self.lock().held.clone() else { return };
         for chunk in deliveries.chunks(RECEIPT_MAX) {
             let body = json!({ "action": "receipt", "claim": held.claim, "generation": held.generation, "instance": self.instance, "deliveries": chunk });
-            let answer = s.door.post(&body);
+            let answer = send(&*self.door, &body);
             if matches!(answer, Err(Refused::Lapsed | Refused::Off)) {
-                s.lose(&self.proof_path(), &answer);
+                let mut s = self.lock();
+                if s.still(&held) {
+                    s.lose(&answer);
+                }
                 return;
             }
         }
@@ -501,20 +555,21 @@ impl Observer {
 }
 
 impl Drop for Observer {
-    /// The session ended: the claim is released and Loop's proof removed. The rebind file stays, so a restart in
-    /// the same harness session claims the same inbox.
+    /// The session ended: the claim is released, and Loop's proof and the rebind file removed. A renewal still inside
+    /// its POST is left to finish on its own, never waited for.
     fn drop(&mut self) {
         drop(self.stop.take());
-        if let Some(t) = self.renewer.take() {
+        if let Some(t) = self.renewer.take().filter(|t| t.is_finished()) {
             let _ = t.join();
         }
-        let mut s = self.lock();
-        if let Some(held) = s.held.take() {
+        let held = self.lock().held.take();
+        if let Some(held) = held {
             let body = json!({ "action": "release", "claim": held.claim, "generation": held.generation, "instance": self.instance });
-            let _ = s.door.post(&body);
+            let _ = send(&*self.door, &body);
         }
-        drop(s);
-        let _ = std::fs::remove_file(self.proof_path());
+        let s = self.lock();
+        let _ = std::fs::remove_file(&s.proof);
+        let _ = std::fs::remove_file(&s.rebind);
     }
 }
 
@@ -561,19 +616,6 @@ fn started(_pid: u32) -> Option<(u64, u64)> {
     None
 }
 
-/// The branch checked out in `cwd`, if any.
-pub fn branch(cwd: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["branch", "--show-current"])
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let b = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (out.status.success() && !b.is_empty() && b.len() <= 200).then_some(b)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -583,24 +625,29 @@ mod tests {
     const USER: &str = "01a18631-cef8-710a-a804-1e4ec1422235";
     const DELIVERY: &str = "11111111-2222-4333-8444-555555555555";
 
-    type Answer = Box<dyn FnMut(&Value) -> Result<Value, Refused> + Send>;
-    /// The claims door as a script: every body it gets is kept, and `answer` says what it replies.
+    type Answer = Arc<dyn Fn(&Value) -> Result<Value, Refused> + Send + Sync>;
+    /// The claims door as a script: every body it gets is kept, `answer` says what it replies, and `offered` is the
+    /// service's claims switch.
     #[derive(Clone)]
     struct Fake {
         log: Arc<Mutex<Vec<Value>>>,
-        answer: Arc<Mutex<Answer>>,
+        answer: Answer,
+        offered: Arc<std::sync::atomic::AtomicBool>,
     }
     impl Door for Fake {
-        fn post(&mut self, body: &Value) -> Result<Value, Refused> {
+        fn post(&self, body: &Value) -> Result<Value, Refused> {
             self.log.lock().unwrap().push(body.clone());
-            (self.answer.lock().unwrap())(body)
+            (self.answer)(body)
         }
         fn issuer(&self) -> Option<String> {
             Some("https://api.staging.impeccable.style".into())
         }
+        fn claims_offered(&self) -> bool {
+            self.offered.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
-    fn fake(answer: impl FnMut(&Value) -> Result<Value, Refused> + Send + 'static) -> Fake {
-        Fake { log: Arc::default(), answer: Arc::new(Mutex::new(Box::new(answer))) }
+    fn fake(answer: impl Fn(&Value) -> Result<Value, Refused> + Send + Sync + 'static) -> Fake {
+        Fake { log: Arc::default(), answer: Arc::new(answer), offered: Arc::new(true.into()) }
     }
     fn granted(body: &Value) -> Result<Value, Refused> {
         Ok(match body["action"].as_str() {
@@ -727,21 +774,22 @@ mod tests {
 
         drop(o);
         assert_eq!(actions(&door).last().map(String::as_str), Some("release"));
-        assert!(!b.proof().exists() && b.rebind().exists());
+        assert!(!b.proof().exists() && !b.rebind().exists());
     }
 
-    // Catches a restarted MCP in the same harness session that waits for the agent to name itself again, and an
-    // installation handle remade on every start.
+    // Catches an MCP restarted in the same harness session after a crash that waits for the agent to name itself
+    // again, and an installation handle remade on every start.
     #[test]
     fn a_restart_in_the_same_session_claims_the_same_inbox() {
         let b = Box_::new("restart");
         b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
-        let first = fake(granted);
+        let first = fake(|body| if body["action"] == "renew" { Err(Refused::Lapsed) } else { granted(body) });
         let mut o = Observer::start(Box::new(first.clone()), &harness(None), b.place()).unwrap();
         assert!(first.log.lock().unwrap().is_empty());
         o.named("review bot");
         let installation = first.log.lock().unwrap()[0]["installation"].clone();
-        drop(o);
+        // The process dies without releasing (its renewals are refused from here on).
+        std::mem::forget(o);
         let again = fake(granted);
         let o = Observer::start(Box::new(again.clone()), &harness(None), b.place()).unwrap();
         let claim = again.log.lock().unwrap()[0].clone();
@@ -880,5 +928,181 @@ mod tests {
         let said = String::from_utf8(out).unwrap();
         assert_eq!(said.matches("Another session holds t1jp in this project.").count(), 1, "{said}");
         assert_eq!(up.instances, [None, None]);
+    }
+
+    // Catches git run for every agent start under a known harness, though Loop has no record of the session.
+    #[test]
+    fn reads_the_repository_only_for_a_session_loop_knows() {
+        let b = Box_::new("repo");
+        let read = std::sync::atomic::AtomicBool::new(false);
+        let door = fake(granted);
+        let none = observe(Box::new(door.clone()), &harness(Some("t1jp")), b.place(), |_| {
+            read.store(true, std::sync::atomic::Ordering::SeqCst);
+            (String::new(), None)
+        });
+        assert!(none.is_none() && !read.load(std::sync::atomic::Ordering::SeqCst));
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let o = observe(Box::new(door.clone()), &harness(Some("t1jp")), b.place(), |_| ("b".repeat(64), Some("feature".into()))).unwrap();
+        let claim = door.log.lock().unwrap()[0].clone();
+        assert_eq!((claim["project"].as_str(), claim["context"]["branch"].as_str()), (Some(&*"b".repeat(64)), Some("feature")));
+        drop(o);
+    }
+
+    // Catches a renewal holding the observer's lock across its POST (every request line then waits on the network),
+    // and a session's end waiting for that POST.
+    #[test]
+    fn a_slow_renewal_holds_up_nothing() {
+        let b = Box_::new("slow-renew");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let (open, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let door = fake(move |body| {
+            if body["action"] == "renew" {
+                let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+            granted(body)
+        });
+        let o = Observer::start(Box::new(door.clone()), &harness(Some("t1jp")), b.place()).unwrap();
+        while !actions(&door).iter().any(|a| a == "renew") {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (done, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let held = o.instance().is_some();
+            drop(o);
+            let _ = done.send(held);
+        });
+        assert_eq!(ended.recv_timeout(Duration::from_secs(2)), Ok(true));
+        assert!(actions(&door).iter().any(|a| a == "release"));
+        let _ = open.send(());
+    }
+
+    // Catches any claim body (claim, renewal, receipt, release) sent while the service's claims switch is off, and
+    // files written for a claim that can't be taken.
+    #[test]
+    fn nothing_is_sent_while_the_switch_is_off() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let b = Box_::new("switch");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        // The switch goes off again as the claim is answered.
+        let switch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flips = Arc::clone(&switch);
+        let mut door = fake(move |body| {
+            if body["action"] == "claim" {
+                flips.store(false, SeqCst);
+            }
+            granted(body)
+        });
+        door.offered = switch;
+        let mut o = Observer::start(Box::new(door.clone()), &harness(Some("t1jp")), b.place()).unwrap();
+        o.named("t1jp");
+        o.reclaim();
+        o.received(&[DELIVERY.to_string()]);
+        assert!(door.log.lock().unwrap().is_empty());
+        assert!(!b.rebind().exists() && !b.proof().exists() && !b.root.join("impeccable/installation").exists());
+        // On again: the next call claims. Off again: no renewal and no release goes out.
+        door.offered.store(true, SeqCst);
+        o.named("t1jp");
+        std::thread::sleep(Duration::from_millis(120));
+        o.received(&[DELIVERY.to_string()]);
+        drop(o);
+        assert_eq!(actions(&door), ["claim"]);
+    }
+
+    // Catches rebind files that keep the claim's ids and are never removed: only the name is kept, and it goes when
+    // the session releases its claim or the door turns off.
+    #[test]
+    fn the_rebind_file_keeps_only_the_name_and_goes_with_the_claim() {
+        let b = Box_::new("rebind");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let o = Observer::start(Box::new(fake(granted)), &harness(Some("t1jp")), b.place()).unwrap();
+        assert_eq!(read_private(&b.rebind()), Some(json!({ "name": "t1jp" })));
+        drop(o);
+        assert!(!b.rebind().exists());
+        let door = fake(|body| if body["action"] == "renew" { Err(Refused::Off) } else { granted(body) });
+        let o = Observer::start(Box::new(door), &harness(Some("t1jp")), b.place()).unwrap();
+        assert!(b.rebind().exists());
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!b.rebind().exists());
+        drop(o);
+    }
+
+    // Catches the agent's start waiting on finding its session (a `ps`, git, a claim): tools/list answers first.
+    #[test]
+    fn lists_tools_while_the_session_is_still_being_found() {
+        let (go, wait) = mpsc::channel::<()>();
+        let found = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finding = Arc::clone(&found);
+        let setup = move || {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+            finding.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        };
+        let lines = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        ];
+        let mut up = Mcp { result: json!({ "tools": [] }), instances: vec![], instance: None };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        crate::serve_observing(format!("{}\n{}", lines[0], lines[1]).as_bytes(), &mut out, &mut err, &mut up, setup);
+        assert!(String::from_utf8(out).unwrap().contains("\"id\":2"));
+        assert!(!found.load(std::sync::atomic::Ordering::SeqCst), "tools/list waited for the session to be found");
+        let _ = go.send(());
+    }
+
+    // Catches an observer found after the agent started never being used: a later Needs-you call carries its instance.
+    #[test]
+    fn a_session_found_later_is_observed_from_then_on() {
+        let b = Box_::new("found-later");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let (door, place) = (fake(granted), b.place());
+        let claimed = door.clone();
+        let setup = move || Observer::start(Box::new(door), &harness(Some("t1jp")), place);
+        /// The rest of the input arrives once the session was found and claimed, as an agent's next call does.
+        struct Later(Option<Vec<u8>>, Fake);
+        impl std::io::Read for Later {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(rest) = self.0.take() else { return Ok(0) };
+                while self.1.log.lock().unwrap().is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                buf[..rest.len()].copy_from_slice(&rest);
+                Ok(rest.len())
+            }
+        }
+        let first = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }));
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } });
+        let input = std::io::BufReader::new(std::io::Read::chain(first.as_bytes(), Later(Some(format!("{call}\n").into_bytes()), claimed)));
+        let mut up = Mcp { result: json!({ "content": [] }), instances: vec![], instance: None };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        crate::serve_observing(input, &mut out, &mut err, &mut up, setup);
+        assert!(up.instances.last().is_some_and(Option::is_some), "{:?}", up.instances);
+    }
+
+    // Catches the conflict line used up on a reply it couldn't be attached to (no content), so the agent never hears it.
+    #[test]
+    fn the_conflict_line_waits_for_a_reply_it_can_ride_on() {
+        let b = Box_::new("told-later");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let o = Observer::start(Box::new(fake(|_| Err(Refused::Conflict))), &harness(Some("t1jp")), b.place()).unwrap();
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": { "from": "t1jp" } } });
+        // Two replies: the first has nowhere to put the line, the second carries it.
+        struct Two(u32);
+        impl crate::Upstream for Two {
+            fn call(&mut self, request: &Value) -> Result<Value, crate::Failure> {
+                self.0 += 1;
+                let result = if self.0 == 1 { json!({}) } else { json!({ "content": [] }) };
+                Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+            }
+            fn sign_in(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        crate::serve_observed(format!("{call}\n{call}").as_bytes(), &mut out, &mut err, &mut Two(0), o);
+        let said = String::from_utf8(out).unwrap();
+        let last = said.lines().last().unwrap();
+        assert!(last.contains("Another session holds t1jp in this project."), "{said}");
     }
 }
