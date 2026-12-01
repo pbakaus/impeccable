@@ -44,11 +44,11 @@ pub const MIN_GRID_DELTA: f64 = 2.0;
 /// Unsupported 1-vs-1 pairs (no third peer confirming a line) need a clear
 /// 1x-visible offset before reporting.
 pub const MIN_SOLO_DELTA: f64 = 3.5;
-/// The largest offset still read as a near-miss rather than a choice.
+/// The largest offset still read as a near-miss for an unsupported pair.
 pub const MAX_DELTA: f64 = 4.0;
-/// The largest right-edge shared-grid offset (e.g. a card header readout
-/// sitting right of stacked data rows below it).
-pub const MAX_RIGHT_GRID_DELTA: f64 = 16.0;
+/// The largest offset reported against an established cluster (`support >= 2`
+/// in column/row comparisons or `>= 3` unnested peers in left/right shared grid).
+pub const MAX_CLUSTER_DELTA: f64 = 16.0;
 /// Two values this close hold the same line.
 const SAME_LINE: f64 = 0.3;
 /// How close (vertically) a grid stray must sit to a member of the line.
@@ -782,6 +782,13 @@ fn is_compact_swatch(a: &Atom) -> bool {
     a.kind == Kind::Surface && a.rect.w() <= 14.0 && a.rect.h() <= 14.0
 }
 
+/// A structural container, card, panel, or media block (`>= 120x36px`),
+/// distinct from text lines, inline badges, and compact nav pills whose
+/// 8-16px left offsets are routinely intentional indentation or padding.
+fn is_structural_box(a: &Atom) -> bool {
+    !a.is_text() && a.rect.w() >= 120.0 && a.rect.h() >= 36.0
+}
+
 /// The readings of `edge` on `a`, and whether `a` aligns by that edge
 /// (strong) or only might (weak: a miss on it counts only beside an
 /// established line or a partner of the same size).
@@ -1197,10 +1204,22 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     && gap <= 24.0
                     && (large_left_bearing(a) != large_left_bearing(b))
                     && (a.rect.l - b.rect.l).abs() <= 2.0;
-                // Relation-aware max delta: optical side-bearing misses allow
-                // up to 18px, centre-y up to MAX_DELTA + 2px when escape
-                // reading is within window.
+                // Relation-aware max delta: established clusters (`max_sup >= 1`,
+                // i.e. support >= 2) allow up to MAX_CLUSTER_DELTA (16px) for
+                // structural boxes outside tables (preventing 8-16px text/nav/
+                // table indents from firing as misalignments); optical
+                // side-bearing misses allow up to 18px; centre-y up to
+                // MAX_DELTA + 2px when escape reading is within window.
+                let cluster_structural = max_sup >= 1
+                    && a.table.is_none()
+                    && b.table.is_none()
+                    && match edge {
+                        Edge::Left | Edge::Right | Edge::CentreX => is_structural_box(a) || is_structural_box(b),
+                        Edge::Top | Edge::Bottom => is_structural_box(a) && is_structural_box(b),
+                        _ => false,
+                    };
                 let within_window = d <= MAX_DELTA
+                    || (cluster_structural && d <= MAX_CLUSTER_DELTA)
                     || (edge == Edge::CentreY && nearest <= MAX_DELTA && d <= MAX_DELTA + 2.0)
                     || (optical_bearing && d <= 18.0);
                 if eligible && within_window && best.map(|bst| d < bst.3).unwrap_or(true) {
@@ -1230,6 +1249,30 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                 if (aa - ab).abs() > 1.0 { aa < ab } else { a.order > b.order }
             };
             let (mover, anchor, mr, ar, sup) = if a_moves { (i, j, x, y, sup_b) } else { (j, i, y, x, sup_a) };
+            let delta_abs = (ar.v - mr.v).abs();
+            // Above MAX_DELTA, the widened 16px cluster window applies only
+            // when the outlier itself is a structural box (`>= 120x36px`), not
+            // an indented text line or compact nav pill. Also skip a painted
+            // pill/surface hanging left of a text column when its own inner
+            // text already aligns flush to that column (optical outdent, e.g.
+            // active sidebar links with `padding-left` + negative margin).
+            if delta_abs > MAX_DELTA && !optical_bearing && edge != Edge::CentreY {
+                let ma = &atoms[mover];
+                if !is_structural_box(ma) {
+                    continue;
+                }
+                if edge == Edge::Left
+                    && ma.kind == Kind::Surface
+                    && atoms[anchor].is_text()
+                    && atoms.iter().any(|o| {
+                        (o.is_text() || o.kind == Kind::Media)
+                            && (o.el == ma.el || o.ancestors.contains(&ma.el))
+                            && (o.rect.l - ar.v).abs() <= 4.0
+                    })
+                {
+                    continue;
+                }
+            }
             // Silence-first gate on unsupported 1-vs-1 pairs: without a third
             // peer confirming an established line, micro-offsets below
             // MIN_SOLO_DELTA do not read as defects at 1x. Solo centre-y only
@@ -1240,7 +1283,7 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     if !compact(a) && !compact(b) {
                         continue;
                     }
-                } else if (ar.v - mr.v).abs() < MIN_SOLO_DELTA {
+                } else if delta_abs < MIN_SOLO_DELTA {
                     continue;
                 }
             }
@@ -1351,7 +1394,20 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
             }
             let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
             let d = (r.v - v).abs();
-            if d < MIN_GRID_DELTA || d > MAX_DELTA {
+            let max_d = if a.table.is_none() && is_structural_box(a) { MAX_CLUSTER_DELTA } else { MAX_DELTA };
+            if d < MIN_GRID_DELTA || d > max_d {
+                continue;
+            }
+            // Skip an optically outdented pill/card whose own inner text sits
+            // flush on the left grid line `v`.
+            if d > MAX_DELTA
+                && a.kind == Kind::Surface
+                && atoms.iter().any(|o| {
+                    (o.is_text() || o.kind == Kind::Media)
+                        && (o.el == a.el || o.ancestors.contains(&a.el))
+                        && (o.rect.l - v).abs() <= 4.0
+                })
+            {
                 continue;
             }
             // An interior table column (col 2..N) is auto-sized by preceding
@@ -1482,7 +1538,7 @@ fn aligned_left_with_neighbour(atoms: &[Atom], idx: usize) -> bool {
 /// Shared-grid conformance on right edges: right edges three or more unnested
 /// elements share across containers (e.g. stacked card edges or right-anchored
 /// data rows). A nearby right-anchored element off that line by `MIN_GRID_DELTA`
-/// to `MAX_RIGHT_GRID_DELTA` is reported against it.
+/// to `MAX_CLUSTER_DELTA` is reported against it.
 fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Vec<Miss>) {
     let rights: Vec<(usize, f64, &'static str)> = atoms
         .iter()
@@ -1529,7 +1585,7 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
         if !a.is_text() && (a.rect.w() < 120.0 || a.rect.h() < 36.0) {
             continue;
         }
-        let max_d = if a.table.is_some() { MAX_DELTA } else { MAX_RIGHT_GRID_DELTA };
+        let max_d = if a.table.is_some() { MAX_DELTA } else { MAX_CLUSTER_DELTA };
         if let Some(t) = &a.text {
             let explicit_right = matches!(t.align.as_str(), "right" | "end" | "-webkit-right");
             if !explicit_right && aligned_left_with_neighbour(atoms, i) {
@@ -1815,11 +1871,20 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     if col_top_diff < 0.75 {
                         continue;
                     }
-                    if min_col_h < 100.0 || a.rect.h().min(b.rect.h()) < 80.0 {
+                    let row_peers = cols
+                        .iter()
+                        .filter(|(_, r)| (r.b.min(rect1.b) - r.t.max(rect1.t)) >= 0.4 * r.h().min(rect1.h()))
+                        .count();
+                    let (req_col_h, req_atom_h, max_frac) = if row_peers >= 3 {
+                        (40.0, 40.0, 0.22)
+                    } else {
+                        (100.0, 80.0, 0.12)
+                    };
+                    if min_col_h < req_col_h || a.rect.h().min(b.rect.h()) < req_atom_h {
                         continue;
                     }
                     let d = (a.rect.t - b.rect.t).abs();
-                    if d < 2.0 || d > 24.0 || d > 0.12 * min_col_h {
+                    if d < 2.0 || d > 24.0 || d > max_frac * min_col_h {
                         continue;
                     }
                     let (mover, anchor) = if a.rect.t > b.rect.t { (i, j) } else { (j, i) };
@@ -1830,7 +1895,7 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                         anchor,
                         mover_at: (atoms[mover].rect.t, atoms[mover].how),
                         anchor_at: (atoms[anchor].rect.t, atoms[anchor].how),
-                        support: 1,
+                        support: if row_peers >= 3 { row_peers - 1 } else { 1 },
                         why,
                     });
                 }
@@ -2800,15 +2865,16 @@ mod tests {
     #[test]
     fn grid_right_pass_flags_card_right_edge_and_ignores_ragged_prose() {
         let (mut d, body) = page();
-        // Three stacked cards establishing x=600 right grid line (different left
-        // edges so align.left does not fire; same right edge at 600).
+        // Three stacked cards establishing x=600 right grid line across containers.
         bar(&mut d, body, 100.0, 0.0, 500.0, 48.0);
         bar(&mut d, body, 140.0, 64.0, 460.0, 48.0);
         bar(&mut d, body, 180.0, 128.0, 420.0, 48.0);
-        // Fourth card ends 8px short at x=592 (inside 2..=16px right-grid window).
-        bar(&mut d, body, 120.0, 192.0, 472.0, 48.0);
+        // Fourth card in its own separate painted wrapper ends 8px short at x=592
+        // (cross-container -> caught by grid_right_pass, not same-container column).
+        let wrap = bar(&mut d, body, 80.0, 184.0, 560.0, 120.0);
+        bar(&mut d, wrap, 120.0, 192.0, 472.0, 48.0);
         // Left-aligned ragged prose ending at x=590 must NOT be flagged by right grid.
-        para(&mut d, body, 120.0, 256.0, 470.0, "left", None);
+        para(&mut d, wrap, 120.0, 256.0, 470.0, "left", None);
 
         let m = run(&d);
         assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
@@ -2876,5 +2942,50 @@ mod tests {
         assert_eq!(m.findings[0].check, "align.top");
         assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
         assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 8.5);
+    }
+
+    #[test]
+    fn cluster_window_lifts_to_16px_only_when_support_at_least_two() {
+        // 1. Established 3-bar column (`support >= 2`): 8px shift fires.
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 240.0, 40.0);
+        bar(&mut d, body, 100.0, 56.0, 240.0, 40.0);
+        bar(&mut d, body, 108.0, 112.0, 240.0, 40.0);
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.left");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 8.0);
+
+        // 2. Solo 2-bar pair (`support == 1`): 8px stays capped at MAX_DELTA (4px) and passes.
+        let (mut d2, body2) = page();
+        bar(&mut d2, body2, 100.0, 0.0, 240.0, 40.0);
+        bar(&mut d2, body2, 108.0, 56.0, 240.0, 40.0);
+        assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
+    }
+
+    #[test]
+    fn column_top_pass_relaxes_min_height_only_for_rows_with_three_or_more_peers() {
+        // 1. Compact 60px KPI ribbon with 4 horizontal peers: 8px drop on tile 2 fires.
+        let (mut d, body) = page();
+        let ribbon = d.add(Some(body), "div");
+        d.set_rect(ribbon, 40.0, 80.0, 920.0, 68.0);
+        d.set_style(ribbon, "display", "grid");
+        for k in 0..4 {
+            let y = if k == 1 { 88.0 } else { 80.0 };
+            bar(&mut d, ribbon, 40.0 + k as f64 * 230.0, y, 210.0, 60.0);
+        }
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.top");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 8.0);
+
+        // 2. Compact 60px row with only 2 peers: still requires >=100px height -> passes.
+        let (mut d2, body2) = page();
+        let pair = d2.add(Some(body2), "div");
+        d2.set_rect(pair, 40.0, 80.0, 460.0, 68.0);
+        d2.set_style(pair, "display", "grid");
+        bar(&mut d2, pair, 40.0, 80.0, 210.0, 60.0);
+        bar(&mut d2, pair, 270.0, 88.0, 210.0, 60.0);
+        assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
     }
 }
