@@ -19,7 +19,7 @@ const BIN = WINDOWS ? 'impeccable.exe' : 'impeccable';
 // The release asset this host's launcher asks for (the cmd tests pin AMD64).
 const ASSET = `impeccable-${WINDOWS ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux'}-${!WINDOWS && process.arch === 'arm64' ? 'arm64' : 'x64'}${WINDOWS ? '.exe' : ''}`;
 
-async function exercise(t, scenario) {
+async function exercise(t, scenario, planted = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'skill scripts');
@@ -121,6 +121,12 @@ async function exercise(t, scenario) {
   }
   const tools = path.join(root, 'tools');
   fs.mkdirSync(tools);
+  // #1735: files in the working directory named like something the launcher
+  // runs. Each leaves a marker when run; `impeccable` also passes the probe.
+  for (const name of planted) {
+    fs.writeFileSync(path.join(root, `${name}.cmd`),
+      `@echo off\r\necho ran>"${path.join(root, `planted-${name}.txt`)}"\r\n${name === 'impeccable' ? 'echo impeccable-engine 0.0.0-test\r\n' : ''}`);
+  }
   if (!WINDOWS && scenario === 'github-outage') {
     fs.writeFileSync(path.join(tools, 'curl'), "#!/bin/sh\nprintf '%s' '504 https://release-assets.githubusercontent.com/asset'\nexit 22\n", { mode: 0o755 });
   }
@@ -237,6 +243,9 @@ async function exercise(t, scenario) {
     child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
   const result = await run();
+  for (const name of planted) {
+    assert.ok(!fs.existsSync(path.join(root, `planted-${name}.txt`)), `${name} ran from the working directory`);
+  }
   if (scenario === 'cache-read-only') fs.chmodSync(cacheDir, 0o755);
   if (scenario === 'valid') {
     // The stamp is the whole check on later runs: a hash tool that always
@@ -286,6 +295,20 @@ test('launcher downloads and runs a verified executable', async t => {
   assert.match(result.stdout, /verified-engine/);
   assert.deepEqual(result.files, [BIN, `${BIN}.verified`], 'the binary lands with its verified stamp');
   assert.equal(result.requests.length, 1);
+});
+
+test('cmd launcher runs nothing from the working directory', { skip: WINDOWS ? false : 'Windows-only: cmd looks in the working directory before PATH' }, async t => {
+  const failures = [];
+  for (const name of ['impeccable', 'where', 'forfiles', 'certutil']) {
+    try {
+      const result = await exercise(t, 'valid', [name]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /verified-engine/);
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
 
 test('launcher reads a CRLF manifest whose last line has no newline', async t => {
@@ -432,10 +455,15 @@ test('cmd launcher runs a .cmd engine shim found on PATH', { skip: WINDOWS ? fal
   fs.writeFileSync(path.join(tools, 'impeccable.cmd'), [
     '@echo off',
     'if "%~1"=="engine-probe" (echo impeccable-engine 0.0.0-test& exit /b 0)',
+    'if defined NoDefaultCurrentDirectoryInExePath echo guard-leaked',
     'echo path-shim-ran %*',
     'exit /b 0',
     '',
   ].join('\r\n'));
+  // #1735: namesakes in the working directory must lose to PATH. This
+  // impeccable passes the probe and then prints nothing.
+  fs.writeFileSync(path.join(root, 'impeccable.cmd'), '@echo off\r\necho impeccable-engine 0.0.0-test\r\n');
+  fs.writeFileSync(path.join(root, 'findstr.cmd'), `@echo off\r\necho ran>"${path.join(root, 'planted.txt')}"\r\n`);
   const env = {
     PATH: `${tools};${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
     HOME: home, USERPROFILE: home, TEMP: root, TMP: root,
@@ -456,6 +484,8 @@ test('cmd launcher runs a .cmd engine shim found on PATH', { skip: WINDOWS ? fal
   assert.equal(result.signal, null, JSON.stringify(result));
   assert.equal(result.status, 0, JSON.stringify(result));
   assert.match(result.stdout, /path-shim-ran detect/, 'the launcher came back from the probe and ran the verb');
+  assert.ok(!fs.existsSync(path.join(root, 'planted.txt')), 'nothing ran from the working directory');
+  assert.doesNotMatch(result.stdout, /guard-leaked/, 'the engine runs in the environment the launcher was given');
 });
 
 test('cmd launcher forwards engine exit code through cmd /c', { skip: WINDOWS ? false : 'Windows-only cmd /c exit-code forwarding' }, async t => {
