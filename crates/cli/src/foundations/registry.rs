@@ -52,7 +52,7 @@ pub fn check(root: &Path, env: &HashMap<String, String>) -> Report {
         return Report::default();
     };
     // A name the project installs from another registry never goes to npm.
-    let Some(deps) = askable(deps(&text), &npmrc(root)) else {
+    let Some(deps) = askable(deps(&text), &effective_npmrc(root, env)) else {
         return Report::default();
     };
     if deps.is_empty() {
@@ -108,7 +108,7 @@ pub fn parse_npmrc(text: &str) -> Npmrc {
             continue;
         };
         let (key, url) = (key.trim(), url.trim());
-        if url.is_empty() || url.contains("registry.npmjs.org") {
+        if url.is_empty() || is_npm(url) {
             continue;
         }
         if key == "registry" {
@@ -120,10 +120,43 @@ pub fn parse_npmrc(text: &str) -> Npmrc {
     out
 }
 
-fn npmrc(root: &Path) -> Npmrc {
-    std::fs::read_to_string(root.join(".npmrc"))
-        .map(|t| parse_npmrc(&t))
-        .unwrap_or_default()
+/// Whether a registry URL is public npm itself, by its host: a proxy whose
+/// path mentions registry.npmjs.org is another registry.
+fn is_npm(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    host.eq_ignore_ascii_case("registry.npmjs.org")
+}
+
+/// The routing npm itself would use: the project's `.npmrc`, the user's
+/// (`npm_config_userconfig`, else `~/.npmrc`), a global one the environment
+/// names, and `npm_config_*` variables. A private name never reaches npm.
+pub fn effective_npmrc(root: &Path, env: &HashMap<String, String>) -> Npmrc {
+    let npm_config = |k: &str| {
+        env.iter()
+            .find(|(n, v)| n.eq_ignore_ascii_case(&format!("npm_config_{k}")) && !v.is_empty())
+            .map(|(_, v)| std::path::PathBuf::from(v))
+    };
+    let home = ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|k| env.get(*k).filter(|v| !v.is_empty()))
+        .map(|h| Path::new(h).join(".npmrc"));
+    let mut text = String::new();
+    for path in [Some(root.join(".npmrc")), npm_config("userconfig").or(home), npm_config("globalconfig")]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(t) = std::fs::read_to_string(path) {
+            text.push_str(&t);
+            text.push('\n');
+        }
+    }
+    for (name, value) in env {
+        if let Some(key) = name.get(..11).filter(|p| p.eq_ignore_ascii_case("npm_config_")).map(|_| &name[11..]) {
+            text.push_str(&format!("{}={value}\n", key.to_ascii_lowercase()));
+        }
+    }
+    parse_npmrc(&text)
 }
 
 /// The dependencies npm may be asked about: none when every package comes
@@ -157,12 +190,12 @@ pub fn judge(deps: &[Dep], answers: &HashMap<String, Answer>) -> Report {
         .filter(|d| !scoped(&d.name) && answers.get(&d.name) == Some(&Answer::Missing))
         .map(|d| d.name.clone())
         .collect();
-    let unknown_unscoped = judged
-        .iter()
-        .any(|d| !scoped(&d.name) && !answers.contains_key(&d.name));
+    // Any name npm didn't answer for, scoped or not, leaves the check open:
+    // only an explicit "missing" exempts a scoped name.
+    let unanswered = judged.iter().any(|d| !answers.contains_key(&d.name));
     if !report.missing.is_empty() {
         report.items.insert("real-packages", "failing");
-    } else if report.missing.is_empty() && !unknown_unscoped {
+    } else if !unanswered {
         report.items.insert("real-packages", "checked");
     }
 
@@ -548,6 +581,42 @@ mod tests {
             parse_npmrc("registry=https://registry.npmjs.org/\n"),
             Npmrc::default()
         );
+    }
+
+    // Catches (#1729 review) private names sent to public npm when the routing
+    // lives in the user's .npmrc or the environment, or names a proxy whose
+    // path merely mentions registry.npmjs.org.
+    #[test]
+    fn registry_routing_outside_the_project_keeps_names_off_npm() {
+        let root = std::env::temp_dir().join(format!("npmrc-{}", std::process::id()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".npmrc"), "@acme:registry=https://npm.acme.dev/\n").unwrap();
+        let env = |pairs: &[(&str, &str)]| {
+            let mut env = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+            env.extend(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            env
+        };
+        assert_eq!(effective_npmrc(&root, &env(&[])).scopes, vec!["@acme".to_string()]);
+        assert!(effective_npmrc(&root, &env(&[("npm_config_registry", "https://npm.internal.example/")])).elsewhere);
+        assert!(effective_npmrc(&root, &env(&[("NPM_CONFIG_REGISTRY", "https://npm.internal.example/")])).elsewhere);
+        assert_eq!(
+            effective_npmrc(&root, &env(&[("npm_config_@corp:registry", "https://npm.corp/")])).scopes,
+            vec!["@acme".to_string(), "@corp".to_string()]
+        );
+        let user = root.join("user.npmrc");
+        std::fs::write(&user, "registry=https://npm.internal.example/\n").unwrap();
+        assert!(effective_npmrc(&root, &env(&[("NPM_CONFIG_USERCONFIG", &user.to_string_lossy())])).elsewhere);
+        assert!(parse_npmrc("registry=https://proxy.corp/registry.npmjs.org/\n").elsewhere);
+        assert!(!parse_npmrc("registry=https://registry.npmjs.org\n").elsewhere);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Catches (#1729 review) a timeout read as a pass when every dependency is scoped.
+    #[test]
+    fn an_unanswered_scoped_name_never_passes_real_packages() {
+        let deps = [d("@acme/ui", None)];
+        assert_eq!(judge(&deps, &HashMap::new()).items.get("real-packages"), None);
     }
 
     // Catches a private scoped package called invented, an unreachable name
