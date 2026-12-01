@@ -1376,14 +1376,13 @@ body { background: #ffffff; color: #111827; }
     #[test]
     fn dead_code_removes_empty_media_block_local_custom_props_and_dead_grid_class() {
         let html = r#"<!doctype html><html><head><style>
-.Service { background: #fff; box-shadow: 0 1px 6px #00000014; }
-.Service.--plus { box-shadow: 0 0 25px #b78f0d66; }
-@media screen and (min-width: 768px) { .Service.--plus { box-shadow: 0 0 32px #b78f0d66; } }
-.layout-1 .sub { --value-color-1: #957efc; color: var(--value-color-1); }
-.layout-4 .sub { --value-color-1: #957efc; --value-color-2: #deb1ff; font-size: 14px; background: linear-gradient(91deg, var(--value-color-1) 0%, var(--value-color-2) 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+body { background: #0a0c14; color: #fff; }
+.glow-card { border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 0 25px rgba(99, 102, 241, 0.55); }
+@media screen and (min-width: 768px) { .glow-card { box-shadow: 0 0 32px rgba(99, 102, 241, 0.65); } }
+.layout-4 .sub { --sub-grad-1: #957efc; --sub-grad-2: #deb1ff; font-size: 14px; background: linear-gradient(91deg, var(--sub-grad-1) 0%, var(--sub-grad-2) 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
 .grid-overlay { background-image: linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px); background-size: 60px 60px; }
 </style></head><body>
-<div class="Service --plus">Plus</div>
+<div class="glow-card">Card</div>
 <div class="layout-4"><span class="sub">Subtitle</span></div>
 <section class="hero grid-overlay"><h1>Heading</h1></section>
 </body></html>"#;
@@ -1391,10 +1390,9 @@ body { background: #ffffff; color: #111827; }
         assert!(outcome.changed);
         // Empty @media block deleted (#15).
         assert!(!out.contains("@media screen and (min-width: 768px)"), "empty @media block must be removed: {out}");
-        // Rule-local orphan custom properties deleted even though .layout-1 still defines --value-color-1 (#23).
-        assert!(!out.contains("--value-color-2"), "local orphan --value-color-2 must be removed: {out}");
-        assert!(out.contains(".layout-1 .sub { --value-color-1: #957efc;"), "unrelated .layout-1 --value-color-1 must remain: {out}");
-        assert!(!out.contains(".layout-4 .sub { --value-color-1"), "local orphan --value-color-1 on .layout-4 must be removed: {out}");
+        // Unreferenced custom properties deleted (#23, #47).
+        assert!(!out.contains("--sub-grad-1"), "orphan --sub-grad-1 must be removed: {out}");
+        assert!(!out.contains("--sub-grad-2"), "orphan --sub-grad-2 must be removed: {out}");
         // Dead `.grid-overlay` class stripped from surviving `<section class="hero">` (#8).
         assert!(!out.contains("grid-overlay"), "dead .grid-overlay rule and class must be removed: {out}");
         assert!(out.contains("<section class=\"hero\">"), "surviving section must keep other classes: {out}");
@@ -1857,5 +1855,93 @@ body { background: #0b0d13; color: #fff; }
         assert!(clean_out.contains("<h2 class=\"font-bold\">Ship faster</h2>"), "h2 keeps font-bold: {clean_out}");
         assert!(!clean_out.contains("AskAiButton_label__4YyvX::after"), "both ::after base & modifier rules must be deleted: {clean_out}");
         assert!(!clean_out.contains("@keyframes AskAiButton_label-gradient-in__n3UzD"), "orphan ::after @keyframes must be deleted: {clean_out}");
+    }
+
+    #[test]
+    fn round7_cochat_custom_props_preserved_when_still_referenced() {
+        // #47 cochat.ai: when another declaration (in the same rule or another rule)
+        // still uses `var(--value-color-1)`, `--value-color-1` MUST NOT be deleted.
+        let still_used_html = r##"<!doctype html><html><head><style>
+.pxl-heading__style-gradient { background: linear-gradient(90deg, #fff, #535353); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.pxl-image-box__content-sub-title {
+  --value-color-1: #957efc;
+  --value-color-2: #deb1ff;
+  border-color: var(--value-color-1);
+  background: linear-gradient(91deg, var(--value-color-1) -1.38%, var(--value-color-2) 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.other-badge { color: var(--value-color-2); }
+</style></head><body>
+<h2 class="pxl-heading__style-gradient">Headline</h2>
+<div class="pxl-image-box__content-sub-title">Subtitle</div>
+<span class="other-badge">Tag</span>
+</body></html>"##;
+        let (out, outcome) = process_source(still_used_html, "cochat.html", "html", None);
+        assert!(outcome.changed, "gradient-text should still be removed: {:?}", outcome.skipped);
+        assert!(out.contains("--value-color-1: #957efc;"), "--value-color-1 still used by border-color in same rule must be preserved: {out}");
+        assert!(out.contains("--value-color-2: #deb1ff;"), "--value-color-2 still used by .other-badge must be preserved: {out}");
+
+        // And when NOTHING else uses `--value-color-1/2`, both are cleaned up with the gradient.
+        let unreferenced_html = r##"<!doctype html><html><head><style>
+.pxl-image-box__content-sub-title {
+  --value-color-1: #957efc;
+  --value-color-2: #deb1ff;
+  font-size: 14px;
+  background: linear-gradient(91deg, var(--value-color-1) -1.38%, var(--value-color-2) 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+</style></head><body><div class="pxl-image-box__content-sub-title">Subtitle</div></body></html>"##;
+        let (out2, outcome2) = process_source(unreferenced_html, "cochat-clean.html", "html", None);
+        assert!(outcome2.changed);
+        assert!(!out2.contains("--value-color-1"), "truly unreferenced --value-color-1 should be removed: {out2}");
+        assert!(!out2.contains("--value-color-2"), "truly unreferenced --value-color-2 should be removed: {out2}");
+        assert!(out2.contains("font-size: 14px;"), "font-size preserved: {out2}");
+    }
+
+    #[test]
+    fn round7_biglobe_modifier_override_glow_violet_halo_and_outreign_style_norm() {
+        // #23 biglobe.ne.jp: modifier rule `.Service.--plus` solely overriding `.Service`'s base shadow must be skipped.
+        let biglobe_html = r##"<!doctype html><html><head><style>
+body { background: #f5f5f5; color: #111; }
+.Service[data-astro-cid-u56yct4z] { border-radius: 11px; background-color: #fff; box-shadow: 0 1px 1px #00000014, 0 1px 6px #00000014; }
+.Service[data-astro-cid-u56yct4z].--plus { box-shadow: 0 0 25px #b78f0d66; }
+@media screen and (min-width: 768px) { .Service[data-astro-cid-u56yct4z].--plus { box-shadow: 0 0 32px #b78f0d66; } }
+</style></head><body><a class="Service --plus" data-astro-cid-u56yct4z href="#p">Premium</a></body></html>"##;
+        let (big_out, big_outcome) = process_source(biglobe_html, "biglobe.html", "html", None);
+        assert!(!big_outcome.changed, "modifier rule overriding base shadow must be skipped: {:?}", big_outcome.edits);
+        assert_eq!(big_out, biglobe_html);
+
+        // #32 sonicscope.replit.app: outer zero-offset chromatic halo layer (`0.08 0 0 60px`)
+        // paired with bright violet glow (`0.25 0 0 20px`) must ALSO be stripped cleanly.
+        let sonic_html = r##"<!doctype html><html><head><style>
+body { background: #0a0a16; color: #fff; }
+.glass { background: rgba(10, 10, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.07); }
+.glow-violet { box-shadow: rgba(139, 92, 246, 0.25) 0px 0px 20px, rgba(139, 92, 246, 0.08) 0px 0px 60px; }
+</style></head><body><div class="glass glow-violet"><h1>SONICSCOPE</h1></div></body></html>"##;
+        let (sonic_out, sonic_outcome) = process_source(sonic_html, "sonic.html", "html", None);
+        assert!(sonic_outcome.changed, "expected .glow-violet completely removed: {:?}", sonic_outcome.skipped);
+        assert!(!sonic_out.contains(".glow-violet"), "emptied .glow-violet rule must be removed completely: {sonic_out}");
+        assert!(!sonic_out.contains("rgba(139, 92, 246, 0.08)"), "outer chromatic halo layer must not leak: {sonic_out}");
+        assert!(sonic_out.contains("<div class=\"glass\">"), "dead glow-violet class stripped, glass kept: {sonic_out}");
+
+        // #49, #54, #58, #61 outreign.io: strip `animate-shiny` + custom bg-position `animate-sweep`,
+        // AND normalize leftover inline `style` value with ZERO leading space (`style="filter: ..."`).
+        let outreign_html = r##"<!doctype html><html><head><style>
+.animate-sweep { animation: bg-sweep 4s linear infinite; }
+@keyframes bg-sweep { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+</style></head><body>
+<h2><span class="italic animate-shiny" style="background-image: linear-gradient(to right, rgb(167, 139, 250) 0%, rgb(139, 92, 246) 50%, rgb(167, 139, 250) 100%); background-size: 200% auto; background-clip: text; -webkit-text-fill-color: transparent; filter: url(&quot;#c3-noise&quot;);">We tell you.</span></h2>
+<h3 class="font-bold bg-gradient-to-r from-indigo-400 to-pink-500 bg-clip-text text-transparent animate-sweep">Sweep text</h3>
+</body></html>"##;
+        let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", None);
+        assert!(res_r.changed, "expected outreign cleanups: {:?}", res_r.skipped);
+        assert!(!out_r.contains("animate-shiny"), "dead animate-shiny must be stripped: {out_r}");
+        assert!(out_r.contains("<h3 class=\"font-bold\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3: {out_r}");
+        assert!(out_r.contains("style=\"filter: url(&quot;#c3-noise&quot;);\""), "leftover inline style must have no leading space and preserve &quot;: {out_r}");
+        assert!(!out_r.contains("style=\" filter:"), "must not leave leading space in style attr: {out_r}");
     }
 }

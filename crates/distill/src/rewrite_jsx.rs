@@ -125,6 +125,7 @@ pub fn rewrite_jsx_file(
                 dark_page,
                 source,
                 rules_filter,
+                None,
                 &mut edits,
                 &mut skipped,
             );

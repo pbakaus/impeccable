@@ -770,6 +770,18 @@ fn extract_var_refs(snippet: &str) -> Vec<String> {
     out
 }
 
+fn rule_matches_in_slice(other: &CssRuleSpan, rules: &[CssRuleSpan]) -> bool {
+    let o_sel = other.selector.trim();
+    rules.iter().any(|r| {
+        r.selector.trim() == o_sel
+            && r.decls.len() == other.decls.len()
+            && r.decls
+                .iter()
+                .zip(other.decls.iter())
+                .all(|(a, b)| a.prop_lower == b.prop_lower && a.value_raw == b.value_raw)
+    })
+}
+
 /// Remove CSS custom-property definitions (`--foo: ...;`) that became completely
 /// unreferenced after our edits deleted their sole `var(--foo)` consumer (#6, #23).
 /// Handles both:
@@ -833,37 +845,45 @@ fn cleanup_orphan_custom_props(
             if still_used_in_rule {
                 continue;
             }
-            // Still referenced by any descendant / pseudo / state rule of `sel_trim`?
-            let still_used_by_related_rule = rules.iter().any(|other| {
+            // Still referenced by ANY non-deleted declaration in the same stylesheet or
+            // any linked/cascaded stylesheet in the stylesheet set (#47)?
+            let still_used_in_rules = rules.iter().any(|other| {
                 if other.rule_start == rule.rule_start
                     || edit_covers_span(edits, other.rule_start, other.rule_end)
                 {
                     return false;
                 }
-                let o_sel = other.selector.trim();
-                let related = o_sel == sel_trim
-                    || o_sel.starts_with(sel_trim)
-                        && o_sel[sel_trim.len()..]
-                            .starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | '>' | '+' | '~' | '.' | '['));
-                related
-                    && other.decls.iter().any(|d| {
-                        d.prop_lower != var_name
-                            && !edit_covers_span(edits, d.full_start, d.full_end)
-                            && count_ident_occurrences(&d.value_raw, &var_name) > 0
-                    })
+                other.decls.iter().any(|d| {
+                    d.prop_lower != var_name
+                        && !edit_covers_span(edits, d.full_start, d.full_end)
+                        && count_ident_occurrences(&d.value_raw, &var_name) > 0
+                })
             });
-            if still_used_by_related_rule {
+            if still_used_in_rules {
                 continue;
             }
-            // Still referenced in inline `style` of matched elements or their children?
-            let matched = match_rule_elements(ctx.docs, sel_trim);
-            let used_inline = matched.iter().any(|el| {
-                el.get_attribute("style")
-                    .is_some_and(|s| count_ident_occurrences(s, &var_name) > 0)
-                    || el.query_selector_all("[style]").iter().any(|ch| {
-                        ch.get_attribute("style")
-                            .is_some_and(|s| count_ident_occurrences(s, &var_name) > 0)
-                    })
+            // Also check external stylesheets (`ctx.stylesheet_rules` when rewriting `<style>`
+            // inside HTML) and referencing HTML sources (`ctx.extra_sources`).
+            let still_used_external = ctx.stylesheet_rules.iter().any(|other| {
+                if rule_matches_in_slice(other, rules) {
+                    return false;
+                }
+                other.decls.iter().any(|d| {
+                    d.prop_lower != var_name && count_ident_occurrences(&d.value_raw, &var_name) > 0
+                })
+            }) || ctx
+                .extra_sources
+                .iter()
+                .any(|s| count_ident_occurrences(s, &var_name) > 0);
+            if still_used_external {
+                continue;
+            }
+            // Still referenced in any inline `style` anywhere in the page DOM?
+            let used_inline = ctx.docs.iter().any(|doc| {
+                doc.query_selector_all("[style]").iter().any(|el| {
+                    el.get_attribute("style")
+                        .is_some_and(|s| count_ident_occurrences(s, &var_name) > 0)
+                })
             });
             if used_inline {
                 continue;
@@ -925,7 +945,21 @@ fn cleanup_orphan_custom_props(
             .iter()
             .map(|s| count_ident_occurrences(s, &var_name))
             .sum();
-        if extra_refs > 0 {
+        let external_sheet_ref = ctx.stylesheet_rules.iter().any(|other| {
+            !rule_matches_in_slice(other, rules)
+                && other.decls.iter().any(|d| {
+                    d.prop_lower != var_name && count_ident_occurrences(&d.value_raw, &var_name) > 0
+                })
+        });
+        let any_live_decl_ref = rules.iter().any(|r| {
+            !edit_covers_span(edits, r.rule_start, r.rule_end)
+                && r.decls.iter().any(|d| {
+                    d.prop_lower != var_name
+                        && !edit_covers_span(edits, d.full_start, d.full_end)
+                        && count_ident_occurrences(&d.value_raw, &var_name) > 0
+                })
+        });
+        if extra_refs > 0 || external_sheet_ref || any_live_decl_ref {
             continue;
         }
         let total_in_tentative = count_ident_occurrences(&tentative, &var_name);
@@ -2264,6 +2298,35 @@ fn extract_border_width_px(val: &str) -> Option<f64> {
 
 // ─── 3. dark-glow ─────────────────────────────────────────────────────────────
 
+fn split_shadow_tokens(layer: &str) -> Vec<&str> {
+    let trimmed = layer.trim();
+    let bytes = trimmed.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'(' {
+                depth += 1;
+            } else if bytes[i] == b')' {
+                depth = depth.saturating_sub(1);
+            } else if bytes[i].is_ascii_whitespace() && depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+        out.push(&trimmed[start..i]);
+    }
+    out
+}
+
 /// Strict chromatic glow layer predicate shared by CSS `dark-glow` and Tailwind
 /// `shadow-[...]`. Returns `Some(alpha)` for genuine chromatic glow layers and
 /// `None` for neutral near-black / low-alpha elevation shadows.
@@ -2349,6 +2412,89 @@ pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
 
 pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
     chromatic_glow_layer_alpha(layer).is_some()
+}
+
+/// Returns `true` when a companion layer inside a multi-layer `box-shadow` that
+/// already has a bright chromatic glow layer is an outer zero-offset chromatic
+/// ambient halo (e.g. `rgba(139, 92, 246, 0.08) 0px 0px 60px` paired with
+/// `rgba(139, 92, 246, 0.25) 0px 0px 20px`, #32).
+fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
+    let mut lengths: Vec<f64> = Vec::new();
+    let mut found_color: Option<Rgba> = None;
+    let mut is_inset = false;
+    for tok in split_shadow_tokens(layer) {
+        if tok.eq_ignore_ascii_case("inset") {
+            is_inset = true;
+            continue;
+        }
+        if tok == "0" {
+            lengths.push(0.0);
+        } else if let Some(px) = css_length_to_px(tok) {
+            lengths.push(px);
+        } else if found_color.is_none() {
+            if let Some(c) = parse_any_color(Some(tok)) {
+                found_color = Some(c);
+            }
+        }
+    }
+    if is_inset {
+        return false;
+    }
+    let Some(c) = found_color else {
+        return false;
+    };
+    let ox = lengths.first().copied().unwrap_or(0.0).abs();
+    let oy = lengths.get(1).copied().unwrap_or(0.0).abs();
+    let blur = lengths.get(2).copied().unwrap_or(0.0).abs();
+    let spread = lengths.get(3).copied().unwrap_or(0.0);
+    if ox > 1.0 || oy > 1.0 || (blur < 16.0 && spread < 8.0) {
+        return false;
+    }
+    let r = (c.r / 255.0).clamp(0.0, 1.0);
+    let g = (c.g / 255.0).clamp(0.0, 1.0);
+    let b = (c.b / 255.0).clamp(0.0, 1.0);
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let delta = max_c - min_c;
+    let lightness = 0.5 * (max_c + min_c);
+    let saturation = if delta < 1e-6 {
+        0.0
+    } else {
+        delta / (1.0 - (2.0 * lightness - 1.0).abs()).max(1e-6)
+    };
+    c.alpha_or_one() > 0.0
+        && lightness >= 0.35
+        && lightness <= 0.85
+        && max_c >= 0.55
+        && saturation >= 0.45
+        && delta >= 0.20
+}
+
+fn is_neutral_elevation_layer(layer: &str) -> bool {
+    let mut is_inset = false;
+    let mut found_color: Option<Rgba> = None;
+    for tok in split_shadow_tokens(layer) {
+        if tok.eq_ignore_ascii_case("inset") {
+            is_inset = true;
+            continue;
+        }
+        if tok != "0" && css_length_to_px(tok).is_none() && found_color.is_none() {
+            if let Some(c) = parse_any_color(Some(tok)) {
+                found_color = Some(c);
+            }
+        }
+    }
+    if is_inset {
+        return false;
+    }
+    match found_color {
+        Some(c) => {
+            let max_c = c.r.max(c.g).max(c.b);
+            let min_c = c.r.min(c.g).min(c.b);
+            (max_c - min_c) < 24.0
+        }
+        None => true,
+    }
 }
 
 /// Returns `true` if `el` has a visible border/ring OR a provably contrasting
@@ -2444,6 +2590,64 @@ fn inline_shadow_removal_uncovers_underlying(
     false
 }
 
+/// Returns `true` if `rule` is a non-state CSS modifier rule whose ONLY job is
+/// overriding `prop_lower` (`box-shadow` / `text-shadow`) over another base rule
+/// (or Tailwind shadow utility) on the same DOM elements (#23 `biglobe.ne.jp`,
+/// `.Service.--plus` over `.Service`). Removing it would uncover the base shadow
+/// and erase the variant marker.
+fn css_modifier_shadow_removal_uncovers_base(
+    rule: &CssRuleSpan,
+    matched_els: &[StaticElement<'_>],
+    prop_lower: &str,
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    if ctx.is_inline || matched_els.is_empty() {
+        return false;
+    }
+    // Only applies when deleting `prop_lower` would empty this rule (its sole job is overriding the shadow).
+    let sole_shadow_rule = rule
+        .decls
+        .iter()
+        .all(|d| d.prop_lower == prop_lower);
+    if !sole_shadow_rule {
+        return false;
+    }
+    if prop_lower == "box-shadow"
+        && matched_els
+            .iter()
+            .any(guards::element_has_shadow_utility_class)
+    {
+        return true;
+    }
+    let self_sel = rule.selector.trim();
+    for other in ctx.stylesheet_rules {
+        let other_sel = other.selector.trim();
+        // Same selector in another `@media` block is the same modifier, not an underlying base rule.
+        if other_sel == self_sel {
+            continue;
+        }
+        if without_state_pseudos(other_sel) != other_sel {
+            continue;
+        }
+        let sets_base_shadow = other.decls.iter().any(|d| {
+            d.prop_lower == prop_lower
+                && !d.value_raw.eq_ignore_ascii_case("none")
+                && !is_all_zero_box_shadow(&d.value_raw)
+        });
+        if !sets_base_shadow {
+            continue;
+        }
+        let other_matched = match_rule_elements(ctx.docs, other_sel);
+        if matched_els
+            .iter()
+            .any(|el| other_matched.iter().any(|m| m.id() == el.id()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_rule_dark_glow(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -2498,6 +2702,14 @@ fn check_rule_dark_glow(
 
         if !removed_any {
             continue;
+        }
+
+        // Round 7 (#32): once a real chromatic glow layer was found on this multi-layer
+        // `box-shadow`, also strip any companion zero-offset outer chromatic halo layer
+        // (e.g. `rgba(139, 92, 246, .08) 0 0 60px` paired with `0.25 0 0 20px`) so no
+        // colored halo leaks through under a "preserving neutral elevation" edit.
+        if is_box && !kept.is_empty() {
+            kept.retain(|l| !is_companion_chromatic_halo_layer(l));
         }
 
         // Cascade-truth gate: when a DOM is available and this is not a state-only selector,
@@ -2588,6 +2800,23 @@ fn check_rule_dark_glow(
             continue;
         }
 
+        // Round 7 guard (#23 biglobe.ne.jp): never delete a non-state modifier CSS rule
+        // whose only job is overriding a base shadow (e.g. `.Service.--plus` over `.Service`):
+        // removing it uncovers the base shadow and erases the variant marker.
+        if !ctx.is_inline
+            && !is_state_rule
+            && kept.is_empty()
+            && css_modifier_shadow_removal_uncovers_base(rule, matched_els, &d.prop_lower, ctx)
+        {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "modifier rule overriding base shadow (removing would uncover base and erase variant marker)".to_string(),
+            });
+            continue;
+        }
+
         // Round 4 guard (1b, #17): skip a soft low-alpha shadow (<= 0.25) when it
         // may be the sole visual edge separating a button or interactive control
         // from its background.
@@ -2621,13 +2850,19 @@ fn check_rule_dark_glow(
                 edits,
             );
         } else {
+            let all_kept_neutral = kept.iter().all(|l| is_neutral_elevation_layer(l));
+            let suffix = if all_kept_neutral {
+                "preserving neutral elevation"
+            } else {
+                "preserving non-glow shadow/ring layer"
+            };
             push_value_replace(
                 ctx.file_source,
                 d,
                 kept.join(", "),
                 "dark-glow",
                 "strip-glow-layer",
-                format!("strip chromatic glow layer from `{}` on {} (preserving neutral elevation)", d.prop_lower, rule.selector),
+                format!("strip chromatic glow layer from `{}` on {} ({suffix})", d.prop_lower, rule.selector),
                 edits,
             );
         }

@@ -108,19 +108,18 @@ pub fn rewrite_html_file(
 
     let dark_page = infer_dark_page(&doc, &all_css_rules);
     let docs_slice = [&doc];
-    // Parse cascaded stylesheet rules (both `<style>` and linked CSS) so inline `dark-glow`
-    // checks know whether removing an inline `box-shadow` would unmask a stylesheet shadow rule.
+    // Parse all cascaded stylesheet rules (both `<style>` and linked CSS) so
+    // custom-property reference checks, shadow-override checks, and gradient
+    // animation checks see the entire stylesheet set.
     let cascaded_rules: Vec<CssRuleSpan> = if css.text.is_empty() {
         Vec::new()
     } else {
         parse_css_rules_spanned(&css.text, 0)
-            .into_iter()
-            .filter(|r| {
-                r.decls
-                    .iter()
-                    .any(|d| matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow"))
-            })
-            .collect()
+    };
+    let effective_full_css = if css.text.is_empty() {
+        full_css.as_str()
+    } else {
+        css.text.as_str()
     };
     let stripped_html_no_scripts = vec![strip_script_blocks(source)];
     let css_ctx = CssRewriteCtx {
@@ -128,7 +127,7 @@ pub fn rewrite_html_file(
         rules_filter,
         docs: &docs_slice,
         dark_page,
-        full_css: &full_css,
+        full_css: effective_full_css,
         is_inline: false,
         stylesheet_rules: &cascaded_rules,
         extra_sources: &[],
@@ -359,10 +358,143 @@ fn is_gradient_text_animate_utility(tok: &str) -> bool {
         || base.starts_with("animate-shiny-")
         || base == "animate-shine"
         || base.starts_with("animate-shine-")
+        || base.starts_with("animate-bg-pan")
+        || base.starts_with("animate-hue")
+        || base.starts_with("animate-rainbow")
+        || base.starts_with("animate-color-shift")
         || matches!(
             base,
-            "animate-text-gradient" | "animate-bg-gradient" | "animate-text-shimmer"
+            "animate-text-gradient"
+                | "animate-bg-gradient"
+                | "animate-text-shimmer"
+                | "animate-text-shine"
+                | "animate-text-shiny"
+                | "animate-text-flow"
         )
+}
+
+/// Also recognize any custom `animate-*` class whose CSS rule in `css_ctx`
+/// drives a `@keyframes` that only animates `background-position*` / `background-size`
+/// (i.e. a gradient-sweep animation that becomes dead once the gradient is removed).
+fn is_dead_gradient_animate_token(tok: &str, css_ctx: &CssRewriteCtx<'_>) -> bool {
+    if is_gradient_text_animate_utility(tok) {
+        return true;
+    }
+    let base = tok.rsplit(':').next().unwrap_or(tok);
+    if !base.starts_with("animate-")
+        || matches!(
+            base,
+            "animate-none" | "animate-spin" | "animate-ping" | "animate-pulse" | "animate-bounce"
+        )
+        || base.starts_with("animate-fade")
+        || base.starts_with("animate-slide")
+        || base.starts_with("animate-in")
+        || base.starts_with("animate-out")
+    {
+        return false;
+    }
+    let dot_cls = format!(".{base}");
+    let mut kf_names: Vec<String> = Vec::new();
+    for rule in css_ctx.stylesheet_rules {
+        if count_ident_occurrences(&rule.selector, &dot_cls) == 0 {
+            continue;
+        }
+        for d in &rule.decls {
+            if matches!(d.prop_lower.as_str(), "animation" | "animation-name") {
+                for word in d.value_raw.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+                    let w = word.trim();
+                    if w.is_empty()
+                        || w.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+                        || matches!(
+                            w.to_ascii_lowercase().as_str(),
+                            "linear"
+                                | "ease"
+                                | "ease-in"
+                                | "ease-out"
+                                | "ease-in-out"
+                                | "infinite"
+                                | "normal"
+                                | "reverse"
+                                | "alternate"
+                                | "alternate-reverse"
+                                | "none"
+                                | "forwards"
+                                | "backwards"
+                                | "both"
+                                | "running"
+                                | "paused"
+                        )
+                    {
+                        continue;
+                    }
+                    kf_names.push(w.to_string());
+                }
+            }
+        }
+    }
+    if kf_names.is_empty() {
+        return false;
+    }
+    let css_lower = css_ctx.full_css.to_ascii_lowercase();
+    for name in kf_names {
+        let needle = format!("@keyframes {}", name.to_ascii_lowercase());
+        if let Some(pos) = css_lower.find(&needle) {
+            if let Some(open_rel) = css_lower[pos..].find('{') {
+                let start = pos + open_rel;
+                let mut depth = 0i32;
+                let mut end = start;
+                for (off, b) in css_lower[start..].bytes().enumerate() {
+                    if b == b'{' {
+                        depth += 1;
+                    } else if b == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = start + off + 1;
+                            break;
+                        }
+                    }
+                }
+                if end > start {
+                    let body = &css_lower[start..end];
+                    let animates_bg = body.contains("background-position") || body.contains("background-size");
+                    let animates_other = body.contains("transform")
+                        || body.contains("opacity")
+                        || body.contains("color")
+                        || body.contains("filter")
+                        || body.contains("scale")
+                        || body.contains("translate");
+                    if animates_bg && !animates_other {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Normalize whitespace in a leftover inline `style="..."` value after removing
+/// declarations: trims leading/trailing whitespace and collapses consecutive spaces
+/// without ever splitting HTML entities like `&quot;` (#54, #58, #61).
+fn normalize_inline_style_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '\t' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out
 }
 
 fn cleanup_dead_overlay_elements_in_doc(
@@ -1123,6 +1255,7 @@ fn rewrite_inline_styles_and_tailwind(
                     css_ctx.dark_page,
                     source,
                     css_ctx.rules_filter,
+                    Some(css_ctx),
                     edits,
                     skipped,
                 );
@@ -1440,11 +1573,15 @@ fn rewrite_inline_rule(
                     && toks.iter().any(|&t| {
                         t.starts_with("bg-gradient-to-") || t.starts_with("bg-[linear-gradient(")
                     });
-                if !tailwind_handles_gradient && toks.iter().any(|&t| is_gradient_text_animate_utility(t)) {
+                if !tailwind_handles_gradient
+                    && toks
+                        .iter()
+                        .any(|&t| is_dead_gradient_animate_token(t, css_ctx))
+                {
                     let kept: Vec<&str> = toks
                         .iter()
                         .copied()
-                        .filter(|&t| !is_gradient_text_animate_utility(t))
+                        .filter(|&t| !is_dead_gradient_animate_token(t, css_ctx))
                         .collect();
                     let line = line_of_offset(css_ctx.file_source, class_attr.full_start);
                     if kept.is_empty() {
@@ -1547,7 +1684,55 @@ fn rewrite_inline_rule(
         return false;
     }
 
-    edits.extend(local_edits);
+    // Reconstruct a cleanly normalized `style="..."` value from `local_edits` so
+    // removing leading declarations never leaves `style=" filter: ..."` (#54, #58, #61).
+    let raw_style_val = &css_ctx.file_source[style_attr.value_start..style_attr.value_end];
+    let rel_edits: Vec<SpanEdit> = local_edits
+        .iter()
+        .map(|e| SpanEdit {
+            start: e.start.saturating_sub(style_attr.value_start),
+            end: e.end.saturating_sub(style_attr.value_start),
+            replacement: e.replacement.clone(),
+            rule: e.rule.clone(),
+            line: e.line,
+            action: e.action.clone(),
+            detail: e.detail.clone(),
+        })
+        .collect();
+    let (applied_val, _) = crate::edit::apply_span_edits(raw_style_val, rel_edits);
+    let normalized_val = normalize_inline_style_value(&applied_val);
+    let primary = &local_edits[0];
+    let combined_detail = local_edits
+        .iter()
+        .map(|e| e.detail.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if normalized_val.is_empty() {
+        let bytes = css_ctx.file_source.as_bytes();
+        let mut attr_start = style_attr.full_start;
+        if attr_start > 0 && (bytes[attr_start - 1] == b' ' || bytes[attr_start - 1] == b'\t') {
+            attr_start -= 1;
+        }
+        edits.push(SpanEdit {
+            start: attr_start,
+            end: style_attr.full_end,
+            replacement: String::new(),
+            rule: primary.rule.clone(),
+            line: primary.line,
+            action: "remove-empty-style-attr".to_string(),
+            detail: format!("{combined_detail} (removed empty style attribute)"),
+        });
+    } else if normalized_val != raw_style_val {
+        edits.push(SpanEdit {
+            start: style_attr.value_start,
+            end: style_attr.value_end,
+            replacement: normalized_val,
+            rule: primary.rule.clone(),
+            line: primary.line,
+            action: primary.action.clone(),
+            detail: combined_detail,
+        });
+    }
     if let Some((cls_edit, _)) = dead_anim_class_edit {
         edits.push(cls_edit);
     }
@@ -1577,6 +1762,7 @@ pub fn rewrite_tailwind_class_attr(
     dark_page: bool,
     source: &str,
     rules_filter: Option<&HashSet<String>>,
+    css_ctx: Option<&CssRewriteCtx<'_>>,
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
@@ -1621,7 +1807,10 @@ pub fn rewrite_tailwind_class_attr(
                         || t.starts_with("from-")
                         || t.starts_with("via-")
                         || t.starts_with("to-")
-                        || is_gradient_text_animate_utility(t)
+                        || css_ctx.map_or_else(
+                            || is_gradient_text_animate_utility(t),
+                            |ctx| is_dead_gradient_animate_token(t, ctx),
+                        )
                     {
                         remove_indices.insert(i);
                     }
