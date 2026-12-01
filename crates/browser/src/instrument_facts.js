@@ -264,6 +264,111 @@
       return { left: c.left + x0 / 4, top: c.top + y0 / 4, right: c.left + (x1 + 1) / 4, bottom: c.top + (y1 + 1) / 4 };
     } catch (_) { return null; }
   }
+  // Structural frame/axes of a large chart SVG (>160x85): finds repeated
+  // horizontal gridlines or axis rules (ignoring data marks like polylines,
+  // bars, and scatter dots) so chart-edge misalignment against card headers
+  // is measurable without data-driven noise.
+  function svgChartFrame(svg, c) {
+    const w = c.right - c.left, h = c.bottom - c.top;
+    if (w < 160 || h < 85) return null;
+    try {
+      const horiz = [];
+      const pushSeg = (l, r, y) => {
+        const x0 = Math.min(l, r), x1 = Math.max(l, r);
+        if (x1 - x0 >= 0.45 * w && x0 >= c.left - 2 && x1 <= c.right + 2 && y >= c.top - 2 && y <= c.bottom + 2) {
+          horiz.push({ l: x0, r: x1, y });
+        }
+      };
+      for (const el of svg.querySelectorAll('line, path')) {
+        const scs = getComputedStyle(el);
+        if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity) === 0) continue;
+        if (!scs.stroke || scs.stroke === 'none' || (parseFloat(scs.strokeWidth) || 0) <= 0) continue;
+        if (el.tagName.toLowerCase() === 'line') {
+          const m = el.getScreenCTM();
+          if (!m) continue;
+          const x1 = el.x1.baseVal.value, y1 = el.y1.baseVal.value;
+          const x2 = el.x2.baseVal.value, y2 = el.y2.baseVal.value;
+          const sx1 = m.a * x1 + m.c * y1 + m.e, sy1 = m.b * x1 + m.d * y1 + m.f;
+          const sx2 = m.a * x2 + m.c * y2 + m.e, sy2 = m.b * x2 + m.d * y2 + m.f;
+          if (Math.abs(sy1 - sy2) <= 1.0) pushSeg(sx1, sx2, (sy1 + sy2) / 2);
+        } else {
+          // Single straight horizontal segment path (e.g. Recharts/D3 gridline `M x1,y L x2,y` or `M x1,y H x2`).
+          const d = (el.getAttribute('d') || '').trim();
+          if (!/^M\s*-?[\d.]+[\s,]+-?[\d.]+\s*(?:H\s*-?[\d.]+|L\s*-?[\d.]+[\s,]+-?[\d.]+)\s*$/i.test(d)) continue;
+          const br = el.getBoundingClientRect();
+          if (br.height <= 3.0 && br.width >= 0.45 * w) pushSeg(br.left, br.right, (br.top + br.bottom) / 2);
+        }
+      }
+      if (horiz.length < 2) return null;
+      // Cluster horizontal gridlines sharing the same (left, right) frame within 1.5px.
+      const clusters = [];
+      for (const seg of horiz) {
+        const hit = clusters.find((cl) => Math.abs(cl.l - seg.l) <= 1.5 && Math.abs(cl.r - seg.r) <= 1.5);
+        if (hit) {
+          hit.ys.push(seg.y);
+          hit.l = (hit.l * (hit.ys.length - 1) + seg.l) / hit.ys.length;
+          hit.r = (hit.r * (hit.ys.length - 1) + seg.r) / hit.ys.length;
+        } else {
+          clusters.push({ l: seg.l, r: seg.r, ys: [seg.y] });
+        }
+      }
+      let best = null;
+      for (const cl of clusters) {
+        if (cl.ys.length < 2) continue;
+        const ySpan = Math.max(...cl.ys) - Math.min(...cl.ys);
+        if (ySpan < 0.2 * h) continue;
+        if (!best || cl.ys.length > best.ys.length || (cl.ys.length === best.ys.length && (cl.r - cl.l) > (best.r - best.l))) {
+          best = cl;
+        }
+      }
+      if (!best) return null;
+      // Respect axis <text> labels in left/right margins so Y-axis tick widths
+      // never manufacture false edge offsets. Also check whether the chart's
+      // right edge is visually anchored (by a right-edge axis tick label, a
+      // vertical plot border/axis line, or a stroked plot frame rect): faint
+      // open horizontal hairlines alone fade into the background and do not
+      // form a crisp alignment edge for a human eye.
+      let hasLeftText = false, maxRightText = best.r, hasRightAnchor = false;
+      for (const t of svg.querySelectorAll('text')) {
+        const tcs = getComputedStyle(t);
+        if (tcs.display === 'none' || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) === 0) continue;
+        if (!(t.textContent || '').trim()) continue;
+        const tr = t.getBoundingClientRect();
+        if (tr.width < 0.5 || tr.height < 0.5) continue;
+        if (tr.left < best.l - 1.0) hasLeftText = true;
+        if (tr.right > maxRightText) maxRightText = tr.right;
+        if (tcs.textAnchor === 'end' && Math.abs(tr.right - best.r) <= 2.5) hasRightAnchor = true;
+      }
+      if (!hasRightAnchor) {
+        for (const el of svg.querySelectorAll('line, rect')) {
+          const scs = getComputedStyle(el);
+          if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity) === 0) continue;
+          const br = el.getBoundingClientRect();
+          const hasStroke = scs.stroke && scs.stroke !== 'none' && (parseFloat(scs.strokeWidth) || 0) > 0 && colorAlpha(scs.stroke) > 0.15;
+          if (el.tagName.toLowerCase() === 'line') {
+            if (hasStroke && br.width <= 3.0 && br.height >= 0.3 * h && Math.abs(br.right - best.r) <= 2.0) {
+              hasRightAnchor = true; break;
+            }
+          } else {
+            const hasFill = scs.fill && scs.fill !== 'none' && colorAlpha(scs.fill) > 0.15;
+            // Either a stroked plot-frame border rect or a painted right-edge bar flush with frameRight
+            // (never an invisible hover hit-target or unstroked full-plot background rect).
+            const isFrameRect = hasStroke && br.width >= 0.45 * w && br.height >= 0.3 * h;
+            const isBarRect = hasFill && br.width >= 2.0 && br.width <= 0.25 * w && br.height >= 0.15 * h;
+            if ((isFrameRect || isBarRect) && Math.abs(br.right - best.r) <= 2.0) {
+              hasRightAnchor = true; break;
+            }
+          }
+        }
+      }
+      if (!hasRightAnchor) return null;
+      const left = hasLeftText ? c.left : Math.max(c.left, Math.min(best.l, c.right));
+      const right = Math.min(c.right, Math.max(best.r, maxRightText));
+      if (right - left < 40) return null;
+      if (c.right - right < 1.5 && left - c.left < 1.5) return null;
+      return { left, top: c.top, right, bottom: c.bottom };
+    } catch (_) { return null; }
+  }
   function svgDrawn(svg, c) {
     // Large chart/diagram canvases (>160x85) have internal axis margins or
     // floating graph nodes whose getBBox() is data-driven, not a layout edge;
@@ -329,8 +434,12 @@
       const needsFit = cs.objectFit === 'contain' || cs.objectFit === 'scale-down';
       if (tag === 'IMG' && (!needsFit || f)) { const o = opaque(el, c); if (o) { c = o; how = 'opaque pixels'; } }
     } else if (tag === 'SVG') {
-      const s = svgDrawn(el, c);
-      if (s) { c = s; how = 'drawn bbox'; }
+      const cf = svgChartFrame(el, c);
+      if (cf) { c = cf; how = 'chart frame'; }
+      else {
+        const s = svgDrawn(el, c);
+        if (s) { c = s; how = 'drawn bbox'; }
+      }
     }
     if (c.right - c.left < 0.5 || c.bottom - c.top < 0.5) continue;
     drawn.push([i, { rect: rect(c.left, c.top, c.right, c.bottom), how }]);
