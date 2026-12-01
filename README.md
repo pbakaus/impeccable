@@ -82,9 +82,19 @@ npx impeccable detect src/                   # scan a directory
 npx impeccable detect https://example.com    # scan a rendered page (uses your installed Chrome or Edge)
 npx impeccable detect --json .               # machine-readable output
 npx impeccable detect --github src/          # GitHub Actions annotations
+npx impeccable detect --github --changed=origin/main  # only the UI files changed since the base ref
 npx impeccable detect --sarif src/           # SARIF 2.1.0 for code scanning
 npx impeccable detect --list-rules           # every rule with its id and description
 npx impeccable detect --report-unused-ignores src/  # inline ignores that waive nothing
+```
+
+`--changed=origin/main` scans the UI files this branch changed (commits, staged edits, unstaged edits, and untracked files) instead of the whole tree. The checkout needs the base branch's history so `git merge-base` can run; a shallow clone exits with an error and scans nothing.
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: npx impeccable detect --github --changed=origin/main
 ```
 
 GitHub code scanning keeps these alerts on the pull request, lets reviewers dismiss them, and fails only on findings that are new in that PR. `--github` annotates a single Actions run; `--sarif` is the log you upload:
