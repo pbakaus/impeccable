@@ -119,11 +119,12 @@ pub struct HiddenMockups<'a> {
 
 impl<'a> HiddenMockups<'a> {
     /// The page's candidates: elements carrying `inert`, `aria-hidden` or
-    /// an `aria-label` that names a picture. Nothing is judged yet.
+    /// an `aria-label` that names a picture, open shadow trees included.
+    /// Nothing is judged yet.
     pub fn scan(dom: &'a dyn Dom) -> Self {
         let mut hidden = Vec::new();
         let mut labelled = Vec::new();
-        for el in dom.query_all(None, "*").unwrap_or_default() {
+        for el in super::dom::elements_deep(dom) {
             if declares_hidden(dom, el) {
                 hidden.push(el);
             }
@@ -163,7 +164,7 @@ impl<'a> HiddenMockups<'a> {
             if !labelled && self.labelled.contains(&c) && self.is_labelled_picture(c) {
                 labelled = true;
             }
-            cur = self.dom.parent(c);
+            cur = super::dom::composed_parent(self.dom, c);
         }
         labelled.then_some(MockupSignal::Labelled)
     }
@@ -925,5 +926,34 @@ mod tests {
         d.set_attr(w, "aria-label", "Screenshot gallery");
         d.set_attr(w, "role", "tablist");
         assert_eq!(HiddenMockups::scan(&d).signal(runs[0]), None);
+    }
+
+    /// A drawn window inside a component's open shadow tree, under `host`.
+    fn shadow_window(d: &mut FakeDom, host: ElId) -> (ElId, Vec<ElId>) {
+        let w = d.add_shadow_child(host, "div");
+        d.set_rect(w, 100.0, 400.0, 600.0, 400.0);
+        let mut runs = Vec::new();
+        for (i, l) in LABELS.iter().enumerate() {
+            let s = d.add(Some(w), "span");
+            d.set_rect(s, 110.0, 410.0 + 20.0 * i as f64, 100.0, 14.0);
+            d.add_text(s, l);
+            runs.push(s);
+        }
+        (w, runs)
+    }
+
+    #[test]
+    fn mockups_reach_into_open_shadow_trees() {
+        // A labelled host keeps its advisory over the text it draws.
+        let (mut d, body) = page();
+        let host = d.add(Some(body), "app-preview");
+        d.set_rect(host, 100.0, 400.0, 600.0, 400.0);
+        let (w, runs) = shadow_window(&mut d, host);
+        d.set_attr(host, "aria-label", "A screenshot of the Linear app showing an issue");
+        assert_eq!(HiddenMockups::scan(&d).signal(runs[0]), Some(MockupSignal::Labelled));
+        // A mockup declared inside the shadow tree is found.
+        d.set_attr(host, "aria-label", "Preview Impeccable commands");
+        d.set_attr(w, "aria-hidden", "true");
+        assert!(HiddenMockups::scan(&d).declared(runs[1]));
     }
 }
