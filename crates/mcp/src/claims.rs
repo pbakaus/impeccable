@@ -23,6 +23,40 @@ use std::time::Duration;
 
 /// How often a held lease is renewed: a third of the lease the server gives (60 s, so every 20 s).
 const RENEW_SHARE: u32 = 3;
+/// After renewals the service failed (a 5xx, a 429): when the claim they were for may try again, and the wait
+/// that grew to it. Another claim, or another generation of it, starts with none.
+#[derive(Default)]
+struct Retry {
+    of: Option<(String, String)>,
+    at: Option<std::time::Instant>,
+    backoff: Duration,
+}
+
+impl Retry {
+    /// Whether `held` must wait for its retry. Forgets the wait of any other claim.
+    fn blocks(&mut self, held: &Held) -> bool {
+        if self.of.as_ref() != Some(&(held.claim.clone(), held.generation.clone())) {
+            *self = Retry::default();
+        }
+        self.at.is_some_and(|t| std::time::Instant::now() < t)
+    }
+
+    /// One interval, then twice as long each time up to a ceiling, plus up to a quarter more at random, so an
+    /// outage isn't met by every session at once.
+    fn failed(&mut self, held: &Held, every: Duration) {
+        let of = Some((held.claim.clone(), held.generation.clone()));
+        if self.of != of {
+            *self = Retry { of, ..Retry::default() };
+        }
+        self.backoff = if self.backoff.is_zero() { every } else { (self.backoff * 2).min(RETRY_CEILING) };
+        self.at = Some(std::time::Instant::now() + self.backoff + jitter(self.backoff / 4));
+    }
+
+    fn until(&self) -> Option<std::time::Instant> {
+        self.at
+    }
+}
+
 /// The longest wait between renewals the service keeps failing.
 const RETRY_CEILING: Duration = Duration::from_secs(60);
 
@@ -523,23 +557,22 @@ impl Observer {
         let (shared, door, instance, every) = (Arc::clone(&self.shared), Arc::clone(&self.door), self.instance.clone(), Arc::clone(&self.every));
         self.stop = Some(tx);
         self.renewer = Some(std::thread::spawn(move || {
-            // After a renewal the service failed (a 5xx, a 429): when to try again, and the wait that grew to it.
-            let (mut retry_at, mut backoff): (Option<std::time::Instant>, Duration) = (None, Duration::ZERO);
+            let mut retry = Retry::default();
             loop {
                 // Sleeps until the held lease is due (or its retry), at most a second, so a shorter lease from a
                 // later claim is renewed on its own interval.
                 let every = Duration::from_millis(every.load(std::sync::atomic::Ordering::Relaxed));
                 let due = lock(&shared).held.as_ref().map_or(every, |h| every.saturating_sub(h.renewed.elapsed()));
-                let due = retry_at.map_or(due, |t| due.max(t.saturating_duration_since(std::time::Instant::now())));
+                let due = retry.until().map_or(due, |t| due.max(t.saturating_duration_since(std::time::Instant::now())));
                 match rx.recv_timeout(due.clamp(Duration::from_millis(10), Duration::from_secs(1))) {
                     Err(RecvTimeoutError::Timeout) => {}
                     _ => return,
                 }
                 let Some(held) = lock(&shared).held.clone() else {
-                    (retry_at, backoff) = (None, Duration::ZERO);
+                    retry = Retry::default();
                     continue;
                 };
-                if held.renewed.elapsed() < every || retry_at.is_some_and(|t| std::time::Instant::now() < t) {
+                if retry.blocks(&held) || held.renewed.elapsed() < every {
                     continue;
                 }
                 let body = json!({ "action": "renew", "claim": held.claim, "generation": held.generation, "instance": instance });
@@ -551,17 +584,12 @@ impl Observer {
                 match &answer {
                     Ok(_) => {
                         if let Some(h) = s.held.as_mut() { h.renewed = std::time::Instant::now(); }
-                        (retry_at, backoff) = (None, Duration::ZERO);
+                        retry = Retry::default();
                     }
                     Err(Refused::Lapsed | Refused::Off) => s.lose(&answer),
                     // Unreachable: the claim holds only as long as its last confirmed lease.
                     Err(_) if !held.live() => s.lose(&answer),
-                    // One interval, then twice as long each time up to a ceiling, plus up to a quarter more at
-                    // random, so an outage isn't met by every session at once.
-                    Err(_) => {
-                        backoff = if backoff.is_zero() { every } else { (backoff * 2).min(RETRY_CEILING) };
-                        retry_at = Some(std::time::Instant::now() + backoff + jitter(backoff / 4));
-                    }
+                    Err(_) => retry.failed(&held, every),
                 }
             }
         }));
@@ -1201,6 +1229,21 @@ mod tests {
         // One interval, then twice as long each time: 100, 200, 400 ms fit in a second, with room for jitter.
         assert!((2..=5).contains(&tries), "{tries} renewals in a second at a 100 ms interval");
         drop(o);
+    }
+
+    // Catches (#1702 review) a claim taken over straight after a lapse inheriting the old claim's backoff: its
+    // first renewal waited out the old claim's failures and could come after its own lease ran out.
+    #[test]
+    fn a_new_claim_does_not_inherit_the_old_ones_backoff() {
+        let held = |claim: &str| Held { claim: claim.into(), generation: "7".into(), user: None, renewed: std::time::Instant::now(), lease: Duration::from_secs(60) };
+        let (old, new) = (held("c1"), held("c2"));
+        let mut retry = Retry::default();
+        for _ in 0..4 {
+            retry.failed(&old, Duration::from_secs(1));
+        }
+        assert!(retry.blocks(&old), "the failing claim waits out its backoff");
+        assert!(!retry.blocks(&new), "a new claim starts with none");
+        assert!(!retry.blocks(&Held { generation: "8".into(), ..old.clone() }), "nor does a new generation of it");
     }
 
     // Catches the conflict line used up on a reply it couldn't be attached to (no content), so the agent never hears it.
