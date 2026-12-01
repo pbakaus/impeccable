@@ -57,6 +57,16 @@ pub fn clean_report_metadata(meta: &mut Map<String, Value>) {
             }
         }
     }
+    // A query or fragment can carry a token (a signed preview, an access link):
+    // only the origin and path are stored, synced or opened again (#1715), for
+    // the viewed `url` and for a `target` that is one.
+    for key in ["url", "target"] {
+        if let Some(Value::String(v)) = meta.get_mut(key) {
+            if let Some(cut) = v.find(['?', '#']).filter(|_| key == "url" || is_http(v)) {
+                v.truncate(cut);
+            }
+        }
+    }
     if let Some(value) = meta.remove("heuristics") {
         if let Some(entries) = value.as_array() {
             let mut seen = std::collections::HashSet::new();
@@ -612,6 +622,18 @@ fn write_report(
     env: &Env,
     mut saved: Option<&mut dyn FnMut(SavedReport)>,
 ) -> i32 {
+    // `--meta <file>`: the metadata as a JSON file, so page text (a title, a URL)
+    // never has to sit inside a shell command (#1715).
+    let mut meta_file = None;
+    let mut positional = Vec::new();
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--meta" => meta_file = Some(args.next().cloned().unwrap_or_default()),
+            _ => positional.push(a.clone()),
+        }
+    }
+    let rest = &positional[..];
     let slug_arg = rest.first().map(String::as_str).unwrap_or("");
     let root = storage_root(slug_arg, cwd, env);
     let settings = report_settings(&root);
@@ -638,8 +660,22 @@ fn write_report(
         }
     };
     let mut parsed_meta: Map<String, Value> = Map::new();
-    if let Some(m) = env.get("IMPECCABLE_REPORT_META").or_else(|| env.get("IMPECCABLE_CRITIQUE_META")).filter(|s| !s.is_empty()) {
-        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(m) {
+    let from_file = match meta_file.as_deref() {
+        Some(path) => match read_report_input(path) {
+            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) => {
+                io.err(&format!("could not read the metadata file {path}: {e}\n"));
+                return 1;
+            }
+        },
+        None => None,
+    };
+    // The env vars still work for older skill copies.
+    let text = from_file.or_else(|| {
+        env.get("IMPECCABLE_REPORT_META").or_else(|| env.get("IMPECCABLE_CRITIQUE_META")).filter(|s| !s.is_empty()).cloned()
+    });
+    if let Some(m) = text {
+        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(&m) {
             parsed_meta = o;
         }
     }
@@ -1311,6 +1347,48 @@ mod tests_reports {
     use impeccable_common::Io;
     use std::collections::HashMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn page_text_reaches_a_report_only_through_a_metadata_file() {
+        // Catches (#1715): the skill put the page title and URL in a single-quoted
+        // shell literal, so a hostile title could break out into the shell, and the
+        // full URL, token and all, was stored and synced.
+        let cwd = tmp();
+        let body = jsp::join(&[&cwd, "body.md"]);
+        std::fs::write(&body, "# Critique\n").unwrap();
+        let hostile = "L'audit $(touch pwned) `id` '; rm -rf ~ #";
+        let meta = jsp::join(&[&cwd, "meta.json"]);
+        std::fs::write(
+            &meta,
+            serde_json::json!({
+                "target": "Pricing", "title": hostile,
+                "url": "https://preview.example.com/p/x?token=SECRET123#frag",
+                "total_score": 20, "max_score": 40, "p0_count": 0, "p1_count": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for (runner, kind) in [(run as fn(&[String], &mut Io) -> i32, "critique"), (run_audit, "audit")] {
+            let (code, out, err) = call(runner, &cwd, &["write", "demo", &body, "--meta", &meta]);
+            assert_eq!(code, 0, "{kind}: {err}");
+            let saved = std::fs::read_to_string(out.lines().next().unwrap().trim()).unwrap();
+            assert!(!saved.contains("SECRET123") && !saved.contains("frag"), "{kind}: {saved}");
+            let front = parse_frontmatter(&saved);
+            assert_eq!(front["title"], hostile, "{kind}");
+            assert_eq!(front["url"], "https://preview.example.com/p/x", "{kind}");
+        }
+        assert!(!std::path::Path::new(&jsp::join(&[&cwd, "pwned"])).exists());
+        // #1731 review: the person's own phrasing can be that URL too, in `target` and as the target named.
+        let secret = "https://preview.example.com/p/x?token=SECRET123#frag";
+        std::fs::write(&meta, serde_json::json!({ "target": secret, "url": secret, "total_score": 20, "max_score": 40 }).to_string()).unwrap();
+        let (code, out, err) = call(run, &cwd, &["write", secret, &body, "--meta", &meta]);
+        assert_eq!(code, 0, "{err}");
+        let path = out.lines().next().unwrap().trim().to_string();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!format!("{path}{saved}").contains("SECRET123") && !format!("{path}{saved}").contains("frag"), "{path}\n{saved}");
+        assert_eq!(parse_frontmatter(&saved)["target"], "https://preview.example.com/p/x");
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
 
     #[test]
     fn optional_metadata_round_trips_through_frontmatter() {

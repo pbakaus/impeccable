@@ -332,6 +332,8 @@ export function buildInvocation(c, { impl, bin, ws, isolatedHome }) {
     IMPECCABLE_NO_UPDATE_CHECK: '1',
     IMPECCABLE_NO_TELEMETRY: '1',
     IMPECCABLE_NO_TASTE: '1',
+    // Sign-in is closed, as on production before launch, and never read from the network.
+    IMPECCABLE_NO_SIGN_IN_OFFER: '1',
     DO_NOT_TRACK: '1',
     // Seed references are salted per user; a pinned salt keeps goldens stable.
     IMPECCABLE_SEED_SALT: 'oracle',

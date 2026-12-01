@@ -4343,6 +4343,35 @@ fn stop_discovery_keeps_its_window_when_the_file_cap_cut_it_short() {
 }
 
 #[test]
+fn stop_discovery_never_moves_its_window_past_files_it_did_not_return() {
+    // Catches (#1729 review, Greptile): discovery keeps only the newest 40 files,
+    // so a bulk edit of 45 scanned 20, then 20, then moved the window past the
+    // last 5, which no later Stop ever checked.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".test-home/.keep", "");
+    let session = uuid_v7(now_ms() - 60_000);
+    for i in 0..45 {
+        let css = t.write(&format!("b{i:02}.css"), SIDE_TAB_CSS);
+        set_mtime(&css, now_ms() - 30_000 - i * 100);
+    }
+    let mut said = String::new();
+    for _ in 0..4 {
+        said.push_str(&hook::run_stop_hook(&r, &codex_stop(&cwd, &session)).stdout);
+        // Each pass ends a later turn, not a sibling copy of the one before.
+        for dir in std::fs::read_dir(format!("{cwd}/.test-home/.impeccable/hook-sessions")).into_iter().flatten().flatten() {
+            for marker in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                set_mtime(&marker.path().to_string_lossy(), now_ms() - 25_000);
+            }
+        }
+    }
+    let unreported: Vec<String> = (0..45).map(|i| format!("b{i:02}.css")).filter(|n| !said.contains(n.as_str())).collect();
+    assert!(unreported.is_empty(), "never checked: {unreported:?}");
+}
+
+#[test]
 fn stop_marker_is_published_whole_for_a_sibling_copy() {
     // The rewrite lands by rename: a sibling reads the held start, never an
     // empty file, and no temp file is left behind.

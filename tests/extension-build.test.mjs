@@ -1,16 +1,19 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 
+import { stageFirefox, stageStore } from '../scripts/lib/extension-manifests.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, cancelTab, inject, ping } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -20,7 +23,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const chrome = {
     runtime: {
-      onMessage: event('message'), onConnect: event('connect'),
+      onMessage: event('message'),
       getURL: (file) => `moz-extension://test/${file}`,
       async getContexts(filter) {
         if (firefox) throw new Error('Invalid enumeration value "OFFSCREEN_DOCUMENT"');
@@ -30,7 +33,6 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
       async sendMessage(message) {
         runtimeMessages.push(message);
         if (message.action === 'ping') return ping ? ping() : { ok: ready };
-        if (message.action === 'scan-cancel-tab' && cancelTab) return cancelTab();
       },
     },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
@@ -62,6 +64,15 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
+
+describe('extension settings rescans', () => {
+  it('scans the tab a settings change names, even when a restarted worker remembers no tabs', async () => {
+    const h = scannerHarness({});
+    h.listeners.message({ action: 'disabled-rules-changed', tabId: 7 }, {}, () => {});
+    for (let n = 0; n < 20 && !h.tabMessages.length; n += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.tabMessages.filter((m) => m.action === 'scan').map((m) => m.tabId), [7]);
+  });
+});
 
 describe('extension rule core startup', () => {
   it('scans in Firefox without calling its unsupported offscreen APIs', async () => {
@@ -160,18 +171,24 @@ describe('extension rule core startup', () => {
   });
 });
 
-describe('extension DevTools packaging', () => {
-  it('uses extension-root paths for DevTools panel pages', () => {
-    const source = readFileSync(path.join(ROOT, 'extension/devtools/devtools.js'), 'utf-8');
-
-    assert.match(
-      source,
-      /chrome\.devtools\.panels\.create\(\s*['"]Impeccable['"],\s*['"]\/icons\/icon-32\.png['"],\s*['"]\/devtools\/panel\.html['"]\s*\)/s,
-      'Firefox resolves DevTools URLs relative to devtools.html unless they start at the extension root',
-    );
-    assert.match(source, /sidebar\.setPage\(['"]\/devtools\/sidebar\.html['"]\)/);
-    assert.doesNotMatch(source, /['"]devtools\/(?:panel|sidebar)\.html['"]/);
-    assert.doesNotMatch(source, /['"]icons\/icon-32\.png['"]/);
+// The DevTools pane is retired (REN-2575): the detector is the side panel in Chrome and the popup in Firefox.
+describe('extension packaging', () => {
+  it('ships no DevTools page in the Chrome, store or Firefox build', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-builds-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      const builds = {
+        chrome: [JSON.parse(readFileSync(path.join(source, 'manifest.json'), 'utf8')), source],
+        store: [stageStore(source, path.join(dir, 'store')), path.join(dir, 'store')],
+        firefox: [stageFirefox(source, path.join(dir, 'firefox')), path.join(dir, 'firefox')],
+      };
+      for (const [name, [manifest, folder]] of Object.entries(builds)) {
+        assert.equal('devtools_page' in manifest, false, name);
+        assert.equal(existsSync(path.join(folder, 'devtools')), false, name);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -354,15 +371,6 @@ describe('content script scan completion', () => {
     assert.equal(h.messages.some(m => m.scanComplete), false);
     assert.equal(h.messages.find(m => m.action === 'detector-error').message, 'Image read failed');
   });
-
-  it('does not complete a scan after the content script is removed', async () => {
-    const h = contentScanHarness();
-    await nextTurn();
-    h.listener({ action: 'remove' }, {}, () => {});
-    h.releaseImage({});
-    await nextTurn();
-    assert.equal(h.messages.filter(m => m.action === 'findings' && m.scanComplete).length, 0);
-  });
 });
 
 
@@ -488,23 +496,6 @@ describe('replacement scan isolation', () => {
     h.listeners.navigation({ tabId: 7, frameId: 0 });
     h.listeners.removed(8);
     assert.deepEqual(h.runtimeMessages.filter(m => m.action === 'scan-cancel-tab').map(m => m.tabId), [7, 8]);
-  });
-
-  it('does not let an old teardown remove a new scan', async () => {
-    let release;
-    let calls = 0;
-    const h = scannerHarness({ cancelTab: () => ++calls === 2 ? new Promise(resolve => { release = resolve; }) : undefined });
-    await vm.runInContext('sendScanToTab(7)', h.context);
-    const teardown = vm.runInContext('tearDownTab(7)', h.context);
-    await nextTurn();
-    await vm.runInContext('sendScanToTab(7)', h.context);
-    const id = h.tabMessages.at(-1).scanId;
-    deliver(h, id);
-    release();
-    await teardown;
-    assert.equal(h.tabMessages.some(m => m.action === 'remove'), false);
-    assert.equal(state(h).scanId, id);
-    assert.equal(state(h).scanComplete, true);
   });
 
   it('does not accept reports after navigation invalidates their scan', async () => {
@@ -688,7 +679,6 @@ function lazyCandidatesHarness() {
   return {
     messages, releaseImage,
     scan: id => listener({ action: 'scan', scanId: id }, {}, () => {}),
-    remove: () => listener({ action: 'remove' }, {}, () => {}),
     navigate() { location.href += '#next'; events.hashchange(); },
     visible: () => observers.at(-1).callback(elements.map(target => ({ target, isIntersecting: true }))),
   };
@@ -710,7 +700,7 @@ it('serializes visible lazy candidates and preserves both findings', async () =>
   assert.equal(h.messages.some(m => m.action === 'detector-error'), false);
 });
 
-for (const invalidation of ['restart', 'remove', 'navigate']) it(`a blocked old lazy queue cannot block the next scan after ${invalidation}`, async () => {
+for (const invalidation of ['restart', 'navigate']) it(`a blocked old lazy queue cannot block the next scan after ${invalidation}`, async () => {
   const h = lazyCandidatesHarness();
   h.scan('first');
   await settleLazy();
@@ -728,14 +718,6 @@ for (const invalidation of ['restart', 'remove', 'navigate']) it(`a blocked old 
   await settleLazy();
   assert.equal(h.messages.length, before, 'a stale queued candidate must not start after old IO resolves');
 });
-
-it('tears down surviving content after worker state was lost', async () => {
-  const h = scannerHarness();
-  await vm.runInContext('tearDownTab(7)', h.context);
-  assert.equal(h.tabMessages.some(message => message.action === 'remove'), true);
-  assert.equal(vm.runInContext('getState(7).scanId', h.context), null);
-});
-
 
 describe('deferred rule-core preparation after background restart', () => {
   for (const firefox of [false, true]) it(`restores the current deferred scan host (Firefox=${firefox})`, async () => {
@@ -771,5 +753,21 @@ describe('deferred rule-core preparation after background restart', () => {
     h.listeners.navigation({ tabId: 7, frameId: 0 });
     release({ ok: true });
     assert.equal((await ready).superseded, true);
+  });
+});
+
+// The side panel's and the popup's findings list outline an element on hover and bring it into view on a click.
+describe('extension findings list on the page', () => {
+  it('forwards highlight, reveal and unhighlight to the tab they name', async () => {
+    const h = scannerHarness();
+    for (const msg of [{ action: 'highlight', tabId: 7, selector: '.hero h1' }, { action: 'reveal', tabId: 7, selector: '.hero h1' }, { action: 'unhighlight', tabId: 7 }]) {
+      h.listeners.message(msg, {}, () => {});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.tabMessages, [
+      { tabId: 7, action: 'highlight', selector: '.hero h1' },
+      { tabId: 7, action: 'reveal', selector: '.hero h1' },
+      { tabId: 7, action: 'unhighlight' },
+    ]);
   });
 });

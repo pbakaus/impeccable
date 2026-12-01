@@ -872,17 +872,20 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         // push out files the per-edit pass recorded.
         let cached = touched_files(&root_cache, &session_id);
         let discovered: Vec<String> = match session_start {
-            Some(since) if looks_like_project_root(root) => crate::stop_discovery::changed_since(
-                root,
-                &home,
-                &rt.env,
-                since,
-                &root_config.extensions,
-                root_config.limits.max_file_bytes,
-            )
-            .into_iter()
-            .filter(|file| !cached.contains(file))
-            .collect(),
+            Some(since) if looks_like_project_root(root) => {
+                let (files, cut) = crate::stop_discovery::changed_since(
+                    root,
+                    &home,
+                    &rt.env,
+                    since,
+                    &root_config.extensions,
+                    root_config.limits.max_file_bytes,
+                    &cached,
+                );
+                // Files discovery didn't name are still unchecked: the window stays.
+                discovery_capped |= cut;
+                files
+            }
             _ => Vec::new(),
         };
         if !discovered.is_empty() {

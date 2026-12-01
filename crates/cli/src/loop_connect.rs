@@ -43,6 +43,9 @@ const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
 struct Target {
     account: &'static str,
     command: String,
+    /// Windows only: the engine's own folder, pinned in every entry. There is no launcher to
+    /// carry it, so an agent started without `IMPECCABLE_HOME` would miss a custom one's sign-in.
+    home: Option<String>,
 }
 thread_local! {
     static TARGET: std::cell::RefCell<Option<Target>> = const { std::cell::RefCell::new(None) };
@@ -98,7 +101,10 @@ fn plist_string(path: &Path, key: &str) -> Option<String> {
 fn init_target(io: &Io) -> Result<()> {
     let account = account_for(io);
     let command = mcp_command(io)?;
-    TARGET.set(Some(Target { account: *account.as_ref().unwrap_or(&ACCOUNTS[0]), command }));
+    let home = (!cfg!(unix))
+        .then(|| impeccable_account::config::impeccable_home(&io.env).map(|h| h.display().to_string()))
+        .flatten();
+    TARGET.set(Some(Target { account: *account.as_ref().unwrap_or(&ACCOUNTS[0]), command, home }));
     account.map(|_| ())
 }
 
@@ -226,6 +232,12 @@ const STOP_HOLD: semver::Version = semver::Version::new(0, 1, 4);
 // Loop 0.2.0 is the first release with the Cursor, Copilot and opencode wake helpers (REN-2057).
 const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
+/// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
+/// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
+/// exits 0 on the unknown verb, so a wrong gate costs a no-op hook, never a failed prompt. 0.2.2 shipped before the
+/// verb did (REN-2611).
+const PRESENCE: semver::Version = semver::Version::new(0, 2, 3);
+
 /// All harness-specific policy lives here; orchestration below uses these descriptions.
 struct AgentDescription {
     harness: &'static str,
@@ -292,6 +304,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("PreToolUse", Some("AskUserQuestion"), "adoption", 2, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -306,6 +319,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
             hook("Stop", None, "lifecycle", 3600, false, Some(STOP_HOLD)),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -318,6 +332,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("sessionStart", None, "lifecycle", 10, false, Some(CLI_WAKE)),
             hook("afterMCPExecution", None, "register", 10, false, Some(CLI_WAKE)),
             hook("stop", None, "lifecycle", 3600, false, Some(CLI_WAKE)),
+            hook("beforeSubmitPrompt", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -371,8 +386,9 @@ impl AgentDescription {
     /// table as the same keys). The account service is always pinned, production included, so
     /// a variable in the agent's own environment never moves it.
     fn mcp_entry(&self) -> Value {
-        let Target { account, command } = target();
-        let env = json!({ ACCOUNT_VAR: account });
+        let Target { account, command, home } = target();
+        let mut env = json!({ ACCOUNT_VAR: account });
+        if let Some(home) = home { env["IMPECCABLE_HOME"] = json!(home); }
         match self.harness {
             "claude" => json!({"type": "stdio", "command": command, "args": ["mcp"], "env": env}),
             "copilot" => json!({"type": "local", "command": command, "args": ["mcp"], "env": env, "tools": ["*"]}),
@@ -619,7 +635,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     Ok(json!({
         "loop": { "installed": loop_installed, "version": version, "blocked": loop_installed && blocked(&helper) },
         "account": target().account,
-        "signedIn": sign_in.is_none(),
+        "signedIn": signed_in(io),
         "agents": agents,
     }))
 }
@@ -671,13 +687,23 @@ pub(crate) fn status_text(v: &Value) -> String {
 
 /// The one sign-in step every agent's server needs, or None when the CLI is already signed in
 /// to the account service the entries name: the local server works under that sign-in.
+/// The env that names Loop's account.
+fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
+    let mut env = io.env.clone();
+    env.insert(ACCOUNT_VAR.into(), target().account.into());
+    env
+}
+
+/// Whether a session for Loop's account is stored, whatever sign-in offers.
+fn signed_in(io: &Io) -> bool {
+    impeccable_account::config::Account::from_env(&target_env(io))
+        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok())
+}
+
+/// The sign-in step to name: signed out, and only while the service offers sign-in.
 fn sign_in(io: &Io) -> Option<String> {
     let account = target().account;
-    let mut env = io.env.clone();
-    env.insert(ACCOUNT_VAR.into(), account.into());
-    let signed_in = impeccable_account::config::Account::from_env(&env)
-        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok());
-    (!signed_in).then(|| if account == ACCOUNTS[0] {
+    (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
         "run impeccable login.".into()
     } else {
         format!("run {ACCOUNT_VAR}={account} impeccable login.")
@@ -1342,6 +1368,9 @@ fn cli(agent: &Agent, args: &[&str]) -> Command {
     cmd.args(args).stdin(Stdio::null());
     match &agent.env {
         Some((k, v)) => {
+            // An agent installed but never run has no home yet, and Codex refuses a CODEX_HOME
+            // that isn't there. A failure here shows as the agent's own refusal.
+            let _ = std::fs::create_dir_all(v);
             cmd.env(k, v);
         }
         None => {

@@ -53,6 +53,7 @@ pub(crate) fn after_install(
     let terminal = io.stdin_is_tty && std::io::IsTerminal::is_terminal(&std::io::stderr());
     match end(args, terminal, io.env_truthy("CI")) {
         End::Nothing => return,
+        _ if !impeccable_account::sign_in_offered(io) => return,
         End::Hint => {
             if !impeccable_account::sign_in_recorded(io) {
                 io.err(HINT);
@@ -277,6 +278,33 @@ mod tests {
         record_telemetry(&mut io, false);
         assert!(stderr(&cap).starts_with("Couldn't save your opt-out"), "{}", stderr(&cap));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "not json");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // Catches: before launch, an agent's install naming the sign-in.
+    #[test]
+    fn an_agents_install_names_sign_in_only_while_the_service_offers_it() {
+        let home = std::env::temp_dir().join(format!("impeccable-offer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let engines = impeccable_detect::Engines { html: &impeccable_detect::MissingHtmlEngine, url: None };
+        let hint = |url: &str| {
+            let env = std::collections::HashMap::from([
+                ("HOME".to_string(), home.to_string_lossy().into_owned()),
+                ("IMPECCABLE_ACCOUNT_URL".to_string(), url.to_string()),
+            ]);
+            let (mut io, cap) = Io::captured("", home.clone(), env);
+            after_install(&[], &mut io, &engines, None);
+            let said = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            said.contains("npx impeccable login")
+        };
+        // No answer from the service: closed.
+        assert!(!hint("http://127.0.0.1:9"));
+        // The service said open today.
+        let offered = impeccable_account::config::Account { issuer: "http://127.0.0.1:8".into(), home: home.join(".impeccable") }.dir();
+        std::fs::create_dir_all(&offered).unwrap();
+        std::fs::write(offered.join("sign-in-offered"), "1 99999999999\n").unwrap();
+        assert!(hint("http://127.0.0.1:8"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

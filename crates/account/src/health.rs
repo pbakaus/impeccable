@@ -65,7 +65,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 const MAX_RULES: usize = 300;
 const MAX_FINGERPRINTS: usize = 5000;
 const MAX_LABEL: usize = 100;
-const MAX_PLACE: usize = 60;
 const SCANS: &str = "/cli/v1/health/scans";
 const FORGET: &str = "/cli/v1/health/forget";
 
@@ -97,16 +96,18 @@ pub struct Scan {
 /// keychain, git or the network). `CI`, a telemetry opt-out in the working
 /// directory, sync off (or an unreadable `health.json`) or no sign-in: no.
 pub fn wanted(io: &Io) -> bool {
-    if !wanted_at_sign_in(io) {
-        return false;
-    }
-    let cwd = io.cwd.to_string_lossy();
-    impeccable_context::telemetry::opt_out_reason(&io.env, &cwd).is_none()
+    use crate::uploads::{allowed, Kind};
+    ready(io) && (allowed(io, Kind::Health, None) || allowed(io, Kind::Design, None))
 }
 
-/// [`wanted`] without the telemetry opt-out, which a sign-in's one scan of
-/// its repository doesn't need: signing in is the consent for it.
+/// Whether the sign-in's one scan of its repository may upload: its own switch (`scan`), which a telemetry opt-out
+/// beats like every other (REN-2534).
 pub fn wanted_at_sign_in(io: &Io) -> bool {
+    ready(io) && crate::uploads::allowed(io, crate::uploads::Kind::Scan, None)
+}
+
+/// Signed in, sync on and not CI: whether a scan's upload would be up to its switches and the opt-outs.
+pub fn ready(io: &Io) -> bool {
     if !io.env.get("CI").is_none_or(|v| v.is_empty()) {
         return false;
     }
@@ -178,29 +179,39 @@ pub fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
         }
         return Synced::default();
     }
-    design::after_scan(io, scan, quiet);
-    upload(io, scan, quiet)
+    let root = Path::new(&scan.root);
+    if crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(root)) {
+        design::after_scan(io, scan, quiet);
+    }
+    if !crate::uploads::allowed(io, crate::uploads::Kind::Health, Some(root)) {
+        crate::uploads::skipped(io, crate::uploads::Kind::Health, quiet);
+        return Synced::default();
+    }
+    upload(io, scan, crate::uploads::Kind::Health, quiet)
 }
 
-/// The uploads for the one scan a sign-in makes of its repository. Signing
-/// in is the consent for this scan, so a telemetry opt-out doesn't stop it;
+/// The uploads for the one scan a sign-in makes of its repository, under its
+/// own switch (`scan`) and the telemetry opt-out like every upload;
 /// DESIGN.md contents are never part of it (the next `detect` syncs them).
 /// The caller has checked [`wanted_at_sign_in`] and [`can_record`].
 pub fn after_sign_in_scan(io: &mut Io, scan: &Scan) -> Synced {
-    let (synced, urls) = crate::receipt::capture(|| upload(io, scan, true));
+    if !crate::uploads::allowed(io, crate::uploads::Kind::Scan, Some(Path::new(&scan.root))) {
+        return Synced::default();
+    }
+    let (synced, urls) = crate::receipt::capture(|| upload(io, scan, crate::uploads::Kind::Scan, true));
     for url in urls { crate::receipt::saved(io, Some(url), false); }
     synced
 }
 
-fn upload(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
-    let synced = upload_inner(io, scan, quiet);
+fn upload(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: bool) -> Synced {
+    let synced = upload_inner(io, scan, kind, quiet);
     if synced.recorded() {
         mark_first_scan(&io.env, &scan.root);
     }
     synced
 }
 
-fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
+fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: bool) -> Synced {
     let mut synced = Synced::default();
     let Ok(account) = Account::from_env(&io.env) else {
         return synced;
@@ -227,8 +238,11 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
     };
     // The one-time notice and hint belong to this sign-in on this service.
     let marker = format!("{} {}", account.issuer, session.state.login);
-    // `off` or `forget` may have run while the scan did.
-    if !Local::read(&io.env).is_some_and(|l| l.sync()) {
+    // `off`, `forget` or `uploads off` may have run while the scan did.
+    let still_on = |io: &Io| {
+        Local::read(&io.env).is_some_and(|l| l.sync()) && crate::uploads::allowed(io, kind, Some(Path::new(&scan.root)))
+    };
+    if !still_on(io) {
         return synced;
     }
     if !session.state.taste && !impeccable_context::taste::disabled(&io.env) {
@@ -243,7 +257,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
     }
     // Its own request and consent: a switched-off route (404) or any other
     // failure is reported and never prevents the health upload.
-    if session.state.foundations {
+    if session.state.foundations && still_on(io) {
         let mut foundation_body = json!({
             "version": 1,
             "scanId": body["scanId"],
@@ -252,7 +266,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
             "productType": null,
             "items": scan.foundations,
         });
-        name_body(&mut foundation_body, repo.label.as_deref(), repo.place.as_deref());
+        name_body(&mut foundation_body, repo.label.as_deref());
         let foundation_result = Client::with_deadline(&account, Duration::from_secs(2))
             .post_json(
                 &format!("{}/cli/v1/foundations", account.issuer),
@@ -281,8 +295,8 @@ fn upload_inner(io: &mut Io, scan: &Scan, quiet: bool) -> Synced {
         );
     }
     // The foundations request may have been in flight when another
-    // terminal saved `off` or `forget`. Do not start a second upload then.
-    if !Local::read(&io.env).is_some_and(|l| l.sync()) {
+    // terminal saved `off`, `forget` or `uploads off`. Do not start a second upload then.
+    if !still_on(io) {
         return synced;
     }
     // One request, one deadline, no retry: a 401 waits for the next scan.
@@ -463,6 +477,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
                 return 1;
             }
             io.out("Design health: on.\n");
+            if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Health) { io.out(&line); }
             0
         }
         Some("off") if args.len() == 1 => {
@@ -659,7 +674,6 @@ struct Repo {
     key: String,
     stream: String,
     label: Option<String>,
-    place: Option<String>,
 }
 
 impl Repo {
@@ -686,14 +700,13 @@ impl Repo {
             .or_else(|| git(root, &["rev-parse", "--abbrev-ref", "HEAD"]))?;
         let stream = hex(&hash(&[&key, &branch]));
         let label = repo_name(&top, configured.is_some(), remote.as_deref());
-        let place = configured.is_none().then(|| place(&top, env)).flatten();
-        Some(Repo { key, stream, label, place })
+        Some(Repo { key, stream, label })
     }
 }
 
 /// One short git question, given at most [`git_deadline`] and never
 /// fsmonitor, which can hang. `None` on any failure.
-fn git(dir: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
     git_with_timeout(dir, args, git_deadline())
 }
 
@@ -716,7 +729,6 @@ pub(crate) struct CritiqueRepo {
     pub top: String,
     pub key: String,
     pub label: Option<String>,
-    pub place: Option<String>,
     /// `HEAD`'s commit, once the repository has one.
     pub head_sha: Option<String>,
     /// The checked-out branch's short name; `None` when HEAD is detached.
@@ -743,7 +755,7 @@ pub(crate) fn critique_repo_at(
         None => (git_with_timeout(root, &["rev-parse", "--show-toplevel"], short)?, None, None),
     };
     let remote = git_run(root, &["config", "--get", "remote.origin.url"], short);
-    repo_identity(&top, remote, env).map(|(key, label, place)| CritiqueRepo { top, key, label, place, head_sha, branch })
+    repo_identity(&top, remote, env).map(|(key, label)| CritiqueRepo { top, key, label, head_sha, branch })
 }
 
 /// GitHub owner/name using the same bounded origin read and resolver as uploads.
@@ -773,37 +785,19 @@ fn repo_identity(
     top: &str,
     remote: Result<Option<String>, ()>,
     env: &std::collections::HashMap<String, String>,
-) -> Option<(String, Option<String>, Option<String>)> {
+) -> Option<(String, Option<String>)> {
     let configured = remote.ok()?;
     let remote = configured.as_deref().and_then(resolve_remote);
     let label = repo_name(top, configured.is_some(), remote.as_deref());
-    let place = configured.is_none().then(|| place(top, env)).flatten();
     let identity = remote.or_else(|| local_repo_id(top, env))?;
-    Some((hex(&Sha256::digest(identity.as_bytes())), label, place))
+    Some((hex(&Sha256::digest(identity.as_bytes())), label))
 }
 
-/// Where a repository with no remote lives: its parent folder's name only, so
-/// two clones with one name can be told apart (REN-2313). Never a path, and nothing
-/// when the parent is the home folder, whose name is usually the person's login.
-fn place(top: &str, env: &std::collections::HashMap<String, String>) -> Option<String> {
-    let parent = Path::new(top).parent()?;
-    let same = |home: &String| match (Path::new(home).canonicalize(), parent.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => Path::new(home) == parent,
-    };
-    if ["HOME", "USERPROFILE"].iter().filter_map(|k| env.get(*k)).any(same) {
-        return None;
-    }
-    label(parent.file_name()?.to_str()?).filter(|p| p.chars().count() <= MAX_PLACE)
-}
-
-/// A repository's name and place on an upload body, each only when known.
-pub(crate) fn name_body(body: &mut Value, label: Option<&str>, place: Option<&str>) {
+/// A repository's name on an upload body, only when known. Never the folder
+/// it sits in (REN-2530).
+pub(crate) fn name_body(body: &mut Value, label: Option<&str>) {
     if let Some(label) = label {
         body["label"] = label.into();
-    }
-    if let Some(place) = place {
-        body["place"] = place.into();
     }
 }
 
@@ -1045,7 +1039,7 @@ fn payload(scan: &Scan, repo: &Repo, scan_id: &str, fingerprint_version: u32) ->
         "rules": rules.iter().map(|(id, (f, a))| (id.to_string(), json!({ "findings": f, "advisory": a }))).collect::<Map<_, _>>(),
         "fingerprints": prints,
     });
-    name_body(&mut body, repo.label.as_deref(), repo.place.as_deref());
+    name_body(&mut body, repo.label.as_deref());
     if prints.len() > MAX_FINGERPRINTS || body.to_string().len() > MAX_BYTES {
         body["fingerprints"] = Value::Null;
         body["truncated"] = true.into();
@@ -1205,7 +1199,6 @@ mod tests {
             key: "a".repeat(64),
             stream: "b".repeat(64),
             label: Some("repo".into()),
-            place: None,
         }
     }
 
@@ -1301,7 +1294,7 @@ mod tests {
                 [
                     "version", "scanId", "repoKey", "streamKey", "scannedAt", "coverage",
                     "rulesetId", "fingerprintVersion", "engineVersion", "filesScanned",
-                    "findings", "advisory", "rules", "fingerprints", "truncated", "label", "place"
+                    "findings", "advisory", "rules", "fingerprints", "truncated", "label"
                 ]
                 .contains(k),
                 "{k}"
@@ -1460,6 +1453,7 @@ mod taste_notice_tests {
         let env = fake.env("taste-foreground-notice");
         crate::login(&env, &mut |url| browser(url), Duration::from_secs(10)).unwrap();
         let account = Account::from_env(&env).unwrap();
+        crate::uploads::seed(&account, &crate::uploads::Kind::ALL);
         let root = account.home.join("repo");
         std::fs::create_dir_all(&root).unwrap();
         assert!(Command::new("git").arg("init").arg(&root).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
@@ -1507,18 +1501,6 @@ mod repo_identity_tests {
         let remote = repo_identity(&top, Ok(Some("git@github.com:ada/pristine.git".into())), &env).unwrap();
         assert_ne!(remote.0, local.0);
         assert!(remote.1.is_some());
-        // Only a remote-less repo names its place: the parent folder, never the home folder (REN-2313).
-        assert_eq!(local.2, home.file_name().and_then(|n| n.to_str()).map(String::from));
-        assert_eq!(remote.2, None);
-        // A parent name the service would refuse is never sent.
-        for parent in ["me:host", &"p".repeat(61)] {
-            let top = home.join(parent).join("repo");
-            assert_eq!(place(&top.to_string_lossy(), &env), None, "{parent}");
-        }
-        assert_eq!(place(&home.join(&"p".repeat(60)).join("repo").to_string_lossy(), &env).map(|p| p.len()), Some(60));
-        let mut at_home = env.clone();
-        at_home.insert("HOME".into(), home.display().to_string());
-        assert_eq!(repo_identity(&top, Ok(None), &at_home).expect("local id").2, None);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

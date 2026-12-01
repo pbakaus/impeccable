@@ -1,30 +1,8 @@
 /* The side panel, in the popup's language: impeccable.style colours, 10px corners, Live Mode type (Albert Sans for
    controls, Alumni Sans for big words, JetBrains Mono for labels; system stand-ins where they are not installed). */
-@font-face { font-family: "Alumni Sans"; src: url("../../fonts/alumnisans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
-@font-face { font-family: "Albert Sans"; src: url("../../fonts/albertsans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
-:root {
-  --paper: oklch(97.8% 0 0); --paper-raised: oklch(99.5% 0 0); --paper-deep: oklch(95% 0 0);
-  --gray: oklch(92% 0 0); --gray-2: oklch(88% 0 0);
-  --ink: oklch(13% 0 0); --text: oklch(22% 0 0); --muted: oklch(46% 0 0); --faint: oklch(51% 0 0); --mute-deep: oklch(66% 0 0);
-  --rule: oklch(13% 0 0 / .08);
-  --gold: oklch(84% .19 80.46); --gold-pale: oklch(86% .07 84); --gold-rich: oklch(77% .13 82); --gold-deep: oklch(61% .085 78); --on-gold: oklch(14% .018 95);
-  --gold-wash: oklch(96.5% .025 84);
-  --vermilion: oklch(52% .16 35);
-  --inst-text: oklch(93% 0 0);
-  --lacquer: oklch(20% .01 85); --lacquer-edge: oklch(74% .09 82 / .6);
-  --font: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, system-ui, sans-serif;
-  --wordmark: "Alumni Sans", "Albert Sans", "Avenir Next Condensed", "Arial Narrow", sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --ease: cubic-bezier(.2, .8, .2, 1);
-  color-scheme: light;
-}
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body { background: var(--paper-raised); color: var(--text); font-family: var(--font); font-size: 16px; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
-button, textarea { font: inherit; color: inherit; background: none; border: 0; text-align: inherit; }
-button { cursor: pointer; }
-button:disabled { cursor: default; }
-:focus-visible { outline: 2px solid var(--gold-deep); outline-offset: 2px; }
 ul, ol { list-style: none; }
 q { quotes: "“" "”"; }
 b { font-weight: 500; }
@@ -50,20 +28,11 @@ b { font-weight: 500; }
 .scrolls::-webkit-scrollbar-track { background: transparent; }
 .scrolls::-webkit-scrollbar-thumb { border-radius: 3px; background: color-mix(in oklch, var(--ink) 20%, transparent); }
 .scrolls::-webkit-scrollbar-thumb:hover { background: color-mix(in oklch, var(--ink) 35%, transparent); }
-.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .mark { width: 18px; height: 18px; flex: none; fill: currentColor; color: var(--ink); }
 .mark.big { width: 36px; height: 36px; }
 .hd { font-family: var(--wordmark); font-weight: 200; font-size: 2.5rem; line-height: 1.02; color: var(--ink); text-wrap: balance; }
-.btn { height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: 10px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
 .btn-sec { background: var(--paper-deep); }
 .btn-sec:hover { background: var(--gray); }
-.btn-gold { background: var(--gold); color: var(--on-gold); font-size: 14px; font-weight: 600; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .35); }
-.btn-gold:disabled { background: var(--gray); color: var(--mute-deep); box-shadow: none; }
-.btn-big { width: 100%; height: 88px; flex: none; padding: 0 22px 0 24px; gap: 14px; justify-content: space-between; border-radius: 14px; font-size: 22px; font-weight: 700; white-space: normal; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .35), 0 6px 16px oklch(77% .13 82 / .35); }
-.btn-big .big-t { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; line-height: 1.15; }
-.btn-big b { font-weight: 700; }
-.btn-big small { font-size: 14px; font-weight: 500; }
-.btn-big .ic { width: 22px; height: 22px; stroke-width: 2.2; }
 .pair { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pair .btn { width: 100%; }
 /* Not now, under an agent's site question: a quiet text button, the panel's ink. */
@@ -77,17 +46,24 @@ b { font-weight: 500; }
 .mic[aria-pressed="true"]:hover { background: var(--gold-rich); }
 .mic-page #app { max-width: 420px; margin: 0 auto; }
 .err { font-size: 13px; line-height: 18px; color: var(--vermilion); text-wrap: balance; }
-.dots { display: inline-flex; gap: 4px; }
-.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--gold); animation: pulse 1.4s infinite; }
-.dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @keyframes ring { 0%, 100% { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); } 50% { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold-pale); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .pro { width: 100%; height: 44px; display: grid; grid-template-columns: 18px 1fr 15px; align-items: center; gap: 12px; padding: 0 18px; border-radius: 10px; background: var(--lacquer); border: 1px solid var(--lacquer-edge); color: var(--inst-text); font-size: 14px; font-weight: 500; text-align: center; }
 .pro .mark, .pro .arrow { color: var(--gold); }
 
 /* ---------- screens ---------- */
-.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; }
+/*
+ * The first row continues Chrome's own side-panel header above it, on one rhythm: centred 20px below the panel's
+ * top edge as the header is centred 20px above it, its words starting under the header's icon (8px in), and its icon
+ * buttons ghost like the header's pin and close, 32px apart, the last one's ink ending 8px from the edge as close's
+ * does. What follows the row stays where it was (`margin-bottom`).
+ */
+.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: -12px -20px 12px -12px; }
+.top > .icon-only { background: transparent; }
+.top > .icon-only:hover, .top > .icon-only[aria-expanded="true"] { background: var(--paper-deep); }
+.top > .icon-only:first-child, .top > .icon-only + .icon-only { margin-left: -8px; }
+/* Words or a filled button ending the row stop where close's ink does, 8px in, not flush with the edge. */
+.top > :last-child:not(.icon-only):not(.grow):not(.acct) { margin-right: 8px; }
 .where { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .where b { color: var(--ink); }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
@@ -242,19 +218,13 @@ b { font-weight: 500; }
 .icon-only { width: 32px; padding: 0; }
 .btn-sec .ic { color: var(--muted); }
 .btn-sec:disabled { color: var(--mute-deep); }
-.scan-wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+.scan-wrap { flex: 1 0 auto; display: flex; flex-direction: column; }
 /* Under Scan on the screens before Pro: the account's part, as the popup's footer had it. */
 .foot { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding-top: 12px; border-top: 1px solid var(--rule); text-align: center; }
-.scan { display: flex; flex-direction: column; gap: 20px; }
-.scan[hidden] { display: none; }
-.scan .err { min-height: 18px; text-align: center; }
-.count { height: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
-.count-number { font-family: var(--wordmark); font-weight: 200; font-size: 6.5rem; line-height: 1; color: var(--mute-deep); font-variant-numeric: tabular-nums; }
-.count-rule { width: 72px; height: 3px; border-radius: 2px; background: var(--gray-2); }
-.count-label { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-.count.has-findings .count-number { color: var(--ink); }
-.count.has-findings .count-rule { background: var(--gold); }
-.count.has-findings .count-label { color: var(--text); }
+/* Signed out: one line on what Pro adds, its lead in ink, then the Pro button. */
+.pro-foot { gap: 12px; margin-top: 20px; padding-top: 16px; text-align: left; }
+.pro-line { font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.pro-line b { color: var(--ink); }
 
 /* ---------- first run: two screens before the home ---------- */
 .fr-mid { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px; text-align: center; }
@@ -322,7 +292,8 @@ b { font-weight: 500; }
 
 /* ---------- the cog's account popover: the app picker's card, under the cog, its right edge on the cog's ---------- */
 .acct-scrim { position: fixed; inset: 0; z-index: 4; }
-.acct { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
+/* 8px in from the panel's edge, as the row's ink ends, so its edge and its whole shadow show. */
+.acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
 .acct-who { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .acct-who b { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 

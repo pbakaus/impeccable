@@ -1,4 +1,4 @@
-// Shared by the popup and DevTools. Page URLs come from the caller.
+// The detector's Copy for your agent (popup/popup.js) and its findings list. Page URLs come from the caller.
 globalThis.ImpeccableReport = (() => {
   const CATEGORY_LABELS = { slop: 'AI tells', quality: 'Quality issues', advisory: 'Advisories' };
 
@@ -109,20 +109,5 @@ globalThis.ImpeccableReport = (() => {
     return lines.join('\n');
   }
 
-  function formatSingleFindingForCopy(item, finding, pageUrl = '') {
-    const url = pageUrl.split('#')[0];
-    const where = item.isPageLevel ? '_(page-level)_' : `\`${item.selector}\``;
-    const lines = [`# Impeccable: ${finding.name}`];
-    if (url) lines.push(`URL: ${url}`);
-    lines.push(`Element: ${where}`);
-    lines.push(`Detail: ${finding.detail}`);
-    lines.push('');
-    lines.push(finding.description);
-    lines.push('');
-    const skills = fixSkillFor(finding);
-    if (skills) lines.push(`Suggested Impeccable skill(s) to fix: ${skills}`);
-    return lines.join('\n');
-  }
-
-  return { CATEGORY_LABELS, presentationCategory, fixSkillFor, formatFindingsForCopy, formatSingleFindingForCopy };
+  return { CATEGORY_LABELS, presentationCategory, fixSkillFor, formatFindingsForCopy };
 })();

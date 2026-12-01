@@ -12,6 +12,14 @@ const newWorkFlow = () => ['new-work.md', 'new-work-world.md', 'new-work-comp.md
   .join('\n');
 
 describe('skill reference authoring contracts', () => {
+  it('never puts page text inside a shell command when saving a report (#1715)', () => {
+    for (const file of ['audit.md', 'audit.native.md', 'critique.md']) {
+      const text = readFileSync(join(ROOT, 'skill/reference', file), 'utf-8');
+      assert.doesNotMatch(text, /IMPECCABLE_(CRITIQUE|REPORT)_META=/, file);
+      assert.match(text, /--meta /, file);
+    }
+  });
+
   it('keeps direction contracts in development-only surface briefs', () => {
     const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8').replace(/\r\n?/g, '\n');
     const recordDecision = newWork.match(/## 5\. Record the decision\n([\s\S]*?)\n## 6\./)?.[1] ?? '';

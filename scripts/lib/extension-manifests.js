@@ -121,7 +121,7 @@ export function firefoxManifest(source) {
         // `data_collection_permissions` (below) is required by AMO for new
         // submissions and is only honored on Firefox 140+. We set the floor to
         // 140 so the declared min version actually supports every key we ship;
-        // everything else this extension uses (MV3 action, scripting, devtools,
+        // everything else this extension uses (MV3 action, scripting,
         // object-form web_accessible_resources, storage.sync) landed long before.
         strict_min_version: '140.0',
         // The rules run in the extension's own document; nothing is
