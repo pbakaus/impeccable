@@ -199,3 +199,17 @@ fn many_pages_are_asked_for_together_not_one_a_pass() {
     let (_, passes) = settle(&tree, ListingOptions { capped: false, secrets: false });
     assert!(passes <= 4, "settled in {passes} passes");
 }
+
+#[test]
+fn many_workflows_are_asked_for_together_not_one_a_pass() {
+    // Catches: the CI check stopping at the first workflow it hasn't read, so
+    // a host fetches one workflow a pass until the one that runs tests.
+    let flows: Vec<(String, String)> = (0..30)
+        .map(|i| (format!(".github/workflows/a{i:02}.yml"), "on: [push]\njobs:\n  x:\n    steps:\n      - run: echo hi\n".to_string()))
+        .collect();
+    let mut tree: Vec<(&str, &str)> = TREE.to_vec();
+    tree.extend(flows.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let (out, passes) = settle(&tree, ListingOptions { capped: false, secrets: false });
+    assert!(passes <= 4, "settled in {passes} passes");
+    assert_eq!(out.items.get("ci-runs-tests"), Some(&State::Checked));
+}

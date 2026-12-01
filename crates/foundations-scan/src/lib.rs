@@ -1369,13 +1369,24 @@ impl<'a> Project<'a> {
                     )
             })
             .collect();
-        let mut unknown = false;
+        // The answer stops at the first file not read, as ever; the files after
+        // it are still asked for, so a listing scan fetches them in one pass.
+        let (mut unknown, mut unread) = (false, false);
         for f in ci {
-            let facts = self.fact(f)?;
+            let Some(facts) = self.fact(f) else {
+                unread = true;
+                continue;
+            };
+            if unread {
+                continue;
+            }
             unknown |= facts.ci_unknown;
             if facts.ci_test && facts.ci_trigger {
                 return Some(State::Checked);
             }
+        }
+        if unread {
+            return None;
         }
         (!unknown).then_some(State::Failing)
     }
