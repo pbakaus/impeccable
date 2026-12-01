@@ -908,6 +908,7 @@ mod tests {
             check_with(&repo, &env, false, &probe).get("security-txt"),
             Some(&"checked")
         );
+        assert_eq!(probes.get(), 2, "the recheck's answer is kept for the day");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
