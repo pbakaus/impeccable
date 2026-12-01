@@ -3229,7 +3229,7 @@ If the bounded lock wait expires, the existing setting-save error uses the
 cause `another impeccable command is using it; try again`.
 
 `POST /cli/v1/design` sends only `{version:1, uploadId, repoKey, changedAt,
-text, sidecar, label?, place?, was?}`. Repo keying (and `was`) matches design health. Optional `label`
+text, sidecar, label?, was?}`. Repo keying (and `was`) matches design health. Optional `label`
 uses the same repo-name recipe as design health, derived from the normalized
 origin remote, with no folder-name fallback. It is omitted when unavailable;
 backslashes are refused. `changedAt` is the observation time, so a previously

@@ -762,9 +762,11 @@ pub(crate) fn critique_repo_at(
         }
         None => (git_with_timeout(root, &["rev-parse", "--show-toplevel"], short)?, None, None),
     };
-    let remote = git_run(root, &["config", "--get", "remote.origin.url"], short);
-    let pushed = matches!(&remote, Ok(Some(r)) if resolve_remote(r).is_some());
-    let (key, label) = repo_identity(&top, remote, env)?;
+    // The remote is resolved once (an SSH host can take `ssh -G`'s half second) for the key and `was` alike.
+    let configured = git_run(root, &["config", "--get", "remote.origin.url"], short).ok()?;
+    let resolved = configured.as_deref().and_then(resolve_remote);
+    let pushed = resolved.is_some();
+    let (key, label) = identity_of(&top, configured.is_some(), resolved, env)?;
     let was = pushed.then(|| Was::of(&top, env)).flatten();
     Some(CritiqueRepo { top, key, label, head_sha, branch, was })
 }
@@ -798,8 +800,18 @@ fn repo_identity(
     env: &std::collections::HashMap<String, String>,
 ) -> Option<(String, Option<String>)> {
     let configured = remote.ok()?;
-    let remote = configured.as_deref().and_then(resolve_remote);
-    let label = repo_name(top, configured.is_some(), remote.as_deref());
+    let resolved = configured.as_deref().and_then(resolve_remote);
+    identity_of(top, configured.is_some(), resolved, env)
+}
+
+/// [`repo_identity`] from a remote already resolved: the key and the name.
+fn identity_of(
+    top: &str,
+    configured: bool,
+    remote: Option<String>,
+    env: &std::collections::HashMap<String, String>,
+) -> Option<(String, Option<String>)> {
+    let label = repo_name(top, configured, remote.as_deref());
     let identity = remote.or_else(|| local_repo_id(top, env))?;
     Some((hex(&Sha256::digest(identity.as_bytes())), label))
 }

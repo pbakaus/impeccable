@@ -172,7 +172,10 @@ fi
 while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules)" "$H/detect.err" | cut -c1-200)
 if [ $health = 1 ]; then
   # The notice is once per sign-in: step 1b's scan may have shown it first.
-  check "health: the scan's counts were saved (one-time notice)" 'cat "$H/detect.err" "$H/carry.err" 2>/dev/null | grep -q "^Saved this scan.s counts to "'
+  check "health: the one-time notice was shown" 'cat "$H/detect.err" "$H/carry.err" 2>/dev/null | grep -q "^Saved this scan.s counts to "'
+  # This scan's own save, whichever scan showed the notice: its JSON names where it went.
+  (cd "$R" && "$BIN" detect --json .) > "$H/saved.json" 2> "$H/saved.err"
+  check "health: this scan saved its counts" 'grep -q "\"savedTo\"" "$H/saved.json" && ! grep -qi "not saved" "$H/saved.err"'
   "$BIN" health status > "$H/health.out" 2>&1
   info "health status: $(head -1 "$H/health.out" | cut -c1-200)"
   check "health: status says on" 'grep -q "^Design health: on" "$H/health.out"'
