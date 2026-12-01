@@ -141,6 +141,10 @@ pub trait Source {
     fn top(&self) -> Option<Box<dyn Source + '_>> {
         None
     }
+    /// A file a check will ask for once the one before it arrives. A source
+    /// that fetches in passes notes it now, so both come in one pass. Never a
+    /// read, and not counted against the scan's reads; others ignore it.
+    fn prefetch(&self, _path: &str) {}
 }
 
 /// The result of summarizing one file from a source.
@@ -785,6 +789,8 @@ struct Project<'a> {
     truncated: bool,
     reads: std::cell::Cell<usize>,
     read_capped: std::cell::Cell<bool>,
+    /// Files the source hasn't fetched yet, as distinct from ones it can't read.
+    missing: std::cell::RefCell<std::collections::HashSet<String>>,
     facts: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<FileFacts>>>>,
     whole_files: std::cell::Cell<usize>,
     whole_bytes: std::cell::Cell<usize>,
@@ -958,6 +964,7 @@ impl<'a> Project<'a> {
             truncated,
             reads: Default::default(),
             read_capped: Default::default(),
+            missing: Default::default(),
             facts: Default::default(),
             whole_files: Default::default(),
             whole_bytes: Default::default(),
@@ -1050,6 +1057,7 @@ impl<'a> Project<'a> {
             truncated: self.truncated,
             reads: Default::default(),
             read_capped: Default::default(),
+            missing: Default::default(),
             facts: Default::default(),
             whole_files: Default::default(),
             whole_bytes: Default::default(),
@@ -1085,18 +1093,33 @@ impl<'a> Project<'a> {
     /// Inline detector ignores in UI files, and HTML pages whose styles
     /// come from outside the files (a remote stylesheet, a linked local one
     /// that isn't there to read, any script). Unread files count as both, so a pass is never assumed.
-    /// Every UI file is asked for, read or not: a listing scan then fetches them all in one pass, not one a pass.
     fn page_hints(&self) -> (bool, bool) {
-        let (mut ignores, mut unresolved, mut unread) = (false, false, false);
-        for f in self.files.iter().filter(|f| UI_EXTS.contains(&ext(f))) {
+        let (mut ignores, mut unresolved) = (false, false);
+        let mut pages = self.files.iter().filter(|f| UI_EXTS.contains(&ext(f)));
+        while let Some(f) = pages.next() {
             let Some(fact) = self.fact(f) else {
-                unread = true;
-                continue;
+                self.prefetch_after(f, pages);
+                return (true, true);
             };
             ignores |= fact.inline_ignore;
             unresolved |= fact.page_unresolved;
         }
-        if unread { (true, true) } else { (ignores, unresolved) }
+        (ignores, unresolved)
+    }
+
+    /// When `blocked` is only not fetched yet, the files a check would read
+    /// after it are asked for too, so a source that fetches in passes brings
+    /// them in one pass, not one a pass. Nothing is read, and the scan's
+    /// reads are left for the checks after this one.
+    fn prefetch_after<'f>(&self, blocked: &str, rest: impl Iterator<Item = &'f String>) {
+        if !self.missing.borrow().contains(blocked) {
+            return;
+        }
+        for f in rest {
+            if !self.facts.borrow().contains_key(f.as_str()) {
+                self.src.prefetch(self.alias.get(f.as_str()).map_or(f.as_str(), String::as_str));
+            }
+        }
     }
 
     fn has(&self, rel: &str) -> bool {
@@ -1121,7 +1144,10 @@ impl<'a> Project<'a> {
         match self.src.file_facts(real) {
             // Not fetched yet: noted as wanted once, and not asked for (or
             // counted against MAX_READS) again this pass.
-            FactRead::Missing | FactRead::Unreadable => {
+            read @ (FactRead::Missing | FactRead::Unreadable) => {
+                if matches!(read, FactRead::Missing) {
+                    self.missing.borrow_mut().insert(rel.to_string());
+                }
                 self.facts.borrow_mut().insert(rel.to_string(), None);
                 None
             }
@@ -1369,24 +1395,17 @@ impl<'a> Project<'a> {
                     )
             })
             .collect();
-        // The answer stops at the first file not read, as ever; the files after
-        // it are still asked for, so a listing scan fetches them in one pass.
-        let (mut unknown, mut unread) = (false, false);
-        for f in ci {
+        let mut unknown = false;
+        let mut ci = ci.into_iter();
+        while let Some(f) = ci.next() {
             let Some(facts) = self.fact(f) else {
-                unread = true;
-                continue;
+                self.prefetch_after(f, ci);
+                return None;
             };
-            if unread {
-                continue;
-            }
             unknown |= facts.ci_unknown;
             if facts.ci_test && facts.ci_trigger {
                 return Some(State::Checked);
             }
-        }
-        if unread {
-            return None;
         }
         (!unknown).then_some(State::Failing)
     }

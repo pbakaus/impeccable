@@ -292,6 +292,12 @@ impl Source for Listing<'_> {
         }
     }
 
+    fn prefetch(&self, path: &str) {
+        if self.sizes.get(path).is_some_and(|size| *size <= MAX_FILE) && !self.facts.contains_key(path) {
+            self.wanted.borrow_mut().insert(path.to_string());
+        }
+    }
+
     fn read_whole(&self, path: &str, limit: u64) -> Option<Vec<u8>> {
         let _ = (path, limit);
         None
