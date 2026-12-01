@@ -117,3 +117,66 @@ fn align_finds_planted_misses_and_leaves_intentional_shapes_alone() {
     assert!(m.device_pixel_ratio >= 1.0);
     assert!(m.stats.pairs_compared > 0);
 }
+
+#[test]
+fn emoji_text_and_pixel_object_position_measure_cleanly() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut browser = match launch(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skip: no installed browser found ({e})");
+            return;
+        }
+    };
+    // 1x1 solid blue PNG data URL (square natural aspect ratio):
+    // - `.zero`: 148x140 `object-fit: contain; object-position: 0px 0px` -> drawn
+    //   at x=40..180, aligned with the 2 reference bars at x=40 (if `0px` fell
+    //   back to 50%, it would land at x=44 and trigger a 4px false positive).
+    // - `.shifted`: 148x140 `object-fit: contain; object-position: 6px 0px` ->
+    //   drawn at x=46..186, exactly 6px right of the x=40 reference bars (if
+    //   lengths fell back to 50% or 0px, it would land at x=44 or x=40 instead).
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  body {{ margin: 40px; font: 16px/1.4 sans-serif; background: #fff; color: #111; }}
+  h1, p {{ margin: 0 0 12px 0; }}
+  .box {{ width: 148px; height: 140px; display: block; object-fit: contain; margin-bottom: 12px; }}
+  .zero {{ object-position: 0px 0px; }}
+  .shifted {{ object-position: 6px 0px; }}
+  .ref {{ width: 148px; height: 40px; background: #111; margin-bottom: 12px; }}
+</style></head><body>
+  <h1>🚀 Launch checklist 🎉</h1>
+  <p>Ship clean releases 🚀</p>
+  <div class="ref"></div>
+  <div class="ref"></div>
+  <img class="box zero" src="{png}" alt="">
+  <img class="box shifted" src="{png}" alt="">
+</body></html>"#
+    );
+    let tmp = std::env::temp_dir().join(format!(
+        "impeccable-measure-align-emoji-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, html).expect("write temp fixture");
+    let url = file_url(&tmp.canonicalize().expect("canonicalize"));
+
+    let mut page = browser.new_page().expect("page");
+    page.set_viewport(Viewport { width: 800, height: 800 }).expect("viewport");
+    page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
+    settle(&mut page);
+    let m = instruments::measure(&mut page, &url, "align", &Options::default())
+        .expect("emoji and pixel object-position must not time out or error");
+    page.close();
+    browser.close();
+    let _ = std::fs::remove_file(&tmp);
+
+    // Only `.shifted` (6px off the x=40 axis) should fire; `.zero` (0px) and
+    // both emoji lines must align cleanly without timeout or false positives.
+    assert_eq!(m.findings.len(), 1, "expected only .shifted finding: {:#?}", m.findings);
+    let f = &m.findings[0];
+    assert!(f.subject.selector.contains("shifted"), "unexpected subject: {}", f.subject.selector);
+    let fix = f.fix.as_ref().expect("fix");
+    assert_eq!(fix.direction, "left");
+    assert!((fix.px - 6.0).abs() <= 0.25, "expected ~6px left fix, got {}", fix.px);
+}

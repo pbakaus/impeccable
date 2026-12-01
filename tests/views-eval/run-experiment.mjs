@@ -23,12 +23,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const SUITE_DIR = process.env.VIEWS_SUITE_DIR || '/tmp/impeccable-views-suite-48';
 const OUT_ROOT = process.env.VIEWS_EVAL_OUT || '/tmp/impeccable-views-eval-results-48';
 const LEDGER_PATH = process.env.IMPECCABLE_USAGE_LOG
-  || '/Users/paulbakaus/wt/impeccable-evals/ren-2619-launch/output/usage-ledger.jsonl';
+  || path.join(os.homedir(), 'wt', 'impeccable-evals', 'ren-2619-launch', 'output', 'usage-ledger.jsonl');
+
+const ANTHROPIC_MAX_TOKENS = 4096;
+const GEMINI_MAX_OUTPUT_TOKENS = 4096;
 
 const ALL_ARMS = ['raw', 'boxes', 'guides-hairlines', 'guides', 'gaps', 'squint', 'gray', 'notan', 'weight', 'mirror', 'sheet'];
 
@@ -243,7 +246,7 @@ async function callAnthropicVision(model, keys, rawB64, viewB64, userPrompt, rat
 
   const body = {
     model,
-    max_tokens: 4096,
+    max_tokens: ANTHROPIC_MAX_TOKENS,
     system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content }],
   };
@@ -294,7 +297,7 @@ async function callGeminiVision(model, keys, rawB64, viewB64, userPrompt, rates,
 
   const generationConfig = {
     temperature: 0,
-    maxOutputTokens: 4096,
+    maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
     responseMimeType: 'application/json',
   };
   if (thinkingLevel && thinkingLevel !== 'DEFAULT') {
@@ -344,6 +347,51 @@ async function callGeminiVision(model, keys, rawB64, viewB64, userPrompt, rates,
       costUsd,
     };
   }
+}
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function buildCacheKey({ model, arm, caseDef, rawB64, viewB64, userPrompt, thinking, rates }) {
+  const payload = {
+    version: 1,
+    model,
+    arm,
+    caseDef: {
+      id: caseDef.id,
+      base: caseDef.base,
+      defectType: caseDef.defectType,
+      magnitude: caseDef.magnitude,
+      selector: caseDef.selector ?? null,
+      css: caseDef.css ?? '',
+    },
+    systemPrompt: SYSTEM_PROMPT,
+    userPrompt,
+    request: {
+      provider: rates.provider,
+      temperature: rates.provider === 'anthropic' && model.startsWith('claude-sonnet-5-5') ? null : 0,
+      maxTokens: rates.provider === 'anthropic' ? ANTHROPIC_MAX_TOKENS : GEMINI_MAX_OUTPUT_TOKENS,
+      thinking: rates.provider === 'google' ? thinking : null,
+    },
+    rawSha256: sha256(rawB64),
+    viewSha256: viewB64 ? sha256(viewB64) : null,
+  };
+  return sha256(JSON.stringify(payload));
+}
+
+// Conservative worst-case single-call spend reservation so concurrent in-flight
+// requests and maximum-length answers cannot breach `--cap`.
+function estimateMaxCallCost(rates, arm, thinkingLevel) {
+  const sysTok = 400;
+  const userTok = 60;
+  const img2 = arm === 'raw' ? 0 : arm === 'sheet' ? rates.sheetTok : rates.imgTok;
+  const inTok = sysTok + rates.imgTok + img2 + userTok;
+  const inRate = Math.max(rates.inPer1M, rates.cacheWritePer1M || rates.inPer1M);
+  const outTok = rates.provider === 'google'
+    ? GEMINI_MAX_OUTPUT_TOKENS * (thinkingLevel && thinkingLevel !== 'OFF' ? 2 : 1)
+    : ANTHROPIC_MAX_TOKENS;
+  return (inTok * inRate + outTok * rates.outPer1M) / 1e6;
 }
 
 function estimateModelCost(model, cases, arms) {
@@ -617,6 +665,7 @@ async function main() {
 
   const keys = loadKeyMap();
   let cumulativeSpend = 0;
+  let reservedSpend = 0;
 
   // Count already-cached spend across ALL model dirs in OUT_ROOT (including prior
   // retries) so the $15 total cap is strictly respected across the entire experiment.
@@ -659,10 +708,27 @@ async function main() {
 
     async function runOne(c, arm, rawB64) {
       const cacheFile = path.join(callsDir, `${c.id}-${arm}.json`);
+      const viewB64 = arm === 'raw'
+        ? null
+        : fs.readFileSync(arm === 'sheet' ? c.sheetPng : c.views[arm]).toString('base64');
+      const userPrompt = buildUserPrompt(arm);
+      const cacheKey = buildCacheKey({
+        model,
+        arm,
+        caseDef: c,
+        rawB64,
+        viewB64,
+        userPrompt,
+        thinking: opts.thinking,
+        rates,
+      });
+
       let priorFailedCostUsd = 0;
       if (fs.existsSync(cacheFile)) {
         const rec = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        if (!(opts.retryErrors && rec.parsed?.parseError)) {
+        const matchesIdentity = rec.cacheKey === cacheKey;
+        const shouldRetry = opts.retryErrors && rec.parsed?.parseError;
+        if (matchesIdentity && !shouldRetry) {
           rec.score = scoreCase(c, rec.parsed);
           results.push(rec);
           completed++;
@@ -670,17 +736,24 @@ async function main() {
         }
         priorFailedCostUsd = (Number(rec.costUsd) || 0) + (Number(rec.priorFailedCostUsd) || 0);
       }
-      if (cumulativeSpend >= opts.cap - 0.05) {
+
+      const reserveUsd = estimateMaxCallCost(rates, arm, opts.thinking);
+      if (cumulativeSpend + reservedSpend + reserveUsd > opts.cap) {
         abortedByCap = true;
-        throw new Error(`Hard spend cap $${opts.cap.toFixed(2)} reached ($${cumulativeSpend.toFixed(3)} spent).`);
+        throw new Error(
+          `Hard spend cap $${opts.cap.toFixed(2)} would be exceeded ` +
+          `($${cumulativeSpend.toFixed(3)} spent + $${reservedSpend.toFixed(3)} in-flight + $${reserveUsd.toFixed(3)} reserve).`
+        );
       }
-      const viewB64 = arm === 'raw'
-        ? null
-        : fs.readFileSync(arm === 'sheet' ? c.sheetPng : c.views[arm]).toString('base64');
-      const userPrompt = buildUserPrompt(arm);
-      const reply = rates.provider === 'anthropic'
-        ? await callAnthropicVision(model, keys, rawB64, viewB64, userPrompt, rates)
-        : await callGeminiVision(model, keys, rawB64, viewB64, userPrompt, rates, opts.thinking);
+      reservedSpend += reserveUsd;
+      let reply;
+      try {
+        reply = rates.provider === 'anthropic'
+          ? await callAnthropicVision(model, keys, rawB64, viewB64, userPrompt, rates)
+          : await callGeminiVision(model, keys, rawB64, viewB64, userPrompt, rates, opts.thinking);
+      } finally {
+        reservedSpend = Math.max(0, reservedSpend - reserveUsd);
+      }
 
       cumulativeSpend += reply.costUsd;
       logLedger({
@@ -697,6 +770,7 @@ async function main() {
       const parsed = parseJsonResponse(reply.text);
       const score = scoreCase(c, parsed);
       const rec = {
+        cacheKey,
         caseId: c.id,
         base: c.base,
         defectType: c.defectType,

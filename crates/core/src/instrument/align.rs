@@ -1871,6 +1871,18 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     if col_top_diff < 0.75 {
                         continue;
                     }
+                    // Skip intentional vertical centring (`align-items: center`)
+                    // or bottom alignment (`align-items: flex-end`) of
+                    // different-height cards/panels, matching the normal row pass.
+                    let atom_aligned = (a.rect.h() - b.rect.h()).abs() >= 2.0
+                        && ((a.rect.cy() - b.rect.cy()).abs() < Edge::CentreY.min_delta()
+                            || (a.rect.b - b.rect.b).abs() < Edge::Bottom.min_delta());
+                    let col_aligned = (rect1.h() - rect2.h()).abs() >= 2.0
+                        && ((rect1.cy() - rect2.cy()).abs() < Edge::CentreY.min_delta()
+                            || (rect1.b - rect2.b).abs() < Edge::Bottom.min_delta());
+                    if atom_aligned || col_aligned {
+                        continue;
+                    }
                     let row_peers = cols
                         .iter()
                         .filter(|(_, r)| (r.b.min(rect1.b) - r.t.max(rect1.t)) >= 0.4 * r.h().min(rect1.h()))
@@ -2986,6 +2998,31 @@ mod tests {
         d2.set_style(pair, "display", "grid");
         bar(&mut d2, pair, 40.0, 80.0, 210.0, 60.0);
         bar(&mut d2, pair, 270.0, 88.0, 210.0, 60.0);
+        assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
+    }
+
+    #[test]
+    fn column_top_pass_ignores_intentionally_centered_or_bottom_aligned_cards() {
+        // 1. Three 200px cards (100px, 120px, 120px) vertically centered (`align-items: center`):
+        // tops are 10px apart, but centers match at y=160 -> must NOT fire.
+        let (mut d, body) = page();
+        let row = d.add(Some(body), "div");
+        d.set_rect(row, 40.0, 100.0, 660.0, 120.0);
+        d.set_style(row, "display", "flex");
+        bar(&mut d, row, 40.0, 110.0, 200.0, 100.0);
+        bar(&mut d, row, 260.0, 100.0, 200.0, 120.0);
+        bar(&mut d, row, 480.0, 100.0, 200.0, 120.0);
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+
+        // 2. Three 200px cards (108px, 120px, 120px) bottom-aligned (`align-items: flex-end`):
+        // tops are 12px apart, but bottoms match at y=220 -> must NOT fire.
+        let (mut d2, body2) = page();
+        let row2 = d2.add(Some(body2), "div");
+        d2.set_rect(row2, 40.0, 100.0, 660.0, 120.0);
+        d2.set_style(row2, "display", "flex");
+        bar(&mut d2, row2, 40.0, 112.0, 200.0, 108.0);
+        bar(&mut d2, row2, 260.0, 100.0, 200.0, 120.0);
+        bar(&mut d2, row2, 480.0, 100.0, 200.0, 120.0);
         assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
     }
 }

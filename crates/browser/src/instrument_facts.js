@@ -41,9 +41,9 @@
     if (!blocks.has(blk)) blocks.set(blk, []);
     blocks.get(blk).push(n);
   }
-  function charRect(node, i) {
+  function charRect(node, i, len = 1) {
     const r = document.createRange();
-    r.setStart(node, i); r.setEnd(node, i + 1);
+    r.setStart(node, i); r.setEnd(node, i + len);
     const q = r.getClientRects();
     return q.length && q[0].width > 0 ? q[0] : null;
   }
@@ -89,10 +89,15 @@
     let first = null, firstLetter = null, done = false, last = null;
     for (const n of nodes) {
       const s = n.data;
-      for (let i = 0; i < s.length && !done; i++) {
-        const ch = s[i];
+      for (let i = 0; i < s.length && !done; ) {
+        const cp = s.codePointAt(i);
+        const len = cp > 0xffff ? 2 : 1;
+        const start = i;
+        i += len;
+        if (cp >= 0xd800 && cp <= 0xdfff) continue;
+        const ch = s.slice(start, start + len);
         if (/\s/.test(ch)) continue;
-        const q = charRect(n, i);
+        const q = charRect(n, start, len);
         if (!q) continue;
         const m = measureChar(n, ch);
         const g = { ch, origin: q.left, ink_left: q.left - m.actualBoundingBoxLeft, node: n, q, m };
@@ -103,12 +108,22 @@
     }
     for (let k = nodes.length - 1; k >= 0 && !last; k--) {
       const s = nodes[k].data;
-      for (let i = s.length - 1; i >= 0; i--) {
-        if (/\s/.test(s[i])) continue;
-        const q = charRect(nodes[k], i);
+      for (let i = s.length; i > 0; ) {
+        let len = 1;
+        const lo = s.charCodeAt(i - 1);
+        if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+          const hi = s.charCodeAt(i - 2);
+          if (hi >= 0xd800 && hi <= 0xdbff) len = 2;
+        }
+        i -= len;
+        const cp = s.codePointAt(i);
+        if (cp >= 0xd800 && cp <= 0xdfff) continue;
+        const ch = s.slice(i, i + len);
+        if (/\s/.test(ch)) continue;
+        const q = charRect(nodes[k], i, len);
         if (!q) continue;
-        const m = measureChar(nodes[k], s[i]);
-        last = { ch: s[i], end: q.right, ink_right: q.left + m.actualBoundingBoxRight };
+        const m = measureChar(nodes[k], ch);
+        last = { ch, end: q.right, ink_right: q.left + m.actualBoundingBoxRight };
         break;
       }
     }
@@ -136,7 +151,7 @@
     // label text (e.g. `■ CRITICAL`, `▲ WARN`): measure the icon's drawn ink
     // separately so `align.centre-y` checks it against the label's cap middle.
     let outLines = lines;
-    if (first && lines.length === 1 && ICON_GLYPH.test(first.ch) && trimmed.length > 2 && /^\s/.test(trimmed.slice(1))) {
+    if (first && lines.length === 1 && ICON_GLYPH.test(first.ch) && trimmed.length > first.ch.length + 1 && /^\s/.test(trimmed.slice(first.ch.length))) {
       const l = first.q.left - first.m.actualBoundingBoxLeft;
       const r = first.q.left + first.m.actualBoundingBoxRight;
       const t = baseline - first.m.actualBoundingBoxAscent;
@@ -148,10 +163,16 @@
         let seenIcon = false;
         for (const n of nodes) {
           const s = n.data;
-          for (let i = 0; i < s.length; i++) {
-            if (/\s/.test(s[i])) continue;
+          for (let i = 0; i < s.length; ) {
+            const cp = s.codePointAt(i);
+            const len = cp > 0xffff ? 2 : 1;
+            const start = i;
+            i += len;
+            if (cp >= 0xd800 && cp <= 0xdfff) continue;
+            const ch = s.slice(start, start + len);
+            if (/\s/.test(ch)) continue;
             if (!seenIcon) { seenIcon = true; continue; }
-            const q = charRect(n, i);
+            const q = charRect(n, start, len);
             if (q) { labelLeft = q.left; break; }
           }
           if (seenIcon && labelLeft > first.q.right) break;
@@ -208,9 +229,19 @@
     let k = Math.min(w / nw, hh / nh);
     if (fit === 'scale-down') k = Math.min(k, 1);
     const dw = nw * k, dh = nh * k;
-    const pos = (cs.objectPosition || '50% 50%').split(' ');
-    const frac = (v) => (v && v.endsWith('%') ? parseFloat(v) / 100 : 0.5);
-    const ox = c.left + (w - dw) * frac(pos[0]), oy = c.top + (hh - dh) * frac(pos[1] || pos[0]);
+    const pos = (cs.objectPosition || '50% 50%').trim().split(/\s+/);
+    if (pos.length < 1 || pos.length > 2) return null;
+    const axisOffset = (v, avail) => {
+      if (!v) return null;
+      if (v === '0') return 0;
+      if (/^-?(?:\d+\.?\d*|\.\d+)%$/.test(v)) return avail * (parseFloat(v) / 100);
+      if (/^-?(?:\d+\.?\d*|\.\d+)px$/.test(v)) return parseFloat(v);
+      return null;
+    };
+    const dx = axisOffset(pos[0], w - dw);
+    const dy = axisOffset(pos[1] ?? pos[0], hh - dh);
+    if (dx === null || dy === null) return null;
+    const ox = c.left + dx, oy = c.top + dy;
     return { left: ox, top: oy, right: ox + dw, bottom: oy + dh };
   }
   // A small image's opaque pixels, when the canvas may read them: an icon
@@ -295,7 +326,8 @@
     if (tag === 'IMG' || tag === 'VIDEO') {
       const f = fitted(el, cs, c);
       if (f) { c = f; how = 'object-fit box'; }
-      if (tag === 'IMG') { const o = opaque(el, c); if (o) { c = o; how = 'opaque pixels'; } }
+      const needsFit = cs.objectFit === 'contain' || cs.objectFit === 'scale-down';
+      if (tag === 'IMG' && (!needsFit || f)) { const o = opaque(el, c); if (o) { c = o; how = 'opaque pixels'; } }
     } else if (tag === 'SVG') {
       const s = svgDrawn(el, c);
       if (s) { c = s; how = 'drawn bbox'; }

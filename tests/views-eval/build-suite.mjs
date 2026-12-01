@@ -23,6 +23,7 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -33,10 +34,21 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
+function parseCliFlag(name) {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === name && argv[i + 1]) return argv[i + 1];
+    if (argv[i].startsWith(`${name}=`)) return argv[i].slice(name.length + 1);
+  }
+  return null;
+}
+
 const OUT_ROOT = process.env.VIEWS_SUITE_DIR || '/tmp/impeccable-views-suite-48';
 const BIN = process.env.IMPECCABLE_BIN || '/tmp/impeccable-views-target/release/impeccable';
 const SCRATCH_HOME = process.env.IMPECCABLE_HOME || '/tmp/impeccable-views-home';
-const WAVE1_BASE = '/Users/paulbakaus/wt/impeccable-evals/ren-2619-launch/output/runs';
+const WAVE1_BASE = parseCliFlag('--wave1-dir')
+  || process.env.VIEWS_WAVE1_DIR
+  || path.join(os.homedir(), 'wt', 'impeccable-evals', 'ren-2619-launch', 'output', 'runs');
 
 const BASES = {
   landing: { html: path.join(REPO_ROOT, 'tests/fixtures/views/clean-landing.html'), http: false },
@@ -464,7 +476,45 @@ function stageFileCase(caseDef, caseDir) {
   return dstHtml;
 }
 
+function validateInputs() {
+  const errors = [];
+  if (!fs.existsSync(BIN)) {
+    errors.push(
+      `Missing impeccable binary: ${BIN}\n` +
+      `  Build with \`cargo build --release -p impeccable\` and set IMPECCABLE_BIN=/path/to/impeccable.`
+    );
+  }
+  const usedBases = [...new Set(RAW_CASES.map((c) => c.base))];
+  const missingWave1 = [];
+  const missingRepo = [];
+  for (const name of usedBases) {
+    const htmlPath = BASES[name]?.html;
+    if (!htmlPath || !fs.existsSync(htmlPath)) {
+      if (['p08', 'p09', 'p10', 'p12'].includes(name)) {
+        missingWave1.push(`  - ${name}: ${htmlPath}`);
+      } else {
+        missingRepo.push(`  - ${name}: ${htmlPath}`);
+      }
+    }
+  }
+  if (missingRepo.length > 0) {
+    errors.push(`Missing repo base fixture(s):\n${missingRepo.join('\n')}`);
+  }
+  if (missingWave1.length > 0) {
+    errors.push(
+      `Missing external wave-1 base page(s) under ${WAVE1_BASE}:\n${missingWave1.join('\n')}\n` +
+      `  These come from the private \`impeccable-evals\` wave-1 output (\`ren-2619-launch/output/runs\`).\n` +
+      `  Supply their root directory via VIEWS_WAVE1_DIR=/path/to/runs or --wave1-dir /path/to/runs.`
+    );
+  }
+  if (errors.length > 0) {
+    console.error(`Cannot build views eval suite (existing ${OUT_ROOT} was left untouched):\n\n${errors.join('\n\n')}`);
+    process.exit(1);
+  }
+}
+
 async function main() {
+  validateInputs();
   fs.rmSync(OUT_ROOT, { recursive: true, force: true });
   fs.mkdirSync(OUT_ROOT, { recursive: true });
   fs.mkdirSync(SCRATCH_HOME, { recursive: true });
