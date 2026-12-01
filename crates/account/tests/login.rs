@@ -303,3 +303,36 @@ fn a_sign_in_that_fails_after_the_callback_never_lands_on_your_setup() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(landings(&fake, 0).is_empty());
 }
+
+#[test]
+fn a_keychain_refresh_while_the_browser_is_open_is_not_a_logout_to_a_source_build() {
+    // Catches (REN-2638 review, Greptile): a source build reads a keychain sign-in
+    // as signed out, so a refresh by the released CLI during its sign-in moved the
+    // generation, looked like a logout, and threw the new sign-in away.
+    let fake = Fake::start();
+    let env = fake.env("keychain-refresh");
+    let account = Account::from_env(&env).unwrap();
+    let state = account.dir().join("state.json");
+    let kept = |generation: u64| {
+        serde_json::json!({
+            "schema": 1, "issuer": account.issuer, "generation": generation, "login": 1,
+            "signed_in": true, "backend": "keychain", "token_endpoint": format!("{}/oauth/token", account.issuer),
+        })
+    };
+    let write = |generation: u64| {
+        impeccable_account::store::write_private(&state, kept(generation).to_string().as_bytes()).unwrap()
+    };
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    write(1);
+    let done = login(
+        &env,
+        &mut |url| {
+            // The released CLI refreshes its keychain sign-in meanwhile.
+            write(2);
+            browser(url)
+        },
+        WAIT,
+    );
+    assert!(done.is_ok(), "{:?}", done.err());
+    assert!(Session::load(&account).is_ok());
+}

@@ -1,0 +1,107 @@
+/*
+ * The detector (`#panel-scan`, driven by popup/popup.js), the same in Chrome's side panel and Firefox's popup, in the
+ * panel's kit (shared/panel-kit.css). One grid; `data-state` says which parts show and where:
+ *   rest, scanning   the headline, Scan this page, the rules it checks
+ *   found            the count, Copy for your agent, Hide outlines, Settings and Scan again (quiet), the list
+ *   clean            the headline, Nothing found, Copy for your agent, Settings and Scan again (quiet)
+ *   blocked          the headline, one line why
+ *   failed           the headline, one line why, Scan again (quiet)
+ * Settings opens its section under the rest (found and clean only).
+ */
+.scan { flex: 1 0 auto; display: grid; grid-template-columns: 1fr 1fr; align-content: start; column-gap: 8px; }
+.scan[hidden] { display: none; }
+.scan > *, .scan-acts > * { display: none; }
+.scan-acts { display: contents; }
+
+.scan-hd { grid-area: hd; margin: 56px 0 24px; font-family: var(--wordmark); font-weight: 200; font-size: 3.1rem; line-height: .98; color: var(--ink); text-wrap: balance; }
+.scan-go { grid-area: go; }
+.rule-chips { grid-area: chips; min-height: 66px; margin-top: 16px; flex-wrap: wrap; align-content: flex-start; gap: 6px; list-style: none; padding: 0; }
+.rule-chips li { padding: 5px 10px; border-radius: 8px; background: var(--paper-deep); font-size: 13px; line-height: 18px; color: var(--text); }
+.rule-chips li.more { padding-left: 2px; background: none; color: var(--muted); }
+.scan-line { grid-area: line; margin-top: 12px; font-size: 13px; line-height: 18px; color: var(--vermilion); text-wrap: balance; }
+.scan-line:empty { margin: 0; }
+.scan-clean { grid-area: clean; margin-bottom: 20px; font-size: 15px; line-height: 1.45; color: var(--text); }
+
+.scan[data-state="rest"], .scan[data-state="scanning"] { grid-template-areas: "hd hd" "go go" "chips chips" "line line"; }
+.scan[data-state="clean"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "hd hd hd" "clean clean clean" "copy copy copy" "set . go" "line line line" "prefs prefs prefs"; }
+.scan[data-state="blocked"] { grid-template-areas: "hd hd" "line line"; }
+.scan[data-state="failed"] { grid-template-areas: "hd hd" "line line" "go go"; }
+/* Found: three quiet controls on one row, Hide outlines and Scan again on the edges, Settings between. */
+.scan[data-state="found"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "count count count" "copy copy copy" "toggle set go" "line line line" "list list list" "prefs prefs prefs"; }
+/* What each state shows (everything else in `.scan` stays out of the grid). */
+.scan:not([data-state="found"]) .scan-hd, .scan[data-state="clean"] .scan-clean, .scan[data-state="found"] .findings-list { display: block; }
+.scan:is([data-state="rest"], [data-state="scanning"]) .rule-chips, .scan[data-state="found"] .count { display: flex; }
+.scan:not([data-state="blocked"]) .scan-go, .scan[data-state="found"] .scan-acts > .btn, .scan[data-state="clean"] :is(#btn-copy-all, #btn-settings) { display: inline-flex; }
+.scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:not([hidden]) { display: block; }
+.scan .scan-line { display: block; }
+
+/* Scan this page: the big gold button, its arrow, or the dots while it works. */
+.scan-go .dots, .scan-go[aria-busy="true"] .arrow { display: none; }
+.scan-go[aria-busy="true"] .dots { display: inline-flex; }
+.scan-go .dots i { background: var(--on-gold); }
+.scan[data-state="blocked"] .scan-line { color: var(--text); font-size: 15px; line-height: 1.45; }
+
+/* Quiet controls: words in the panel's ink, a soft grey on hover. Scan again, once there is something to show. */
+.scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go, .scan #btn-toggle, .scan #btn-settings {
+  width: auto; height: 36px; padding: 0 10px; gap: 6px; justify-content: center; justify-self: center; border-radius: 10px;
+  background: none; box-shadow: none; color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go:hover, .scan #btn-toggle:not(:disabled):hover, .scan #btn-settings:hover { background: var(--paper-deep); color: var(--ink); }
+.scan #btn-settings[aria-expanded="true"] { color: var(--ink); }
+.scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go .dots i { background: var(--gold); }
+.scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go .arrow { display: none; }
+.scan[data-state="failed"] .scan-go { justify-self: start; margin: 8px 0 0 -10px; }
+/* The row's outer words line up with the edges above them (each quiet button carries 10px of padding). */
+.scan #btn-toggle { grid-area: toggle; margin: 6px 0 0 -10px; justify-self: start; }
+.scan:is([data-state="found"], [data-state="clean"]) .scan-go { margin: 6px -10px 0 0; justify-self: end; }
+.scan #btn-settings { grid-area: set; margin-top: 6px; }
+.scan[data-state="clean"] #btn-settings { justify-self: start; margin-left: -10px; }
+.scan #btn-copy-all { grid-area: copy; width: 100%; height: 44px; margin-top: 16px; }
+
+/* Found: the count, small, as one line. */
+.count { grid-area: count; align-items: baseline; gap: 10px; margin-top: 8px; }
+.count-number { font-family: var(--wordmark); font-weight: 200; font-size: 3.5rem; line-height: .9; color: var(--ink); font-variant-numeric: tabular-nums; }
+.count-label { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--text); }
+
+/* The findings list (shared/findings-list.js): a rule a row, opening to its elements. */
+.findings-list { grid-area: list; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.fl-group + .fl-group { margin-top: 16px; }
+.fl-h { margin: 0 0 4px 10px; font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.fl-rules, .fl-els { list-style: none; margin: 0; padding: 0; }
+.fl-head { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; text-align: left; color: var(--ink); }
+.fl-head:hover, .fl-head[aria-expanded="true"] { background: var(--paper-deep); }
+.fl-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; line-height: 1.35; }
+.fl-n { flex: none; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.fl-head::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 2px 3px 0; border-right: 1.5px solid var(--mute-deep); border-bottom: 1.5px solid var(--mute-deep); transform: rotate(45deg); }
+.fl-head[aria-expanded="true"]::after { margin: 3px 2px 0 0; transform: rotate(-135deg); }
+.fl-els { padding: 4px 0 8px 10px; }
+.fl-els[hidden] { display: none; }
+.fl-el { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 8px; text-align: left; }
+button.fl-el:hover, button.fl-el:focus-visible { background: var(--gold-wash); }
+.fl-sel { font-family: var(--mono); font-size: 12px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.fl-detail { font-size: 12px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Turn this rule off: the last line of an opened rule, quiet, at the elements' edge. */
+.fl-mute { margin-top: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.fl-mute:hover, .fl-mute:focus-visible { background: var(--paper-deep); color: var(--ink); }
+
+/* Settings: a row a setting, its words at the list's edge, its control at the right. */
+.scan-prefs { grid-area: prefs; margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.pref { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px; font-size: 14px; line-height: 1.35; color: var(--ink); }
+.pref-seg { flex: none; display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--paper-deep); }
+.pref-seg button { min-width: 44px; height: 28px; border-radius: 7px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: center; }
+.pref-seg button:hover { color: var(--ink); }
+.pref-seg button[aria-checked="true"] { background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px oklch(13% 0 0 / .12); }
+/* The switch: a recessed track, a paper knob whose dot lights gold when on. */
+.switch { position: relative; flex: none; width: 36px; height: 22px; border-radius: 11px; background: var(--gray); box-shadow: inset 0 1px 2px oklch(13% 0 0 / .14); }
+.switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--paper-raised); box-shadow: 0 1px 2px oklch(13% 0 0 / .2); transition: transform .18s var(--ease); }
+.switch::after { content: ""; position: absolute; top: 9px; left: 9px; width: 4px; height: 4px; border-radius: 50%; background: var(--gray-2); transition: transform .18s var(--ease), background-color .18s var(--ease); }
+.switch[aria-checked="true"]::before, .switch[aria-checked="true"]::after { transform: translateX(14px); }
+.switch[aria-checked="true"]::after { background: var(--gold); }
+@media (prefers-reduced-motion: reduce) { .switch::before, .switch::after { transition: none; } }
+.rules-off { margin-top: 12px; }
+.rules-off[hidden] { display: none; }
+.off-list { list-style: none; margin: 0; padding: 0; }
+.off-list li { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-left: 10px; font-size: 14px; line-height: 1.35; color: var(--ink); }
+.off-list span { min-width: 0; overflow-wrap: anywhere; }
+.off-on { flex: none; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.off-on:hover { background: var(--paper-deep); color: var(--ink); }

@@ -1,8 +1,11 @@
 name: Sync Generated Provider Output
 
+# The generated copies (plugin/ and the harness dirs) are what marketplace, `npx skills`, submodule and
+# direct-repo users install, so they change only at a skill release. Source on main runs ahead of them; this
+# workflow regenerates them on a `release/…` branch (or a branch it is dispatched on), never on main.
 on:
   push:
-    branches: [main, next]
+    branches: ['release/**']
     paths:
       - ".claude-plugin/**"
       - "cli/engine/**"
@@ -54,6 +57,13 @@ jobs:
   sync:
     runs-on: namespace-profile-impeccable
     steps:
+      # A sync on main would publish unreleased skill text to everyone who installs from the repo.
+      - name: Refuse main
+        if: github.ref_name == 'main'
+        run: |
+          echo "::error title=Not on main::The generated copies change only at a skill release. Run this on the release/… branch of the release pull request."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,7 +105,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The branch that was pushed: `next` as work lands, main when a release promotes it.
+          # The release branch that was pushed (or the branch the run was dispatched on).
           branch="${GITHUB_REF_NAME}"
 
           # A push can lose the race against a human commit landing on the branch

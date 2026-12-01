@@ -129,7 +129,7 @@ components:
 
 **Creative North Star: "Paper and Instruments"**
 
-Surfaces are neutral paper (chroma 0) and type is ink: no warm cast, no dark section backgrounds. Gold is jewelry. A raised or dark surface is something you operate: a recessed track, a raised cap, a lit gold dot. One light theme everywhere, including inside dark DevTools, where the panel is a sheet laid on the tool with a hardened ink seam.
+Surfaces are neutral paper (chroma 0) and type is ink: no warm cast, no dark section backgrounds. Gold is jewelry. A raised or dark surface is something you operate: a recessed track, a raised cap, a lit gold dot. One light theme everywhere.
 
 **Key Characteristics:**
 - Chroma-0 paper and ink; color appears only as gold jewelry, patina state or vermilion failure.
@@ -143,7 +143,7 @@ Surfaces are neutral paper (chroma 0) and type is ink: no warm cast, no dark sec
 
 **The Gold Text Is a Bug Rule.** Gold at 84% lightness lands under 2:1 on paper. Text that has to be colored is patina-deep, which clears 4.5:1. Text on a gold fill is on-gold.
 
-**The Severity Rule.** AI tell is the gold tag and a lit gold dot, quality is a patina dot with patina-deep text, failure is vermilion. In the detector surfaces (popup, DevTools panel and sidebar) vermilion marks only a scan that did not run; the walks panel also uses it for a risky step and a failed walk.
+**The Severity Rule.** AI tell is the gold tag and a lit gold dot, quality is a patina dot with patina-deep text, failure is vermilion. In the detector (Chrome's side panel, Firefox's popup) vermilion marks only a scan that did not run; the walks panel also uses it for a risky step and a failed walk.
 
 ## Typography
 
@@ -167,7 +167,8 @@ Small and exact on the detector surfaces: 3px on tags, chips, rows and tool caps
 
 ## Components
 
-- **Segmented control and switch:** gray recessed track, paper-raised cap with cap lift, a gray-2 dot that lights gold with the LED when selected or on.
+- **Segmented control:** paper-deep track, the picked cap paper-raised with a soft lift, as the side panel's.
+- **Switch:** gray recessed track, a paper knob whose gray-2 dot lights gold when on.
 - **Tool button:** 26px, transparent at rest; hovered or held it becomes a raised cap; held shows a 4px lit dot.
 - **Finding row:** ink name, patina-deep mono selector, muted description; paper-deep on hover.
 - **Tag:** mono 9px uppercase, ink on gold for an AI tell, gray and muted for quality.
@@ -188,8 +189,7 @@ Small and exact on the detector surfaces: 3px on tags, chips, rows and tool caps
 
 - `extension/shared/kinpaku.css`: the `--ks-*` tokens, doctrine, tag, mark, focus.
 - `extension/popup/popup.css`: popup count, buttons, bundled faces.
-- `extension/devtools/panel.css`: toolbar, findings, segmented control, switch.
-- `extension/devtools/sidebar.css`: findings on the selected element.
+- `extension/shared/scan.css`: the detector (side panel and popup): findings list, Settings, segmented control, switch.
 - `extension/walks/panel/panel.css`: walks side panel, with its own copied tokens.
 - `ui/component-review/vendor/kinpaku-tokens.css`: vendored site tokens; never edit.
 - `ui/component-review/vendor/kinpaku-kit.css`: vendored site kit; never edit.

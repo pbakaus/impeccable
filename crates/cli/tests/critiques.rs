@@ -25,8 +25,16 @@ fn login(env: &HashMap<String, String>) {
     login_with(env, &[]);
 }
 
+/// Every upload kind switched on, as `impeccable uploads on all` at the person's terminal saves it.
+fn consent(env: &HashMap<String, String>) {
+    let account = impeccable_account::config::Account::from_env(env).unwrap();
+    impeccable_account::uploads::seed(&account, &impeccable_account::uploads::Kind::ALL);
+}
+
 /// `extra`: `--force` for a second sign-in to an account already signed in.
 fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
+    // The person's yes to every upload kind (REN-2530), saved before the sign-in so its scan may go too.
+    consent(env);
     let args: Vec<&str> = ["login", "--no-browser"].iter().chain(extra).copied().collect();
     let mut child = impeccable(
         env,
@@ -45,7 +53,7 @@ fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
     assert!(child.wait().unwrap().success());
 }
 
-const META: &str = r#"{"target":"Pricing","total_score":24,"max_score":32,"na_heuristics":"7,10","p0_count":1,"p1_count":2,"p2_count":3,"p3_count":4,"title":"Pricing plans","heuristics":[{"n":1,"score":4},{"n":2,"score":3}]}"#;
+const META: &str = r#"{"target":"Pricing","total_score":24,"max_score":32,"na_heuristics":"7,10","p0_count":1,"p1_count":2,"p2_count":3,"p3_count":4,"title":"Pricing plans","heuristics":[{"n":1,"score":4},{"n":2,"score":3},{"n":3,"score":3},{"n":4,"score":3},{"n":5,"score":3},{"n":6,"score":3},{"n":8,"score":2},{"n":9,"score":3}]}"#;
 fn write(env: &HashMap<String, String>, root: &Path) -> Output {
     impeccable(
         env,
@@ -101,7 +109,10 @@ fn only_new_reports_upload_and_explicit_off_wins() {
     assert_eq!(b["score"], serde_json::json!({"total":24,"max":32}));
     assert_eq!(b["na"], serde_json::json!([7, 10]));
     assert_eq!(b["title"], "Pricing plans");
-    assert_eq!(b["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":2,"score":3}]));
+    assert_eq!(b["heuristics"], serde_json::json!([
+        {"n":1,"score":4}, {"n":2,"score":3}, {"n":3,"score":3}, {"n":4,"score":3}, {"n":5,"score":3},
+        {"n":6,"score":3}, {"n":7,"score":null}, {"n":8,"score":2}, {"n":9,"score":3}, {"n":10,"score":null}
+    ]));
     assert_eq!(
         b["counts"],
         serde_json::json!({"p0":1,"p1":2,"p2":3,"p3":4})
@@ -312,14 +323,15 @@ fn optional_metadata_is_cleaned_without_losing_the_upload() {
         let records = fake.record.lock().unwrap();
         let b = records.critiques.last().expect("upload landed");
         assert_eq!(b.get("title").and_then(|v| v.as_str()), expected.as_deref());
-        assert_eq!(b["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":9,"score":0}]));
+        // A partial list keeps the upload and leaves the panel out.
+        assert!(b["heuristics"].is_null());
         assert!(b["counts"]["p2"].is_null());
         assert!(b["counts"]["p3"].is_null());
         let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap().to_string();
         let saved = std::fs::read_to_string(path).unwrap();
         let front = impeccable_context::critique_storage::parse_frontmatter(&saved);
         assert_eq!(front.get("title").and_then(|v| v.as_str()), expected.as_deref());
-        assert_eq!(front["heuristics"], b["heuristics"]);
+        assert_eq!(front["heuristics"], serde_json::json!([{"n":1,"score":4},{"n":9,"score":0}]));
         assert!(!front.contains_key("p2_count"));
         assert!(!front.contains_key("p3_count"));
     }
@@ -637,9 +649,8 @@ fn repo_labels_use_the_remote_or_folder_name_and_are_omitted_when_invalid() {
         if expected.is_none() {
             assert!(body.get("label").is_none());
         }
-        // Only a repo with no remote names its place: the parent folder (REN-2313).
-        let place = remote.is_none().then(|| root.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())).flatten();
-        assert_eq!(body.get("place").and_then(serde_json::Value::as_str), place);
+        // Never the folder a repository sits in (REN-2530).
+        assert!(body.get("place").is_none(), "{body}");
     }
 }
 
@@ -739,47 +750,39 @@ fn every_save_links_its_critique_and_the_first_on_a_sign_in_says_how_to_stop() {
     assert_eq!(said(&write(&env, root)), "Saved to Impeccable.");
 }
 
-// Catches a sign-in offer, hint or nudge reaching someone who isn't signed in.
 #[test]
-fn signed_out_install_and_critique_never_mention_signing_in() {
+fn signed_out_saves_suggest_signing_in_once_a_day_per_project() {
     let fake = Fake::start();
     let env = fake.env("critique-signed-out");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::create_dir_all(root).unwrap();
-    let mentions = |text: &str| {
-        let text = text.to_ascii_lowercase();
-        ["login", "sign in", "sign-in"].iter().any(|w| text.contains(w))
-    };
+    std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
+    let nudge = "Keep this critique's history: npx impeccable login";
+    assert_eq!(said(&write(&env, root)), nudge);
+    assert_eq!(said(&write(&env, root)), "");
+    // Another project gets its own line the same day.
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("report.md"), "# Report\nCrowded header.").unwrap();
+    assert_eq!(said(&write(&env, &other)), nudge);
+    // Turned off, or in CI: nothing.
+    let mut ci = env.clone();
+    ci.insert("CI".into(), "1".into());
+    assert_eq!(said(&write(&ci, &other)), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+}
 
-    // A local bundle, with the engine binary staged so install stays offline.
-    let bundle = root.join("bundle/.claude/skills/impeccable");
-    std::fs::create_dir_all(bundle.join("scripts")).unwrap();
-    std::fs::write(bundle.join("SKILL.md"), "---\nname: impeccable\n---\n# impeccable\n").unwrap();
-    std::fs::write(bundle.join("scripts/VERSION"), "9.9.9\n").unwrap();
-    std::fs::write(bundle.join("scripts/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
-    if let Some((os, arch)) = impeccable_skills::engine_binary::platform_tag() {
-        let bin = bundle.join(format!("scripts/bin/{os}-{arch}"));
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
-    }
-    let project = root.join("project");
-    std::fs::create_dir_all(project.join(".git")).unwrap();
-    let out = impeccable(&env, &project, &["install", "-y", "--providers=claude", "--scope=project", "--no-hooks"])
-        .env("IMPECCABLE_BUNDLE_PATH", root.join("bundle"))
-        .env("TMPDIR", root)
-        .env("IMPECCABLE_NO_UPDATE_CHECK", "1")
-        .output()
-        .unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "{text}");
-    assert!(text.contains("Done!"), "{text}");
-    assert!(!mentions(&text), "{text}");
-
+#[test]
+fn signed_out_saves_suggest_nothing_while_the_service_has_sign_in_closed() {
+    let fake = Fake::start();
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    let env = fake.env("critique-sign-in-closed");
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
     let out = write(&env, root);
+    assert!(out.status.success());
     assert_eq!(said(&out), "");
-    assert!(!mentions(&String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
 
 const STALE_NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.\n";
@@ -987,6 +990,8 @@ fn an_accepted_variant_records_the_prototype_once_and_never_when_opted_out() {
     )
     .unwrap();
     let accept = || impeccable(&env, root, &["live-accept", "--id", id, "--variant", "1"]).output().unwrap();
+    // Prototypes go under their own switch, with the critiques upload switch off.
+    assert!(impeccable(&env, root, &["uploads", "off", "critiques"]).output().unwrap().status.success());
     // The accept's stdout stays one JSON result and nothing is said on stderr.
     let first = accept();
     assert!(first.status.success());

@@ -24,6 +24,15 @@ use std::time::Duration;
 
 const SERVICE: &str = "impeccable-cli";
 
+/// Only the release workflow's build may touch the OS keychain (REN-2638). macOS
+/// treats every fresh unsigned build as a new app, so a build from source that
+/// asked would put a Keychain prompt on the developer's screen. release-engine.yml
+/// sets this at compile time; every other build keeps sign-ins in the file store.
+const RELEASE_BUILD: bool = option_env!("IMPECCABLE_RELEASE_BUILD").is_some();
+
+/// Said where a source build finds a sign-in it may not read.
+pub const KEYCHAIN_UNREAD: &str = "This impeccable was built from source, so it never reads the keychain, where this sign-in is kept. To sign in, set IMPECCABLE_HOME to a scratch folder and run `IMPECCABLE_CREDENTIAL_STORE=file impeccable login`.";
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
@@ -78,7 +87,7 @@ impl std::fmt::Debug for Secret {
 }
 
 /// Which backend a new sign-in uses: `IMPECCABLE_CREDENTIAL_STORE=file` or
-/// `keychain`, else the platform's keychain where it has one.
+/// `keychain`, else the platform's keychain where this build may use one.
 pub fn chosen_backend(env: &HashMap<String, String>) -> Result<Backend, String> {
     let backend = requested_backend(env)?;
     if backend == Backend::File {
@@ -134,18 +143,31 @@ fn existing_ancestor(path: &Path) -> Option<PathBuf> {
 }
 
 fn requested_backend(env: &HashMap<String, String>) -> Result<Backend, String> {
+    requested_backend_for(env, keychain::AVAILABLE, os_keychain::AVAILABLE)
+}
+
+/// `keychain`: this build may use the OS keychain; `os`: the OS has one.
+fn requested_backend_for(
+    env: &HashMap<String, String>,
+    keychain: bool,
+    os: bool,
+) -> Result<Backend, String> {
     match env
         .get("IMPECCABLE_CREDENTIAL_STORE")
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {
         Some("file") => Ok(Backend::File),
-        Some("keychain") if keychain::AVAILABLE => Ok(Backend::Keychain),
+        Some("keychain") if keychain => Ok(Backend::Keychain),
+        Some("keychain") if os => Err(
+            "This impeccable was built from source, so it never uses the keychain; set IMPECCABLE_CREDENTIAL_STORE=file and IMPECCABLE_HOME to a scratch folder"
+                .into(),
+        ),
         Some("keychain") => Err(
             "This system has no keychain the CLI can use; set IMPECCABLE_CREDENTIAL_STORE=file"
                 .into(),
         ),
-        Some("") | None => Ok(if keychain::AVAILABLE {
+        Some("") | None => Ok(if keychain {
             Backend::Keychain
         } else {
             Backend::File
@@ -259,6 +281,29 @@ impl Store {
             }
         }
     }
+    /// The lock around reading and rewriting the upload switches (`uploads.json`), so two changes at once never
+    /// undo each other.
+    pub(crate) fn uploads_lock_for(home: &Path, wait: Duration) -> Result<Lock, String> {
+        fs::create_dir_all(home).map_err(|e| e.to_string())?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false).no_follow();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(home.join("uploads.lock")).map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock(file)),
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => return Err("another impeccable command is using it; try again".into()),
+            }
+        }
+    }
     pub(crate) fn critique_lock_for(home: &Path, wait: Duration) -> Result<Lock, String> {
         fs::create_dir_all(home).map_err(|e| e.to_string())?;
         let mut options = fs::OpenOptions::new();
@@ -294,7 +339,33 @@ impl Store {
 
     /// [`Store::state`], with a file that is there but can't be read as an
     /// error rather than as no sign-in.
+    ///
+    /// A sign-in kept in the keychain reads as signed out in a build that may
+    /// not use it, so nothing downstream ever asks the keychain for its secret.
     pub fn try_state(&self) -> Result<Option<State>, String> {
+        Ok(self.try_recorded_state()?.map(|mut state| {
+            if state.backend == Backend::Keychain && !keychain::AVAILABLE {
+                state.signed_in = false;
+            }
+            state
+        }))
+    }
+
+    /// Whether a sign-in is kept in the keychain that this build may not read.
+    pub fn keychain_unread(&self) -> bool {
+        !keychain::AVAILABLE
+            && self
+                .recorded_state()
+                .is_some_and(|s| s.signed_in && s.backend == Backend::Keychain)
+    }
+
+    /// The state as written, whatever this build may use: for the sign-in
+    /// lifecycle's generation checks, never to decide that a secret can be read.
+    pub fn recorded_state(&self) -> Option<State> {
+        self.try_recorded_state().ok().flatten()
+    }
+
+    fn try_recorded_state(&self) -> Result<Option<State>, String> {
         let Some(bytes) = read_private(&self.dir.join("state.json"))? else {
             return Ok(None);
         };
@@ -607,8 +678,42 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// The one way to the OS keychain: shut in every build but a release one, so
+/// a build from source never calls into it at all.
 mod keychain {
+    use super::os_keychain as os;
+    pub const AVAILABLE: bool = super::RELEASE_BUILD && os::AVAILABLE;
+    const SHUT: &str = "this impeccable was built from source, so it never uses the keychain";
+
+    pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        if !AVAILABLE {
+            return Err(SHUT.into());
+        }
+        os::get(service, account)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn get_noninteractive(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        if !AVAILABLE {
+            return Err(SHUT.into());
+        }
+        os::get_noninteractive(service, account)
+    }
+    pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+        if !AVAILABLE {
+            return Err(SHUT.into());
+        }
+        os::set(service, account, secret)
+    }
+    pub fn delete(service: &str, account: &str) -> Result<(), String> {
+        if !AVAILABLE {
+            return Ok(());
+        }
+        os::delete(service, account)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os_keychain {
     pub const AVAILABLE: bool = true;
     use security_framework::passwords;
     // errSecItemNotFound
@@ -655,7 +760,7 @@ mod keychain {
 
 /// Windows Credential Manager, generic credentials scoped to this user.
 #[cfg(windows)]
-mod keychain {
+mod os_keychain {
     pub const AVAILABLE: bool = true;
     use std::ffi::c_void;
 
@@ -769,7 +874,7 @@ mod keychain {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-mod keychain {
+mod os_keychain {
     pub const AVAILABLE: bool = false;
     pub fn get(_: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
         Err("no keychain".into())
@@ -860,5 +965,78 @@ mod lock_tests {
         assert!(store.lock_for(Duration::ZERO).is_ok());
         drop(copy);
         std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod release_gate_tests {
+    use super::*;
+
+    fn env(store: Option<&str>) -> HashMap<String, String> {
+        store
+            .map(|s| HashMap::from([("IMPECCABLE_CREDENTIAL_STORE".to_string(), s.to_string())]))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_build_from_source_never_calls_into_the_keychain() {
+        // Catches (REN-2638): every fresh unsigned build is a new app to macOS
+        // Keychain, so a source build reading the sign-in prompted on Paul's screen.
+        // Tests carry no release marker, so they are such a build.
+        assert!(!keychain::AVAILABLE);
+        assert_eq!(requested_backend(&env(None)), Ok(Backend::File));
+        assert_eq!(requested_backend(&env(Some("file"))), Ok(Backend::File));
+        let asked = requested_backend(&env(Some("keychain"))).unwrap_err();
+        assert!(asked.contains("IMPECCABLE_CREDENTIAL_STORE=file"), "{asked}");
+        // The gate answers before the OS is asked; delete finds nothing to remove.
+        assert!(keychain::get(SERVICE, "gate test").is_err());
+        assert!(keychain::set(SERVICE, "gate test", b"x").is_err());
+        assert_eq!(keychain::delete(SERVICE, "gate test"), Ok(()));
+    }
+
+    #[test]
+    fn a_release_build_still_keeps_sign_ins_in_the_keychain() {
+        assert_eq!(requested_backend_for(&env(None), true, true), Ok(Backend::Keychain));
+        assert_eq!(requested_backend_for(&env(Some("keychain")), true, true), Ok(Backend::Keychain));
+        assert_eq!(requested_backend_for(&env(Some("file")), true, true), Ok(Backend::File));
+        // A system with no keychain at all keeps its own answer.
+        assert_eq!(requested_backend_for(&env(None), false, false), Ok(Backend::File));
+        assert!(requested_backend_for(&env(Some("keychain")), false, false)
+            .unwrap_err()
+            .starts_with("This system has no keychain"));
+    }
+
+    #[test]
+    fn a_keychain_sign_in_reads_as_signed_out_in_a_build_from_source() {
+        let home = std::env::temp_dir().join(format!("gate-{}", crate::oauth::random_b64(12)));
+        let store = Store::new(&Account { home: home.clone(), issuer: "http://127.0.0.1:1".into() });
+        let kept = State {
+            foundations: false,
+            taste: true,
+            schema: 1,
+            scopes: Vec::new(),
+            issuer: "http://127.0.0.1:1".into(),
+            generation: 3,
+            signed_in: true,
+            backend: Backend::Keychain,
+            token_endpoint: String::new(),
+            revocation_endpoint: None,
+            login: 3,
+            signed_out_at: 0,
+        };
+        store.write_state(&kept).unwrap();
+        let read = store.state().unwrap();
+        assert!(!read.signed_in);
+        assert_eq!(read.generation, 3);
+        assert!(store.keychain_unread());
+        assert!(matches!(
+            crate::session::Session::load(&store.account),
+            Err(crate::session::SessionError::NotSignedIn)
+        ));
+        // A file sign-in reads as it is.
+        store.write_state(&State { backend: Backend::File, ..kept }).unwrap();
+        assert!(store.state().unwrap().signed_in);
+        assert!(!store.keychain_unread());
+        let _ = fs::remove_dir_all(home);
     }
 }

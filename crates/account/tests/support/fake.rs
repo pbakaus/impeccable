@@ -36,6 +36,10 @@ pub struct Knobs {
     pub worlds: bool,
     /// The service's CLI sign-in also serves /mcp (`impeccable_cli_mcp`), listing the MCP scopes.
     pub cli_mcp: bool,
+    /// The service stops offering sign-in (`impeccable_sign_in_offered` false), as production does before launch.
+    pub sign_in_closed: bool,
+    /// Journeys switched on: `scopes_supported` lists `journeys:start`.
+    pub journeys: bool,
     /// The grant lacks `health:write` (the person unchecked it): uploads 403.
     pub health_denied: bool,
     /// Extra routes, answered before the built-in ones:
@@ -67,6 +71,8 @@ impl Gate {
 #[derive(Default)]
 pub struct Record {
     pub hits: HashMap<String, usize>,
+    /// Requests that used a sign-in: a bearer token, or a refresh token at `/oauth/token`.
+    pub signed: usize,
     pub taste_calls: Vec<serde_json::Value>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
@@ -91,6 +97,8 @@ pub struct Record {
     pub setup_landings: Vec<String>,
     /// The query of each `GET /cli/v1/agents`.
     pub agents_reads: Vec<String>,
+    /// Each JSON body sent to an extra route ([`Fake::route`]), with its path.
+    pub bodies: Vec<(String, serde_json::Value)>,
     codes: HashMap<String, (String, String, String)>,
     grant_scopes: HashMap<u64, String>,
     live_refresh: HashSet<String>,
@@ -164,6 +172,10 @@ impl Fake {
 
     pub fn hits(&self, path: &str) -> usize {
         *self.record.lock().unwrap().hits.get(path).unwrap_or(&0)
+    }
+
+    pub fn signed_requests(&self) -> usize {
+        self.record.lock().unwrap().signed
     }
 
     pub fn route(
@@ -317,6 +329,9 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         .get("authorization")
         .and_then(|a| a.strip_prefix("Bearer "))
         .map(str::to_string);
+    if bearer.is_some() || form.contains_key("refresh_token") {
+        record.lock().unwrap().signed += 1;
+    }
 
     let custom = {
         let k = knobs.lock().unwrap();
@@ -333,6 +348,9 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         if path.starts_with("/cli/") && !authorized {
             (401, vec![], vec![])
         } else {
+            if let Ok(sent) = serde_json::from_slice(&body) {
+                record.lock().unwrap().bodies.push((path.to_string(), sent));
+            }
             c
         }
     } else {
@@ -419,6 +437,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         if k.design { scopes.push("design:write"); }
                         if k.critiques { scopes.push("critiques:write"); }
                         if k.worlds { scopes.push("worlds:read"); }
+                        if k.journeys { scopes.push("journeys:start"); }
                         if k.cli_mcp {
                             for s in ["needs-you:read", "needs-you:write", "personas:read", "personas:write", "taste:read", "taste:write", "journeys:start", "artifacts:write"] {
                                 if !scopes.contains(&s) { scopes.push(s); }
@@ -427,6 +446,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         scopes
                     }),
                     "impeccable_cli_mcp": knobs.lock().unwrap().cli_mcp,
+                    "impeccable_sign_in_offered": !knobs.lock().unwrap().sign_in_closed,
                 }),
             ),
             ("GET", "/app/oauth/authorize") => {
@@ -445,7 +465,8 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "taste:read" => k.taste || k.cli_mcp,
                         "design:write" => k.design,
                         "worlds:read" => k.worlds,
-                        "needs-you:read" | "needs-you:write" | "personas:read" | "personas:write" | "taste:write" | "journeys:start" | "artifacts:write" => k.cli_mcp,
+                        "journeys:start" => k.journeys || k.cli_mcp,
+                        "needs-you:read" | "needs-you:write" | "personas:read" | "personas:write" | "taste:write" | "artifacts:write" => k.cli_mcp,
                         _ => false,
                     })
                 };
@@ -578,11 +599,11 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     ]
                     .into();
                     assert!(
-                        keys.is_superset(&required) && keys.len() <= required.len() + 2,
+                        keys.is_superset(&required) && keys.len() <= required.len() + 1,
                         "{keys:?}"
                     );
                     assert!(
-                        keys.iter().all(|k| required.contains(k) || ["label", "place"].contains(k)),
+                        keys.iter().all(|k| required.contains(k) || *k == "label"),
                         "{keys:?}"
                     );
                     assert_eq!(v["version"], 1);
@@ -590,7 +611,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     assert_eq!(v["repoKey"].as_str().unwrap().len(), 64);
                     assert!(v["productType"].is_null());
                     assert!(v["scannedAt"].as_str().unwrap().ends_with('Z'));
-                    assert!(parse_label(v.get("label")).is_ok() && parse_place(v.get("place")).is_ok(), "{v}");
+                    assert!(parse_label(v.get("label")).is_ok(), "{v}");
                     // The service refuses the whole upload over one unknown id.
                     for (id, state) in v["items"].as_object().unwrap() {
                         assert!(FOUNDATION_IDS.contains(&id.as_str()), "{id}");
@@ -631,18 +652,14 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "changedAt",
                         "text",
                         "sidecar",
-                        "label",
-                        "place"
+                        "label"
                     ]
                     .contains(&k.as_str())));
                     assert_eq!(v["version"], 1);
                     assert_eq!(v["repoKey"].as_str().unwrap().len(), 64);
                     assert_eq!(v["uploadId"].as_str().unwrap().len(), 36);
                     assert_eq!(v["changedAt"].as_str().unwrap().len(), 24);
-                    if let Err(field) = parse_place(v.get("place")) {
-                        record.lock().unwrap().refused.push((field.into(), v));
-                        json(400, serde_json::json!({"error":"invalid_request", "field":field}))
-                    } else if parse_label(v.get("label")).is_err() {
+                    if parse_label(v.get("label")).is_err() {
                         record.lock().unwrap().refused.push(("label".into(), v));
                         json(
                             400,
@@ -702,7 +719,6 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "title",
                         "repoKey",
                         "label",
-                        "place",
                         "branch",
                         "headSha",
                         "pr",
@@ -728,6 +744,20 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         Some(other) => panic!("unknown kind {other}"),
                     }
                     assert!(v["score"]["total"].as_u64().unwrap() <= max);
+                    // As the service parses it: all ten rows, n/a as null, adding up to the total.
+                    if let Some(rows) = v["heuristics"].as_array() {
+                        assert_eq!(rows.len(), 10);
+                        let mut sum = 0;
+                        for (i, row) in rows.iter().enumerate() {
+                            assert_eq!(row["n"].as_u64(), Some(i as u64 + 1));
+                            if na.contains(&row["n"]) {
+                                assert!(row["score"].is_null());
+                            } else {
+                                sum += row["score"].as_u64().filter(|s| *s <= 4).unwrap();
+                            }
+                        }
+                        assert_eq!(sum, v["score"]["total"].as_u64().unwrap());
+                    }
                     for k in ["p0", "p1"] {
                         assert!(v["counts"][k].as_u64().unwrap() <= 100);
                     }
@@ -1036,7 +1066,6 @@ fn parse_critique_label(body: &serde_json::Value) -> Result<(), &'static str> {
     if let Some(n) = body.get("pr") {
         if !n.as_u64().is_some_and(|n| n >= 1) || !keyed { return Err("pr"); }
     }
-    parse_place(body.get("place"))?;
     Ok(())
 }
 
@@ -1069,7 +1098,6 @@ pub fn parse_scan(b: &serde_json::Value) -> Result<(), &'static str> {
         "fingerprints",
         "truncated",
         "label",
-        "place",
     ];
     if o.keys().any(|k| !KEYS.contains(&k.as_str())) {
         return Err("unknown field");
@@ -1123,20 +1151,10 @@ pub fn parse_scan(b: &serde_json::Value) -> Result<(), &'static str> {
         }
     }
     parse_label(b.get("label"))?;
-    parse_place(b.get("place"))?;
     if serde_json::to_vec(b).unwrap().len() > 256 * 1024 {
         return Err("too_large");
     }
     Ok(())
-}
-
-/// A repository's place (REN-2313): a label of at most 60 characters.
-pub fn parse_place(value: Option<&serde_json::Value>) -> Result<Option<String>, &'static str> {
-    match parse_label(value) {
-        Ok(Some(p)) if p.chars().count() > 60 => Err("place"),
-        Ok(p) => Ok(p),
-        Err(_) => Err("place"),
-    }
 }
 
 /// The service's shared parseLabel (pristine#4721): reject forbidden characters
