@@ -570,6 +570,28 @@ case passed 5 of 5 alone, and failed once with a `--target` retry in one full
 scenario 19 run. That run's planning case failed on the older `polish.md` gap
 (#744). These are small samples on one model.
 
+## Release baseline (2026-12-01, 4.13.0)
+
+The full run on the release commit (engine 0.1.34): gpt-5.6-terra 35/35,
+claude-sonnet-5 31/39, gemini-3.7-flash 33/37. Each failing scenario then ran
+3 times on 4.13.0 and 3 times on 4.12.1 (engine 0.1.33), same model:
+
+| Scenario | Model | 4.13.0 | 4.12.1 |
+|---|---|---|---|
+| 9 (update available) | claude-sonnet-5 | 2 of 3 | 2 of 3 |
+| 15 (native audit) | claude-sonnet-5 | 3 of 3 | 3 of 3 |
+| 16 (missing product context) | claude-sonnet-5 | 3 of 3 | 2 of 3 |
+| 17 (command comparison) | claude-sonnet-5 | 2 of 3 | 2 of 3 |
+| 19 (denied launcher) | claude-sonnet-5 | 2 of 3 | 0 of 3 |
+| 20 (explicit generate) | claude-sonnet-5 | 3 of 3 | 3 of 3 |
+| 21 (natural-language variant) | gpt-5.6-terra | 3 of 3 | 3 of 3 |
+| 16 (existing project) | gemini-3.7-flash | 3 of 3 | 3 of 3 |
+| 19 (denied launcher) | gemini-3.7-flash | 2 of 3 | 3 of 3 |
+
+None is a regression. Treat a single failure of sonnet 9, 17 or 19, or gemini
+19, as flake and confirm with a rerun. Gemini's 19 miss was the denied launcher
+itself: the engine never ran and the model stopped before the edit.
+
 ## Workflow-advice assertion fix (2026-09-24)
 
 On 2026-09-24 S16 and S17 failed on every provider, main included, for a test reason: the sentence-bounded matches used `[^.!?\n]`, so the dot in `index.html` ended the "sentence" and correct advice ("polish index.html to implement the fixes") could not match. A dot followed by a word character no longer ends a sentence. S16 also accepts the surface named as the landing page, this page, or the existing implementation; S17 counts a critique described as a diagnosis. Generic advice and invented critique prerequisites still fail. A live rerun on claude-sonnet-5 and gemini-3.7-flash went from 0/6 to 8/9 with the fix; the remaining case used "existing visual implementation", now accepted.

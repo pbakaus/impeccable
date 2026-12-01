@@ -1,6 +1,6 @@
 {
   "name": "impeccable",
-  "version": "4.12.1",
+  "version": "4.13.0",
   "author": "Paul Bakaus",
   "description": "Design skills, commands, and anti-pattern detection for AI coding agents",
   "keywords": [
@@ -84,11 +84,11 @@
     "build:component-review": "bun scripts/build-component-review.mjs"
   },
   "optionalDependencies": {
-    "@impeccable/cli-darwin-arm64": "0.1.33",
-    "@impeccable/cli-darwin-x64": "0.1.33",
-    "@impeccable/cli-linux-x64": "0.1.33",
-    "@impeccable/cli-linux-arm64": "0.1.33",
-    "@impeccable/cli-windows-x64": "0.1.33"
+    "@impeccable/cli-darwin-arm64": "0.1.34",
+    "@impeccable/cli-darwin-x64": "0.1.34",
+    "@impeccable/cli-linux-x64": "0.1.34",
+    "@impeccable/cli-linux-arm64": "0.1.34",
+    "@impeccable/cli-windows-x64": "0.1.34"
   },
   "devDependencies": {
     "@ai-sdk/anthropic": "^4.0.7",
