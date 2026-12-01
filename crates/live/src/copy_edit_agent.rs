@@ -604,6 +604,21 @@ fn removed_agent_message(provider: &str) -> Option<String> {
     })
 }
 
+/// Why Apply cannot start, checked before any staged edit is touched: a
+/// removed agent, or `auto`/`chat` with no chat session polling.
+pub fn apply_refusal(env: &Env, chat_available: &dyn Fn() -> bool) -> Option<String> {
+    let mode = env
+        .get("IMPECCABLE_LIVE_COPY_AGENT")
+        .map(|raw| impeccable_context::util::js_trim(raw).to_lowercase())
+        .filter(|mode| !mode.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    if let Some(message) = removed_agent_message(&mode) {
+        return Some(message);
+    }
+    (matches!(mode.as_str(), "auto" | "chat") && !chat_available())
+        .then(|| NO_CHAT_SESSION.to_string())
+}
+
 /// JS: chooseCopyEditAgent({ env, chatAvailable }). `auto` (the default) and
 /// `chat` mean the chat agent; `mock` and `off` are for tests.
 pub fn choose_copy_edit_agent(
