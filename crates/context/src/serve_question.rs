@@ -535,15 +535,14 @@ pub struct ApiRoll<'a> {
     pub mode: Option<&'a str>,
     pub register: Option<&'a str>,
     pub pool_revision: Option<&'a str>,
-    pub hand_id: Option<&'a str>,
 }
 
 /// Records a concept-seed roll for the next decision page under its seed
 /// `reference`. Best effort: a roll never fails because its record could
 /// not be written. A roll the API dealt (`api`) also records `"source":
-/// "api"`, its `poolRevision`, `handId`, `mode` and `register`, which the
+/// "api"`, its `poolRevision`, `mode` and `register`, which the
 /// page carries into its hand (`roll_seed`) so the picker can send the
-/// choice ping itself. The questions directory ignores itself before the
+/// round report itself. The questions directory ignores itself before the
 /// record is written.
 pub fn record_roll(cwd: &str, scope: &str, reference: Option<&str>, reroll: usize, worlds: &[Value], api: Option<&ApiRoll>) {
     let qdir = jsp::join(&[cwd, ".impeccable", "questions"]);
@@ -560,9 +559,6 @@ pub fn record_roll(cwd: &str, scope: &str, reference: Option<&str>, reroll: usiz
         record["source"] = json!("api");
         if let Some(p) = a.pool_revision.filter(|p| crate::telemetry::valid_pool_revision(p)) {
             record["poolRevision"] = json!(p);
-        }
-        if let Some(h) = a.hand_id.filter(|h| crate::telemetry::valid_hand_id(h)) {
-            record["handId"] = json!(h);
         }
         if let Some(m) = a.mode {
             record["mode"] = json!(m);
@@ -773,7 +769,7 @@ fn roll_seed(roll: Option<&str>, payload: &Value) -> Option<Value> {
         return None;
     }
     let mut seed = Map::new();
-    for k in ["key", "seed", "scope", "reroll", "mode", "register", "poolRevision", "handId", "source"] {
+    for k in ["key", "seed", "scope", "reroll", "mode", "register", "poolRevision", "source"] {
         if let Some(v) = record.get(k).filter(|v| !v.is_null()) {
             seed.insert(k.into(), v.clone());
         }
@@ -3995,7 +3991,7 @@ mod tests {
         assert_eq!(parse_request_url("/x/../answer"), Some(("/answer".into(), String::new())));
     }
 
-    /// A stand-in `/api/chosen`: records each body with its client header.
+    /// A stand-in `/api/round`: records each body with its client header.
     fn chosen_api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}/api", server.server_addr().to_ip().unwrap().port());
@@ -4101,8 +4097,8 @@ mod tests {
         // What concept-seed leaves after an API roll, then what --start does with it.
         let ledger = crate::telemetry::Ledger::new(&Env::from([("IMPECCABLE_SEED_SALT".to_string(), "test-salt".to_string())]), &cwd);
         let deal = |n: usize| {
-            ledger.record_key("seed-1");
-            record_roll(&cwd, "direction", ledger.reference("seed-1").as_deref(), n, worlds.as_array().unwrap(), Some(&ApiRoll { mode: Some("persuade"), register: None, pool_revision: Some("0123456789ab"), hand_id: Some("00112233445566778899aabbccddeeff") }));
+            ledger.record_key("seed-1", None);
+            record_roll(&cwd, "direction", ledger.reference("seed-1").as_deref(), n, worlds.as_array().unwrap(), Some(&ApiRoll { mode: Some("persuade"), register: None, pool_revision: Some("0123456789ab") }));
             ledger.record_round("seed-1", &round(n));
             let roll = read_roll(&qdir);
             let _ = std::fs::remove_file(hand_file(&qdir, "pk"));
@@ -4116,9 +4112,10 @@ mod tests {
         assert_eq!(answer_on_page(&dir, &payload, "challenger-teletext", &[("IMPECCABLE_API_URL", &base), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), 0);
         let got = seen.lock().unwrap().clone();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].0, format!("impeccable/{}+engine test", env!("CARGO_PKG_VERSION")));
+        assert_eq!(got[0].0, format!("impeccable/{} test", crate::telemetry::coarse_version(env!("CARGO_PKG_VERSION")).unwrap()));
         let r0 = ledger.round("seed-1", Some(0)).unwrap();
-        assert_eq!(got[0].1, format!(r#"{{"chosenId":"teletext-service","key":"seed-1","scope":"direction","mode":"persuade","kind":"challenger","option":1,"reroll":0,"poolRevision":"0123456789ab","handId":"00112233445566778899aabbccddeeff","pingId":"{}","kindSource":"explicit","source":"picker"}}"#, r0.ping_id.clone().unwrap()));
+        assert_eq!(got[0].1, r#"{"v":1,"scope":"direction","mode":"persuade","dealt":["teletext-service","microfiche-reader"],"chosen":"teletext-service","kind":"challenger","rerolls":"0","source":"picker"}"#);
+        assert!(!got[0].1.contains("seed-1") && !got[0].1.contains(r0.ping_id.as_deref().unwrap()), "no key and no id leaves the machine");
         assert_eq!(r0.recorded.as_deref(), Some("picker"));
         // The agent's rerun for the same round sends nothing.
         let home = dir.join("home").to_string_lossy().into_owned();
@@ -4149,12 +4146,14 @@ mod tests {
         assert_eq!(agent(&[], &["--kind", "assigned", "--from", "seed-1", "--scope", "direction", "--reroll", "4"]), "choice already recorded\n");
         confirm.join().unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1);
-        // One that never resolves: past the deadline the rerun sends, under the same pingId.
+        // One that never resolves: past the deadline the rerun sends nothing. The
+        // server keeps totals and cannot drop a double, so the report is lost
+        // rather than the round counted twice.
         deal(5);
-        let pending = ledger.claim("seed-1", 5).unwrap();
-        assert_eq!(agent(&[("IMPECCABLE_API_TIMEOUT", "300")], &["--kind", "assigned", "--from", "seed-1", "--scope", "direction", "--reroll", "5"]), "choice recorded\n");
-        assert!(seen.lock().unwrap().last().unwrap().1.contains(&format!(r#""pingId":"{}""#, pending.ping_id.unwrap())));
-        assert_eq!(ledger.round("seed-1", Some(5)).unwrap().recorded.as_deref(), Some("agent"));
+        ledger.claim("seed-1", 5).unwrap();
+        assert_eq!(agent(&[("IMPECCABLE_API_TIMEOUT", "300")], &["--kind", "assigned", "--from", "seed-1", "--scope", "direction", "--reroll", "5"]), "choice ping skipped\n");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(ledger.round("seed-1", Some(5)).unwrap().recorded.as_deref(), Some("pending"));
 
         // Opted out: no ping and no mark, so nothing claims the round.
         let sent_before = seen.lock().unwrap().len();
@@ -4175,7 +4174,7 @@ mod tests {
             sleep_ms(20);
         }
         let r3 = ledger.round("seed-1", Some(3)).unwrap();
-        assert_eq!(seen.lock().unwrap().last().unwrap().1, format!(r#"{{"key":"seed-1","scope":"direction","mode":"persuade","kind":"reroll","reroll":3,"poolRevision":"0123456789ab","handId":"00112233445566778899aabbccddeeff","pingId":"{}","kindSource":"explicit","source":"picker"}}"#, r3.ping_id.clone().unwrap()));
+        assert_eq!(seen.lock().unwrap().last().unwrap().1, r#"{"v":1,"scope":"direction","mode":"persuade","dealt":["teletext-service","microfiche-reader"],"kind":"reroll","rerolls":"3+","source":"picker"}"#);
         assert_eq!(r3.recorded.as_deref(), Some("picker"));
 
         // A ping that cannot leave the machine clears its mark for the agent's rerun.
