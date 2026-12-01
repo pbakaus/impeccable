@@ -224,6 +224,7 @@ fn signing_in_again_names_the_new_sign_in_when_it_ends_the_old_one() {
     let r = fake.record.lock().unwrap();
     assert_eq!(r.revoked, [first, second.clone()].concat());
     assert_eq!(r.successors, vec![Some(second[0].clone()), None]);
+    assert_eq!(r.reasons, vec![None, Some("logout".to_string())]);
 }
 
 #[test]
