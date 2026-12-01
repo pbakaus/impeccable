@@ -1,0 +1,182 @@
+// The Alignment tab's marks on the page (REN-2750). At rest, only the edges that are off: the edge to meet as an ink
+// dashed hairline, the edge that is off in patina, and how far in a small tag in the gutter beside it. Focused (a row
+// hovered in the panel), the rest of the page dims around that one miss and a loupe magnifies the gap from a capture
+// of the visible tab taken before the dim.
+//
+// Draws from a Measurement's findings alone (crates/foundation/src/instruments.rs): document coordinates, so the layer
+// scrolls with the page. One host element with a closed shadow root, so no page style reaches it and it reaches no
+// page style; it never takes a click. A classic script for the content world; sets globalThis.__impeccableAlign.
+(() => {
+  if (globalThis.__impeccableAlign) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  // The Kinpaku tokens the marks use (extension/shared/kinpaku.css): patina for what is off, ink for what to meet.
+  const INK = 'oklch(13% 0 0)';
+  const PATINA = 'oklch(46% 0.08 188)';
+  const PATINA_WASH = 'oklch(70% 0.12 188 / 0.10)';
+  const PAPER_DIM = 'oklch(97.8% 0 0 / 0.78)';
+  const ARROW = { left: '←', right: '→', up: '↑', down: '↓' };
+  const ZOOM = 6;
+  const LOUPE = 168;
+
+  let host = null;
+  let svg = null;
+  let marks = null;
+  let dim = null;
+  let loupe = null;
+  let findings = [];
+
+  const el = (tag, attrs, parent) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    parent?.append(n);
+    return n;
+  };
+  const size = () => ({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight });
+
+  function mount() {
+    if (host?.isConnected) return;
+    host = document.createElement('impeccable-align');
+    host.style.cssText = 'all:initial;position:absolute;left:0;top:0;width:0;height:0;z-index:2147483646;pointer-events:none';
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      svg { position:absolute; left:0; top:0; overflow:visible; pointer-events:none; }
+      .tag { font: 600 11px/1 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; }
+      .loupe { position:absolute; width:${LOUPE}px; height:${LOUPE}px; border-radius:12px; overflow:hidden; background:#fff no-repeat;
+        box-shadow: 0 1px 1px oklch(13% 0 0 / 0.06), 0 6px 18px oklch(13% 0 0 / 0.14); outline:1px solid oklch(13% 0 0 / 0.12);
+        opacity:0; transform:scale(.96); transition: opacity 140ms cubic-bezier(0.2,0.8,0.2,1), transform 140ms cubic-bezier(0.2,0.8,0.2,1); }
+      .loupe.on { opacity:1; transform:none; }
+      .loupe .px { position:absolute; right:8px; bottom:8px; color:#fff; background:${PATINA}; padding:3px 6px; border-radius:3px; }
+      @media (prefers-reduced-motion: reduce) { .loupe { transition:none; } }
+    `;
+    svg = el('svg', {});
+    // The dim lies over the marks, so a focused miss stands alone: every other mark dims with the page.
+    marks = el('g', {}, svg);
+    dim = el('g', {}, svg);
+    loupe = document.createElement('div');
+    loupe.className = 'loupe';
+    root.append(style, svg, loupe);
+    document.documentElement.append(host);
+  }
+
+  /** A tag that ends at x, in the gutter left of the edge it names, so it never covers the text. */
+  function tag(parent, x, y, text) {
+    const t = el('text', { x, y, fill: '#fff', class: 'tag', 'dominant-baseline': 'middle', 'text-anchor': 'end' }, parent);
+    t.textContent = text;
+    const b = t.getBBox();
+    parent.insertBefore(el('rect', { x: b.x - 5, y: b.y - 3, width: b.width + 10, height: b.height + 6, rx: 3, fill: PATINA }), t);
+  }
+
+  /** Where a finding's gap is: the anchor's edge, at the subject's first line. Document coordinates. */
+  function gapOf(f) {
+    const s = f.subject.box;
+    const a = f.anchor?.box ?? s;
+    const vertical = f.fix?.direction === 'left' || f.fix?.direction === 'right';
+    const meet = vertical ? (f.fix.direction === 'left' ? a.x : a.x + a.w) : (f.fix?.direction === 'up' ? a.y : a.y + a.h);
+    return vertical ? { x: meet, y: s.y + Math.min(s.h, 24) / 2, vertical } : { x: s.x + Math.min(s.w, 24) / 2, y: meet, vertical };
+  }
+
+  function drawMarks() {
+    marks.replaceChildren();
+    for (const f of findings) {
+      const s = f.subject.box;
+      const a = f.anchor?.box ?? s;
+      const g = gapOf(f);
+      el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: PATINA_WASH }, marks);
+      if (g.vertical) {
+        const edge = f.fix.direction === 'left' ? s.x : s.x + s.w;
+        const top = Math.min(a.y, s.y) - 10;
+        const bottom = Math.max(a.y + a.h, s.y + s.h) + 10;
+        el('line', { x1: g.x, y1: top, x2: g.x, y2: bottom, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
+        el('line', { x1: edge, y1: s.y, x2: edge, y2: s.y + s.h, stroke: PATINA, 'stroke-width': 2 }, marks);
+        tag(marks, Math.min(g.x, edge) - 10, g.y, `${ARROW[f.fix.direction]} ${f.fix.px}px`);
+      } else {
+        const edge = f.fix?.direction === 'up' ? s.y : s.y + s.h;
+        const left = Math.min(a.x, s.x) - 10;
+        const right = Math.max(a.x + a.w, s.x + s.w) + 10;
+        el('line', { x1: left, y1: g.y, x2: right, y2: g.y, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
+        el('line', { x1: s.x, y1: edge, x2: s.x + s.w, y2: edge, stroke: PATINA, 'stroke-width': 2 }, marks);
+        tag(marks, left - 6, g.y, `${ARROW[f.fix?.direction] ?? ''} ${f.fix?.px ?? f.measure?.value}px`);
+      }
+    }
+  }
+
+  /** Shows a Measurement's findings on the page, replacing any shown before. */
+  function show(measurement) {
+    findings = Array.isArray(measurement?.findings) ? measurement.findings : [];
+    mount();
+    const { w, h } = size();
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    blur();
+    drawMarks();
+  }
+
+  /**
+   * Brings finding `index` into view if it is not, and answers where its gap is in the viewport and the scale of a
+   * capture of the visible tab (device px per CSS px). The panel takes the capture, then calls `focus`.
+   */
+  async function prepare(index) {
+    const f = findings[index];
+    if (!f) return null;
+    const box = f.subject.box;
+    const inView = box.y >= scrollY && box.y + Math.min(box.h, 48) <= scrollY + innerHeight;
+    if (!inView) {
+      scrollTo({ top: Math.max(0, box.y - innerHeight / 3), behavior: 'instant' });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+    return { scrollX, scrollY, width: innerWidth };
+  }
+
+  /** Dims the page around finding `index` and, given a capture of the visible tab, magnifies its gap. */
+  function focus(index, capture) {
+    const f = findings[index];
+    if (!f || !svg) return;
+    blur();
+    const s = f.subject.box;
+    const a = f.anchor?.box ?? s;
+    const pad = 10;
+    // Wide enough on the left to keep the miss's own tag, which sits in the gutter beside its edge, out of the dim.
+    const x = Math.min(a.x, s.x) - pad - 64;
+    const y = Math.min(a.y, s.y) - pad;
+    const r = Math.max(a.x + a.w, s.x + s.w) + pad;
+    const b = Math.max(a.y + a.h, s.y + s.h) + pad;
+    const { w, h } = size();
+    const mask = el('mask', { id: 'imp-align-spot', maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: w, height: h }, el('defs', {}, dim));
+    el('rect', { x: 0, y: 0, width: w, height: h, fill: '#fff' }, mask);
+    el('rect', { x, y, width: r - x, height: b - y, rx: 6, fill: '#000' }, mask);
+    el('rect', { x: 0, y: 0, width: w, height: h, fill: PAPER_DIM, mask: 'url(#imp-align-spot)' }, dim);
+    if (!capture?.dataUrl) return;
+    // The loupe sits beside the spotlight, right of it if there is room, else left; centred on the gap.
+    const g = gapOf(f);
+    const scale = capture.imageWidth / capture.width;
+    const left = r + 24 + LOUPE <= scrollX + innerWidth ? r + 24 : Math.max(scrollX + 8, x - 24 - LOUPE);
+    const top = Math.min(Math.max(g.y - LOUPE / 2, scrollY + 8), scrollY + innerHeight - LOUPE - 8);
+    // The capture is of the viewport: the gap's place in it is its document place less the scroll at capture.
+    const cx = (g.x - capture.scrollX) * scale;
+    const cy = (g.y - capture.scrollY) * scale;
+    const k = ZOOM / scale;
+    loupe.style.left = `${left}px`;
+    loupe.style.top = `${top}px`;
+    loupe.style.backgroundImage = `url("${capture.dataUrl}")`;
+    loupe.style.backgroundSize = `${capture.imageWidth * k}px auto`;
+    loupe.style.backgroundPosition = `${LOUPE / 2 - cx * k}px ${LOUPE / 2 - cy * k}px`;
+    loupe.replaceChildren(Object.assign(document.createElement('span'), { className: 'px tag', textContent: `${f.fix?.px ?? f.measure?.value}px` }));
+    requestAnimationFrame(() => loupe.classList.add('on'));
+  }
+
+  /** Back to the marks alone. */
+  function blur() {
+    dim?.replaceChildren();
+    loupe?.classList.remove('on');
+  }
+
+  /** Takes everything off the page. */
+  function clear() {
+    host?.remove();
+    host = svg = marks = dim = loupe = null;
+    findings = [];
+  }
+
+  globalThis.__impeccableAlign = { show, prepare, focus, blur, clear };
+})();
