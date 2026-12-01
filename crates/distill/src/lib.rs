@@ -4,6 +4,16 @@
 //! engine's own HTML5 parse, CSS Syntax Level 3 tokenizer, and cascade — never
 //! via raw-text regexes, and never without proving a rewrite is safe.
 //!
+//! Enabled by default:
+//! - `codex-grid-background`
+//! - `extreme-negative-tracking`
+//! - `radial-halo`
+//! - `radial-spotlight-glow`
+//!
+//! Experimental (off by default; opt in via `--rule <id>`):
+//! - `dark-glow`
+//! - `gradient-text`
+//!
 //! Defaults to `--dry-run` (prints a unified diff and structured outcome; never
 //! mutates files unless `--write` is explicitly passed).
 
@@ -29,10 +39,18 @@ Deterministically rewrites mechanical AI-slop findings across HTML, CSS, JSX,
 TSX, Vue, and Svelte source files. Defaults to dry-run (never edits without
 --write).
 
+Default rules:
+  codex-grid-background, extreme-negative-tracking, radial-halo,
+  radial-spotlight-glow
+
+Experimental rules (off by default; enable explicitly with --rule <id>):
+  dark-glow, gradient-text
+
 Options:
   --dry-run        Preview unified diffs without modifying files (default)
   --write          Apply rewrites in place
-  --rule <id>      Restrict to one or more rule IDs (repeatable or comma-separated)
+  --rule <id>      Restrict to one or more rule IDs (repeatable or comma-separated;
+                   required to opt into experimental rules)
   --json           Output structured JSON outcome
   -h, --help       Show this help
 ";
@@ -293,17 +311,33 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
     map
 }
 
-/// Strict allowlist of deterministic mechanical slop rules enabled in `distill-fix`.
+/// Proven-clean deterministic mechanical slop rules enabled by default in `distill-fix`.
+pub const DEFAULT_RULES: &[&str] = &[
+    "codex-grid-background",
+    "radial-halo",
+    "radial-spotlight-glow",
+    "extreme-negative-tracking",
+];
+
+/// Experimental rules shipped in `distill-fix` that stay OFF by default and are
+/// reachable only when explicitly requested via `--rule <id>`.
+pub const EXPERIMENTAL_RULES: &[&str] = &[
+    "dark-glow",
+    "gradient-text",
+];
+
+/// Full allowlist of rules accepted by `distill-fix` (`DEFAULT_RULES` by default,
+/// plus `EXPERIMENTAL_RULES` when explicitly named via `--rule <id>`).
 /// Every other slop rule (hero-eyebrow-chip, pulsing-dot, repeating-stripes-gradient,
 /// side-tab, border-accent-on-rounded, em-dash-overuse, bounce-easing,
 /// kicker-above-heading, blinking-cursor, plus creative/style rules) is intentionally
 /// left to the model.
 pub const ALLOWED_RULES: &[&str] = &[
     "codex-grid-background",
-    "dark-glow",
     "radial-halo",
     "radial-spotlight-glow",
     "extreme-negative-tracking",
+    "dark-glow",
     "gradient-text",
 ];
 
@@ -311,12 +345,18 @@ fn filter_effective_rules(
     flagged: &HashSet<String>,
     user_rules: Option<&HashSet<String>>,
 ) -> HashSet<String> {
-    flagged
-        .iter()
-        .filter(|r| ALLOWED_RULES.contains(&r.as_str()))
-        .filter(|r| user_rules.map_or(true, |u| u.contains(r.as_str())))
-        .cloned()
-        .collect()
+    match user_rules {
+        None => flagged
+            .iter()
+            .filter(|r| DEFAULT_RULES.contains(&r.as_str()))
+            .cloned()
+            .collect(),
+        Some(requested) => flagged
+            .iter()
+            .filter(|r| ALLOWED_RULES.contains(&r.as_str()) && requested.contains(r.as_str()))
+            .cloned()
+            .collect(),
+    }
 }
 
 struct HtmlCrossFileInfo {
@@ -1139,12 +1179,16 @@ fn render_text_outcome(outcome: &RunOutcome, io: &mut Io) {
 mod tests {
     use super::*;
 
+    fn all_allowed_rules() -> HashSet<String> {
+        ALLOWED_RULES.iter().map(|s| (*s).to_string()).collect()
+    }
+
     #[test]
     fn dry_run_defaults_to_true_and_never_mutates_file() {
         let dir = std::env::temp_dir().join(format!("distill-unit-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("sample.html");
-        let original = "<!doctype html><html><head><style>\n.hero-title {\n  background: linear-gradient(90deg, #6366f1, #ec4899);\n  -webkit-background-clip: text;\n  background-clip: text;\n  -webkit-text-fill-color: transparent;\n}\n</style></head><body><h1 class=\"hero-title\">Hello</h1></body></html>\n";
+        let original = "<!doctype html><html><head><style>\n.grid-bg {\n  position: absolute;\n  inset: 0;\n  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);\n  background-size: 36px 36px;\n}\n</style></head><body><header><div class=\"grid-bg\"></div><h1>Hello</h1></header></body></html>\n";
         std::fs::write(&file, original).unwrap();
 
         let (mut io, cap) = Io::captured("", dir.clone(), std::collections::HashMap::new());
@@ -1156,6 +1200,34 @@ mod tests {
         assert!(stdout.contains("dry-run (pass --write to apply)"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn experimental_rules_off_by_default_and_enabled_via_explicit_rule_flag() {
+        let html = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.card { background: #1e293b; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.55); }
+.title { background: linear-gradient(90deg, #6366f1, #ec4899); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+</style></head><body><div class="card"><h1 class="title">Hello</h1></div></body></html>"#;
+
+        // Default (`rules: None`): dark-glow and gradient-text are experimental and OFF.
+        let (default_out, default_res) = process_source(html, "exp.html", "html", None);
+        assert!(!default_res.changed, "experimental rules must be off by default: {:?}", default_res.edits);
+        assert_eq!(default_out, html);
+
+        // Explicit `--rule dark-glow`: removes only dark-glow.
+        let only_glow: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+        let (glow_out, glow_res) = process_source(html, "exp.html", "html", Some(&only_glow));
+        assert!(glow_res.changed);
+        assert!(!glow_out.contains("box-shadow:"));
+        assert!(glow_out.contains("background-clip: text;"));
+
+        // Explicit `--rule gradient-text`: removes only gradient-text.
+        let only_grad: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let (grad_out, grad_res) = process_source(html, "exp.html", "html", Some(&only_grad));
+        assert!(grad_res.changed);
+        assert!(grad_out.contains("box-shadow:"));
+        assert!(!grad_out.contains("background-clip: text;"));
     }
 
     #[test]
@@ -1272,7 +1344,7 @@ h2 { font-size: 32px; }
 <button class="btn" data-label="Ask AI">Ask AI</button>
 <h2>Vibe <span class="bg-gradient-to-r from-indigo-500 to-pink-500 bg-clip-text text-transparent">Coded.</span></h2>
 </body></html>"#;
-        let (out, outcome) = process_source(html, "grad-clean.html", "html", None);
+        let (out, outcome) = process_source(html, "grad-clean.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed, "expected gradient-text rewrites");
         assert!(!out.contains("rgba(0, 0, 0, 0)"), "transparent rgba color must be removed: {out}");
         assert!(!out.contains("background-size:"), "dead background-size must be removed: {out}");
@@ -1368,7 +1440,7 @@ body { background: #ffffff; color: #111827; }
 <div class="newsletter">Subscribe</div>
 <button class="btn-primary">Continue</button>
 </body></html>"#;
-        let (out, outcome) = process_source(html, "dark-glow-floor.html", "html", None);
+        let (out, outcome) = process_source(html, "dark-glow-floor.html", "html", Some(&all_allowed_rules()));
         assert!(!outcome.changed, "dark/muted elevation shadows (#16, #19) must not be stripped, got: {:?}", outcome.edits);
         assert_eq!(out, html);
     }
@@ -1386,7 +1458,7 @@ body { background: #0a0c14; color: #fff; }
 <div class="layout-4"><span class="sub">Subtitle</span></div>
 <section class="hero grid-overlay"><h1>Heading</h1></section>
 </body></html>"#;
-        let (out, outcome) = process_source(html, "r5-deadcode.html", "html", None);
+        let (out, outcome) = process_source(html, "r5-deadcode.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed);
         // Empty @media block deleted (#15).
         assert!(!out.contains("@media screen and (min-width: 768px)"), "empty @media block must be removed: {out}");
@@ -1417,7 +1489,7 @@ body { background: #ffffff; color: #111827; }
 <div class="base-rule-shadow" style="box-shadow: rgba(99, 102, 241, 0.6) 0px 0px 28px;">Card</div>
 <button class="swiper-btn-prev">Prev</button>
 </body></html>"#;
-        let (out, outcome) = process_source(html, "dark-glow-guards.html", "html", None);
+        let (out, outcome) = process_source(html, "dark-glow-guards.html", "html", Some(&all_allowed_rules()));
         assert!(!outcome.changed, "inline shadow unmasking class/rule and sole-edge control must be skipped, got edits: {:?}", outcome.edits);
         assert_eq!(out, html);
     }
@@ -1495,7 +1567,7 @@ body { background: #ffffff; color: #111827; }
 <span class="tooltip-text" style="color:transparent;background-image:radial-gradient(circle,#f779c8 0,#ff005b 100%);background-clip:text;webkit-background-clip:text;">Wan 3.0</span>
 <footer><div><svg><path d="M0 0"/></svg><span class="text-xl font-bold bg-gradient-to-r from-indigo-400 to-pink-500 bg-clip-text text-transparent">Playful Game Verse</span></div></footer>
 </body></html>"##;
-        let (out, outcome) = process_source(html, "grad-r4.html", "html", None);
+        let (out, outcome) = process_source(html, "grad-r4.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed);
         // Invalid `webkit-background-clip:text;` cleaned and empty style attribute removed (#23).
         assert!(!out.contains("webkit-background-clip"), "invalid webkit-background-clip must be removed: {out}");
@@ -1514,7 +1586,7 @@ body { background: #0b0f19; color: #fff; }
 .btn--primary { background: #3b82f6; color: #fff; box-shadow: 0 0 0 0 rgba(59,130,246,.5); }
 .btn--primary:hover { transform: translateY(-2px); box-shadow: 0 14px 40px -10px rgba(59,130,246,.7); }
 </style></head><body><button class="btn--primary">Start</button></body></html>"#;
-        let (out, outcome) = process_source(html, "hover-zero.html", "html", None);
+        let (out, outcome) = process_source(html, "hover-zero.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed);
         assert!(!out.contains("box-shadow:"), "both hover glow and zero base transition seed should be removed: {out}");
         assert!(out.contains("transform: translateY(-2px);"), "hover transform lift must be preserved: {out}");
@@ -1697,7 +1769,7 @@ body { background: #0b0d13; color: #fff; }
         let opts = DistillOptions {
             paths: vec![dir.clone()],
             write: true,
-            rules: None,
+            rules: Some(all_allowed_rules()),
             json: false,
         };
         let outcome = execute(&opts).unwrap();
@@ -1821,7 +1893,7 @@ body { background: #0b0d13; color: #fff; }
 <h1><span>Motor Speech</span> <span class="bg-gradient-to-r from-indigo-500 to-pink-500 bg-clip-text text-transparent">Lab</span></h1>
 <h2><span class="bg-gradient-to-r from-sky-400 to-indigo-500 bg-clip-text text-transparent">PACT</span></h2>
 </body></html>"#;
-        let (brand_out, brand_outcome) = process_source(brand_html, "brand-names.html", "html", None);
+        let (brand_out, brand_outcome) = process_source(brand_html, "brand-names.html", "html", Some(&all_allowed_rules()));
         assert!(!brand_outcome.changed, "product-name gradient-text must be skipped: {:?}", brand_outcome.edits);
         assert_eq!(brand_out, brand_html);
 
@@ -1845,7 +1917,7 @@ body { background: #0b0d13; color: #fff; }
 <h2 class="bg-gradient-to-r from-indigo-400 via-pink-500 to-amber-400 bg-clip-text text-transparent bg-[length:200%_auto] animate-gradient font-bold">Ship faster</h2>
 <button class="AskAiButton_play__eJkPS"><span class="AskAiButton_label__4YyvX" data-label="Ask AI">Ask AI</span></button>
 </body></html>"##;
-        let (clean_out, clean_outcome) = process_source(clean_html, "grad-r6.html", "html", None);
+        let (clean_out, clean_outcome) = process_source(clean_html, "grad-r6.html", "html", Some(&all_allowed_rules()));
         assert!(clean_outcome.changed, "expected Round 6 gradient-text cleanups: {:?}", clean_outcome.skipped);
         assert!(clean_out.contains("<h1>Build with API</h1>"), "bare inline span should unwrap cleanly: {clean_out}");
         assert!(!clean_out.contains("animate-shiny"), "dead animate-shiny class must be removed: {clean_out}");
@@ -1878,7 +1950,7 @@ body { background: #0b0d13; color: #fff; }
 <div class="pxl-image-box__content-sub-title">Subtitle</div>
 <span class="other-badge">Tag</span>
 </body></html>"##;
-        let (out, outcome) = process_source(still_used_html, "cochat.html", "html", None);
+        let (out, outcome) = process_source(still_used_html, "cochat.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed, "gradient-text should still be removed: {:?}", outcome.skipped);
         assert!(out.contains("--value-color-1: #957efc;"), "--value-color-1 still used by border-color in same rule must be preserved: {out}");
         assert!(out.contains("--value-color-2: #deb1ff;"), "--value-color-2 still used by .other-badge must be preserved: {out}");
@@ -1895,7 +1967,7 @@ body { background: #0b0d13; color: #fff; }
   -webkit-text-fill-color: transparent;
 }
 </style></head><body><div class="pxl-image-box__content-sub-title">Subtitle</div></body></html>"##;
-        let (out2, outcome2) = process_source(unreferenced_html, "cochat-clean.html", "html", None);
+        let (out2, outcome2) = process_source(unreferenced_html, "cochat-clean.html", "html", Some(&all_allowed_rules()));
         assert!(outcome2.changed);
         assert!(!out2.contains("--value-color-1"), "truly unreferenced --value-color-1 should be removed: {out2}");
         assert!(!out2.contains("--value-color-2"), "truly unreferenced --value-color-2 should be removed: {out2}");
@@ -1911,7 +1983,7 @@ body { background: #f5f5f5; color: #111; }
 .Service[data-astro-cid-u56yct4z].--plus { box-shadow: 0 0 25px #b78f0d66; }
 @media screen and (min-width: 768px) { .Service[data-astro-cid-u56yct4z].--plus { box-shadow: 0 0 32px #b78f0d66; } }
 </style></head><body><a class="Service --plus" data-astro-cid-u56yct4z href="#p">Premium</a></body></html>"##;
-        let (big_out, big_outcome) = process_source(biglobe_html, "biglobe.html", "html", None);
+        let (big_out, big_outcome) = process_source(biglobe_html, "biglobe.html", "html", Some(&all_allowed_rules()));
         assert!(!big_outcome.changed, "modifier rule overriding base shadow must be skipped: {:?}", big_outcome.edits);
         assert_eq!(big_out, biglobe_html);
 
@@ -1922,7 +1994,7 @@ body { background: #0a0a16; color: #fff; }
 .glass { background: rgba(10, 10, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.07); }
 .glow-violet { box-shadow: rgba(139, 92, 246, 0.25) 0px 0px 20px, rgba(139, 92, 246, 0.08) 0px 0px 60px; }
 </style></head><body><div class="glass glow-violet"><h1>SONICSCOPE</h1></div></body></html>"##;
-        let (sonic_out, sonic_outcome) = process_source(sonic_html, "sonic.html", "html", None);
+        let (sonic_out, sonic_outcome) = process_source(sonic_html, "sonic.html", "html", Some(&all_allowed_rules()));
         assert!(sonic_outcome.changed, "expected .glow-violet completely removed: {:?}", sonic_outcome.skipped);
         assert!(!sonic_out.contains(".glow-violet"), "emptied .glow-violet rule must be removed completely: {sonic_out}");
         assert!(!sonic_out.contains("rgba(139, 92, 246, 0.08)"), "outer chromatic halo layer must not leak: {sonic_out}");
@@ -1937,7 +2009,7 @@ body { background: #0a0a16; color: #fff; }
 <h2><span class="italic animate-shiny" style="background-image: linear-gradient(to right, rgb(167, 139, 250) 0%, rgb(139, 92, 246) 50%, rgb(167, 139, 250) 100%); background-size: 200% auto; background-clip: text; -webkit-text-fill-color: transparent; filter: url(&quot;#c3-noise&quot;);">We tell you.</span></h2>
 <h3 class="font-bold bg-gradient-to-r from-indigo-400 to-pink-500 bg-clip-text text-transparent animate-sweep">Sweep text</h3>
 </body></html>"##;
-        let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", None);
+        let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", Some(&all_allowed_rules()));
         assert!(res_r.changed, "expected outreign cleanups: {:?}", res_r.skipped);
         assert!(!out_r.contains("animate-shiny"), "dead animate-shiny must be stripped: {out_r}");
         assert!(out_r.contains("<h3 class=\"font-bold\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3: {out_r}");

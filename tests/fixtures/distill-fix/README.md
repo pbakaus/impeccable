@@ -2,6 +2,12 @@
 
 This corpus evaluates `impeccable distill-fix` for deterministic slop removal with **zero false removals**.
 
+## Rule Defaults
+
+- **Enabled by default:** `codex-grid-background`, `extreme-negative-tracking`, `radial-halo`, `radial-spotlight-glow`.
+- **Experimental (off by default; opt in via `--rule <id>`):** `dark-glow`, `gradient-text`.
+- All other slop rules are left to the model.
+
 ## Structure
 
 - `manifest.json` — ground truth for every case: `split` (`tune` or `held-out`), `rules`, `shouldClear` (expected detector finding reductions), and `mustNotTouch` (exact substrings/markers that MUST remain intact in the rewritten file).
