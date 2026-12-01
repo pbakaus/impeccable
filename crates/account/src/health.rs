@@ -267,6 +267,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
             "items": scan.foundations,
         });
         name_body(&mut foundation_body, repo.label.as_deref());
+        Was::put(repo.was.as_ref(), &mut foundation_body);
         let foundation_result = Client::with_deadline(&account, Duration::from_secs(2))
             .post_json(
                 &format!("{}/cli/v1/foundations", account.issuer),
@@ -274,6 +275,9 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
                 foundation_body,
             );
         synced.foundations = foundation_result.is_ok();
+        if synced.foundations {
+            Was::settled(repo.was.as_ref());
+        }
         match foundation_result {
             Ok(answer) => crate::receipt::saved_first(
                 io,
@@ -305,6 +309,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
     match Client::with_deadline(&account, DEADLINE).post_json(&url, &token, body) {
         Ok(answer) => {
             synced.health = true;
+            Was::settled(repo.was.as_ref());
             crate::receipt::saved(io, crate::receipt::landed(&answer, crate::receipt::page(&account, "design-health", None)), quiet);
             let fresh = Local::read(&io.env).unwrap_or_default();
             if !quiet && fresh.noticed.as_deref() != Some(marker.as_str()) {
@@ -674,6 +679,7 @@ struct Repo {
     key: String,
     stream: String,
     label: Option<String>,
+    was: Option<Was>,
 }
 
 impl Repo {
@@ -700,7 +706,8 @@ impl Repo {
             .or_else(|| git(root, &["rev-parse", "--abbrev-ref", "HEAD"]))?;
         let stream = hex(&hash(&[&key, &branch]));
         let label = repo_name(&top, configured.is_some(), remote.as_deref());
-        Some(Repo { key, stream, label })
+        let was = remote.is_some().then(|| Was::of(&top, env)).flatten();
+        Some(Repo { key, stream, label, was })
     }
 }
 
@@ -733,6 +740,7 @@ pub(crate) struct CritiqueRepo {
     pub head_sha: Option<String>,
     /// The checked-out branch's short name; `None` when HEAD is detached.
     pub branch: Option<String>,
+    pub was: Option<Was>,
 }
 
 /// [`critique_repo`] plus the repository top it read, so a caller needs no second git lookup.
@@ -754,8 +762,13 @@ pub(crate) fn critique_repo_at(
         }
         None => (git_with_timeout(root, &["rev-parse", "--show-toplevel"], short)?, None, None),
     };
-    let remote = git_run(root, &["config", "--get", "remote.origin.url"], short);
-    repo_identity(&top, remote, env).map(|(key, label)| CritiqueRepo { top, key, label, head_sha, branch })
+    // The remote is resolved once (an SSH host can take `ssh -G`'s half second) for the key and `was` alike.
+    let configured = git_run(root, &["config", "--get", "remote.origin.url"], short).ok()?;
+    let resolved = configured.as_deref().and_then(resolve_remote);
+    let pushed = resolved.is_some();
+    let (key, label) = identity_of(&top, configured.is_some(), resolved, env)?;
+    let was = pushed.then(|| Was::of(&top, env)).flatten();
+    Some(CritiqueRepo { top, key, label, head_sha, branch, was })
 }
 
 /// GitHub owner/name using the same bounded origin read and resolver as uploads.
@@ -787,8 +800,18 @@ fn repo_identity(
     env: &std::collections::HashMap<String, String>,
 ) -> Option<(String, Option<String>)> {
     let configured = remote.ok()?;
-    let remote = configured.as_deref().and_then(resolve_remote);
-    let label = repo_name(top, configured.is_some(), remote.as_deref());
+    let resolved = configured.as_deref().and_then(resolve_remote);
+    identity_of(top, configured.is_some(), resolved, env)
+}
+
+/// [`repo_identity`] from a remote already resolved: the key and the name.
+fn identity_of(
+    top: &str,
+    configured: bool,
+    remote: Option<String>,
+    env: &std::collections::HashMap<String, String>,
+) -> Option<(String, Option<String>)> {
+    let label = repo_name(top, configured, remote.as_deref());
     let identity = remote.or_else(|| local_repo_id(top, env))?;
     Some((hex(&Sha256::digest(identity.as_bytes())), label))
 }
@@ -859,9 +882,7 @@ fn output_within(mut command: Command, timeout: Duration, drain: bool) -> Result
 /// by the repo's path, never in the work tree (whose files the repo
 /// controls). A moved repo starts a new trend.
 fn local_repo_id(top: &str, env: &std::collections::HashMap<String, String>) -> Option<String> {
-    let canonical = Path::new(top).canonicalize().ok()?;
-    let name = hex(&Sha256::digest(canonical.to_string_lossy().as_bytes()));
-    let file = impeccable_home(env)?.join("health").join("repos").join(name);
+    let file = local_id_file(top, env)?;
     if let Some(id) = read_id(&file) {
         return Some(id);
     }
@@ -869,6 +890,45 @@ fn local_repo_id(top: &str, env: &std::collections::HashMap<String, String>) -> 
     SystemRandom::new().fill(&mut bytes).ok()?;
     std::fs::create_dir_all(file.parent()?).ok()?;
     publish_id(&file, &hex(&bytes))
+}
+
+/// Where [`local_repo_id`] keeps the id of the repository at `top`.
+fn local_id_file(top: &str, env: &std::collections::HashMap<String, String>) -> Option<std::path::PathBuf> {
+    let canonical = Path::new(top).canonicalize().ok()?;
+    let name = hex(&Sha256::digest(canonical.to_string_lossy().as_bytes()));
+    Some(impeccable_home(env)?.join("health").join("repos").join(name))
+}
+
+/// The key a repository had before it gained an `origin` (REN-2047): the
+/// key its saved local id gave it. Uploads send it as `was` beside the new
+/// key, so the service can move the person's own stream to it. The first
+/// answered upload settles it either way, and the saved id is then removed.
+#[derive(Clone)]
+pub(crate) struct Was {
+    key: String,
+    file: std::path::PathBuf,
+}
+
+impl Was {
+    /// Only reads: a pushed repository never gets a local id of its own.
+    fn of(top: &str, env: &std::collections::HashMap<String, String>) -> Option<Was> {
+        let file = local_id_file(top, env)?;
+        let id = read_id(&file)?;
+        Some(Was { key: hex(&Sha256::digest(id.as_bytes())), file })
+    }
+
+    pub(crate) fn put(was: Option<&Was>, body: &mut Value) {
+        if let Some(was) = was {
+            body["was"] = was.key.clone().into();
+        }
+    }
+
+    /// The service answered an upload that carried it.
+    pub(crate) fn settled(was: Option<&Was>) {
+        if let Some(was) = was {
+            let _ = std::fs::remove_file(&was.file);
+        }
+    }
 }
 
 fn read_id(file: &Path) -> Option<String> {
@@ -1040,6 +1100,7 @@ fn payload(scan: &Scan, repo: &Repo, scan_id: &str, fingerprint_version: u32) ->
         "fingerprints": prints,
     });
     name_body(&mut body, repo.label.as_deref());
+    Was::put(repo.was.as_ref(), &mut body);
     if prints.len() > MAX_FINGERPRINTS || body.to_string().len() > MAX_BYTES {
         body["fingerprints"] = Value::Null;
         body["truncated"] = true.into();
@@ -1199,6 +1260,7 @@ mod tests {
             key: "a".repeat(64),
             stream: "b".repeat(64),
             label: Some("repo".into()),
+            was: None,
         }
     }
 
