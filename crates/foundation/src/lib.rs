@@ -18,6 +18,7 @@ pub mod fdlibm_trig;
 pub mod findings;
 pub mod fonts;
 pub mod inline_ignores;
+pub mod instruments;
 pub mod js;
 pub mod js_ext_a;
 pub mod js_ext_b;

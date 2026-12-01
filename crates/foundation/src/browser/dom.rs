@@ -79,6 +79,56 @@ pub enum DomChild {
     Text(String),
 }
 
+/// One glyph of a text block as the instruments read it, in client
+/// coordinates: where its advance starts (`origin`, the Range rect's left)
+/// and where its ink starts (`ink_left`, the origin less the glyph's
+/// `actualBoundingBoxLeft`).
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct GlyphStart {
+    pub ch: String,
+    pub origin: f64,
+    pub ink_left: f64,
+}
+
+/// The last glyph of a text block: where its advance ends and where its
+/// ink ends, client coordinates.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct GlyphEnd {
+    pub ch: String,
+    pub end: f64,
+    pub ink_right: f64,
+}
+
+/// What an instrument needs to place a block's text by its glyphs rather
+/// than its box ([`Dom::glyph_edges`]). Only the block's own inline content
+/// counts: text inside a nested block belongs to that block.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct GlyphEdges {
+    /// One rect per rendered line, top to bottom, client coordinates.
+    pub lines: Vec<Rect>,
+    /// The first glyph, whatever it is.
+    pub first: Option<GlyphStart>,
+    /// The first letter or digit, when punctuation comes before it (a
+    /// hanging quote): `None` when the first glyph is already one.
+    pub first_letter: Option<GlyphStart>,
+    pub last: Option<GlyphEnd>,
+    /// The first line's alphabetic baseline, client y.
+    pub baseline: f64,
+    /// The first glyph's font: ink height of `H` and of `x`, and its size.
+    pub cap_height: f64,
+    pub x_height: f64,
+    pub font_size: f64,
+}
+
+/// Where a replaced element's picture is ([`Dom::drawn_bounds`]), client
+/// coordinates, and how that was read.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct DrawnBounds {
+    pub rect: Rect,
+    /// `content box`, `object-fit box`, `opaque pixels` or `drawn bbox`.
+    pub how: String,
+}
+
 /// The DOM measurement surface. Element handles are opaque `u32`s.
 pub trait Dom {
     // ── document / window ─────────────────────────────────────────────
@@ -386,6 +436,35 @@ pub trait Dom {
     /// sees a fill a component paints in its shadow tree.
     fn shadow_trees_recorded(&self) -> bool {
         false
+    }
+
+    // ── instrument geometry ───────────────────────────────────────────
+    //
+    // Read only by the on-demand instruments (`impeccable measure`), never
+    // by a rule: a probe or snapshot that did not measure them answers
+    // `None`, and every rule's output is unchanged by their existence.
+    /// The glyph geometry of a text block's own inline content
+    /// ([`GlyphEdges`]). `None` for an element that holds no text of its
+    /// own, and from a probe that did not measure it.
+    fn glyph_edges(&self, _el: ElId) -> Option<GlyphEdges> {
+        None
+    }
+    /// Where an `<img>`, `<svg>`, `<canvas>`, `<video>` draws its picture,
+    /// which can be smaller than its box (object-fit, padding, a viewBox
+    /// with room around the drawing, an icon file with transparent margins).
+    fn drawn_bounds(&self, _el: ElId) -> Option<DrawnBounds> {
+        None
+    }
+    /// `window.devicePixelRatio` at capture.
+    fn device_pixel_ratio(&self) -> Option<f64> {
+        None
+    }
+    /// Whether the element is explicitly horizontally centred by CSS layout
+    /// (`text-align: center`, flex-column `align-items/align-self: center`,
+    /// grid `justify-items/justify-self: center`, or inline-level inside
+    /// `text-align: center`). `None` when not measured.
+    fn centred_x(&self, _el: ElId) -> Option<bool> {
+        None
     }
 }
 

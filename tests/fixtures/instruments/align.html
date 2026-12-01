@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>measure align: near-miss fixtures</title>
+<!--
+  Fixture for `impeccable measure align`. Two columns.
+
+  should-flag: every case plants one element off its anchor by 0.5 to 4 px.
+  The element to move carries data-expect="<edge> <direction> <px>"; the
+  instrument must name it, on that edge, moving that way, by that much
+  (within 0.25 px). Each case sits in its own bordered card so it is one
+  group.
+
+  should-pass: intentional shapes whose offsets land inside the same window
+  and must produce no finding at all: hanging punctuation, optical overshoot
+  of a round glyph, a deliberate stagger, an indented list, a centred heading
+  over left-aligned text, nesting, and a baseline row of mixed sizes.
+
+  Geometry is explicit px so the planted offsets hold on any system font.
+  The few cases that depend on a glyph (hanging quote, round glyph, centred
+  heading) set their offset from the glyph's own measured width at load.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 16px/1.5 Georgia, "Times New Roman", serif; color: #1d1d1f; background: #fff; }
+  .cols { display: grid; grid-template-columns: 600px 600px; gap: 80px; padding: 40px; }
+  h1 { font-size: 20px; margin-bottom: 24px; }
+  .card { border: 1px solid #c9c9cf; padding: 24px; margin-bottom: 40px; width: 560px; }
+  .b { background: #3a5bd9; height: 40px; }
+  .g { background: #2f9e6e; }
+  .stack > * + * { margin-top: 16px; }
+  .row { display: flex; gap: 16px; }
+  p { max-width: 480px; }
+</style>
+</head>
+<body>
+<div class="cols">
+
+<section data-zone="flag">
+  <h1>should-flag</h1>
+
+  <!-- F1 left, 0.5 px: the third bar starts half a pixel right. -->
+  <div class="card stack" id="f1">
+    <div class="b" style="width: 300px"></div>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 280px; margin-left: 0.5px" data-expect="left left 0.5"></div>
+  </div>
+
+  <!-- F2 left, 1 px: a paragraph a pixel in from the heading and lead above it. -->
+  <div class="card stack" id="f2">
+    <h2 style="font-size: 24px">Quarterly report</h2>
+    <p>Revenue grew in every region this quarter, led by the northern stores.</p>
+    <p style="margin-left: 1px" data-expect="left left 1">Costs held flat while headcount rose by a tenth across support.</p>
+  </div>
+
+  <!-- F3 left, 2 px: an image two pixels right of the text it captions. -->
+  <div class="card stack" id="f3">
+    <svg width="200" height="80" viewBox="0 0 200 80" style="display: block; margin-left: 2px" data-expect="left left 2"><rect width="200" height="80" fill="#d9a23a"/></svg>
+    <p>The harbour at first light, before the boats go out.</p>
+    <p>Taken from the east pier in late October.</p>
+  </div>
+
+  <!-- F4 left, 4 px: the largest planted miss. -->
+  <div class="card stack" id="f4">
+    <div class="b" style="width: 320px"></div>
+    <div class="b" style="width: 200px; margin-left: 4px" data-expect="left left 4"></div>
+    <div class="b" style="width: 260px"></div>
+  </div>
+
+  <!-- F5 right, 2 px: right-aligned bars, one ends two pixels short. -->
+  <div class="card" id="f5" style="display: flex; flex-direction: column; align-items: flex-end; gap: 16px">
+    <div class="b" style="width: 300px"></div>
+    <div class="b" style="width: 220px"></div>
+    <div class="b" style="width: 260px; margin-right: 2px" data-expect="right right 2"></div>
+  </div>
+
+  <!-- F6 centre-x, 1.5 px: centred bars, one sits 1.5 px right of centre. -->
+  <div class="card" id="f6" style="display: flex; flex-direction: column; align-items: center; gap: 16px">
+    <div class="b" style="width: 300px"></div>
+    <div class="b" style="width: 200px"></div>
+    <div class="b" style="width: 120px; position: relative; left: 1.5px" data-expect="centre-x left 1.5"></div>
+  </div>
+
+  <!-- F7 top, 1 px: a row of tiles, one a pixel low. -->
+  <div class="card row" id="f7">
+    <div class="g" style="width: 120px; height: 90px"></div>
+    <div class="g" style="width: 120px; height: 90px"></div>
+    <div class="g" style="width: 120px; height: 70px; margin-top: 1px" data-expect="top up 1"></div>
+  </div>
+
+  <!-- F8 baseline, 2 px: three labels in a row, one two pixels low. -->
+  <div class="card row" id="f8" style="align-items: flex-start">
+    <span>Plan</span>
+    <span>Usage</span>
+    <span style="position: relative; top: 2px" data-expect="baseline up 2">Billing</span>
+  </div>
+
+  <!-- F9 centre-y, 1.5 px: controls centred in a row, the small one 1.5 px high. -->
+  <div class="card row" id="f9" style="align-items: center">
+    <div class="g" style="width: 96px; height: 36px"></div>
+    <div class="g" style="width: 96px; height: 44px"></div>
+    <div class="g" style="width: 20px; height: 20px; position: relative; top: -1.5px" data-expect="centre-y down 1.5"></div>
+  </div>
+
+  <!-- F10 bottom, 3 px: bottom-aligned bars of different heights, one 3 px short. -->
+  <div class="card row" id="f10" style="align-items: flex-end; height: 140px">
+    <div class="g" style="width: 60px; height: 100px"></div>
+    <div class="g" style="width: 60px; height: 60px"></div>
+    <div class="g" style="width: 60px; height: 80px; margin-bottom: 3px" data-expect="bottom down 3"></div>
+  </div>
+</section>
+
+<section data-zone="pass">
+  <h1>should-pass</h1>
+
+  <!-- P1 hanging punctuation: the opening quote hangs into the margin so the
+       letters line up with the paragraph above. -->
+  <div class="card stack" id="p1">
+    <p>She closed the ledger and looked up.</p>
+    <p class="hang"><span class="q">‘</span>We were never short of buyers, only of time.’</p>
+    <p>Then she went back to the numbers.</p>
+  </div>
+
+  <!-- P2 optical overshoot: a round capital pulled left so its ink, not its
+       advance, meets the bar's edge. -->
+  <div class="card stack" id="p2">
+    <div class="b" style="width: 300px"></div>
+    <h2 class="round" style="font-size: 56px; line-height: 1.1">Oslo</h2>
+    <div class="b" style="width: 240px"></div>
+  </div>
+
+  <!-- P3 deliberate stagger: alternate tiles step 3 px in, a pattern twice over. -->
+  <div class="card stack" id="p3">
+    <div class="b" style="width: 280px"></div>
+    <div class="b" style="width: 280px; margin-left: 3px"></div>
+    <div class="b" style="width: 280px"></div>
+    <div class="b" style="width: 280px; margin-left: 3px"></div>
+  </div>
+
+  <!-- P4 indented list: items set 3 px in from the paragraph that leads them. -->
+  <div class="card" id="p4">
+    <p style="margin-bottom: 8px">Bring the following:</p>
+    <ul style="list-style: none; padding-left: 3px">
+      <li>A printed ticket</li>
+      <li>Photo identification</li>
+      <li>The booking reference</li>
+    </ul>
+  </div>
+
+  <!-- P5 centred over left: a centred heading whose first letter happens to
+       land 2 px from the left-aligned text below. -->
+  <div class="card stack" id="p5">
+    <h2 class="centred" style="font-size: 24px; text-align: center">A centred title that spans the measure</h2>
+    <p>Body copy runs left-aligned underneath it, as body copy does.</p>
+    <p>A second line keeps the left edge established.</p>
+  </div>
+
+  <!-- P6 nesting: a label inset 2 px inside its button is padding, not a miss. -->
+  <div class="card stack" id="p6">
+    <div class="b" style="width: 240px"></div>
+    <div style="width: 240px; height: 40px; border: 1px solid #3a5bd9; padding: 9px 0 0 2px; font-size: 14px">Continue</div>
+  </div>
+
+  <!-- P7 baseline row of mixed sizes, set on one baseline. -->
+  <div class="card row" id="p7" style="align-items: baseline">
+    <span style="font-size: 32px">42</span>
+    <span style="font-size: 14px">orders today</span>
+    <span style="font-size: 20px">+8%</span>
+  </div>
+
+  <!-- P8 inline phrase inside running text: a painted inline code span in a
+       sentence sitting 3 px from a chip below it is not a layout anchor. -->
+  <div class="card stack" id="p8">
+    <p>Returns a <code style="display: inline; background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">Dataset</code> by default.</p>
+    <div style="display: flex; gap: 12px">
+      <span style="width: 60px; height: 24px; background: #eceff4; border: 1px solid #cbd2dc"></span>
+      <span class="chip-near-code" style="width: 72px; height: 24px; background: #eceff4; border: 1px solid #cbd2dc"></span>
+    </div>
+  </div>
+
+  <!-- P9 grid stray whose outer container sits on the grid line: a tab inset
+       3 px inside a bordered tab bar that already meets the line. -->
+  <div class="card stack" id="p9">
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 200px"></div>
+    <div class="b" style="width: 220px"></div>
+    <div style="border: 1px solid #8890a0; padding: 3px; width: 220px; display: flex; gap: 4px">
+      <div style="background: #3a5bd9; color: #fff; padding: 4px 10px; font-size: 13px">Causal path</div>
+      <div style="padding: 4px 10px; font-size: 13px">Latency</div>
+    </div>
+  </div>
+
+  <!-- P10 uncentred stacked elements whose horizontal centres happen to be
+       2 px apart: centre-x applies only when both sides are centre-aligned. -->
+  <div class="card stack" id="p10">
+    <div class="b" style="width: 200px; margin-left: 0"></div>
+    <div class="b" style="width: 100px; margin-left: 50px"></div>
+    <div class="b" style="width: 120px; margin-left: 42px"></div>
+  </div>
+
+  <!-- P11 visually hidden (sr-only) caption/legend near visible elements. -->
+  <div class="card stack" id="p11">
+    <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); margin-left: 2px">Hidden caption</span>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 240px"></div>
+  </div>
+
+  <!-- P12 overflow-clipped row scrolled outside its scroll container. -->
+  <div class="card" id="p12">
+    <div style="height: 96px; overflow: hidden">
+      <div class="b" style="width: 240px; margin-bottom: 12px"></div>
+      <div class="b" style="width: 240px; margin-bottom: 12px"></div>
+      <div class="b" style="width: 240px; margin-left: 2px"></div>
+    </div>
+  </div>
+
+  <!-- P13 vertically centred mixed-size navbar text (align-items: center):
+       baselines differ by ~2px while cap-height middles align. -->
+  <div class="card row" id="p13" style="align-items: center; gap: 24px">
+    <span style="font-size: 22px; font-weight: 700; line-height: 1">Brinepool</span>
+    <span style="font-size: 14px; line-height: 1">Quickstart</span>
+    <span style="font-size: 14px; line-height: 1">Reference</span>
+  </div>
+
+  <!-- P14 data-positioned waterfall bars (`position: absolute; left: ...%`)
+       whose start times happen to differ by 1.5 px. -->
+  <div class="card" id="p14">
+    <div style="position: relative; height: 64px">
+      <div class="b" style="position: absolute; top: 4px; left: 10%; width: 220px; height: 10px"></div>
+      <div class="b" style="position: absolute; top: 24px; left: 10%; width: 180px; height: 10px"></div>
+      <div class="b" style="position: absolute; top: 44px; left: 10.3%; width: 140px; height: 10px"></div>
+    </div>
+  </div>
+
+  <!-- P15 off-screen skip-link positioned above the document top. -->
+  <div class="card stack" id="p15">
+    <a href="#main" style="position: absolute; top: -60px; left: 42px; background: #1d1d1f; color: #fff; padding: 6px 10px">Skip to content</a>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 240px"></div>
+  </div>
+
+  <!-- P16 inline painted code chip at the start of a line under a heading:
+       the chip's outer border box aligns flush with the heading even though
+       the glyphs inside its 4 px padding sit 4 px right. -->
+  <div class="card stack" id="p16">
+    <h2 style="font-size: 13px; text-transform: uppercase">Flag schemes</h2>
+    <p><code style="background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">ioos</code>, <code style="background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">qartod</code></p>
+  </div>
+
+  <!-- P17 right-aligned shrink-wrapped values stacked in a flex column:
+       their right edges align cleanly, so their ragged left edges must pass. -->
+  <div class="card" id="p17" style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px">
+    <span style="font-family: monospace; font-size: 14px">418ms</span>
+    <span style="font-family: monospace; font-size: 14px">+165%</span>
+  </div>
+</section>
+
+</div>
+<script>
+  // P1: hang the quote by exactly its own advance.
+  for (const p of document.querySelectorAll('.hang')) {
+    const w = p.querySelector('.q').getBoundingClientRect().width;
+    p.style.textIndent = -w + 'px';
+  }
+  // P2: pull the round capital left by its left side bearing, so its ink
+  // meets the edge the bars share.
+  for (const h of document.querySelectorAll('.round')) {
+    const ctx = document.createElement('canvas').getContext('2d');
+    const cs = getComputedStyle(h);
+    ctx.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+    const bearing = -ctx.measureText(h.textContent.trim()[0]).actualBoundingBoxLeft;
+    h.style.marginLeft = -bearing + 'px';
+  }
+  // P5: nudge the centred heading so its first glyph sits 2 px right of the
+  // paragraph's left edge, whatever the font's widths.
+  for (const h of document.querySelectorAll('.centred')) {
+    const r = document.createRange();
+    r.selectNodeContents(h.firstChild);
+    const left = r.getClientRects()[0].left;
+    const target = h.parentElement.querySelector('p').getBoundingClientRect().left + 2;
+    // Centred text moves by half of any one-sided padding.
+    h.style.paddingLeft = Math.max(0, (target - left) * 2) + 'px';
+    if (target < left) { h.style.paddingLeft = '0'; h.style.paddingRight = ((left - target) * 2) + 'px'; }
+  }
+  // P8: position the second chip 3 px left of the inline `<code>` phrase above it.
+  for (const chip of document.querySelectorAll('.chip-near-code')) {
+    const code = chip.closest('.card').querySelector('code');
+    const target = code.getBoundingClientRect().left - 3;
+    const cur = chip.getBoundingClientRect().left;
+    chip.style.marginLeft = (target - cur) + 'px';
+  }
+</script>
+</body>
+</html>

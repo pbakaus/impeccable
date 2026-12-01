@@ -692,6 +692,23 @@ pub struct SnapshotDom {
     unknown_props: RefCell<Vec<String>>,
     shown_on_scroll: RefCell<HashMap<ElId, bool>>,
     scroll_probes: RefCell<Vec<ElId>>,
+    instrument: Option<InstrumentFacts>,
+}
+
+/// The geometry only the instruments read ([`Dom::glyph_edges`],
+/// [`Dom::drawn_bounds`]), measured in a second pass over a capture's
+/// elements and attached with [`SnapshotDom::attach_instrument_facts`]. A
+/// snapshot without it answers `None` to both, as every detect scan does.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct InstrumentFacts {
+    #[serde(default)]
+    pub dpr: Option<f64>,
+    #[serde(default)]
+    pub glyphs: Vec<(ElId, super::dom::GlyphEdges)>,
+    #[serde(default)]
+    pub drawn: Vec<(ElId, super::dom::DrawnBounds)>,
+    #[serde(default)]
+    pub centred_x: Vec<ElId>,
 }
 
 impl SnapshotDom {
@@ -718,10 +735,16 @@ impl SnapshotDom {
             unknown_props: RefCell::new(Vec::new()),
             shown_on_scroll: RefCell::new(HashMap::new()),
             scroll_probes: RefCell::new(Vec::new()),
+            instrument: None,
         };
         let inline: Vec<HitTest> = dom.snap.hits.clone();
         dom.add_hits(&inline);
         dom
+    }
+
+    /// Attach the instrument pass's facts (see [`InstrumentFacts`]).
+    pub fn attach_instrument_facts(&mut self, facts: InstrumentFacts) {
+        self.instrument = Some(facts);
     }
 
     pub fn from_json(json: &str) -> Result<SnapshotDom, serde_json::Error> {
@@ -818,6 +841,21 @@ impl SnapshotDom {
 }
 
 impl Dom for SnapshotDom {
+    fn glyph_edges(&self, el: ElId) -> Option<super::dom::GlyphEdges> {
+        let f = self.instrument.as_ref()?;
+        f.glyphs.iter().find(|(id, _)| *id == el).map(|(_, g)| g.clone())
+    }
+    fn drawn_bounds(&self, el: ElId) -> Option<super::dom::DrawnBounds> {
+        let f = self.instrument.as_ref()?;
+        f.drawn.iter().find(|(id, _)| *id == el).map(|(_, d)| d.clone())
+    }
+    fn device_pixel_ratio(&self) -> Option<f64> {
+        self.instrument.as_ref()?.dpr
+    }
+    fn centred_x(&self, el: ElId) -> Option<bool> {
+        let f = self.instrument.as_ref()?;
+        Some(f.centred_x.contains(&el))
+    }
     fn document_element(&self) -> Option<ElId> {
         self.snap.document_element
     }

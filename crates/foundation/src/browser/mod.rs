@@ -21,7 +21,7 @@ pub mod visual;
 
 use serde::{Deserialize, Serialize};
 
-pub use dom::{Dom, ElId, Rect};
+pub use dom::{Dom, DrawnBounds, ElId, GlyphEdges, GlyphEnd, GlyphStart, Rect};
 
 /// The `{ type, detail, severity?, ignoreValue? }` shape the overlay loop
 /// carries (`checkElement*DOM(el).map(f => ({ type: f.id, detail: f.snippet }))`).
