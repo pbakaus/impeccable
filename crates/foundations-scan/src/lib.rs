@@ -1085,16 +1085,18 @@ impl<'a> Project<'a> {
     /// Inline detector ignores in UI files, and HTML pages whose styles
     /// come from outside the files (a remote stylesheet, a linked local one
     /// that isn't there to read, any script). Unread files count as both, so a pass is never assumed.
+    /// Every UI file is asked for, read or not: a listing scan then fetches them all in one pass, not one a pass.
     fn page_hints(&self) -> (bool, bool) {
-        let (mut ignores, mut unresolved) = (false, false);
+        let (mut ignores, mut unresolved, mut unread) = (false, false, false);
         for f in self.files.iter().filter(|f| UI_EXTS.contains(&ext(f))) {
             let Some(fact) = self.fact(f) else {
-                return (true, true);
+                unread = true;
+                continue;
             };
             ignores |= fact.inline_ignore;
             unresolved |= fact.page_unresolved;
         }
-        (ignores, unresolved)
+        if unread { (true, true) } else { (ignores, unresolved) }
     }
 
     fn has(&self, rel: &str) -> bool {

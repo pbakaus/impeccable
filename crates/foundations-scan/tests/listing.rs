@@ -186,3 +186,16 @@ fn streaming_scan_does_not_request_oversized_content_files() {
 
     assert!(scan.pass().wanted.is_empty());
 }
+
+#[test]
+fn many_pages_are_asked_for_together_not_one_a_pass() {
+    // Catches: a check that stops at the first page it hasn't read, so a host
+    // fetches one page a pass (pristine's own tree took 149 passes).
+    let pages: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("test/fixtures/p{i:02}/index.html"), format!("<!doctype html><p>{i}</p>")))
+        .collect();
+    let mut tree: Vec<(&str, &str)> = TREE.to_vec();
+    tree.extend(pages.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let (_, passes) = settle(&tree, ListingOptions { capped: false, secrets: false });
+    assert!(passes <= 4, "settled in {passes} passes");
+}
