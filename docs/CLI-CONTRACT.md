@@ -309,7 +309,7 @@ reports no findings and prints `stderr> Error: the page is ...`.
   - quiet: `stderr> ${primary.length} anti-pattern${n===1?'':'s'} found.\n`; if advisory: `stderr> dim(`${adv} advisory note${adv===1?'':'s'} (not counted).`) + '\n'`.
   - text: `stderr> formatFindings(all,false) + '\n'`.
   - `exit(hadOperationalFailure ? 1 : (primary.length > 0 ? 2 : 0))`.
-- no findings: json → `stdout> []\n`; sarif → the same log with `results: []`; github/text/quiet → nothing on stdout. `exit(hadOperationalFailure ? 1 : 0)`.
+- no findings: json → `stdout> []\n`, or nothing when `hadOperationalFailure` (a scan that did not run must not read as a clean one, #1713); sarif → the same log with `results: []`; github/text/quiet → nothing on stdout. `exit(hadOperationalFailure ? 1 : 0)`.
 - Text mode (not `--json`, `--quiet`, `--github` or `--sarif`) prints scan notes after the findings, or alone when there are none, one line each in first-seen order: the DESIGN.md purple note; for a URL scan that hid consent banners `Hid the <names> consent banner(s) on <url> before scanning. Pass --no-consent-hiding to scan it.` (`<names>` joined `A, B and C`); for one that hid tours or preloaders `Hid <items> on <url> before scanning. Pass --no-overlay-hiding to scan it.`, each item `the <library> tour`, `the <builder> badge`, `the preloader <name>`, `the intro <name>` or `the splash <name>`, joined the same way (a site's own cookie notice is named `cookie notice` among the consent banners); and for a URL scan whose capture held sliders that never started, the capture note under `content-hidden-at-rest` below.
 - Exit 1 takes precedence over exit 2: findings from the targets that did scan
   do not turn a partial scan into a complete one (#711).
