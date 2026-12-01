@@ -455,6 +455,7 @@ test('cmd launcher runs a .cmd engine shim found on PATH', { skip: WINDOWS ? fal
   fs.writeFileSync(path.join(tools, 'impeccable.cmd'), [
     '@echo off',
     'if "%~1"=="engine-probe" (echo impeccable-engine 0.0.0-test& exit /b 0)',
+    'if defined NoDefaultCurrentDirectoryInExePath echo guard-leaked',
     'echo path-shim-ran %*',
     'exit /b 0',
     '',
@@ -484,6 +485,7 @@ test('cmd launcher runs a .cmd engine shim found on PATH', { skip: WINDOWS ? fal
   assert.equal(result.status, 0, JSON.stringify(result));
   assert.match(result.stdout, /path-shim-ran detect/, 'the launcher came back from the probe and ran the verb');
   assert.ok(!fs.existsSync(path.join(root, 'planted.txt')), 'nothing ran from the working directory');
+  assert.doesNotMatch(result.stdout, /guard-leaked/, 'the engine runs in the environment the launcher was given');
 });
 
 test('cmd launcher forwards engine exit code through cmd /c', { skip: WINDOWS ? false : 'Windows-only cmd /c exit-code forwarding' }, async t => {

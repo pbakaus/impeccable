@@ -28,8 +28,7 @@ rem   does where unless it is given $PATH. The engine runs without the
 rem   variable when this launcher set it, so its own child shells behave as
 rem   they did.
 set "cwd_guard="
-if not defined NoDefaultCurrentDirectoryInExePath set "cwd_guard=1"
-set "NoDefaultCurrentDirectoryInExePath=1"
+if not defined NoDefaultCurrentDirectoryInExePath set "cwd_guard=1"& set "NoDefaultCurrentDirectoryInExePath=1"
 if not defined IMPECCABLE_SKILL_DIR set "IMPECCABLE_SKILL_DIR=%~dp0.."
 if not defined IMPECCABLE_SELF set "IMPECCABLE_SELF=%~f0"
 set "arch=x64"
