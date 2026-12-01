@@ -4,15 +4,17 @@
 // preferred than of those he rejected. A variant that fails is redrawn once with the reasons, then dropped.
 // A classic script for the content world; adds `checks` to globalThis.ImpeccableLive.
 (() => {
-  // Transparent only by its alpha channel: rgb(0, 0, 0) is opaque black; rgba(…, 0) and "/ 0" are not painted.
+  // Transparent only by its alpha channel: rgb(0, 0, 0) and color(display-p3 1 0 0) are opaque; rgba(…, 0) and "/ 0"
+  // are not painted. Alpha is after a slash, or the fourth comma-separated value of rgba() and hsla().
   const painted = (c) => {
     if (c === 'transparent') return false;
-    const m = c.match(/^\w+\(([^)]*)\)$/);
+    const m = c.match(/^(\w+)\(([^)]*)\)$/);
     if (!m) return true;
-    const parts = m[1].split(/[\s,/]+/).filter(Boolean);
-    if (parts.length < 4) return true;
-    const alpha = parts[3].endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
-    return !(alpha <= 0);
+    const slash = m[2].split('/')[1];
+    const comma = /^(rgba?|hsla?)$/.test(m[1]) ? m[2].split(',')[3] : undefined;
+    const a = (slash ?? comma)?.trim();
+    if (!a) return true;
+    return !((a.endsWith('%') ? parseFloat(a) / 100 : parseFloat(a)) <= 0);
   };
   const shown = (el) => {
     const cs = getComputedStyle(el);
