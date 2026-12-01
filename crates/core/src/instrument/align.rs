@@ -2796,4 +2796,85 @@ mod tests {
         assert_eq!(m.findings[0].check, "align.top");
         assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 7.0);
     }
+
+    #[test]
+    fn grid_right_pass_flags_card_right_edge_and_ignores_ragged_prose() {
+        let (mut d, body) = page();
+        // Three stacked cards establishing x=600 right grid line (different left
+        // edges so align.left does not fire; same right edge at 600).
+        bar(&mut d, body, 100.0, 0.0, 500.0, 48.0);
+        bar(&mut d, body, 140.0, 64.0, 460.0, 48.0);
+        bar(&mut d, body, 180.0, 128.0, 420.0, 48.0);
+        // Fourth card ends 8px short at x=592 (inside 2..=16px right-grid window).
+        bar(&mut d, body, 120.0, 192.0, 472.0, 48.0);
+        // Left-aligned ragged prose ending at x=590 must NOT be flagged by right grid.
+        para(&mut d, body, 120.0, 256.0, 470.0, "left", None);
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.grid");
+        assert_eq!(m.findings[0].subject.rect.y, 192.0);
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "right");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 8.0);
+    }
+
+    #[test]
+    fn column_top_pass_catches_flush_media_plate_vs_large_editorial_heading() {
+        let (mut d, body) = page();
+        // 1. Editorial grid (`align-items: start`, col_top_diff == 0): framed
+        // photo (`h=360`, t=100) beside a 42px display heading whose cap top
+        // drops 8.5px below the photo top -> fires `align.top`.
+        let grid = d.add(Some(body), "div");
+        d.set_rect(grid, 100.0, 100.0, 1000.0, 360.0);
+        d.set_style(grid, "display", "grid");
+        let fig = d.add(Some(grid), "figure");
+        d.set_rect(fig, 100.0, 100.0, 520.0, 360.0);
+        let frame = bar(&mut d, fig, 100.0, 100.0, 520.0, 360.0);
+        let img = d.add(Some(frame), "img");
+        d.set_rect(img, 100.0, 100.0, 520.0, 360.0);
+        let copy = d.add(Some(grid), "div");
+        d.set_rect(copy, 680.0, 100.0, 420.0, 360.0);
+        let h2 = d.add(Some(copy), "h2");
+        d.set_rect(h2, 680.0, 100.0, 400.0, 50.0);
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(680.0, 100.0, 400.0, 50.0)],
+            first: Some(GlyphStart { ch: "T".into(), origin: 680.0, ink_left: 680.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 138.5,
+            cap_height: 30.0,
+            x_height: 21.0,
+            font_size: 42.0,
+        });
+
+        // 2. Smaller 24px heading beside a flush photo (`col_top_diff == 0`):
+        // does not meet the >= 36px editorial display threshold -> passes.
+        let grid2 = d.add(Some(body), "div");
+        d.set_rect(grid2, 100.0, 600.0, 1000.0, 300.0);
+        d.set_style(grid2, "display", "grid");
+        let fig2 = d.add(Some(grid2), "figure");
+        d.set_rect(fig2, 100.0, 600.0, 520.0, 300.0);
+        let img2 = d.add(Some(fig2), "img");
+        d.set_rect(img2, 100.0, 600.0, 520.0, 300.0);
+        let copy2 = d.add(Some(grid2), "div");
+        d.set_rect(copy2, 680.0, 600.0, 420.0, 300.0);
+        let h3 = d.add(Some(copy2), "h3");
+        d.set_rect(h3, 680.0, 600.0, 360.0, 32.0);
+        d.el_mut(h3).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(680.0, 600.0, 360.0, 32.0)],
+            first: Some(GlyphStart { ch: "S".into(), origin: 680.0, ink_left: 680.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 625.0,
+            cap_height: 17.5,
+            x_height: 12.0,
+            font_size: 24.0,
+        });
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.top");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 8.5);
+    }
 }
