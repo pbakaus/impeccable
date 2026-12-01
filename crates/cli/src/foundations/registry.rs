@@ -115,7 +115,7 @@ pub fn parse_npmrc(text: &str) -> Npmrc {
         }
     }
     let mut out = Npmrc::default();
-    for (key, url) in registries.iter().filter(|(_, url)| !is_npm(url)) {
+    for (key, _) in registries.iter().filter(|(_, url)| !is_npm(url)) {
         if key == "registry" {
             out.elsewhere = true;
         } else if let Some(scope) = key.strip_suffix(":registry").filter(|k| k.starts_with('@')) {
