@@ -36,6 +36,11 @@ pub const MIN_EDGE_DELTA: f64 = 0.5;
 /// A centred box of odd width lands on a half pixel, so a centre needs a
 /// little more before it counts as off.
 pub const MIN_CENTRE_DELTA: f64 = 0.75;
+/// Sub-pixel baseline differences read as fine to the eye.
+pub const MIN_BASELINE_DELTA: f64 = 1.2;
+/// Cross-container grid strays need to clear a full pixel before they read as
+/// off across borders and whitespace.
+pub const MIN_GRID_DELTA: f64 = 1.2;
 /// The largest offset still read as a near-miss rather than a choice.
 pub const MAX_DELTA: f64 = 4.0;
 /// Two values this close hold the same line.
@@ -138,9 +143,16 @@ pub struct Atom {
     pub how: &'static str,
     pub rect: R,
     pub container: ElId,
+    /// Nearest enclosing semantic isolation boundary (`aside`, `footer`, `nav`,
+    /// `table`), so elements inside a sidebar/footer/table are not paired with
+    /// unrelated page content outside it.
+    pub landmark: Option<ElId>,
     pub ancestors: Vec<ElId>,
     pub order: usize,
     pub centred_x: bool,
+    /// Horizontally coordinate-positioned via `position: absolute` with an
+    /// inline `left`/`right` style (e.g. Gantt/waterfall bars, sparkline dots).
+    pub abs_x: bool,
     pub text: Option<TextGeom>,
 }
 
@@ -279,6 +291,27 @@ fn visible_in_clip(r: R, clip: Option<R>) -> bool {
     }
 }
 
+fn is_abs_x_positioned(dom: &dyn Dom, el: ElId) -> bool {
+    if dom.style(el, "position") != "absolute" {
+        return false;
+    }
+    let Some(s) = dom.attr(el, "style") else { return false };
+    let lower = s.to_ascii_lowercase();
+    lower.contains("left:") || lower.contains("left :") || lower.contains("right:") || lower.contains("right :")
+}
+
+fn is_landmark_tag(tag: &str) -> bool {
+    matches!(tag, "aside" | "footer" | "nav" | "table")
+}
+
+fn visible_in_doc_and_clip(r: R, clip: Option<R>) -> bool {
+    // Skip off-screen elements tucked above/left of the document (e.g. skip-links).
+    if r.r <= 1.0 || r.b <= 1.0 {
+        return false;
+    }
+    visible_in_clip(r, clip)
+}
+
 const SKIP: &[&str] = &["script", "style", "noscript", "template", "head", "meta", "link", "title", "br", "wbr", "option"];
 const MEDIA: &[&str] = &["img", "svg", "canvas", "video", "iframe", "object", "embed"];
 
@@ -310,6 +343,7 @@ impl Walk<'_> {
         opacity: f64,
         in_scope: bool,
         container: ElId,
+        landmark: Option<ElId>,
         clip_all: Option<R>,
         clip_pos: Option<R>,
         ancestors: &mut Vec<ElId>,
@@ -350,27 +384,29 @@ impl Walk<'_> {
         let sized = rect.width >= 1.0 && rect.height >= 1.0;
         let is_media = MEDIA.contains(&tag.as_str());
         let centred_x = d.centred_x(el).unwrap_or(false);
+        let abs_x = is_abs_x_positioned(d, el);
+        let my_landmark = if is_landmark_tag(&tag) { Some(el) } else { landmark };
         if in_scope && visible && sized && !is_body {
             if is_media {
                 let (r, how) = match d.drawn_bounds(el) {
                     Some(b) => (self.doc(b.rect), how_static(&b.how)),
                     None => (self.content_box(el), "content box"),
                 };
-                if r.w() >= 1.0 && r.h() >= 1.0 && visible_in_clip(r, active_clip) {
-                    self.push(el, Kind::Media, how, r, container, ancestors, centred_x, None);
+                if r.w() >= 1.0 && r.h() >= 1.0 && visible_in_doc_and_clip(r, active_clip) {
+                    self.push(el, Kind::Media, how, r, container, my_landmark, ancestors, centred_x, abs_x, None);
                 }
             } else if !is_inline_phrase_in_prose(d, el) {
                 let el_paints = paints(d, el) && rect.width < self.vw - 1.0;
                 if el_paints {
                     let r = self.doc(rect);
-                    if visible_in_clip(r, active_clip) {
-                        self.push(el, Kind::Surface, "border box", r, container, ancestors, centred_x, None);
+                    if visible_in_doc_and_clip(r, active_clip) {
+                        self.push(el, Kind::Surface, "border box", r, container, my_landmark, ancestors, centred_x, abs_x, None);
                     }
                 }
                 if let Some(g) = d.glyph_edges(el).filter(|g| !g.lines.is_empty()) {
                     let lines: Vec<R> = g.lines.iter().map(|l| self.doc(*l)).collect();
                     let r = lines.iter().skip(1).fold(lines[0], |a, b| a.union(b));
-                    if visible_in_clip(r, active_clip) {
+                    if visible_in_doc_and_clip(r, active_clip) {
                         let mut starts = Vec::new();
                         if let Some(f) = &g.first {
                             starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
@@ -398,9 +434,9 @@ impl Walk<'_> {
                         if el_paints {
                             let mut inner = ancestors.to_vec();
                             inner.push(el);
-                            self.push(el, Kind::Text, "glyphs", r, el, &inner, text_centred, Some(text));
+                            self.push(el, Kind::Text, "glyphs", r, el, my_landmark, &inner, text_centred, abs_x, Some(text));
                         } else {
-                            self.push(el, Kind::Text, "glyphs", r, container, ancestors, text_centred, Some(text));
+                            self.push(el, Kind::Text, "glyphs", r, container, my_landmark, ancestors, text_centred, abs_x, Some(text));
                         }
                     }
                 }
@@ -429,11 +465,17 @@ impl Walk<'_> {
             (na, np)
         };
         // The container the children share: this element when it paints a
-        // box a reader sees as one (not a full-bleed band).
-        let next_container = if is_body || (paints(d, el) && rect.width < self.vw - 1.0 && visible) { el } else { container };
+        // box a reader sees as one (not a full-bleed band), or when it is a
+        // self-contained `<button>` control (so an icon/swatch inside a button
+        // compares with its own label, not distant siblings outside).
+        let next_container = if is_body || ((paints(d, el) || tag == "button") && rect.width < self.vw - 1.0 && visible) {
+            el
+        } else {
+            container
+        };
         ancestors.push(el);
         for c in d.children(el) {
-            self.visit(c, op, in_scope, next_container, next_clip_all, next_clip_pos, ancestors);
+            self.visit(c, op, in_scope, next_container, my_landmark, next_clip_all, next_clip_pos, ancestors);
         }
         ancestors.pop();
     }
@@ -446,12 +488,14 @@ impl Walk<'_> {
         how: &'static str,
         rect: R,
         container: ElId,
+        landmark: Option<ElId>,
         ancestors: &[ElId],
         centred_x: bool,
+        abs_x: bool,
         text: Option<TextGeom>,
     ) {
         let order = self.atoms.len();
-        self.atoms.push(Atom { el, kind, how, rect, container, ancestors: ancestors.to_vec(), order, centred_x, text });
+        self.atoms.push(Atom { el, kind, how, rect, container, landmark, ancestors: ancestors.to_vec(), order, centred_x, abs_x, text });
     }
 }
 
@@ -484,7 +528,7 @@ pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
         opacity *= dom.style(html, "opacity").trim().parse::<f64>().unwrap_or(1.0);
         ancestors.push(html);
     }
-    w.visit(body, opacity, false, body, None, None, &mut ancestors);
+    w.visit(body, opacity, false, body, None, None, None, &mut ancestors);
     Ok(w.atoms)
 }
 
@@ -520,6 +564,7 @@ impl Edge {
     fn min_delta(self) -> f64 {
         match self {
             Edge::CentreX | Edge::CentreY => MIN_CENTRE_DELTA,
+            Edge::Baseline => MIN_BASELINE_DELTA,
             _ => MIN_EDGE_DELTA,
         }
     }
@@ -548,6 +593,9 @@ fn escape_reading(v: f64, how: &'static str) -> Reading {
 /// (strong) or only might (weak: a miss on it counts only beside an
 /// established line or a partner of the same size).
 fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
+    if a.abs_x && edge.horizontal() {
+        return (Vec::new(), false);
+    }
     let r = a.rect;
     let how = a.how;
     match (&a.text, edge) {
@@ -569,14 +617,14 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
         }
         (Some(t), Edge::Right) => {
             let strong = matches!(t.align.as_str(), "right" | "end" | "-webkit-right");
-            if !strong && !a.shrink_wrapped() {
+            if !strong {
                 return (Vec::new(), false);
             }
             let mut v = vec![reading(r.r, "glyph end")];
             if let Some((_, ink)) = t.end {
                 v.push(reading(ink, "glyph ink"));
             }
-            (v, strong)
+            (v, true)
         }
         (Some(t), Edge::CentreX) => {
             if !a.centred_x {
@@ -593,7 +641,6 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
             vec![
                 reading(t.baseline - t.cap_height / 2.0, "cap-height middle"),
                 escape_reading(t.baseline - t.x_height / 2.0, "x-height middle"),
-                escape_reading((r.t + (r.t + (t.baseline - r.t) * 1.25)) / 2.0, "first line middle"),
             ],
             true,
         ),
@@ -627,7 +674,7 @@ enum Relation {
 /// How two atoms are related, if they are: stacked in one column or side by
 /// side in one row, inside the same visual container, near each other.
 fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
-    if a.el == b.el || a.contains(b) || b.contains(a) || a.container != b.container {
+    if a.el == b.el || a.contains(b) || b.contains(a) || a.container != b.container || a.landmark != b.landmark {
         return None;
     }
     let (ra, rb) = (a.rect, b.rect);
@@ -785,6 +832,36 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                     aligned = true;
                     break;
                 }
+                // Two texts of wildly different sizes (e.g. nav label vs hero
+                // H1) are not baseline peers; two texts of modestly different
+                // sizes whose cap-height middles align are intentionally
+                // vertically centred (`align-items: center`).
+                if edge == Edge::Baseline {
+                    let (fa, fb) = (a.font_size(), b.font_size());
+                    let ratio = fa.max(fb) / fa.min(fb).max(1.0);
+                    if ratio > 3.0 {
+                        continue;
+                    }
+                    if (fa - fb).abs() >= 2.0 {
+                        if let (Some(ta), Some(tb)) = (&a.text, &b.text) {
+                            let ca = ta.baseline - ta.cap_height / 2.0;
+                            let cb = tb.baseline - tb.cap_height / 2.0;
+                            if (ca - cb).abs() < MIN_CENTRE_DELTA || (a.rect.cy() - b.rect.cy()).abs() < MIN_CENTRE_DELTA {
+                                aligned = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // Top and bottom row alignment only applies to peers of
+                // comparable height (not a 900px sidebar vs an 18px badge, or a
+                // 127px card vs a 14px label); bottom also requires same kind.
+                if matches!(edge, Edge::Top | Edge::Bottom) {
+                    let h_ratio = a.rect.h().max(b.rect.h()) / a.rect.h().min(b.rect.h()).max(1.0);
+                    if h_ratio > 2.5 || (edge == Edge::Bottom && a.kind != b.kind) {
+                        continue;
+                    }
+                }
                 let (ra, sa) = readings(a, edge);
                 let (rb, sb) = readings(b, edge);
                 let Some((nearest, (x, y, d))) = closest(&ra, &rb) else { continue };
@@ -860,6 +937,10 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
     (found, counts)
 }
 
+fn is_micro_surface(a: &Atom) -> bool {
+    a.kind == Kind::Surface && ((a.rect.w() <= 14.0 && a.rect.h() <= 14.0) || a.rect.h() <= 6.0 || a.rect.w() <= 6.0)
+}
+
 /// The intended grid: left edges three or more unnested elements share
 /// across the page. An element just off one of those lines, stacked next to
 /// a member of it, is reported against it, even across containers.
@@ -867,6 +948,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
     let lefts: Vec<(usize, f64)> = atoms
         .iter()
         .enumerate()
+        .filter(|(_, a)| !a.abs_x && !is_micro_surface(a))
         .filter_map(|(i, a)| {
             let (r, strong) = readings(a, Edge::Left);
             if strong { r.first().map(|x| (i, x.v)) } else { None }
@@ -888,7 +970,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             continue;
         }
         let (rs, _) = readings(a, Edge::Left);
-        if dominant.iter().any(|(v, _)| rs.iter().any(|r| (r.v - v).abs() < MIN_EDGE_DELTA)) {
+        if dominant.iter().any(|(v, _)| rs.iter().any(|r| (r.v - v).abs() < MIN_GRID_DELTA)) {
             continue;
         }
         // On a line of its own that others hold too: a line, not a stray.
@@ -905,7 +987,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             }
             let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
             let d = (r.v - v).abs();
-            if d > MAX_DELTA {
+            if d < MIN_GRID_DELTA || d > MAX_DELTA {
                 continue;
             }
             // Members, plus strays already reported against this line: a
@@ -916,7 +998,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
             let near_any = reach
                 .iter()
                 .copied()
-                .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
+                .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item() && atoms[k].landmark == a.landmark)
                 // A stray sits next to a member: stacked close above or
                 // below it and overlapping it horizontally. A line elsewhere
                 // on the page that the element merely falls near is not its
@@ -935,7 +1017,7 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
                 members
                     .iter()
                     .copied()
-                    .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
+                    .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item() && atoms[k].landmark == a.landmark)
                     .map(|k| {
                         let o = atoms[k].rect;
                         (k, (o.t.max(a.rect.t) - o.b.min(a.rect.b)).max(0.0))
@@ -1446,6 +1528,56 @@ mod tests {
         d.set_style(scroller, "overflowY", "auto");
         bar(&mut d, scroller, 100.0, 125.0, 200.0, 30.0);
         bar(&mut d, scroller, 102.0, 220.0, 200.0, 30.0); // below scroller bottom (200)
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn mixed_size_text_vertically_centred_passes_baseline() {
+        let (mut d, body) = page();
+        // Brand text: 22px font, baseline 122, cap_height 16 -> cap middle 114.
+        let brand = d.add(Some(body), "span");
+        d.set_rect(brand, 40.0, 100.0, 100.0, 28.0);
+        d.el_mut(brand).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 100.0, 100.0, 28.0)],
+            first: Some(GlyphStart { ch: "B".into(), origin: 40.0, ink_left: 41.0 }),
+            first_letter: None,
+            last: None,
+            baseline: 122.0,
+            cap_height: 16.0,
+            x_height: 11.0,
+            font_size: 22.0,
+        });
+        // Nav link: 14px font, baseline 119, cap_height 10 -> cap middle 114.
+        // Baselines are 3px apart, but cap-height middles match exactly.
+        let link = d.add(Some(body), "span");
+        d.set_rect(link, 160.0, 105.0, 80.0, 18.0);
+        d.el_mut(link).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(160.0, 105.0, 80.0, 18.0)],
+            first: Some(GlyphStart { ch: "Q".into(), origin: 160.0, ink_left: 161.0 }),
+            first_letter: None,
+            last: None,
+            baseline: 119.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn data_positioned_waterfall_bars_and_landmarks_do_not_cross_pair() {
+        let (mut d, body) = page();
+        let b1 = bar(&mut d, body, 100.0, 0.0, 200.0, 10.0);
+        d.set_style(b1, "position", "absolute");
+        d.set_attr(b1, "style", "left: 10%; width: 50%");
+        let b2 = bar(&mut d, body, 102.0, 20.0, 180.0, 10.0);
+        d.set_style(b2, "position", "absolute");
+        d.set_attr(b2, "style", "left: 10.5%; width: 45%");
+        // Aside vs main content should not pair.
+        let aside = d.add(Some(body), "aside");
+        d.set_rect(aside, 0.0, 100.0, 200.0, 200.0);
+        bar(&mut d, aside, 20.0, 120.0, 160.0, 40.0);
+        bar(&mut d, body, 210.0, 122.0, 200.0, 40.0);
         assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
     }
 

@@ -153,11 +153,29 @@
     } catch (_) { return null; }
   }
   function svgDrawn(svg, c) {
+    // Large chart/diagram canvases (>160x120) have internal axis margins or
+    // floating graph nodes whose getBBox() is data-driven, not a layout edge;
+    // fall back to their CSS content box.
+    if (c.right - c.left > 160 && c.bottom - c.top > 120) return null;
     try {
       const bb = svg.getBBox();
       const m = svg.getScreenCTM();
       if (!m || !bb || bb.width <= 0 || bb.height <= 0) return null;
-      const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]]
+      // getBBox() excludes stroke width; expand by half the widest visible
+      // stroke inside the SVG (clamped to the SVG content box below).
+      let halfStroke = 0;
+      const shapes = svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon');
+      for (const sh of shapes) {
+        const scs = getComputedStyle(sh);
+        if (scs.display === 'none' || scs.visibility === 'hidden') continue;
+        if (scs.stroke && scs.stroke !== 'none') {
+          const sw = parseFloat(scs.strokeWidth) || 0;
+          if (sw / 2 > halfStroke) halfStroke = sw / 2;
+        }
+      }
+      const x0 = bb.x - halfStroke, y0 = bb.y - halfStroke;
+      const x1 = bb.x + bb.width + halfStroke, y1 = bb.y + bb.height + halfStroke;
+      const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
         .map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
       const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
       return { left: Math.max(Math.min(...xs), c.left), top: Math.max(Math.min(...ys), c.top), right: Math.min(Math.max(...xs), c.right), bottom: Math.min(Math.max(...ys), c.bottom) };

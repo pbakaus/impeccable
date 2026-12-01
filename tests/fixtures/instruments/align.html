@@ -215,6 +215,31 @@
       <div class="b" style="width: 240px; margin-left: 2px"></div>
     </div>
   </div>
+
+  <!-- P13 vertically centred mixed-size navbar text (align-items: center):
+       baselines differ by ~2px while cap-height middles align. -->
+  <div class="card row" id="p13" style="align-items: center; gap: 24px">
+    <span style="font-size: 22px; font-weight: 700; line-height: 1">Brinepool</span>
+    <span style="font-size: 14px; line-height: 1">Quickstart</span>
+    <span style="font-size: 14px; line-height: 1">Reference</span>
+  </div>
+
+  <!-- P14 data-positioned waterfall bars (`position: absolute; left: ...%`)
+       whose start times happen to differ by 1.5 px. -->
+  <div class="card" id="p14">
+    <div style="position: relative; height: 64px">
+      <div class="b" style="position: absolute; top: 4px; left: 10%; width: 220px; height: 10px"></div>
+      <div class="b" style="position: absolute; top: 24px; left: 10%; width: 180px; height: 10px"></div>
+      <div class="b" style="position: absolute; top: 44px; left: 10.3%; width: 140px; height: 10px"></div>
+    </div>
+  </div>
+
+  <!-- P15 off-screen skip-link positioned above the document top. -->
+  <div class="card stack" id="p15">
+    <a href="#main" style="position: absolute; top: -60px; left: 42px; background: #1d1d1f; color: #fff; padding: 6px 10px">Skip to content</a>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 240px"></div>
+  </div>
 </section>
 
 </div>
