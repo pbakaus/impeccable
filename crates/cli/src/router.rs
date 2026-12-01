@@ -181,14 +181,19 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "critiques-refresh" => impeccable_account::critiques::run_refresh(rest, io),
         "critiques" => impeccable_account::critiques::run(rest, io),
         "health" => impeccable_account::health::run(rest, io),
+        "journeys" => impeccable_account::journeys::run(rest, io),
         "health-design-refresh" => impeccable_account::health::run_design_refresh(rest, io),
         // Background Pro renewal (pro dispatch spawns it). Not in --help.
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
+        "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
         "skills" => {
             let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
             if code == 0 && rest.first().map(String::as_str) == Some("install") {
                 register_browser_host(&rest[1..], io);
+            }
+            if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
+                crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
         }
@@ -212,13 +217,21 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             }
             code
         }
-        "help" | "link" | "update" | "check" => impeccable_skills::run(args, io),
+        "update" => {
+            let code = impeccable_skills::run(args, io);
+            if code == 0 {
+                crate::install_sign_in::telemetry_notice(rest, io);
+            }
+            code
+        }
+        "help" | "link" | "check" => impeccable_skills::run(args, io),
         // skill scripts
         "context" => {
             let code = impeccable_hook::run_context(rest, io);
             // init's sign-in line reads this, so a signed-out first run costs the agent no
             // extra call. The stored state only: a context run never meets a Keychain prompt.
-            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") {
+            // Printed only while the service offers sign-in, so nothing invites it before launch.
+            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") && impeccable_account::sign_in_offered_at_boot(io) {
                 io.out(if impeccable_account::sign_in_recorded(io) { "ACCOUNT: signed in\n" } else { "ACCOUNT: not signed in\n" });
             }
             code
@@ -396,6 +409,7 @@ fn detect(
             &full.root,
             &full,
             impeccable_account::health::foundations_wanted(io),
+            &io.env,
         );
         let scan = health_scan(full, foundations, started);
         let quiet = args
@@ -467,7 +481,7 @@ pub(crate) fn scan_after_login(
         return "failed";
     };
     let (findings, files) = (full.findings.len(), full.files_scanned);
-    let foundations = crate::foundations::from_scan(&full.root, &full, health::foundations_wanted(io));
+    let foundations = crate::foundations::from_scan(&full.root, &full, health::foundations_wanted(io), &io.env);
     // Counted as Home counts them, so the two say the same number.
     let to_fix = foundations.values().filter(|s| *s == "failing").count();
     let scan = health_scan(full, foundations, started);
@@ -632,6 +646,7 @@ const KNOWN_VERBS: &[&str] = &[
     "world",
     "health",
     "foundations",
+    "journeys",
     "setup",
     "setup-report",
     "health-design-refresh",
@@ -641,6 +656,7 @@ const KNOWN_VERBS: &[&str] = &[
     "taste",
     "taste-refresh",
     "pro-refresh",
+    "sign-in-offer-refresh",
     "agents",
     "loop",
     "switches",

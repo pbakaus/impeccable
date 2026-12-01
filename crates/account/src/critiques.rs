@@ -54,6 +54,29 @@ fn pull_number(meta: &serde_json::Map<String, Value>) -> Option<u64> {
     (1..=i32::MAX as u64).contains(&n).then_some(n)
 }
 
+/// All ten heuristic rows the cloud takes, n/a ones as null, or null when the
+/// agent's scores miss an applicable heuristic or don't add up to the total:
+/// the panel is optional, and a partial one would cost the whole upload.
+fn heuristic_rows(scored: Option<&Value>, na: &[u64], total: u64) -> Value {
+    let scored = scored.and_then(Value::as_array).cloned().unwrap_or_default();
+    let score = |n: u64| {
+        scored.iter().find(|r| r["n"].as_u64() == Some(n)).and_then(|r| r["score"].as_u64())
+    };
+    let rows: Option<Vec<Value>> = (1..=10u64)
+        .map(|n| match (na.contains(&n), score(n)) {
+            (true, None) => Some(json!({ "n": n, "score": null })),
+            (false, Some(s)) => Some(json!({ "n": n, "score": s })),
+            _ => None,
+        })
+        .collect();
+    match rows {
+        Some(rows) if rows.iter().filter_map(|r| r["score"].as_u64()).sum::<u64>() == total => {
+            Value::Array(rows)
+        }
+        _ => Value::Null,
+    }
+}
+
 fn payload(snapshot: &SavedReport, report: Report) -> Option<Value> {
     let mut metadata = snapshot.meta.clone();
     impeccable_context::critique_storage::clean_report_metadata(&mut metadata);
@@ -119,7 +142,7 @@ fn payload(snapshot: &SavedReport, report: Report) -> Option<Value> {
     let mut out = json!({
         "version": 1, "critiqueId": id, "createdAt": created_at,
         "target": target, "score": { "total": total, "max": max }, "na": na,
-        "heuristics": m.get("heuristics"), "counts": { "p0": p0, "p1": p1, "p2": count("p2_count"), "p3": count("p3_count") },
+        "heuristics": if report == Report::Critique { heuristic_rows(m.get("heuristics"), &na, total) } else { Value::Null }, "counts": { "p0": p0, "p1": p1, "p2": count("p2_count"), "p3": count("p3_count") },
         "body": body
     });
     if let Some(title) = m.get("title") {
@@ -329,13 +352,14 @@ pub(crate) fn send(
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let started = Instant::now();
+    let (env, cwd) = (io.env.clone(), io.cwd.clone());
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
         Stop::Silent => None,
         Stop::OptOut => None,
         Stop::SignedOut(account) => {
-            if quiet || !crate::OFFER_SIGN_IN {
+            if quiet || !crate::sign_in_offer::offered_for(&env, &cwd) {
                 None
             } else {
                 signed_out_nudge(&account, root, report)
@@ -529,8 +553,23 @@ mod preference_tests {
         let snapshot = |meta| SavedReport { path: String::new(), body: "Report".into(), meta };
         let out = payload(&snapshot(meta.clone()), Report::Critique).unwrap();
         assert_eq!(out["title"], format!("Plans {}", "界".repeat(114)));
-        assert_eq!(out["heuristics"], json!([{"n":1,"score":4}]));
+        // A partial list never costs the upload: the panel is left out.
+        assert!(out["heuristics"].is_null());
         assert_eq!(out["counts"], json!({"p0":1,"p1":2,"p2":3,"p3":4}));
+        // The skill omits n/a heuristics; the cloud takes all ten, n/a as null.
+        let mut scored = meta.clone();
+        scored.insert("max_score".into(), 32.into());
+        scored.insert("total_score".into(), 24.into());
+        scored.insert("na_heuristics".into(), "7,10".into());
+        scored.insert("heuristics".into(), json!([1, 2, 3, 4, 5, 6, 8, 9]
+            .iter().map(|n| json!({"n": n, "score": 3})).collect::<Vec<_>>()));
+        let rows = payload(&snapshot(scored.clone()), Report::Critique).unwrap()["heuristics"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 10);
+        assert_eq!(rows[6], json!({"n":7,"score":null}));
+        assert_eq!(rows[9], json!({"n":10,"score":null}));
+        assert_eq!(rows[7], json!({"n":8,"score":3}));
+        scored.insert("total_score".into(), 23.into());
+        assert!(payload(&snapshot(scored), Report::Critique).unwrap()["heuristics"].is_null());
         meta.insert("title".into(), " \0\u{200d} \n".into());
         meta.insert("p2_count".into(), (-1).into());
         meta.insert("p3_count".into(), 101.into());

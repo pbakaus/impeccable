@@ -189,7 +189,14 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
     back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: back }, icon('back')) : null,
     host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : el('span', { class: 'where', text: COPY.top.noSite }),
     el('span', { class: 'grow' }),
-    tools ? button('scan', COPY.top.scan, 'sec sm', () => { pre.back = pre.screen; pre.screen = 'scan'; render(); }) : null,
+    // Scan scans: it opens the detector and starts it on the front tab at once, asked for on the press (`here` can
+    // still be the tab just left while a switch is looked up). The worker's `scan-started` resets the detector's
+    // count (popup/popup.js), as its own Scan page press does.
+    tools ? button('scan', COPY.top.scan, 'sec sm', async () => {
+      pre.back = pre.screen; pre.screen = 'scan'; render();
+      const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+      if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
+    }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
@@ -242,6 +249,10 @@ function scanBox() {
   box.hidden = false;
   return el('div', { class: 'scan-wrap' }, box);
 }
+/** Above Scan on the screens before Pro: the page it is on, and (signed out) the cog for a way to report a problem. */
+const scanTop = ({ withCog = false } = {}) => el('div', { class: 'top' },
+  hostOf(hereUrl) ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: hostOf(hereUrl) })) : null,
+  el('span', { class: 'grow' }), withCog ? cog() : null);
 /** The screens that show Scan: its own, and every one before Pro, where it leads as the popup's did. */
 const SCANS = new Set(['scan', 'signed-out', 'not-pro', 'terminal']);
 
@@ -1234,8 +1245,10 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 
 function signedOut() {
   const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
-  // The cog where the home has it: the way to report a problem, for someone who can't sign in.
-  return [el('div', { class: 'top' }, el('span', { class: 'grow' }), cog()), scanBox(), el('div', { class: 'foot' }, signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
+  // The cog where the home has it: the way to report a problem, for someone who can't sign in. Under Scan, one line on
+  // what Pro adds and its button (only where the build signs in: without the account the panel shows `terminal`).
+  return [scanTop({ withCog: true }), scanBox(), el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${COPY.signedOut.more}` })),
+    signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
     pre.signingIn ? el('p', { class: 'task', role: 'status', text: COPY.signedOut.signingIn }) : null)];
 }
 
@@ -1273,7 +1286,7 @@ function relook() {
 }
 
 /** Signed in without Impeccable Pro, by the server's word: Scan, then Get Pro and another account. */
-const notPro = () => [scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.notPro.line }),
+const notPro = () => [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.notPro.line }),
   button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
   button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
 
@@ -1285,7 +1298,7 @@ function terminal() {
     copy.textContent = COPY.copy.done;
     setTimeout(() => { copy.textContent = COPY.copy.action; }, 1600);
   });
-  return [scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
+  return [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
 }
 
 /* ------------------------------ first run ------------------------------ */
@@ -1464,8 +1477,8 @@ async function start() {
     };
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
-    // Scan names the tab's site: drawn again only when the site changes, as a redraw moves its box.
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || (pre.screen === 'scan' && site)) && !isLive(view)) render(); } });
+    // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && site)) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();

@@ -33,6 +33,8 @@ impl Box {
             "IMPECCABLE_HOME".into(),
             root.join("home/.impeccable").display().to_string(),
         );
+        // The service answers sign-in as offered, from the daily cache, so no test reads the network.
+        sign_in_offered(&root.join("home/.impeccable"), true);
         env.insert(
             "PATH".into(),
             format!("{}:/usr/bin:/bin", root.join("bin").display()),
@@ -220,9 +222,8 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     let out = b.run(&["loop", "connect"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
-    // No agent signs in on its own, and until launch connect suggests no sign-in either
-    // (impeccable_account::OFFER_SIGN_IN).
-    assert!(!said.contains("Sign in") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
+    // No agent signs in on its own: one CLI sign-in serves every agent's server.
+    assert!(said.contains("Sign in: run impeccable login.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
 
     // The MCP server: the local one, for both agents, in their own files.
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -860,6 +861,36 @@ fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
 }
 
 #[test]
+fn prompts_reach_loop_for_pair_only_from_a_loop_that_reads_them() {
+    // Catches (REN-2485): Pair needs to know when the person last prompted each session; the
+    // prompt-submit hook goes in for Claude Code, Codex and Cursor only with a Loop whose helper reads it,
+    // and disconnect takes it out again.
+    for (version, wanted) in [("0.2.2", false), ("0.2.3", true)] {
+        let b = cursor_box(&format!("presence-{version}"));
+        b.install_loop_version(version);
+        fs::create_dir_all(b.home().join(".cursor")).unwrap();
+        let out = b.run(&["loop", "connect"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let read = |file: &str| fs::read_to_string(b.home().join(file)).unwrap_or_default();
+        for (file, event, command) in [
+            (".claude/settings.json", "UserPromptSubmit", " claude presence"),
+            (".codex/hooks.json", "UserPromptSubmit", " codex presence"),
+            (".cursor/hooks.json", "beforeSubmitPrompt", "cursor presence"),
+        ] {
+            let contents = read(file);
+            assert_eq!(contents.contains(command), wanted, "{version} {file}: {contents}");
+            assert_eq!(contents.contains(event), wanted, "{version} {file}: {contents}");
+            assert_eq!(contents.contains(&format!("|| exec '{}' {}", b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook").display(), command.trim())), wanted, "{version} {file}: guarded");
+        }
+        assert!(b.run(&["loop", "disconnect"]).status.success());
+        for file in [".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json"] {
+            let after = read(file);
+            assert!(!after.contains(" presence"), "{file}: {after}");
+        }
+    }
+}
+
+#[test]
 fn codex_waits_for_an_answer_at_the_end_of_a_turn_only_with_a_loop_that_can_hold() {
     // Catches (REN-2057): Codex has no background wake, so a blocking Stop hook holds the
     // turn for Loop's answer; wired for an older helper, it would stall every turn's end.
@@ -1188,7 +1219,8 @@ exit 0
     assert!(String::from_utf8_lossy(&out.stderr).contains("Added global MCP server"));
     let said = text(&b.run(&["loop", "connect", "--agent", "claude"]));
     assert!(
-        said.contains("Claude Code: connected.") && !said.contains("Sign in"),
+        said.contains("Claude Code: connected.")
+            && said.contains("Sign in: run impeccable login."),
         "{said}"
     );
     assert!(!said.contains("Codex"), "{said}");
@@ -2069,4 +2101,30 @@ exit 0
         .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
     assert_eq!(v["agents"][0]["result"], "connected", "{v} {}", text(&out));
     assert!(b.home().join(".codex").is_dir());
+}
+
+/// Seed the daily answer to "does the service offer sign-in?" for both of Loop's accounts.
+fn sign_in_offered(home: &Path, offered: bool) {
+    for issuer in ["https://api.impeccable.style", "https://api.staging.impeccable.style"] {
+        let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
+    }
+}
+
+#[test]
+fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
+    let b = Box::new("sign-in-closed");
+    b.install_loop();
+    sign_in_offered(&b.home().join(".impeccable"), false);
+    let out = b.run(&["loop", "connect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("Sign in") && !text(&out).contains("impeccable login"), "{}", text(&out));
+    let out = b.run(&["loop", "connect", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["agents"].as_array().unwrap().iter().all(|a| a["signIn"].is_null()), "{v}");
+    // Closed offers never read as a sign-in.
+    let out = b.run(&["loop", "status", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signedIn"], false, "{v}");
 }

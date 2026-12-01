@@ -232,6 +232,12 @@ const STOP_HOLD: semver::Version = semver::Version::new(0, 1, 4);
 // Loop 0.2.0 is the first release with the Cursor, Copilot and opencode wake helpers (REN-2057).
 const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
+/// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
+/// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
+/// exits 0 on the unknown verb, so a wrong gate costs a no-op hook, never a failed prompt. 0.2.2 shipped before the
+/// verb did (REN-2611).
+const PRESENCE: semver::Version = semver::Version::new(0, 2, 3);
+
 /// All harness-specific policy lives here; orchestration below uses these descriptions.
 struct AgentDescription {
     harness: &'static str,
@@ -298,6 +304,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("PreToolUse", Some("AskUserQuestion"), "adoption", 2, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -312,6 +319,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
             hook("Stop", None, "lifecycle", 3600, false, Some(STOP_HOLD)),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -324,6 +332,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("sessionStart", None, "lifecycle", 10, false, Some(CLI_WAKE)),
             hook("afterMCPExecution", None, "register", 10, false, Some(CLI_WAKE)),
             hook("stop", None, "lifecycle", 3600, false, Some(CLI_WAKE)),
+            hook("beforeSubmitPrompt", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -532,7 +541,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             Ok(manual) => {
                 connected += 1;
                 out.push_str(&format!("{label}: connected.\n"));
-                if let Some(step) = sign_in.as_ref().filter(|_| impeccable_account::OFFER_SIGN_IN) { out.push_str(&format!("  Sign in: {step}\n")); }
+                if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
                 if !manual.is_empty() {
                     if d.follow_up.is_some() { out.push_str(&format!("  {}\n", manual.join("; "))); }
                     else { out.push_str(&format!("  Then in {label}: {}.\n", manual.join("; "))); }
@@ -626,7 +635,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
     Ok(json!({
         "loop": { "installed": loop_installed, "version": version, "blocked": loop_installed && blocked(&helper) },
         "account": target().account,
-        "signedIn": sign_in.is_none(),
+        "signedIn": signed_in(io),
         "agents": agents,
     }))
 }
@@ -670,7 +679,7 @@ pub(crate) fn status_text(v: &Value) -> String {
         }
     }
     let detected = v["agents"].as_array().is_some_and(|a| a.iter().any(|x| x["detected"] == true));
-    if let Some(step) = v["agents"].as_array().into_iter().flatten().find_map(|a| a["signIn"].as_str()).filter(|_| detected && impeccable_account::OFFER_SIGN_IN) {
+    if let Some(step) = v["agents"].as_array().into_iter().flatten().find_map(|a| a["signIn"].as_str()).filter(|_| detected) {
         out.push_str(&format!("Sign in: {step}\n"));
     }
     out
@@ -678,13 +687,23 @@ pub(crate) fn status_text(v: &Value) -> String {
 
 /// The one sign-in step every agent's server needs, or None when the CLI is already signed in
 /// to the account service the entries name: the local server works under that sign-in.
+/// The env that names Loop's account.
+fn target_env(io: &Io) -> std::collections::HashMap<String, String> {
+    let mut env = io.env.clone();
+    env.insert(ACCOUNT_VAR.into(), target().account.into());
+    env
+}
+
+/// Whether a session for Loop's account is stored, whatever sign-in offers.
+fn signed_in(io: &Io) -> bool {
+    impeccable_account::config::Account::from_env(&target_env(io))
+        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok())
+}
+
+/// The sign-in step to name: signed out, and only while the service offers sign-in.
 fn sign_in(io: &Io) -> Option<String> {
     let account = target().account;
-    let mut env = io.env.clone();
-    env.insert(ACCOUNT_VAR.into(), account.into());
-    let signed_in = impeccable_account::config::Account::from_env(&env)
-        .is_ok_and(|a| impeccable_account::session::Session::load_quietly(&a).is_ok());
-    (!signed_in).then(|| if account == ACCOUNTS[0] {
+    (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
         "run impeccable login.".into()
     } else {
         format!("run {ACCOUNT_VAR}={account} impeccable login.")
@@ -821,7 +840,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
                     connected += 1;
                     let what = if manual_mcp(&agent).is_some() { "MCP setup needs a manual step" } else if added { "MCP server added" } else { "MCP server already there" };
                     out.push_str(&format!("{label}: {what}.\n"));
-                    if let Some(step) = sign_in.as_ref().filter(|_| impeccable_account::OFFER_SIGN_IN) { out.push_str(&format!("  Sign in: {step}\n")); }
+                    if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
                     let manual = manual_mcp(&agent);
                     if let Some(step) = &manual { out.push_str(&format!("  {step}\n")); }
                     rows.push(json!({ "agent": harness, "label": label, "result": "connected", "added": added, "signIn": sign_in, "manualMcp": manual }));

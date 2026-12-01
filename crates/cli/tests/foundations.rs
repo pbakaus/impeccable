@@ -5,6 +5,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn foundations(dir: &Path) -> Value {
+    // Nothing answers here: the registry's items stay unsettled.
+    foundations_with(dir, "http://127.0.0.1:9")
+}
+
+fn foundations_with(dir: &Path, registry: &str) -> Value {
     let home = dir.parent().unwrap().join(format!(
         "{}-home",
         dir.file_name().unwrap().to_string_lossy()
@@ -22,6 +27,7 @@ fn foundations(dir: &Path) -> Value {
         .env("IMPECCABLE_HOME", &home)
         .env("HOME", &home)
         .env("CI", "1")
+        .env("IMPECCABLE_NPM_REGISTRY", registry)
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -411,5 +417,110 @@ fn a_capped_walk_proves_no_detector_pass() {
     let _ = std::fs::remove_dir_all(&dir);
     for id in ["readable-contrast", "no-generic-ai-patterns"] {
         assert_eq!(got["items"].get(id), None, "{id}: {}", got["items"]);
+    }
+}
+
+/// A registry that knows `react` (latest 19) and nothing else.
+fn fake_registry() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let (status, body) = if req.starts_with("GET /-/package/react/dist-tags ") {
+                ("200 OK", r#"{"latest":"19.1.0"}"#)
+            } else {
+                ("404 Not Found", r#"{"error":"Not found"}"#)
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn the_registry_settles_invented_and_far_behind_packages() {
+    // Catches an invented name passing, a private scoped one failing, and a
+    // dependency three majors behind called current.
+    let root = std::env::temp_dir().join(format!(
+        "impeccable-foundations-registry-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"react":"^16.8.0","@acme/ui":"^1.0.0","zz-not-a-real-pkg":"^1.0.0"}}"#,
+    )
+    .unwrap();
+    let registry = fake_registry();
+    let v = foundations_with(&root, &registry);
+    assert_eq!(v["items"]["real-packages"], "failing", "{v}");
+    assert_eq!(v["items"]["current-dependencies"], "failing", "{v}");
+    std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^18.0.0","@acme/ui":"^1.0.0"}}"#).unwrap();
+    let v = foundations_with(&root, &registry);
+    assert_eq!(v["items"]["real-packages"], "checked", "{v}");
+    assert_eq!(v["items"]["current-dependencies"], "checked", "{v}");
+    // Nothing answering: neither is claimed.
+    std::fs::write(root.join("package.json"), r#"{"dependencies":{"vite":"^5.0.0"}}"#).unwrap();
+    let v = foundations(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(v["items"].get("real-packages").is_none(), "{v}");
+    assert!(v["items"].get("current-dependencies").is_none(), "{v}");
+}
+
+#[test]
+fn the_deployed_site_is_found_in_committed_files_and_kept_for_a_day() {
+    // Catches: the outside checks asking a host that isn't the product's
+    // (a code host), sending anything with no site named, or asking the
+    // network again within a day instead of keeping the last answers.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (name, homepage, cached_host, want) in [
+        ("own", Some("https://acme.dev/"), "acme.dev", true),
+        ("codehost", Some("https://github.com/acme/app"), "github.com", false),
+        ("none", None, "acme.dev", false),
+        ("untracked", Some("https://acme.dev/"), "acme.dev", false),
+    ] {
+        let dir = std::env::temp_dir()
+            .join(format!("impeccable-foundations-site-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pkg = match homepage {
+            Some(h) => format!(r#"{{"homepage":"{h}","dependencies":{{"react":"19.0.0"}}}}"#),
+            None => REACT.to_string(),
+        };
+        std::fs::write(dir.join("package.json"), pkg).unwrap();
+        git(&dir, &["init", "-q"]);
+        // Only a committed file names the site.
+        if name != "untracked" {
+            git(&dir, &["add", "package.json"]);
+        }
+        let home = dir.parent().unwrap().join(format!("{}-home", dir.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(&home).unwrap();
+        let key = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+        let cache = serde_json::json!({ key: { "host": cached_host, "probed": now - 60, "items": {
+            "https-enforced": { "state": "checked", "at": now - 60 },
+            "security-txt": { "state": "failing", "at": now - 60 },
+        } } });
+        std::fs::write(home.join("foundations-site.json"), cache.to_string()).unwrap();
+        let got = foundations(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        if want {
+            assert_eq!(got["items"]["https-enforced"], "checked", "{name}: {got}");
+            assert_eq!(got["items"]["security-txt"], "failing", "{name}: {got}");
+        } else {
+            assert!(got["items"].get("https-enforced").is_none(), "{name}: {got}");
+        }
     }
 }

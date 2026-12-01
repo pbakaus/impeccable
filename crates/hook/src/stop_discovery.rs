@@ -11,6 +11,10 @@
 //! transcript file's birth time marks when the session began. With neither,
 //! discovery stays off and Stop scans the cache alone, as before.
 //!
+//! The window starts at the later of the session start and the session's
+//! previous Stop pass (#1670), so a resumed session does not rescan every file
+//! changed since it began.
+//!
 //! The walk is bounded (depth, entries visited, files kept) because it runs on
 //! every Stop. It skips hidden directories, dependency and build output,
 //! non-regular files and files over the size limit, and refuses to walk a
@@ -89,9 +93,10 @@ pub fn owning_project(dir: &str, home: &str) -> Option<String> {
     }
 }
 
-/// UI files under `root` modified at or after `since_ms`, newest first.
-/// Regular files only (a named pipe would block the read), none over
-/// `max_bytes` when that limit is set.
+/// UI files under `root` modified at or after `since_ms`, newest first,
+/// leaving out `checked` before the limit applies. Regular files only (a named
+/// pipe would block the read), none over `max_bytes` when that limit is set.
+/// The flag says the list was cut short, so files are left that it didn't name.
 pub fn changed_since(
     root: &str,
     home: &str,
@@ -99,13 +104,14 @@ pub fn changed_since(
     since_ms: u64,
     configured: &[ExtensionEntry],
     max_bytes: f64,
-) -> Vec<String> {
+    checked: &[String],
+) -> (Vec<String>, bool) {
     // Compare real paths: a cwd that is a symlink to the home dir or a
     // filesystem root must not get walked under another name.
     let real = |p: &str| std::fs::canonicalize(p).ok();
-    let Some(real_root) = real(root) else { return Vec::new() };
+    let Some(real_root) = real(root) else { return (Vec::new(), false) };
     if real_root.parent().is_none() || real(home).is_some_and(|h| h == real_root) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let root_path = Path::new(root);
     let scripts_in_scope = crate::hook_lib::uses_impeccable(root, env);
@@ -118,7 +124,7 @@ pub fn changed_since(
         for entry in entries.flatten() {
             visited += 1;
             if visited > MAX_ENTRIES {
-                return newest(found);
+                return (newest(found).0, true);
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(kind) = entry.file_type() else { continue };
@@ -148,7 +154,7 @@ pub fn changed_since(
                 continue;
             }
             let Ok(modified) = meta.modified() else { continue };
-            if modified >= cutoff {
+            if modified >= cutoff && !checked.contains(&path) {
                 found.push((modified, path));
             }
         }
@@ -156,9 +162,10 @@ pub fn changed_since(
     newest(found)
 }
 
-fn newest(mut found: Vec<(SystemTime, String)>) -> Vec<String> {
+fn newest(mut found: Vec<(SystemTime, String)>) -> (Vec<String>, bool) {
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    found.into_iter().take(MAX_FILES).map(|(_, p)| p).collect()
+    let cut = found.len() > MAX_FILES;
+    (found.into_iter().take(MAX_FILES).map(|(_, p)| p).collect(), cut)
 }
 
 #[cfg(test)]

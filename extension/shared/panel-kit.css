@@ -1,0 +1,38 @@
+/* The panel's kit, shared by Chrome's side panel (walks/panel/panel.css builds on it) and Firefox's popup: the fonts,
+   the colour tokens, and the controls the detector uses in both (shared/scan.css). */
+@font-face { font-family: "Alumni Sans"; src: url("../fonts/alumnisans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Albert Sans"; src: url("../fonts/albertsans.ttf") format("truetype"); font-weight: 100 900; font-display: block; }
+:root {
+  --paper: oklch(97.8% 0 0); --paper-raised: oklch(99.5% 0 0); --paper-deep: oklch(95% 0 0);
+  --gray: oklch(92% 0 0); --gray-2: oklch(88% 0 0);
+  --ink: oklch(13% 0 0); --text: oklch(22% 0 0); --muted: oklch(46% 0 0); --faint: oklch(51% 0 0); --mute-deep: oklch(66% 0 0);
+  --rule: oklch(13% 0 0 / .08);
+  --gold: oklch(84% .19 80.46); --gold-pale: oklch(86% .07 84); --gold-rich: oklch(77% .13 82); --gold-deep: oklch(61% .085 78); --on-gold: oklch(14% .018 95);
+  --gold-wash: oklch(96.5% .025 84);
+  --vermilion: oklch(52% .16 35);
+  --inst-text: oklch(93% 0 0);
+  --lacquer: oklch(20% .01 85); --lacquer-edge: oklch(74% .09 82 / .6);
+  --font: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, system-ui, sans-serif;
+  --wordmark: "Alumni Sans", "Albert Sans", "Avenir Next Condensed", "Arial Narrow", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  color-scheme: light;
+}
+button, textarea { font: inherit; color: inherit; background: none; border: 0; text-align: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--gold-deep); outline-offset: 2px; }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.btn { height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: 10px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
+.btn-gold { background: var(--gold); color: var(--on-gold); font-size: 14px; font-weight: 600; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .35); }
+.btn-gold:disabled { background: var(--gray); color: var(--mute-deep); box-shadow: none; }
+.btn-big { width: 100%; height: 88px; flex: none; padding: 0 22px 0 24px; gap: 14px; justify-content: space-between; border-radius: 14px; font-size: 22px; font-weight: 700; white-space: normal; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .35), 0 6px 16px oklch(77% .13 82 / .35); }
+.btn-big .big-t { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; line-height: 1.15; }
+.btn-big b { font-weight: 700; }
+.btn-big small { font-size: 14px; font-weight: 500; }
+.btn-big .ic { width: 22px; height: 22px; stroke-width: 2.2; }
+.dots { display: inline-flex; gap: 4px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--gold); animation: pulse 1.4s infinite; }
+.dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: none; } }
