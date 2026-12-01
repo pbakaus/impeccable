@@ -24,7 +24,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::browser::dom::{Dom, ElId};
+use crate::browser::dom::{Dom, DomChild, ElId, ElStyle};
+use crate::checks::measures::{is_screen_reader_only_text_style, SrOnlyMetrics};
 use crate::instrument::Options;
 use crate::instruments::{
     Crop, DocRect, Fix, InstrumentFinding, Mark, MarkRole, Measure, Measurement, Severity, Stats, Subject, Target, SCHEMA,
@@ -78,6 +79,9 @@ impl R {
     }
     fn union(&self, o: &R) -> R {
         R { l: self.l.min(o.l), t: self.t.min(o.t), r: self.r.max(o.r), b: self.b.max(o.b) }
+    }
+    fn intersect(&self, o: &R) -> R {
+        R { l: self.l.max(o.l), t: self.t.max(o.t), r: self.r.min(o.r), b: self.b.min(o.b) }
     }
     fn doc(&self) -> DocRect {
         DocRect::from_edges(r2(self.l), r2(self.t), r2(self.r), r2(self.b))
@@ -136,6 +140,7 @@ pub struct Atom {
     pub container: ElId,
     pub ancestors: Vec<ElId>,
     pub order: usize,
+    pub centred_x: bool,
     pub text: Option<TextGeom>,
 }
 
@@ -210,6 +215,70 @@ fn plain_transform(t: &str) -> bool {
     p.len() == 6 && (p[0] - 1.0).abs() < 1e-3 && p[1].abs() < 1e-3 && p[2].abs() < 1e-3 && (p[3] - 1.0).abs() < 1e-3
 }
 
+/// Whether `el` is an inline phrase (like `<code>`, `<mark>`, `<span class="hl">`,
+/// or an `inline-block` pill) sitting inside running prose text. Such phrases
+/// flow with the sentence and never need to meet a layout edge.
+fn is_inline_phrase_in_prose(dom: &dyn Dom, el: ElId) -> bool {
+    let d = dom.style(el, "display");
+    if d != "inline" && !d.starts_with("inline-") {
+        return false;
+    }
+    let mut cur = el;
+    while let Some(p) = dom.parent(cur) {
+        let pd = dom.style(p, "display");
+        if pd.contains("flex") || pd.contains("grid") {
+            return false;
+        }
+        let has_other_prose = dom.child_nodes(p).iter().any(|n| match n {
+            DomChild::Text(t) => !t.trim().is_empty(),
+            DomChild::Element(c) if *c != cur => {
+                let cd = dom.style(*c, "display");
+                (cd == "inline" || cd == "contents") && !dom.text_content(*c).trim().is_empty()
+            }
+            _ => false,
+        });
+        if has_other_prose {
+            return true;
+        }
+        if pd != "inline" && pd != "contents" {
+            return false;
+        }
+        cur = p;
+    }
+    false
+}
+
+fn clips_axis(v: &str) -> bool {
+    matches!(v, "hidden" | "scroll" | "auto" | "clip")
+}
+
+fn clip_rect_for(existing: Option<R>, box_r: R, clip_x: bool, clip_y: bool) -> Option<R> {
+    if !clip_x && !clip_y {
+        return existing;
+    }
+    let inf = 1e9;
+    let added = R {
+        l: if clip_x { box_r.l } else { -inf },
+        t: if clip_y { box_r.t } else { -inf },
+        r: if clip_x { box_r.r } else { inf },
+        b: if clip_y { box_r.b } else { inf },
+    };
+    Some(match existing {
+        Some(prev) => prev.intersect(&added),
+        None => added,
+    })
+}
+
+fn visible_in_clip(r: R, clip: Option<R>) -> bool {
+    match clip {
+        None => true,
+        Some(c) => {
+            let inter = r.intersect(&c);
+            inter.w() >= 1.0 && inter.h() >= 1.0
+        }
+    }
+}
+
 const SKIP: &[&str] = &["script", "style", "noscript", "template", "head", "meta", "link", "title", "br", "wbr", "option"];
 const MEDIA: &[&str] = &["img", "svg", "canvas", "video", "iframe", "object", "embed"];
 
@@ -234,7 +303,17 @@ impl Walk<'_> {
         R { l: r.l + side("Left"), t: r.t + side("Top"), r: r.r - side("Right"), b: r.b - side("Bottom") }
     }
 
-    fn visit(&mut self, el: ElId, opacity: f64, in_scope: bool, container: ElId, ancestors: &mut Vec<ElId>) {
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        &mut self,
+        el: ElId,
+        opacity: f64,
+        in_scope: bool,
+        container: ElId,
+        clip_all: Option<R>,
+        clip_pos: Option<R>,
+        ancestors: &mut Vec<ElId>,
+    ) {
         let d = self.dom;
         let tag = d.tag_name(el).to_ascii_lowercase();
         if SKIP.contains(&tag.as_str()) {
@@ -243,58 +322,86 @@ impl Walk<'_> {
         if d.style(el, "display") == "none" || !plain_transform(&d.style(el, "transform")) {
             return;
         }
+        let rect = d.rect(el);
+        let is_body = Some(el) == d.body();
+        if !is_body {
+            let style = ElStyle { dom: d, el };
+            if is_screen_reader_only_text_style(
+                Some(&style),
+                &SrOnlyMetrics {
+                    width: Some(rect.width),
+                    client_width: Some(d.client_width(el)),
+                    height: Some(rect.height),
+                    client_height: Some(d.client_height(el)),
+                },
+            ) {
+                return;
+            }
+        }
+        let pos = d.style(el, "position");
+        let active_clip = match pos.as_str() {
+            "fixed" => None,
+            "absolute" => clip_pos,
+            _ => clip_all,
+        };
         let op = opacity * d.style(el, "opacity").trim().parse::<f64>().unwrap_or(1.0);
         let in_scope = in_scope || self.scope.as_ref().map(|s| s.contains(&el)).unwrap_or(true);
         let visible = op >= 0.1 && matches!(d.style(el, "visibility").as_str(), "visible" | "");
-        let rect = d.rect(el);
         let sized = rect.width >= 1.0 && rect.height >= 1.0;
-        let is_body = Some(el) == d.body();
         let is_media = MEDIA.contains(&tag.as_str());
+        let centred_x = d.centred_x(el).unwrap_or(false);
         if in_scope && visible && sized && !is_body {
             if is_media {
                 let (r, how) = match d.drawn_bounds(el) {
                     Some(b) => (self.doc(b.rect), how_static(&b.how)),
                     None => (self.content_box(el), "content box"),
                 };
-                if r.w() >= 1.0 && r.h() >= 1.0 {
-                    self.push(el, Kind::Media, how, r, container, ancestors, None);
+                if r.w() >= 1.0 && r.h() >= 1.0 && visible_in_clip(r, active_clip) {
+                    self.push(el, Kind::Media, how, r, container, ancestors, centred_x, None);
                 }
-            } else {
-                if paints(d, el) && rect.width < self.vw - 1.0 {
+            } else if !is_inline_phrase_in_prose(d, el) {
+                let el_paints = paints(d, el) && rect.width < self.vw - 1.0;
+                if el_paints {
                     let r = self.doc(rect);
-                    self.push(el, Kind::Surface, "border box", r, container, ancestors, None);
+                    if visible_in_clip(r, active_clip) {
+                        self.push(el, Kind::Surface, "border box", r, container, ancestors, centred_x, None);
+                    }
                 }
                 if let Some(g) = d.glyph_edges(el).filter(|g| !g.lines.is_empty()) {
                     let lines: Vec<R> = g.lines.iter().map(|l| self.doc(*l)).collect();
                     let r = lines.iter().skip(1).fold(lines[0], |a, b| a.union(b));
-                    let mut starts = Vec::new();
-                    if let Some(f) = &g.first {
-                        starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
-                    }
-                    if let Some(f) = &g.first_letter {
-                        starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
-                    }
-                    let text = TextGeom {
-                        align: d.style(el, "textAlign"),
-                        lines: lines.len(),
-                        font_size: g.font_size,
-                        baseline: g.baseline + self.sy,
-                        cap_height: g.cap_height,
-                        x_height: g.x_height,
-                        starts,
-                        end: g.last.as_ref().map(|e| (e.end + self.sx, e.ink_right + self.sx)),
-                        block_w: rect.width,
-                        list_item: tag == "li" || ancestors.iter().any(|&a| d.tag_name(a).eq_ignore_ascii_case("li")),
-                    };
-                    // Text inside its own painted box sits in that box: it
-                    // is compared with the box's other contents, not with the
-                    // box's neighbours, and never with the box itself.
-                    if paints(d, el) && rect.width < self.vw - 1.0 {
-                        let mut inner = ancestors.to_vec();
-                        inner.push(el);
-                        self.push(el, Kind::Text, "glyphs", r, el, &inner, Some(text));
-                    } else {
-                        self.push(el, Kind::Text, "glyphs", r, container, ancestors, Some(text));
+                    if visible_in_clip(r, active_clip) {
+                        let mut starts = Vec::new();
+                        if let Some(f) = &g.first {
+                            starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                        }
+                        if let Some(f) = &g.first_letter {
+                            starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                        }
+                        let text_align = d.style(el, "textAlign");
+                        let text_centred = centred_x || matches!(text_align.as_str(), "center" | "-webkit-center");
+                        let text = TextGeom {
+                            align: text_align,
+                            lines: lines.len(),
+                            font_size: g.font_size,
+                            baseline: g.baseline + self.sy,
+                            cap_height: g.cap_height,
+                            x_height: g.x_height,
+                            starts,
+                            end: g.last.as_ref().map(|e| (e.end + self.sx, e.ink_right + self.sx)),
+                            block_w: rect.width,
+                            list_item: tag == "li" || ancestors.iter().any(|&a| d.tag_name(a).eq_ignore_ascii_case("li")),
+                        };
+                        // Text inside its own painted box sits in that box: it
+                        // is compared with the box's other contents, not with the
+                        // box's neighbours, and never with the box itself.
+                        if el_paints {
+                            let mut inner = ancestors.to_vec();
+                            inner.push(el);
+                            self.push(el, Kind::Text, "glyphs", r, el, &inner, text_centred, Some(text));
+                        } else {
+                            self.push(el, Kind::Text, "glyphs", r, container, ancestors, text_centred, Some(text));
+                        }
                     }
                 }
             }
@@ -302,20 +409,49 @@ impl Walk<'_> {
         if is_media && tag == "svg" {
             return;
         }
+        let (next_clip_all, next_clip_pos) = if is_body {
+            (clip_all, clip_pos)
+        } else {
+            let ov = d.style(el, "overflow");
+            let ox = d.style(el, "overflowX");
+            let oy = d.style(el, "overflowY");
+            let cx = clips_axis(&ov) || clips_axis(&ox);
+            let cy = clips_axis(&ov) || clips_axis(&oy);
+            let doc_r = self.doc(rect);
+            let base_all = if pos == "fixed" { None } else { clip_all };
+            let base_pos = if pos == "fixed" { None } else { clip_pos };
+            let na = clip_rect_for(base_all, doc_r, cx, cy);
+            let np = if pos != "static" && !pos.is_empty() {
+                clip_rect_for(base_pos, doc_r, cx, cy)
+            } else {
+                base_pos
+            };
+            (na, np)
+        };
         // The container the children share: this element when it paints a
         // box a reader sees as one (not a full-bleed band).
         let next_container = if is_body || (paints(d, el) && rect.width < self.vw - 1.0 && visible) { el } else { container };
         ancestors.push(el);
         for c in d.children(el) {
-            self.visit(c, op, in_scope, next_container, ancestors);
+            self.visit(c, op, in_scope, next_container, next_clip_all, next_clip_pos, ancestors);
         }
         ancestors.pop();
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push(&mut self, el: ElId, kind: Kind, how: &'static str, rect: R, container: ElId, ancestors: &[ElId], text: Option<TextGeom>) {
+    fn push(
+        &mut self,
+        el: ElId,
+        kind: Kind,
+        how: &'static str,
+        rect: R,
+        container: ElId,
+        ancestors: &[ElId],
+        centred_x: bool,
+        text: Option<TextGeom>,
+    ) {
         let order = self.atoms.len();
-        self.atoms.push(Atom { el, kind, how, rect, container, ancestors: ancestors.to_vec(), order, text });
+        self.atoms.push(Atom { el, kind, how, rect, container, ancestors: ancestors.to_vec(), order, centred_x, text });
     }
 }
 
@@ -348,7 +484,7 @@ pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
         opacity *= dom.style(html, "opacity").trim().parse::<f64>().unwrap_or(1.0);
         ancestors.push(html);
     }
-    w.visit(body, opacity, false, body, &mut ancestors);
+    w.visit(body, opacity, false, body, None, None, &mut ancestors);
     Ok(w.atoms)
 }
 
@@ -394,6 +530,18 @@ impl Edge {
 struct Reading {
     v: f64,
     how: &'static str,
+    /// Escape-only readings can suppress a finding (`nearest < min_delta`)
+    /// when an element is already aligned by them, but are not reported as
+    /// the target to move toward.
+    escape_only: bool,
+}
+
+fn reading(v: f64, how: &'static str) -> Reading {
+    Reading { v, how, escape_only: false }
+}
+
+fn escape_reading(v: f64, how: &'static str) -> Reading {
+    Reading { v, how, escape_only: true }
 }
 
 /// The readings of `edge` on `a`, and whether `a` aligns by that edge
@@ -408,13 +556,13 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
             if !strong {
                 return (Vec::new(), false);
             }
-            let mut v = vec![Reading { v: r.l, how: "glyph origin" }];
+            let mut v = vec![reading(r.l, "glyph origin")];
             for g in &t.starts {
                 if g.first_letter {
-                    v.push(Reading { v: g.origin, how: "first letter after punctuation" });
-                    v.push(Reading { v: g.ink, how: "first letter ink" });
+                    v.push(reading(g.origin, "first letter after punctuation"));
+                    v.push(reading(g.ink, "first letter ink"));
                 } else {
-                    v.push(Reading { v: g.ink, how: "glyph ink" });
+                    v.push(reading(g.ink, "glyph ink"));
                 }
             }
             (v, true)
@@ -424,43 +572,48 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
             if !strong && !a.shrink_wrapped() {
                 return (Vec::new(), false);
             }
-            let mut v = vec![Reading { v: r.r, how: "glyph end" }];
+            let mut v = vec![reading(r.r, "glyph end")];
             if let Some((_, ink)) = t.end {
-                v.push(Reading { v: ink, how: "glyph ink" });
+                v.push(reading(ink, "glyph ink"));
             }
             (v, strong)
         }
         (Some(t), Edge::CentreX) => {
-            let strong = matches!(t.align.as_str(), "center" | "-webkit-center");
-            if !strong && !a.shrink_wrapped() {
+            if !a.centred_x {
                 return (Vec::new(), false);
             }
-            let mut v = vec![Reading { v: r.cx(), how: "glyph centre" }];
+            let mut v = vec![reading(r.cx(), "glyph centre")];
             if let (Some(f), Some((_, ink))) = (t.starts.first(), t.end) {
-                v.push(Reading { v: (f.ink + ink) / 2.0, how: "ink centre" });
+                v.push(reading((f.ink + ink) / 2.0, "ink centre"));
             }
-            (v, strong)
+            (v, true)
         }
-        (Some(t), Edge::Baseline) => (vec![Reading { v: t.baseline, how: "baseline" }], true),
+        (Some(t), Edge::Baseline) => (vec![reading(t.baseline, "baseline")], true),
         (Some(t), Edge::CentreY) => (
             vec![
-                Reading { v: t.baseline - t.cap_height / 2.0, how: "cap-height middle" },
-                Reading { v: t.baseline - t.x_height / 2.0, how: "x-height middle" },
-                Reading { v: (r.t + (r.t + (t.baseline - r.t) * 1.25)) / 2.0, how: "first line middle" },
+                reading(t.baseline - t.cap_height / 2.0, "cap-height middle"),
+                escape_reading(t.baseline - t.x_height / 2.0, "x-height middle"),
+                escape_reading((r.t + (r.t + (t.baseline - r.t) * 1.25)) / 2.0, "first line middle"),
             ],
             true,
         ),
         (Some(t), Edge::Top) => (
-            vec![Reading { v: r.t, how: "line top" }, Reading { v: t.baseline - t.cap_height, how: "cap top" }],
+            vec![reading(r.t, "line top"), reading(t.baseline - t.cap_height, "cap top")],
             false,
         ),
         (Some(_), Edge::Bottom) => (Vec::new(), false),
-        (None, Edge::Left) => (vec![Reading { v: r.l, how }], true),
-        (None, Edge::Right) => (vec![Reading { v: r.r, how }], false),
-        (None, Edge::CentreX) => (vec![Reading { v: r.cx(), how }], false),
-        (None, Edge::Top) => (vec![Reading { v: r.t, how }], true),
-        (None, Edge::Bottom) => (vec![Reading { v: r.b, how }], false),
-        (None, Edge::CentreY) => (vec![Reading { v: r.cy(), how }], r.h() <= 64.0),
+        (None, Edge::Left) => (vec![reading(r.l, how)], true),
+        (None, Edge::Right) => (vec![reading(r.r, how)], false),
+        (None, Edge::CentreX) => {
+            if a.centred_x {
+                (vec![reading(r.cx(), how)], true)
+            } else {
+                (Vec::new(), false)
+            }
+        }
+        (None, Edge::Top) => (vec![reading(r.t, how)], true),
+        (None, Edge::Bottom) => (vec![reading(r.b, how)], false),
+        (None, Edge::CentreY) => (vec![reading(r.cy(), how)], r.h() <= 64.0),
         (None, Edge::Baseline) => (Vec::new(), false),
     }
 }
@@ -536,6 +689,9 @@ fn closest(ra: &[Reading], rb: &[Reading]) -> Option<(f64, (Reading, Reading, f6
             }
             let d = (x.v - y.v).abs();
             nearest = nearest.min(d);
+            if x.escape_only || y.escape_only {
+                continue;
+            }
             let key = (fx == 2 || fy == 2, d);
             if best.as_ref().map(|(k, _)| key.0 < k.0 || (key.0 == k.0 && key.1 < k.1)).unwrap_or(true) {
                 best = Some((key, (*x, *y, d)));
@@ -637,12 +793,21 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                     break;
                 }
                 let same_size = if edge.horizontal() { (a.rect.w() - b.rect.w()).abs() < 1.0 } else { (a.rect.h() - b.rect.h()).abs() < 1.0 };
-                // A weak edge counts beside a partner of the same size or
-                // next to a line other elements already hold.
-                let eligible = (sa && sb)
-                    || same_size
-                    || support(atoms, group, edge, x, &[i, j]).max(support(atoms, group, edge, y, &[i, j])) >= 1;
-                if eligible && d <= MAX_DELTA && best.map(|bst| d < bst.3).unwrap_or(true) {
+                // Centre-x requires both sides to be centre-aligned; other weak
+                // edges count beside a same-size partner or an established line.
+                let eligible = if edge == Edge::CentreX {
+                    sa && sb
+                } else {
+                    (sa && sb)
+                        || same_size
+                        || support(atoms, group, edge, x, &[i, j]).max(support(atoms, group, edge, y, &[i, j])) >= 1
+                };
+                // When an escape-only reading brought `nearest` inside MAX_DELTA
+                // (e.g. an icon near text whose cap-middle delta is larger than
+                // its x-height delta), report the cap-middle delta if it stays
+                // within a small margin above MAX_DELTA.
+                let within_window = d <= MAX_DELTA || (edge == Edge::CentreY && nearest <= MAX_DELTA && d <= MAX_DELTA + 2.0);
+                if eligible && within_window && best.map(|bst| d < bst.3).unwrap_or(true) {
                     best = Some((edge, x, y, d));
                 }
             }
@@ -732,16 +897,23 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
         }
         let mut best: Option<(usize, Reading, f64, f64, usize)> = None;
         for (v, members) in &dominant {
+            // If a painted container enclosing this atom already sits on the
+            // grid line, the element is intentionally inset inside that box
+            // (e.g. a tab inside an aligned tab bar), not a stray.
+            if atoms.iter().any(|o| o.kind == Kind::Surface && a.ancestors.contains(&o.el) && (o.rect.l - v).abs() < MIN_EDGE_DELTA) {
+                continue;
+            }
             let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
             let d = (r.v - v).abs();
             if d > MAX_DELTA {
                 continue;
             }
             // Members, plus strays already reported against this line: a
-            // chain of near-misses reaches the line through them.
+            // chain of near-misses reaches the line through them, while the
+            // reported anchor stays a true member sitting on the line itself.
             let mut reach: Vec<usize> = members.clone();
             reach.extend(found.iter().filter(|f| f.edge == Edge::Left && (f.anchor_at.0 - v).abs() <= SAME_LINE).map(|f| f.mover));
-            let near = reach
+            let near_any = reach
                 .iter()
                 .copied()
                 .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
@@ -759,6 +931,17 @@ fn grid_pass(atoms: &[Atom], found: &mut Vec<Miss>) {
                 })
                 .filter(|(_, gap)| *gap <= GRID_NEIGHBOUR_GAP)
                 .min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+            let near = near_any.and_then(|_| {
+                members
+                    .iter()
+                    .copied()
+                    .filter(|&k| k != i && !atoms[k].contains(a) && !a.contains(&atoms[k]) && atoms[k].list_item() == a.list_item())
+                    .map(|k| {
+                        let o = atoms[k].rect;
+                        (k, (o.t.max(a.rect.t) - o.b.min(a.rect.b)).max(0.0))
+                    })
+                    .min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)))
+            });
             if let Some((k, _)) = near {
                 if best.map(|b| d < b.2).unwrap_or(true) {
                     best = Some((k, *r, d, *v, unnested(atoms, members)));
@@ -1175,7 +1358,95 @@ mod tests {
         assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
         assert_eq!(m.findings[0].check, "align.centre-y");
         assert_eq!(m.findings[0].subject.measured_by, "drawn bbox");
+        assert_eq!(m.findings[0].anchor.as_ref().unwrap().measured_by, "cap-height middle");
         assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "down");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 1.5);
+    }
+
+    #[test]
+    fn centre_x_requires_both_sides_centred() {
+        let (mut d, body) = page();
+        // Stacked boxes with centres 2px apart, neither explicitly centred.
+        bar(&mut d, body, 100.0, 0.0, 200.0, 40.0); // cx = 200
+        bar(&mut d, body, 150.0, 60.0, 100.0, 40.0); // cx = 200 (support on 200)
+        bar(&mut d, body, 142.0, 120.0, 120.0, 40.0); // cx = 202
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+
+        // When explicitly centred, the 2px miss IS reported.
+        let (mut d2, body2) = page();
+        let b1 = bar(&mut d2, body2, 100.0, 0.0, 200.0, 40.0);
+        let b2 = bar(&mut d2, body2, 150.0, 60.0, 100.0, 40.0);
+        let b3 = bar(&mut d2, body2, 142.0, 120.0, 120.0, 40.0);
+        for e in [b1, b2, b3] {
+            d2.el_mut(e).centred_x = Some(true);
+        }
+        let m = run(&d2);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.centre-x");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "left");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().px, 2.0);
+    }
+
+    #[test]
+    fn centre_y_escapes_when_aligned_to_x_height_middle() {
+        let (mut d, body) = page();
+        // Baseline 118, cap middle 112.5, x-height middle 114.0.
+        para(&mut d, body, 140.0, 100.0, 80.0, "left", None);
+        let icon = d.add(Some(body), "svg");
+        d.set_rect(icon, 116.0, 106.0, 16.0, 16.0);
+        // Drawing centred at 114.0 (matches x-height middle exactly).
+        d.el_mut(icon).drawn_bounds = Some(DrawnBounds { rect: Rect::from_xywh(116.0, 106.0, 16.0, 16.0), how: "drawn bbox".into() });
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn inline_phrase_inside_running_text_is_skipped() {
+        let (mut d, body) = page();
+        let p = d.add(Some(body), "p");
+        d.set_rect(p, 100.0, 0.0, 400.0, 24.0);
+        d.set_style(p, "display", "block");
+        d.add_text(p, "Returns a ");
+        let code = d.add(Some(p), "code");
+        d.set_rect(code, 182.0, 2.0, 60.0, 20.0);
+        d.set_style(code, "display", "inline");
+        d.set_style(code, "backgroundColor", "rgb(230, 234, 240)");
+        d.add_text(code, "Dataset");
+        d.add_text(p, " by default.");
+        // A chip sitting 2px left of the inline `Dataset` phrase below it.
+        bar(&mut d, body, 180.0, 40.0, 80.0, 28.0);
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn grid_stray_is_dropped_when_its_container_sits_on_the_line() {
+        let (mut d, body) = page();
+        // Three boxes establishing the x=100 grid line.
+        bar(&mut d, body, 100.0, 0.0, 200.0, 30.0);
+        bar(&mut d, body, 100.0, 50.0, 200.0, 30.0);
+        bar(&mut d, body, 100.0, 100.0, 200.0, 30.0);
+        // A bordered tab bar sitting cleanly on x=100, with an inner tab inset 3px.
+        let tab_bar = bar(&mut d, body, 100.0, 140.0, 200.0, 36.0);
+        bar(&mut d, tab_bar, 103.0, 143.0, 90.0, 30.0);
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn sr_only_and_overflow_clipped_elements_are_skipped() {
+        let (mut d, body) = page();
+        bar(&mut d, body, 100.0, 0.0, 200.0, 30.0);
+        bar(&mut d, body, 100.0, 45.0, 200.0, 30.0);
+        // Visually hidden element 2px off.
+        let sr = para(&mut d, body, 102.0, 90.0, 120.0, "left", None);
+        d.set_rect(sr, 102.0, 90.0, 1.0, 1.0);
+        d.set_style(sr, "overflow", "hidden");
+        d.set_style(sr, "clip", "rect(0px, 0px, 0px, 0px)");
+        // Overflow-clipped container with a row scrolled out of view.
+        let scroller = d.add(Some(body), "div");
+        d.set_rect(scroller, 100.0, 120.0, 300.0, 80.0);
+        d.set_style(scroller, "overflowY", "auto");
+        bar(&mut d, scroller, 100.0, 125.0, 200.0, 30.0);
+        bar(&mut d, scroller, 102.0, 220.0, 200.0, 30.0); // below scroller bottom (200)
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
     }
 
     #[test]

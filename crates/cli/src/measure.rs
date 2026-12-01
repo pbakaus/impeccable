@@ -19,7 +19,7 @@ use impeccable_browser::instruments;
 use impeccable_comp::raster::{self, Image};
 use impeccable_common::Io;
 use impeccable_core::instrument::{Options, INSTRUMENTS};
-use impeccable_core::instruments::{InstrumentFinding, Mark, MarkRole, Measurement};
+use impeccable_core::instruments::{Crop, DocRect, InstrumentFinding, Mark, MarkRole, Measurement, Subject};
 
 const USAGE: &str = "Usage: impeccable measure <instrument> <page or url> [--selector S] [--viewport WxH] [--json] [--overlay out.png]\n";
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
@@ -96,6 +96,139 @@ fn crop_path(out: &Path, n: usize) -> PathBuf {
     out.with_file_name(format!("{stem}-{n:02}.png"))
 }
 
+/// Sanitize text to characters the 5x7 bitmap font draws cleanly.
+fn bitmap_clean(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let mapped: &str = match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | ':' | '-' | '/' | '%' | '(' | ')' | '#' | '_' | '=' | '+' | ',' => {
+                out.push(ch);
+                prev_space = false;
+                continue;
+            }
+            '\u{2212}' | '\u{2013}' | '\u{2014}' | '\u{00b7}' | '\u{2022}' => "-",
+            '\u{2026}' => "...",
+            '\u{2192}' => "->",
+            _ => " ",
+        };
+        if mapped == " " {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push_str(mapped);
+            prev_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn short_name(s: &Subject) -> String {
+    let base = bitmap_clean(&s.label);
+    let generic = matches!(base.to_ascii_lowercase().as_str(), "" | "svg" | "span" | "i" | "div" | "td" | "th" | "img" | "a" | "button");
+    if generic {
+        let sel_tail = s.selector.rsplit('>').next().unwrap_or(&s.selector).trim();
+        let clean_sel = bitmap_clean(sel_tail);
+        if !clean_sel.is_empty() {
+            return format!("{clean_sel} ({})", s.kind);
+        }
+        return format!("{} ({})", if base.is_empty() { "element" } else { &base }, s.kind);
+    }
+    base
+}
+
+fn truncate_for_width(text: &str, max_px: f64, scale: f64) -> String {
+    let max_chars = (max_px / (6.0 * scale)).floor().max(8.0) as usize;
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    format!("{}...", text.chars().take(keep).collect::<String>())
+}
+
+fn context_rect_for(crop: DocRect, doc_w: f64, doc_h: f64) -> DocRect {
+    let dw = doc_w.max(crop.x + crop.w).max(1.0);
+    let dh = doc_h.max(crop.y + crop.h).max(1.0);
+    let w = (crop.w * 2.8).max(520.0).min(dw);
+    let h = (crop.h * 2.8).max(240.0).min(dh);
+    let cx = crop.x + crop.w / 2.0;
+    let cy = crop.y + crop.h / 2.0;
+    let x = (cx - w / 2.0).clamp(0.0, (dw - w).max(0.0));
+    let y = (cy - h / 2.0).clamp(0.0, (dh - h).max(0.0));
+    DocRect { x, y, w, h }
+}
+
+/// Frame a marked crop with a top strip naming both elements and a small
+/// unzoomed (1x) context thumbnail showing where the crop sits on the page.
+fn frame_crop(crop_img: &Image, ctx_img: Option<&Image>, f: &InstrumentFinding) -> Image {
+    let strip_h = 54usize;
+    let bg = [24, 26, 32, 255];
+    let divider = [52, 56, 68, 255];
+    let panel_bg = [18, 20, 25, 255];
+    let wide_crop = crop_img.width as f64 / (crop_img.height.max(1) as f64) >= 1.5;
+
+    let (body_w, body_h, ctx_pos, fitted_ctx) = match ctx_img {
+        Some(ci) if wide_crop => {
+            let target_w = crop_img.width.max(540);
+            let fit = raster::fit(ci, (target_w - 16) as f64, 200.0, false);
+            let ctx_h = fit.height + 30;
+            let bw = target_w;
+            let bh = crop_img.height + 1 + ctx_h;
+            (bw, bh, Some((8usize, crop_img.height + 24)), Some(fit))
+        }
+        Some(ci) => {
+            let side_w = 276usize;
+            let max_h = (crop_img.height.saturating_sub(32)).max(160);
+            let fit = raster::fit(ci, (side_w - 16) as f64, max_h as f64, false);
+            let bw = (crop_img.width + 1 + side_w).max(540);
+            let bh = crop_img.height.max(fit.height + 34);
+            (bw, bh, Some((crop_img.width + 9, 26usize)), Some(fit))
+        }
+        None => (crop_img.width.max(540), crop_img.height, None, None),
+    };
+
+    let mut out = raster::create_image(body_w, strip_h + body_h, panel_bg);
+    // Top context strip.
+    raster::fill_rect(&mut out, 0.0, 0.0, body_w as f64, strip_h as f64, [24.0, 26.0, 32.0, 255.0]);
+    raster::fill_rect(&mut out, 0.0, (strip_h - 1) as f64, body_w as f64, 1.0, [52.0, 56.0, 68.0, 255.0]);
+
+    let text_x = 26.0;
+    let max_text_w = (body_w as f64) - text_x - 12.0;
+    let move_label = format!("MOVE: {}", short_name(&f.subject));
+    let meet_label = match &f.anchor {
+        Some(a) => format!("MEET: {}", short_name(a)),
+        None => "MEET: ANCHOR".into(),
+    };
+    let move_line = truncate_for_width(&move_label, max_text_w, 2.0);
+    let meet_line = truncate_for_width(&meet_label, max_text_w, 2.0);
+
+    // Red swatch + subject line.
+    raster::fill_rect(&mut out, 10.0, 10.0, 10.0, 10.0, colour(MarkRole::Subject));
+    raster::draw_text(&mut out, &move_line, text_x, 8.0, [240.0, 242.0, 246.0, 255.0], 2.0);
+    // Blue swatch + anchor line.
+    raster::fill_rect(&mut out, 10.0, 33.0, 10.0, 10.0, colour(MarkRole::Anchor));
+    raster::draw_text(&mut out, &meet_line, text_x, 31.0, [196.0, 204.0, 218.0, 255.0], 2.0);
+
+    // Magnified crop with marks.
+    raster::blit(&mut out, crop_img, 0.0, strip_h as f64);
+
+    // Unzoomed context thumbnail with highlight box.
+    if let (Some((cx, cy)), Some(fit)) = (ctx_pos, fitted_ctx) {
+        if wide_crop {
+            raster::fill_rect(&mut out, 0.0, (strip_h + crop_img.height) as f64, body_w as f64, 1.0, [divider[0] as f64, divider[1] as f64, divider[2] as f64, 255.0]);
+            raster::draw_text(&mut out, "CONTEXT 1X", cx as f64, (strip_h + crop_img.height + 7) as f64, [156.0, 162.0, 176.0, 255.0], 1.5);
+        } else {
+            raster::fill_rect(&mut out, crop_img.width as f64, strip_h as f64, 1.0, body_h as f64, [divider[0] as f64, divider[1] as f64, divider[2] as f64, 255.0]);
+            raster::draw_text(&mut out, "CONTEXT 1X", cx as f64, (strip_h + 8) as f64, [156.0, 162.0, 176.0, 255.0], 1.5);
+        }
+        raster::blit(&mut out, &fit, cx as f64, (strip_h + cy) as f64);
+        raster::stroke_rect(&mut out, (cx as f64) - 1.0, (strip_h + cy) as f64 - 1.0, fit.width as f64 + 2.0, fit.height as f64 + 2.0, [bg[0] as f64 + 40.0, bg[1] as f64 + 42.0, bg[2] as f64 + 48.0, 255.0], 1.0);
+    }
+    out
+}
+
 fn write_overlay(page: &mut impeccable_browser::cdp::Page<'_>, m: &Measurement, out: &Path) -> Result<Vec<PathBuf>, String> {
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
@@ -106,11 +239,24 @@ fn write_overlay(page: &mut impeccable_browser::cdp::Page<'_>, m: &Measurement, 
         let png = instruments::crop_png(page, &f.crop)?;
         let mut img = impeccable_comp::png_io::decode_png(&png)?.image;
         draw_marks(&mut img, f);
+        let ctx_rect = context_rect_for(f.crop.rect, m.target.document.w, m.target.document.h);
+        let ctx_crop = Crop { rect: ctx_rect, scale: 1.0 };
+        let ctx_img = instruments::crop_png(page, &ctx_crop)
+            .ok()
+            .and_then(|bytes| impeccable_comp::png_io::decode_png(&bytes).ok())
+            .map(|d| {
+                let mut c = d.image;
+                let hx = f.crop.rect.x - ctx_rect.x;
+                let hy = f.crop.rect.y - ctx_rect.y;
+                raster::stroke_rect(&mut c, hx, hy, f.crop.rect.w, f.crop.rect.h, colour(MarkRole::Delta), 2.0);
+                c
+            });
+        let framed = frame_crop(&img, ctx_img.as_ref(), f);
         let path = crop_path(out, i + 1);
-        std::fs::write(&path, impeccable_comp::png_io::encode_png(&img, &[])?).map_err(|e| e.to_string())?;
+        std::fs::write(&path, impeccable_comp::png_io::encode_png(&framed, &[])?).map_err(|e| e.to_string())?;
         written.push(path);
         let title = format!("#{} {} {}PX {} {}", i + 1, f.check, f.fix.as_ref().map(|x| x.px).unwrap_or(0.0), f.fix.as_ref().map(|x| x.direction.as_str()).unwrap_or(""), f.group);
-        items.push((title, img));
+        items.push((title, framed));
     }
     let sheet = contact_sheet(&items);
     std::fs::write(out, impeccable_comp::png_io::encode_png(&sheet, &[])?).map_err(|e| e.to_string())?;

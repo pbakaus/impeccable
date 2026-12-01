@@ -169,6 +169,52 @@
     <span style="font-size: 14px">orders today</span>
     <span style="font-size: 20px">+8%</span>
   </div>
+
+  <!-- P8 inline phrase inside running text: a painted inline code span in a
+       sentence sitting 3 px from a chip below it is not a layout anchor. -->
+  <div class="card stack" id="p8">
+    <p>Returns a <code style="display: inline; background: #eceff4; border: 1px solid #cbd2dc; padding: 1px 4px">Dataset</code> by default.</p>
+    <div style="display: flex; gap: 12px">
+      <span style="width: 60px; height: 24px; background: #eceff4; border: 1px solid #cbd2dc"></span>
+      <span class="chip-near-code" style="width: 72px; height: 24px; background: #eceff4; border: 1px solid #cbd2dc"></span>
+    </div>
+  </div>
+
+  <!-- P9 grid stray whose outer container sits on the grid line: a tab inset
+       3 px inside a bordered tab bar that already meets the line. -->
+  <div class="card stack" id="p9">
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 200px"></div>
+    <div class="b" style="width: 220px"></div>
+    <div style="border: 1px solid #8890a0; padding: 3px; width: 220px; display: flex; gap: 4px">
+      <div style="background: #3a5bd9; color: #fff; padding: 4px 10px; font-size: 13px">Causal path</div>
+      <div style="padding: 4px 10px; font-size: 13px">Latency</div>
+    </div>
+  </div>
+
+  <!-- P10 uncentred stacked elements whose horizontal centres happen to be
+       2 px apart: centre-x applies only when both sides are centre-aligned. -->
+  <div class="card stack" id="p10">
+    <div class="b" style="width: 200px; margin-left: 0"></div>
+    <div class="b" style="width: 100px; margin-left: 50px"></div>
+    <div class="b" style="width: 120px; margin-left: 42px"></div>
+  </div>
+
+  <!-- P11 visually hidden (sr-only) caption/legend near visible elements. -->
+  <div class="card stack" id="p11">
+    <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); margin-left: 2px">Hidden caption</span>
+    <div class="b" style="width: 240px"></div>
+    <div class="b" style="width: 240px"></div>
+  </div>
+
+  <!-- P12 overflow-clipped row scrolled outside its scroll container. -->
+  <div class="card" id="p12">
+    <div style="height: 96px; overflow: hidden">
+      <div class="b" style="width: 240px; margin-bottom: 12px"></div>
+      <div class="b" style="width: 240px; margin-bottom: 12px"></div>
+      <div class="b" style="width: 240px; margin-left: 2px"></div>
+    </div>
+  </div>
 </section>
 
 </div>
@@ -197,6 +243,13 @@
     // Centred text moves by half of any one-sided padding.
     h.style.paddingLeft = Math.max(0, (target - left) * 2) + 'px';
     if (target < left) { h.style.paddingLeft = '0'; h.style.paddingRight = ((left - target) * 2) + 'px'; }
+  }
+  // P8: position the second chip 3 px left of the inline `<code>` phrase above it.
+  for (const chip of document.querySelectorAll('.chip-near-code')) {
+    const code = chip.closest('.card').querySelector('code');
+    const target = code.getBoundingClientRect().left - 3;
+    const cur = chip.getBoundingClientRect().left;
+    chip.style.marginLeft = (target - cur) + 'px';
   }
 </script>
 </body>

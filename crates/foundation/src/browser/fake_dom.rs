@@ -46,6 +46,8 @@ pub struct FakeEl {
     pub glyph_edges: Option<GlyphEdges>,
     /// [`Dom::drawn_bounds`].
     pub drawn_bounds: Option<DrawnBounds>,
+    /// [`Dom::centred_x`].
+    pub centred_x: Option<bool>,
     /// Selectors (exact strings) this element matches beyond `*` and its tag.
     pub selectors: Vec<String>,
     /// `id` IDL property override (`None` = "not a string", falls back to attr).
@@ -692,5 +694,8 @@ impl Dom for FakeDom {
     }
     fn drawn_bounds(&self, el: ElId) -> Option<DrawnBounds> {
         self.els[el as usize].drawn_bounds.clone()
+    }
+    fn centred_x(&self, el: ElId) -> Option<bool> {
+        self.els[el as usize].centred_x
     }
 }

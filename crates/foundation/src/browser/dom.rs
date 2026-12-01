@@ -446,6 +446,13 @@ pub trait Dom {
     fn device_pixel_ratio(&self) -> Option<f64> {
         None
     }
+    /// Whether the element is explicitly horizontally centred by CSS layout
+    /// (`text-align: center`, flex-column `align-items/align-self: center`,
+    /// grid `justify-items/justify-self: center`, or inline-level inside
+    /// `text-align: center`). `None` when not measured.
+    fn centred_x(&self, _el: ElId) -> Option<bool> {
+        None
+    }
 }
 
 /// `a` is `b` or a flat-tree ancestor of it ([`Dom::flat_parent`]).

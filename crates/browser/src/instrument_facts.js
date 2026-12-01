@@ -15,7 +15,10 @@
   for (let i = 1; i < els.length; i++) if (els[i]) idOf.set(els[i], i);
   const ctx = document.createElement('canvas').getContext('2d');
   const rect = (l, t, r, b) => ({ x: l, y: t, width: r - l, height: b - t, top: t, right: r, bottom: b, left: l });
-  const font = (cs) => [cs.fontStyle, cs.fontVariant === 'normal' ? '' : cs.fontVariant, cs.fontWeight, cs.fontSize, cs.fontFamily].filter(Boolean).join(' ');
+  // Canvas 2D `ctx.font` only accepts CSS 2.1 `font-variant` (`normal` or
+  // `small-caps`); CSS Fonts 4 values like `tabular-nums` or `oldstyle-nums`
+  // make the browser silently ignore the whole assignment.
+  const font = (cs) => [cs.fontStyle, cs.fontVariantCaps === 'small-caps' ? 'small-caps' : '', cs.fontWeight, cs.fontSize, cs.fontFamily].filter(Boolean).join(' ');
   // What may lead a line before its first letter: quotes, brackets, bullets, dashes.
   const LEAD = /["'“”‘’«»‹›„‚(\[{¿¡*•·–—-]/;
 
@@ -161,13 +164,33 @@
     } catch (_) { return null; }
   }
   const drawn = [];
+  const centred_x = [];
+  const isCenter = (v) => v === 'center' || v === '-webkit-center';
   for (let i = 1; i < els.length; i++) {
     const el = els[i];
     if (!el || !el.isConnected || !el.tagName) continue;
     const tag = el.tagName.toUpperCase();
+    const cs = getComputedStyle(el);
+    // Record elements explicitly centred horizontally by CSS layout.
+    let cx = false;
+    if (blocks.has(el) && isCenter(cs.textAlign)) {
+      cx = true;
+    } else if (el.parentElement) {
+      const pcs = getComputedStyle(el.parentElement);
+      const pd = pcs.display;
+      if ((pd === 'flex' || pd === 'inline-flex') && (pcs.flexDirection === 'column' || pcs.flexDirection === 'column-reverse')) {
+        const as = cs.alignSelf;
+        if (as === 'center' || ((as === 'auto' || as === 'normal') && pcs.alignItems === 'center')) cx = true;
+      } else if (pd === 'grid' || pd === 'inline-grid') {
+        const js = cs.justifySelf;
+        if (js === 'center' || ((js === 'auto' || js === 'normal') && pcs.justifyItems === 'center')) cx = true;
+      } else if ((cs.display.startsWith('inline') || ['IMG', 'SVG', 'CANVAS', 'VIDEO'].includes(tag)) && isCenter(pcs.textAlign)) {
+        cx = true;
+      }
+    }
+    if (cx) centred_x.push(i);
     if (!['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED'].includes(tag)) continue;
     if (tag === 'SVG' && el.parentElement && el.parentElement.closest('svg')) continue;
-    const cs = getComputedStyle(el);
     let c = contentBox(el, cs), how = 'content box';
     if (tag === 'IMG' || tag === 'VIDEO') {
       const f = fitted(el, cs, c);
@@ -180,5 +203,5 @@
     if (c.right - c.left < 0.5 || c.bottom - c.top < 0.5) continue;
     drawn.push([i, { rect: rect(c.left, c.top, c.right, c.bottom), how }]);
   }
-  return { dpr: window.devicePixelRatio || 1, glyphs, drawn };
+  return { dpr: window.devicePixelRatio || 1, glyphs, drawn, centred_x };
 })()

@@ -696,6 +696,8 @@ pub struct InstrumentFacts {
     pub glyphs: Vec<(ElId, super::dom::GlyphEdges)>,
     #[serde(default)]
     pub drawn: Vec<(ElId, super::dom::DrawnBounds)>,
+    #[serde(default)]
+    pub centred_x: Vec<ElId>,
 }
 
 impl SnapshotDom {
@@ -838,6 +840,10 @@ impl Dom for SnapshotDom {
     }
     fn device_pixel_ratio(&self) -> Option<f64> {
         self.instrument.as_ref()?.dpr
+    }
+    fn centred_x(&self, el: ElId) -> Option<bool> {
+        let f = self.instrument.as_ref()?;
+        Some(f.centred_x.contains(&el))
     }
     fn document_element(&self) -> Option<ElId> {
         self.snap.document_element
