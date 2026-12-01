@@ -23,6 +23,14 @@ use std::time::Duration;
 
 /// How often a held lease is renewed: a third of the lease the server gives (60 s, so every 20 s).
 const RENEW_SHARE: u32 = 3;
+/// The longest wait between renewals the service keeps failing.
+const RETRY_CEILING: Duration = Duration::from_secs(60);
+
+/// Up to `max` at random, from the clock: enough to spread sessions apart.
+fn jitter(max: Duration) -> Duration {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::from(d.subsec_nanos()));
+    Duration::from_millis(n % (max.as_millis() as u64 + 1))
+}
 /// How long a conflict holds off the next claim: the server's lease (60 s), after which a gone holder has lapsed.
 const LEASE_FALLBACK: Duration = Duration::from_secs(60);
 /// The server takes at most this many delivery ids in one receipt.
@@ -514,30 +522,47 @@ impl Observer {
         let (tx, rx) = mpsc::channel::<()>();
         let (shared, door, instance, every) = (Arc::clone(&self.shared), Arc::clone(&self.door), self.instance.clone(), Arc::clone(&self.every));
         self.stop = Some(tx);
-        self.renewer = Some(std::thread::spawn(move || loop {
-            // Sleeps until the held lease is due, at most a second, so a shorter lease from a later claim is renewed
-            // on its own interval.
-            let every = Duration::from_millis(every.load(std::sync::atomic::Ordering::Relaxed));
-            let due = lock(&shared).held.as_ref().map_or(every, |h| every.saturating_sub(h.renewed.elapsed()));
-            match rx.recv_timeout(due.clamp(Duration::from_millis(10), Duration::from_secs(1))) {
-                Err(RecvTimeoutError::Timeout) => {}
-                _ => return,
-            }
-            let Some(held) = lock(&shared).held.clone().filter(|h| h.renewed.elapsed() >= every) else { continue };
-            let body = json!({ "action": "renew", "claim": held.claim, "generation": held.generation, "instance": instance });
-            let answer = send(&*door, &body);
-            let mut s = lock(&shared);
-            if !s.still(&held) {
-                continue;
-            }
-            match &answer {
-                Ok(_) => {
-                    if let Some(h) = s.held.as_mut() { h.renewed = std::time::Instant::now(); }
+        self.renewer = Some(std::thread::spawn(move || {
+            // After a renewal the service failed (a 5xx, a 429): when to try again, and the wait that grew to it.
+            let (mut retry_at, mut backoff): (Option<std::time::Instant>, Duration) = (None, Duration::ZERO);
+            loop {
+                // Sleeps until the held lease is due (or its retry), at most a second, so a shorter lease from a
+                // later claim is renewed on its own interval.
+                let every = Duration::from_millis(every.load(std::sync::atomic::Ordering::Relaxed));
+                let due = lock(&shared).held.as_ref().map_or(every, |h| every.saturating_sub(h.renewed.elapsed()));
+                let due = retry_at.map_or(due, |t| due.max(t.saturating_duration_since(std::time::Instant::now())));
+                match rx.recv_timeout(due.clamp(Duration::from_millis(10), Duration::from_secs(1))) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    _ => return,
                 }
-                Err(Refused::Lapsed | Refused::Off) => s.lose(&answer),
-                // Unreachable: the claim holds only as long as its last confirmed lease.
-                Err(_) if !held.live() => s.lose(&answer),
-                Err(_) => {}
+                let Some(held) = lock(&shared).held.clone() else {
+                    (retry_at, backoff) = (None, Duration::ZERO);
+                    continue;
+                };
+                if held.renewed.elapsed() < every || retry_at.is_some_and(|t| std::time::Instant::now() < t) {
+                    continue;
+                }
+                let body = json!({ "action": "renew", "claim": held.claim, "generation": held.generation, "instance": instance });
+                let answer = send(&*door, &body);
+                let mut s = lock(&shared);
+                if !s.still(&held) {
+                    continue;
+                }
+                match &answer {
+                    Ok(_) => {
+                        if let Some(h) = s.held.as_mut() { h.renewed = std::time::Instant::now(); }
+                        (retry_at, backoff) = (None, Duration::ZERO);
+                    }
+                    Err(Refused::Lapsed | Refused::Off) => s.lose(&answer),
+                    // Unreachable: the claim holds only as long as its last confirmed lease.
+                    Err(_) if !held.live() => s.lose(&answer),
+                    // One interval, then twice as long each time up to a ceiling, plus up to a quarter more at
+                    // random, so an outage isn't met by every session at once.
+                    Err(_) => {
+                        backoff = if backoff.is_zero() { every } else { (backoff * 2).min(RETRY_CEILING) };
+                        retry_at = Some(std::time::Instant::now() + backoff + jitter(backoff / 4));
+                    }
+                }
             }
         }));
     }
@@ -1157,6 +1182,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(renews() >= 2 && reclaimed.elapsed() < Duration::from_millis(1800), "{:?} after {:?}", actions(&door), reclaimed.elapsed());
+        drop(o);
+    }
+
+    // Catches (#1702 review) a renewal the service keeps failing (a 5xx, a 429) retried about every 10 ms: a failing
+    // door sees at most one try per renewal interval, and fewer as the outage goes on.
+    #[test]
+    fn a_failing_renewal_backs_off() {
+        let b = Box_::new("backoff");
+        b.record(&format!("claude-{SESSION}.json"), json!({ "pid": 4242, "startSec": 1_764_000_000u64, "startUsec": 123_456 }), 0o600);
+        let door = fake(|body| if body["action"] == "renew" { Err(Refused::Other) } else { granted(body) });
+        let mut place = b.place();
+        place.renew_every = Duration::from_millis(100);
+        let mut o = Observer::start(Box::new(door.clone()), &harness(Some("t1jp")), place).unwrap();
+        o.named("t1jp");
+        std::thread::sleep(Duration::from_millis(1000));
+        let tries = actions(&door).iter().filter(|a| *a == "renew").count();
+        // One interval, then twice as long each time: 100, 200, 400 ms fit in a second, with room for jitter.
+        assert!((2..=5).contains(&tries), "{tries} renewals in a second at a 100 ms interval");
         drop(o);
     }
 
