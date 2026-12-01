@@ -112,6 +112,7 @@ impl Kind {
 
 #[derive(Debug, Clone)]
 pub struct Glyph {
+    pub ch: char,
     pub first_letter: bool,
     pub origin: f64,
     pub ink: f64,
@@ -356,6 +357,15 @@ fn visible_in_doc_and_clip(r: R, clip: Option<R>) -> bool {
 const SKIP: &[&str] = &["script", "style", "noscript", "template", "head", "meta", "link", "title", "br", "wbr", "option"];
 const MEDIA: &[&str] = &["img", "svg", "canvas", "video", "iframe", "object", "embed"];
 
+/// A horizontal multi-column grid or flex layout container and its direct
+/// substantive column children, collected during the DOM walk so adjacent
+/// column tops can be compared even across wrapper/painted sub-containers.
+#[derive(Debug, Clone)]
+pub struct LayoutRow {
+    pub el: ElId,
+    pub cols: Vec<(ElId, R)>,
+}
+
 struct Walk<'a> {
     dom: &'a dyn Dom,
     sx: f64,
@@ -363,6 +373,7 @@ struct Walk<'a> {
     vw: f64,
     scope: Option<Vec<ElId>>,
     atoms: Vec<Atom>,
+    rows: Vec<LayoutRow>,
 }
 
 impl Walk<'_> {
@@ -476,10 +487,20 @@ impl Walk<'_> {
                         if visible_in_doc_and_clip(r, active_clip) {
                             let mut starts = Vec::new();
                             if let Some(f) = &g.first {
-                                starts.push(Glyph { first_letter: false, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                                starts.push(Glyph {
+                                    ch: f.ch.chars().next().unwrap_or(' '),
+                                    first_letter: false,
+                                    origin: f.origin + self.sx,
+                                    ink: f.ink_left + self.sx,
+                                });
                             }
                             if let Some(f) = &g.first_letter {
-                                starts.push(Glyph { first_letter: true, origin: f.origin + self.sx, ink: f.ink_left + self.sx });
+                                starts.push(Glyph {
+                                    ch: f.ch.chars().next().unwrap_or(' '),
+                                    first_letter: true,
+                                    origin: f.origin + self.sx,
+                                    ink: f.ink_left + self.sx,
+                                });
                             }
                             let text_align = d.style(el, "textAlign");
                             let text_centred = centred_x || matches!(text_align.as_str(), "center" | "-webkit-center");
@@ -550,6 +571,35 @@ impl Walk<'_> {
         } else {
             container
         };
+        let disp = d.style(el, "display");
+        if in_scope
+            && visible
+            && !is_body
+            && my_landmark.is_none()
+            && my_table.is_none()
+            && tag != "nav"
+            && matches!(disp.as_str(), "grid" | "inline-grid" | "flex" | "inline-flex")
+        {
+            let cols: Vec<(ElId, R)> = d
+                .children(el)
+                .into_iter()
+                .filter_map(|c| {
+                    let ctag = d.tag_name(c).to_ascii_lowercase();
+                    if SKIP.contains(&ctag.as_str()) || d.style(c, "display") == "none" {
+                        return None;
+                    }
+                    let cr = self.doc(d.rect(c));
+                    if cr.w() >= 120.0 && cr.h() >= 16.0 && visible_in_doc_and_clip(cr, next_clip_all) {
+                        Some((c, cr))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if cols.len() >= 2 {
+                self.rows.push(LayoutRow { el, cols });
+            }
+        }
         ancestors.push(el);
         for c in d.children(el) {
             self.visit(c, op, in_scope, next_container, my_landmark, my_table, my_interior_cell, next_clip_all, next_clip_pos, ancestors);
@@ -606,6 +656,10 @@ fn how_static(h: &str) -> &'static str {
 
 /// Collect the atoms of the page (or of `options.selector`'s elements).
 pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
+    collect_with_rows(dom, options).map(|(atoms, _)| atoms)
+}
+
+fn collect_with_rows(dom: &dyn Dom, options: &Options) -> Result<(Vec<Atom>, Vec<LayoutRow>), String> {
     let body = dom.body().ok_or("the page has no body")?;
     let scope = match &options.selector {
         Some(sel) => {
@@ -617,7 +671,7 @@ pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
         }
         None => None,
     };
-    let mut w = Walk { dom, sx: dom.scroll_x(), sy: dom.scroll_y(), vw: dom.inner_width(), scope, atoms: Vec::new() };
+    let mut w = Walk { dom, sx: dom.scroll_x(), sy: dom.scroll_y(), vw: dom.inner_width(), scope, atoms: Vec::new(), rows: Vec::new() };
     let mut ancestors = Vec::new();
     let mut opacity = 1.0;
     if let Some(html) = dom.document_element() {
@@ -625,7 +679,7 @@ pub fn collect(dom: &dyn Dom, options: &Options) -> Result<Vec<Atom>, String> {
         ancestors.push(html);
     }
     w.visit(body, opacity, false, body, None, None, false, None, None, &mut ancestors);
-    Ok(w.atoms)
+    Ok((w.atoms, w.rows))
 }
 
 // ── comparison ─────────────────────────────────────────────────────────
@@ -685,6 +739,17 @@ fn escape_reading(v: f64, how: &'static str) -> Reading {
     Reading { v, how, escape_only: true }
 }
 
+/// Whether `a`'s leading non-alphanumeric symbol/rule glyph sits far inside its
+/// advance box (e.g. a monospace `|` centred in a wide em-cell), so the advance
+/// origin is empty whitespace and the reader sees only the glyph's ink edge.
+fn large_left_bearing(a: &Atom) -> bool {
+    a.text.as_ref().is_some_and(|t| {
+        t.starts.first().is_some_and(|g| {
+            !g.first_letter && !g.ch.is_alphanumeric() && g.ink - g.origin >= 4.0 && g.ink - g.origin >= 0.15 * t.font_size
+        })
+    })
+}
+
 /// The readings of `edge` on `a`, and whether `a` aligns by that edge
 /// (strong) or only might (weak: a miss on it counts only beside an
 /// established line or a partner of the same size).
@@ -700,6 +765,11 @@ fn readings(a: &Atom, edge: Edge) -> (Vec<Reading>, bool) {
             let strong = !explicit_other && (matches!(t.align.as_str(), "left" | "start" | "justify" | "-webkit-left" | "") || a.shrink_wrapped());
             if !strong {
                 return (Vec::new(), false);
+            }
+            if large_left_bearing(a) {
+                if let Some(g) = t.starts.first() {
+                    return (vec![reading(g.ink, "glyph ink")], true);
+                }
             }
             let mut v = vec![reading(r.l, "glyph origin")];
             for g in &t.starts {
@@ -948,6 +1018,10 @@ fn has_row_predecessor(atoms: &[Atom], group: &[usize], idx: usize) -> bool {
 /// Relate, compare, report. `container_name` names a container for the
 /// `why` line. Deterministic: same atoms, same misses, same order.
 pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<Miss>, Counts) {
+    analyze_with_rows(atoms, &[], container_name)
+}
+
+fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(ElId) -> String) -> (Vec<Miss>, Counts) {
     let n = atoms.len();
     let mut groups: BTreeMap<ElId, Vec<usize>> = BTreeMap::new();
     for (i, a) in atoms.iter().enumerate() {
@@ -962,7 +1036,7 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
             counts.pairs_compared += 1;
             let group = &groups[&a.container];
             let mut aligned = false;
-            let mut best: Option<(Edge, Reading, Reading, f64)> = None;
+            let mut best: Option<(Edge, Reading, Reading, f64, bool)> = None;
             for &edge in edges_for(rel, a, b) {
                 // A list's indent against the text that leads it is the design.
                 if rel == Relation::Column && edge == Edge::Left && a.list_item() != b.list_item() {
@@ -981,20 +1055,29 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                     break;
                 }
                 // Two texts of wildly different sizes (e.g. nav label vs hero
-                // H1) are not baseline peers; two texts of modestly different
-                // sizes whose cap-height middles align are intentionally
-                // vertically centred (`align-items: center`).
+                // H1) are not baseline peers; spaced mixed-size texts (e.g.
+                // navbar brand and nav links) whose cap-height middles align
+                // are intentionally vertically centred (`align-items: center`).
                 if edge == Edge::Baseline {
                     if a.text.as_ref().is_some_and(|t| t.single_symbol) || b.text.as_ref().is_some_and(|t| t.single_symbol) {
                         continue;
                     }
                     let (fa, fb) = (a.font_size(), b.font_size());
                     let ratio = fa.max(fb) / fa.min(fb).max(1.0);
-                    if ratio > 3.0 {
+                    let max_ratio = if gap <= 24.0 && a.landmark.is_none() { 5.0 } else { 3.0 };
+                    if ratio > max_ratio {
                         continue;
                     }
-                    if (fa - fb).abs() >= 2.0 {
-                        if let (Some(ta), Some(tb)) = (&a.text, &b.text) {
+                    if let (Some(ta), Some(tb)) = (&a.text, &b.text) {
+                        // A 1-line label intentionally centred vertically against
+                        // a multi-line description (`vertical-align: middle` or
+                        // `align-items: center`) differs on line-1 baseline by
+                        // half a line height by design.
+                        if ta.lines != tb.lines && (a.rect.cy() - b.rect.cy()).abs() < 1.5 {
+                            aligned = true;
+                            break;
+                        }
+                        if (fa - fb).abs() >= 2.0 {
                             let ca = ta.baseline - ta.cap_height / 2.0;
                             let cb = tb.baseline - tb.cap_height / 2.0;
                             if (ca - cb).abs() < MIN_CENTRE_DELTA || (a.rect.cy() - b.rect.cy()).abs() < MIN_CENTRE_DELTA {
@@ -1016,7 +1099,8 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                 let (ra, sa) = readings(a, edge);
                 let (rb, sb) = readings(b, edge);
                 let (nearest, reported) = closest(&ra, &rb);
-                if nearest < edge.min_delta() {
+                let right_escape_same_width = edge == Edge::Right && reported.is_none() && (a.rect.w() - b.rect.w()).abs() < 1.0;
+                if nearest < edge.min_delta() && !right_escape_same_width {
                     aligned = true;
                     break;
                 }
@@ -1040,29 +1124,42 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
                 } else {
                     (sa && sb) || same_size || max_sup >= 1
                 };
-                // When an escape-only reading brought `nearest` inside MAX_DELTA
-                // (e.g. an icon near text whose cap-middle delta is larger than
-                // its x-height delta), report the cap-middle delta if it stays
-                // within a small margin above MAX_DELTA.
-                let within_window = d <= MAX_DELTA || (edge == Edge::CentreY && nearest <= MAX_DELTA && d <= MAX_DELTA + 2.0);
+                // Tight optical side-bearing miss: advance boxes align (<= 2px),
+                // but one leading glyph sits far inside empty advance space
+                // (e.g. monospace `|` above `T`).
+                let optical_bearing = rel == Relation::Column
+                    && edge == Edge::Left
+                    && gap <= 24.0
+                    && (large_left_bearing(a) != large_left_bearing(b))
+                    && (a.rect.l - b.rect.l).abs() <= 2.0;
+                // Relation-aware max delta: tight adjacent baselines allow up
+                // to 10px, optical side-bearing misses up to 18px, centre-y up
+                // to MAX_DELTA + 2px when escape reading is within window.
+                let within_window = d <= MAX_DELTA
+                    || (edge == Edge::CentreY && nearest <= MAX_DELTA && d <= MAX_DELTA + 2.0)
+                    || (edge == Edge::Baseline && gap <= 40.0 && d <= 10.0)
+                    || (optical_bearing && d <= 18.0);
                 if eligible && within_window && best.map(|bst| d < bst.3).unwrap_or(true) {
-                    best = Some((edge, x, y, d));
+                    best = Some((edge, x, y, d, optical_bearing));
                 }
             }
             if aligned {
                 counts.pairs_aligned += 1;
                 continue;
             }
-            let Some((edge, x, y, _)) = best else { continue };
+            let Some((edge, x, y, _, optical_bearing)) = best else { continue };
             let sup_a = support(atoms, group, edge, x, &[i, j]);
             let sup_b = support(atoms, group, edge, y, &[i, j]);
-            if sup_a >= 1 && sup_b >= 1 {
+            if !optical_bearing && sup_a >= 1 && sup_b >= 1 {
                 counts.patterns_skipped += 1;
                 continue;
             }
             // The one holding fewer others on its line moves; then the
-            // smaller; then the later in the document.
-            let a_moves = if sup_a != sup_b {
+            // smaller; then the later in the document (for an optical
+            // side-bearing miss, the inset glyph moves to meet normal ink).
+            let a_moves = if optical_bearing {
+                large_left_bearing(a)
+            } else if sup_a != sup_b {
                 sup_a < sup_b
             } else {
                 let (aa, ab) = (a.rect.w() * a.rect.h(), b.rect.w() * b.rect.h());
@@ -1091,6 +1188,7 @@ pub fn analyze(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String) -> (Vec<
     });
     found.dedup_by(|q, p| p.mover == q.mover && p.edge.horizontal() == q.edge.horizontal());
     grid_pass(atoms, &groups, &mut found);
+    column_top_pass(atoms, rows, container_name, &mut found);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
@@ -1240,6 +1338,186 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
                 support: count,
                 why: format!("just off the page's x={} grid line, which {} elements share", r1(line), count),
             });
+        }
+    }
+}
+
+/// Topmost visual atom inside a grid/flex column `col_el`. Prefers a `Surface`
+/// sitting flush at the top of the column so a bordered/filled card represents
+/// itself rather than padded content inside it.
+fn topmost_in_column(atoms: &[Atom], col_el: ElId) -> Option<usize> {
+    let mut best: Option<(usize, f64, bool)> = None;
+    for (i, a) in atoms.iter().enumerate() {
+        if a.abs_x || (a.kind == Kind::Media && a.how == "glyph ink") {
+            continue;
+        }
+        if a.el != col_el && !a.ancestors.contains(&col_el) {
+            continue;
+        }
+        let is_surface = a.kind == Kind::Surface;
+        let t = a.rect.t;
+        let better = match best {
+            None => true,
+            Some((_, bt, bsurf)) => {
+                if (t - bt).abs() <= 1.0 {
+                    is_surface && !bsurf
+                } else {
+                    t < bt
+                }
+            }
+        };
+        if better {
+            best = Some((i, t, is_surface));
+        }
+    }
+    best.map(|(i, _, _)| i)
+}
+
+/// Cross-column top alignment inside horizontal CSS Grid / Flex rows: compares
+/// the topmost visual atom of adjacent direct child columns (e.g. a label
+/// column beside a prose column with a stray `margin-top`, or an editorial
+/// heading column beside a figure/image column). Uses wider, relation-specific
+/// windows guarded against intentional vertical centring.
+fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(ElId) -> String, found: &mut Vec<Miss>) {
+    for row in rows {
+        let mut cols = row.cols.clone();
+        cols.sort_by(|p, q| p.1.l.total_cmp(&q.1.l).then(p.1.t.total_cmp(&q.1.t)));
+        for a_idx in 0..cols.len() {
+            let (c1, rect1) = cols[a_idx];
+            // Pick the nearest horizontally adjacent column on the same row.
+            let mut next: Option<(ElId, R, f64)> = None;
+            for &(c2, rect2) in &cols[a_idx + 1..] {
+                let hgap = rect2.l - rect1.r;
+                if hgap < -1.0 || hgap > 120.0 {
+                    continue;
+                }
+                let voverlap = rect1.b.min(rect2.b) - rect1.t.max(rect2.t);
+                if voverlap < 0.4 * rect1.h().min(rect2.h()) {
+                    continue;
+                }
+                if next.map(|n| hgap < n.2).unwrap_or(true) {
+                    next = Some((c2, rect2, hgap.max(0.0)));
+                }
+            }
+            let Some((c2, rect2, hgap)) = next else { continue };
+            let (Some(i), Some(j)) = (topmost_in_column(atoms, c1), topmost_in_column(atoms, c2)) else { continue };
+            if i == j || atoms[i].contains(&atoms[j]) || atoms[j].contains(&atoms[i]) {
+                continue;
+            }
+            if found.iter().any(|f| !f.edge.horizontal() && (f.mover == i || f.mover == j)) {
+                continue;
+            }
+            let (a, b) = (&atoms[i], &atoms[j]);
+            let min_col_h = rect1.h().min(rect2.h());
+            let max_col_h = rect1.h().max(rect2.h());
+            // Skip page-level app shells (`sidebar | main`, >900px tall).
+            if max_col_h > 900.0 {
+                continue;
+            }
+            let col_top_diff = (rect1.t - rect2.t).abs();
+            let row_name = container_name(row.el);
+            let why = if row_name.is_empty() {
+                format!("adjacent columns in one row, {}px apart", r1(hgap))
+            } else {
+                format!("adjacent columns in one row, {}px apart, inside {row_name}", r1(hgap))
+            };
+            match (&a.text, &b.text) {
+                (Some(ta), Some(tb)) => {
+                    if hgap > 80.0 {
+                        continue;
+                    }
+                    // Two top-aligned grid columns whose CSS boxes already meet
+                    // at 0px (`align-items: start`) with different font sizes
+                    // (e.g. a 13px monospace label beside 16px prose) differ in
+                    // baseline purely by font metrics, not a layout slip.
+                    if col_top_diff < 0.75 && (ta.font_size - tb.font_size).abs() >= 1.0 {
+                        continue;
+                    }
+                    let ratio = ta.font_size.max(tb.font_size) / ta.font_size.min(tb.font_size).max(1.0);
+                    if ratio > 2.0 {
+                        continue;
+                    }
+                    // Skip intentional vertical centring of two different-height text blocks.
+                    if (a.rect.h() - b.rect.h()).abs() >= 24.0 && (a.rect.cy() - b.rect.cy()).abs() <= 3.0 {
+                        continue;
+                    }
+                    let base_d = (ta.baseline - tb.baseline).abs();
+                    let cap_d = ((ta.baseline - ta.cap_height) - (tb.baseline - tb.cap_height)).abs();
+                    if base_d.min(cap_d) < 2.5 || base_d > 28.0 {
+                        continue;
+                    }
+                    let (mover, anchor, mv, av) = if ta.baseline > tb.baseline {
+                        (i, j, ta.baseline, tb.baseline)
+                    } else {
+                        (j, i, tb.baseline, ta.baseline)
+                    };
+                    found.push(Miss {
+                        edge: Edge::Baseline,
+                        grid: false,
+                        mover,
+                        anchor,
+                        mover_at: (mv, "baseline"),
+                        anchor_at: (av, "baseline"),
+                        support: 1,
+                        why,
+                    });
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    let (ti, bi) = if a.is_text() { (i, j) } else { (j, i) };
+                    let (t_atom, b_atom) = (&atoms[ti], &atoms[bi]);
+                    let Some(tt) = &t_atom.text else { continue };
+                    // Only compare a text column's cap-top against a card/media
+                    // column when the CSS column tops themselves actually differ
+                    // (not `align-items: start` where boxes already meet at 0px).
+                    if col_top_diff < 0.75 {
+                        continue;
+                    }
+                    if min_col_h < 120.0 || b_atom.rect.h() < 100.0 {
+                        continue;
+                    }
+                    let cap_top = tt.baseline - tt.cap_height;
+                    let box_top = b_atom.rect.t;
+                    let d = (cap_top - box_top).abs();
+                    if d < 4.0 || d > 24.0 || d > 0.12 * min_col_h {
+                        continue;
+                    }
+                    let (mover, anchor, mr, ar) = if box_top > cap_top {
+                        (bi, ti, (box_top, b_atom.how), (cap_top, "cap top"))
+                    } else {
+                        (ti, bi, (cap_top, "cap top"), (box_top, b_atom.how))
+                    };
+                    found.push(Miss {
+                        edge: Edge::Top,
+                        grid: false,
+                        mover,
+                        anchor,
+                        mover_at: mr,
+                        anchor_at: ar,
+                        support: 1,
+                        why,
+                    });
+                }
+                (None, None) => {
+                    if col_top_diff < 0.75 || min_col_h < 100.0 || a.rect.h().min(b.rect.h()) < 80.0 {
+                        continue;
+                    }
+                    let d = (a.rect.t - b.rect.t).abs();
+                    if d < 2.0 || d > 24.0 || d > 0.12 * min_col_h {
+                        continue;
+                    }
+                    let (mover, anchor) = if a.rect.t > b.rect.t { (i, j) } else { (j, i) };
+                    found.push(Miss {
+                        edge: Edge::Top,
+                        grid: false,
+                        mover,
+                        anchor,
+                        mover_at: (atoms[mover].rect.t, atoms[mover].how),
+                        anchor_at: (atoms[anchor].rect.t, atoms[anchor].how),
+                        support: 1,
+                        why,
+                    });
+                }
+            }
         }
     }
 }
@@ -1403,10 +1681,10 @@ fn marks(m: &Miss, mover: &R, anchor: &R, crop: &R) -> Vec<Mark> {
 
 /// Collect, analyse and dress the findings in the shared schema.
 pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measurement, String> {
-    let atoms = collect(dom, options)?;
+    let (atoms, rows) = collect_with_rows(dom, options)?;
     let body = dom.body();
     let name = |c: ElId| if Some(c) == body { String::new() } else { selector_of(dom, c) };
-    let (misses, counts) = analyze(&atoms, &name);
+    let (misses, counts) = analyze_with_rows(&atoms, &rows, &name);
     // Groups: misses on the same edge against the same line, in the same
     // container or off the same page grid line, are one problem.
     // A repeat of one structure (the same cell off in every table row) is
@@ -1920,6 +2198,145 @@ mod tests {
         // Tall 115px card beside a 22px chip.
         bar(&mut d, body, 100.0, 200.0, 300.0, 115.0);
         bar(&mut d, body, 420.0, 248.0, 50.0, 22.0);
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn large_leading_side_bearing_flags_optical_ink_offset() {
+        let (mut d, body) = page();
+        // Monospace `|` at 44px: advance origin 120, ink left 130.45 (+10.45px bearing).
+        let code = d.add(Some(body), "code");
+        d.set_rect(code, 120.0, 100.0, 400.0, 50.0);
+        d.el_mut(code).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(120.0, 100.0, 400.0, 50.0)],
+            first: Some(GlyphStart { ch: "|".into(), origin: 120.0, ink_left: 130.45 }),
+            first_letter: None,
+            last: None,
+            baseline: 140.0,
+            cap_height: 32.0,
+            x_height: 22.0,
+            font_size: 44.0,
+        });
+        // Paragraph `The scope` 6px below: origin 120, ink left 120.32.
+        let p = d.add(Some(body), "p");
+        d.set_rect(p, 120.0, 156.0, 400.0, 26.0);
+        d.el_mut(p).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(120.0, 156.0, 400.0, 26.0)],
+            first: Some(GlyphStart { ch: "T".into(), origin: 120.0, ink_left: 120.32 }),
+            first_letter: None,
+            last: None,
+            baseline: 174.0,
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.left");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "left");
+        assert!((m.findings[0].fix.as_ref().unwrap().px - 10.1).abs() < 0.2);
+    }
+
+    #[test]
+    fn grid_column_top_pass_catches_margin_slip_and_editorial_spread_step() {
+        let (mut d, body) = page();
+        // 1. Two-column grid: label column vs prose column with 20px baseline slip.
+        let grid1 = d.add(Some(body), "div");
+        d.set_rect(grid1, 100.0, 100.0, 900.0, 120.0);
+        d.set_style(grid1, "display", "grid");
+        let lbl = d.add(Some(grid1), "p");
+        d.set_rect(lbl, 100.0, 100.0, 280.0, 120.0);
+        d.el_mut(lbl).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(100.0, 105.0, 160.0, 20.0)],
+            first: Some(GlyphStart { ch: "T".into(), origin: 100.0, ink_left: 100.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0,
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let prose = d.add(Some(grid1), "p");
+        d.set_rect(prose, 412.0, 117.0, 588.0, 86.0);
+        d.el_mut(prose).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(412.0, 121.0, 580.0, 22.0), Rect::from_xywh(412.0, 145.0, 560.0, 22.0)],
+            first: Some(GlyphStart { ch: "T".into(), origin: 412.0, ink_left: 412.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 137.0,
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+
+        // 2. Two-column editorial spread: heading col (h=430) vs figure col (h=390), 18px top step.
+        let grid2 = d.add(Some(body), "div");
+        d.set_rect(grid2, 100.0, 300.0, 1000.0, 430.0);
+        d.set_style(grid2, "display", "grid");
+        let col_l = d.add(Some(grid2), "div");
+        d.set_rect(col_l, 100.0, 300.0, 460.0, 430.0);
+        let h2 = d.add(Some(col_l), "h2");
+        d.set_rect(h2, 100.0, 300.0, 460.0, 88.0);
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(100.0, 302.0, 420.0, 42.0), Rect::from_xywh(100.0, 346.0, 260.0, 42.0)],
+            first: Some(GlyphStart { ch: "T".into(), origin: 100.0, ink_left: 100.8 }),
+            first_letter: None,
+            last: None,
+            baseline: 330.0,
+            cap_height: 26.0,
+            x_height: 18.0,
+            font_size: 38.0,
+        });
+        let col_r = d.add(Some(grid2), "figure");
+        d.set_rect(col_r, 632.0, 322.0, 468.0, 390.0);
+        bar(&mut d, col_r, 632.0, 322.0, 468.0, 360.0);
+
+        // 3. Intentionally centred short text (h=120) beside tall image (h=400): 140px offset -> skipped.
+        let grid3 = d.add(Some(body), "div");
+        d.set_rect(grid3, 100.0, 800.0, 1000.0, 400.0);
+        d.set_style(grid3, "display", "grid");
+        let short_col = d.add(Some(grid3), "div");
+        d.set_rect(short_col, 100.0, 940.0, 440.0, 120.0);
+        para(&mut d, short_col, 100.0, 940.0, 380.0, "left", None);
+        let tall_col = d.add(Some(grid3), "figure");
+        d.set_rect(tall_col, 600.0, 800.0, 500.0, 400.0);
+        bar(&mut d, tall_col, 600.0, 800.0, 500.0, 400.0);
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 2, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.baseline");
+        assert_eq!(m.findings[1].check, "align.top");
+    }
+
+    #[test]
+    fn vertically_centred_one_line_vs_two_line_text_passes_baseline() {
+        let (mut d, body) = page();
+        // 1-line label (h=20, cy=120) beside 2-line description (h=40, cy=120):
+        // line-1 baselines are 10px apart due to vertical-align: middle.
+        let lbl = d.add(Some(body), "span");
+        d.set_rect(lbl, 100.0, 110.0, 80.0, 20.0);
+        d.el_mut(lbl).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(100.0, 110.0, 80.0, 20.0)],
+            first: Some(GlyphStart { ch: "f".into(), origin: 100.0, ink_left: 100.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 126.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
+        let desc = d.add(Some(body), "p");
+        d.set_rect(desc, 200.0, 100.0, 300.0, 40.0);
+        d.el_mut(desc).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(200.0, 100.0, 300.0, 20.0), Rect::from_xywh(200.0, 120.0, 240.0, 20.0)],
+            first: Some(GlyphStart { ch: "I".into(), origin: 200.0, ink_left: 200.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 116.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
         assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
     }
 }
