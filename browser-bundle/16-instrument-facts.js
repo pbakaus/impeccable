@@ -1,14 +1,17 @@
-// The instrument pass: the geometry only `impeccable measure` reads
-// (Dom::glyph_edges, Dom::drawn_bounds), measured over the elements of the
-// snapshot that was just captured (window.__impCap) and keyed by their
-// snapshot ids. Pure measurement in client coordinates; every decision lives
-// in crates/core/src/instrument.
+// --- browser-bundle/16-instrument-facts.js ---
+// The instrument pass: the geometry only the instruments read
+// (Dom::glyph_edges, Dom::drawn_bounds, Dom::centred_x), measured over the
+// elements of a capture `__impeccableSnapshot.capture()` just made and keyed
+// by their snapshot ids. Pure measurement in client coordinates; every
+// decision lives in crates/core/src/instrument.
 //
-// Run only by the instruments, after a capture, so a detect scan's capture
-// and output are untouched. It moves into browser-bundle/ with the live
-// probes in the follow-up that brings the instruments to the extension.
-(() => {
-  const cap = window.__impCap;
+// Exposed as `__impeccableSnapshot.instrumentFacts(capture)` ->
+// `{ dpr, glyphs, drawn, centred_x }` | `{ error }`. One source for both
+// callers: `impeccable measure` (crates/browser/src/instruments.rs) and the
+// extension's align run (extension/content/content-script.js). Run only by
+// the instruments, after a capture and with no scroll in between, so a detect
+// scan's capture and output are untouched. Not part of the in-page bundle.
+__impeccableSnapshot.instrumentFacts = function (cap) {
   if (!cap || !cap.elements) return { error: 'no snapshot capture to measure' };
   const els = cap.elements;
   const idOf = new Map();
@@ -336,4 +339,4 @@
     drawn.push([i, { rect: rect(c.left, c.top, c.right, c.bottom), how }]);
   }
   return { dpr: window.devicePixelRatio || 1, glyphs, drawn, centred_x };
-})()
+};

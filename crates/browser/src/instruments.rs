@@ -16,8 +16,10 @@ use impeccable_core::instruments::{Crop, Measurement, Size, Target};
 use crate::cdp::Page;
 use crate::snapshot_engine::{capture_snapshot, ensure_snapshot_js};
 
-/// The page-side pass behind `Dom::glyph_edges` and `Dom::drawn_bounds`.
-pub const INSTRUMENT_FACTS_JS: &str = include_str!("instrument_facts.js");
+/// The page-side pass behind `Dom::glyph_edges` and `Dom::drawn_bounds`
+/// (`browser-bundle/16-instrument-facts.js`, installed with the snapshot
+/// producer) over the capture [`capture_snapshot`] just kept.
+const INSTRUMENT_FACTS_JS: &str = "window.__impeccableSnapshot.instrumentFacts(window.__impCap)";
 
 /// Snapshot the page at the top of the document and attach the instrument
 /// facts measured over the same elements.
@@ -25,7 +27,7 @@ pub fn capture_instrument_dom(page: &mut Page<'_>) -> Result<SnapshotDom, String
     let _ = page.evaluate("window.scrollTo({ left: 0, top: 0, behavior: 'instant' })");
     ensure_snapshot_js(page).map_err(|e| e.message)?;
     let mut dom = capture_snapshot(page).map_err(|e| e.message)?;
-    let raw = page.evaluate_value(INSTRUMENT_FACTS_JS.trim()).map_err(|e| e.message)?;
+    let raw = page.evaluate_value(INSTRUMENT_FACTS_JS).map_err(|e| e.message)?;
     if let Some(e) = raw.get("error").and_then(|v| v.as_str()) {
         return Err(e.to_string());
     }
