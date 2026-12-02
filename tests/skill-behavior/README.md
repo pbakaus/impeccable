@@ -570,6 +570,18 @@ case passed 5 of 5 alone, and failed once with a `--target` retry in one full
 scenario 19 run. That run's planning case failed on the older `polish.md` gap
 (#744). These are small samples on one model.
 
+## Pareto SKILL.src.md cut (2026-12-01, REN-2755)
+
+Cutting `skill/SKILL.src.md` from 12,732 bytes to 4,780 bytes (moving non-routing rules into `craft-floor.md`, `shape.md`, `routing.md`, `operate.md`, `new-work-world.md`, `new-work.md`, and `doctor.md`; frontmatter untouched) against `origin/main` (`9aa25c2e4`) on engine `0.1.34`:
+
+| Model | `origin/main` (0.1.34) | `climb/pareto-tokens` (0.1.34) | Input tokens (`main` -> branch) |
+|---|---|---|---|
+| `claude-sonnet-5` | 34/35 (S19 planning-only loaded `craft-floor.md`) | 35/35 (34/35 + 3/3 S20-22 after `live`/`generate` row fix) | 1,882,907 -> 1,382,681 (-26.6%) |
+| `gpt-5.6-terra` | 34/35 (S16 missing-context omitted surface mention) | 35/35 (34/35 + 3/3 S20-22 after `live`/`generate` row fix) | 665,419 -> 442,167 (-33.6%) |
+| `gemini-3.7-flash` | 33/35 (S19-doc timeout, S23) | 34/35 (S23 only, same as `main`) | 1,350,565 -> 1,162,281 (-13.9%) |
+
+No regression on any scenario (104/105 vs 101/105; -23.4% suite input tokens).
+
 ## Release baseline (2026-12-01, 4.13.0)
 
 The full run on the release commit (engine 0.1.34): gpt-5.6-terra 35/35,

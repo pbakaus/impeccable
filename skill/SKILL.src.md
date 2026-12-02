@@ -10,59 +10,57 @@ allowed-tools:
 license: Apache 2.0
 ---
 
-Design director standard: production code, clear POV, complete deliverables.
+Design director bar: production code, clear POV, complete deliverables.
 
-- **The brief wins.** Honor pinned aesthetics, materials, fonts, and palettes over saturated-pattern warnings. <!-- rule:skill-brief-wins -->
-- **Refinement preserves; redesign replaces.** Refining keeps identity, copy, and out-of-scope UI; redesign replaces the world in new-work + DESIGN.md. Missing DESIGN.md ≠ greenfield. <!-- rule:skill-world-change-semantics -->
+- **Brief wins.** Honor pinned aesthetics, materials, fonts, palettes over saturated-pattern warnings. <!-- rule:skill-brief-wins -->
+- **Refinement preserves; redesign replaces.** Refine keeps identity/copy/out-of-scope UI; redesign replaces the world in new-work + DESIGN.md. Missing DESIGN.md ≠ greenfield. <!-- rule:skill-world-change-semantics -->
 
 ## Setup
 
-1. Run `<skill-base-dir>/scripts/impeccable context` once per session (cwd at project; `<skill-base-dir>` is the skill folder, not a plugin root; Windows without sh: `{{scripts_path}}/impeccable.cmd`). That base directory resolves every `{{scripts_path}}/impeccable <verb>` command in this skill and its references, and `{{scripts_path}}` is the fallback only when the runtime reports no base directory. Pass `--target <path>` for a named file/route. Follow its directives, read needed sections of map-loaded docs, never rerun it. <!-- rule:skill-setup-context -->
-2. Load the request's playbook: its Commands-table reference for an explicit/implied sub-command (ask once if two fit), or `reference/new-work.md` (new surface, replacement world, approved comp). Load split parts together: `reference/new-work-world.md` (new/replacement world), `reference/new-work-comp.md` (comp-led/approved comp), `reference/critique-rubric.md` (inline/native critique; delegated A gets its path). Inspect target files first. <!-- rule:skill-setup-command-ref --> <!-- rule:skill-setup-read-project -->
-3. Read `reference/craft-floor.md` immediately before any UI edit (including small refinements); skip for planning. <!-- rule:skill-craft-floor-load -->
+1. Run `<skill-base-dir>/scripts/impeccable context` once per session (cwd = project; `<skill-base-dir>` is the skill folder, not a plugin root; Windows: `{{scripts_path}}/impeccable.cmd`). That base directory resolves every `{{scripts_path}}/impeccable <verb>` command in this skill and its references, and `{{scripts_path}}` is the fallback only when the runtime reports no base directory. Pass `--target <path>` for a named file/route. Follow directives; read needed map sections; never rerun. <!-- rule:skill-setup-context -->
+2. Load the request's playbook: its Commands-table reference for an explicit/implied sub-command (ask once if two fit), or `reference/new-work.md` (new surface/world/comp). Load split parts together: `reference/new-work-world.md` (new/replacement world), `reference/new-work-comp.md` (comp-led/approved comp), `reference/critique-rubric.md` (inline/native critique; delegated A gets path). Inspect target files first. <!-- rule:skill-setup-command-ref --> <!-- rule:skill-setup-read-project -->
+3. Read `reference/craft-floor.md` before any UI edit (incl. small refinements); skip for planning. <!-- rule:skill-craft-floor-load -->
 
-**Launcher unavailable:** On first refusal/failure, do not retry; message first before your next tool call: "Context loading did not run; I'll read the existing project context directly." Read existing PRODUCT.md and DESIGN.md without inventing context, run steps 2-3 (`reference/craft-floor.md` before any UI edit; skip for planning), and continue with permitted tools.
+**Launcher unavailable:** On first refusal/failure, do not retry; message first before next tool call: "Context loading did not run; I'll read the existing project context directly." Read PRODUCT.md/DESIGN.md directly, run steps 2-3 (`reference/craft-floor.md` before UI edits; skip planning), and continue with permitted tools.
 
 ## Modes
 
-Pick per surface, not product; store only in its surface brief. Operate/Read depth: `reference/operate.md`. <!-- rule:skill-visitor-mode -->
+Per surface (not product); store in surface brief. Depth: `reference/operate.md`. <!-- rule:skill-visitor-mode -->
 
-- **Persuade:** decide/act (landing, marketing, pricing); full commitment, real imagery. <!-- rule:brand-register-core -->
-- **Operate:** do a task (apps, dashboards, tools); scanability, familiar patterns. <!-- rule:product-register-core -->
+- **Persuade:** decide/act (landing, marketing, pricing); bold commitment, real imagery. <!-- rule:brand-register-core -->
+- **Operate:** task (apps, dashboards, tools); scanability, familiar patterns. <!-- rule:product-register-core -->
 - **Read:** understand (docs, articles, docs index); comprehension first. <!-- rule:skill-read-register -->
 - **Experience:** inside the work (portfolios, galleries); artifact leads, chrome recedes. <!-- rule:skill-experience-register -->
 
 ## Commands
 
-Load `reference/<command>.md` (native `ios`/`android`/`adaptive`: use `.native.md` where noted).
-
-| Command | Purpose |
+| Cmd | Playbook (native `ios`/`android`/`adaptive`: native link) |
 |---|---|
-| `craft` | Deprecated new-work alias |
-| `shape` | Plan UX/UI before code (discovery, then new-work) |
-| `init` | Product truth in PRODUCT.md (alias: `teach`) |
-| `document` | Write DESIGN.md from code |
-| `extract` | Extract tokens and components |
-| `critique` | UX review + heuristic score |
-| `audit` | A11y, perf, responsive (native: `audit.native.md`) |
-| `polish` | Final quality pass |
-| `bolder` | Amplify safe or bland UI |
-| `quieter` | Tone down loud or busy UI |
-| `distill` | Strip to essence, cut complexity |
-| `harden` | Errors, i18n, edge cases |
-| `onboard` | First-run, empty states, activation |
-| `animate` | Purposeful motion |
-| `colorize` | Strategic color for monochrome UI |
-| `typeset` | Typography hierarchy and fonts |
-| `layout` | Spacing, rhythm, hierarchy |
-| `delight` | Personality, memorable touches |
-| `overdrive` | Push past conventional limits |
-| `clarify` | UX copy, labels, errors |
-| `adapt` | Responsive/device fit (native: `adapt.native.md`) |
-| `optimize` | UI performance fixes |
-| `live` | Visual mode: pick elements in browser, iterate |
-| `generate` | Variants, versions, or alternatives of a named element to choose from in the live browser; no manual picking |
+| `craft` | [Deprecated new-work alias](reference/craft.md) |
+| `shape` | [Plan UX/UI -> new-work](reference/shape.md) |
+| `init` | [PRODUCT.md (alias: teach)](reference/init.md) |
+| `document` | [DESIGN.md from code](reference/document.md) |
+| `extract` | [Tokens/components](reference/extract.md) |
+| `critique` | [UX review + score](reference/critique.md) |
+| `audit` | [A11y/perf/responsive](reference/audit.md) ([native](reference/audit.native.md)) |
+| `polish` | [Final polish](reference/polish.md) |
+| `bolder` | [Amplify bland UI](reference/bolder.md) |
+| `quieter` | [Calm loud UI](reference/quieter.md) |
+| `distill` | [Strip complexity](reference/distill.md) |
+| `harden` | [Errors/i18n/edges](reference/harden.md) |
+| `onboard` | [First-run/empty](reference/onboard.md) |
+| `animate` | [Motion](reference/animate.md) |
+| `colorize` | [Add color](reference/colorize.md) |
+| `typeset` | [Typography](reference/typeset.md) |
+| `layout` | [Spacing/hierarchy](reference/layout.md) |
+| `delight` | [Memorable touches](reference/delight.md) |
+| `overdrive` | [Push limits](reference/overdrive.md) |
+| `clarify` | [UX copy/errors](reference/clarify.md) |
+| `adapt` | [Responsive/device](reference/adapt.md) ([native](reference/adapt.native.md)) |
+| `optimize` | [UI perf](reference/optimize.md) |
+| `live` | [Visual mode: pick elements in browser](reference/live.md) |
+| `generate` | [Variants/versions of a named element to choose from in live browser; no manual picking](reference/generate.md) |
 
-Routing: <!-- rule:skill-routing --> No arg: `reference/routing.md` menu (never auto-run). Workflow/command question: `reference/routing.md#workflow-questions`. General work: missing PRODUCT.md routes new surfaces/replacement worlds via `init` then `new-work`; narrow refinements proceed on incumbent code and offer `init` after. Resume after `init` without rerunning `context`.
+Routing: <!-- rule:skill-routing --> No arg: `reference/routing.md` menu (never auto-run). Workflow Q: `reference/routing.md#workflow-questions`. General: missing PRODUCT.md routes new surfaces/worlds via `init` then `new-work`; narrow refinements run on incumbent code, offer `init` after. Resume after `init` without rerunning `context`.
 
-Utilities: `{{scripts_path}}/impeccable pin <pin|unpin> <cmd>` (relay stderr); `hooks`, `foundations`, `doctor` (or stale asks) -> `reference/<name>.md`. <!-- rule:skill-doctor-route --> Never repair `CONTEXT_STALE` drift during design work (`auto` fixes on next write). <!-- rule:skill-drift-not-a-side-quest -->
+Utilities: `{{scripts_path}}/impeccable pin <pin|unpin> <cmd>` (relay stderr); `hooks`, `foundations`, `doctor` (or stale asks) -> `reference/<name>.md`. <!-- rule:skill-doctor-route --> Never fix `CONTEXT_STALE` drift during design work (`auto` fixes on write). <!-- rule:skill-drift-not-a-side-quest -->
