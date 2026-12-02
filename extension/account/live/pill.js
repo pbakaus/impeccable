@@ -86,8 +86,10 @@
     /* The card (asking) and the pill (working, versions, kept): one float, its radius concentric with what it holds. */
     .card { background: var(--float); border: 1px solid var(--rule-strong); border-radius: 14px; box-shadow: var(--overlay); padding: 6px;
       width: min(600px, calc(100vw - 16px)); }
-    .pill { display: flex; align-items: center; gap: 8px; background: var(--float); border: 1px solid var(--rule-strong); border-radius: 999px;
-      box-shadow: var(--overlay); padding: 6px; white-space: nowrap; }
+    /* One row where it fits; in a narrow window it wraps, so Keep and Discard never leave the screen. 23px is half a
+       row, so a single row is still a pill. */
+    .pill { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; background: var(--float);
+      border: 1px solid var(--rule-strong); border-radius: 23px; box-shadow: var(--overlay); padding: 6px; white-space: nowrap; }
     .line { padding: 4px 6px 8px; color: var(--text); white-space: normal; }
     .top { display: flex; gap: 8px; align-items: center; }
     .inp { flex: 1; min-width: 0; height: 40px; padding: 0 12px; margin: 0; background: var(--field); color: var(--text);
@@ -477,7 +479,9 @@
     if (p && !pa.hidden) {
       // As the skill's bar: 8px under the element, else 8px over it, else held at the bottom of the window.
       const pw = pa.offsetWidth, ph = pa.offsetHeight, gap = 8;
-      const top = p.bottom + gap + ph <= innerHeight - gap ? p.bottom + gap : p.top - gap - ph >= gap ? p.top - gap - ph : innerHeight - ph - gap;
+      // Whichever side it takes, it stays inside the window: an element scrolled out of view never takes the bar with it.
+      const side = p.bottom + gap + ph <= innerHeight - gap ? p.bottom + gap : p.top - gap - ph >= gap ? p.top - gap - ph : innerHeight - ph - gap;
+      const top = Math.max(gap, Math.min(innerHeight - ph - gap, side));
       box(pa, Math.max(gap, Math.min(innerWidth - pw - gap, p.left + p.width / 2 - pw / 2)), top);
     }
     if (r) {
