@@ -341,7 +341,7 @@ impl Upstream for Inbox {
             self.instances.lock().unwrap().push((tool, self.inbox.get().and_then(|c| c.instance())));
         }
         // Deliveries go only to the instance holding the inbox: an answer waits for the claim, as a later call would.
-        if request.pointer("/params/name") == Some(&json!("needs_you.answer")) {
+        if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.ends_with(".answer")) {
             for _ in 0..300 {
                 if self.inbox.get().and_then(|c| c.instance()).is_some() {
                     break;
@@ -384,7 +384,20 @@ impl Upstream for Inbox {
 #[cfg(unix)]
 #[test]
 fn receipts_follow_only_replies_the_agent_was_handed() {
-    let home = std::env::temp_dir().join(format!("impeccable-inbox-{}", std::process::id()));
+    receipts_under("needs_you");
+}
+
+// Catches (Greptile on #1801) Loop's new `loop.*` names skipping the claim: a `loop.post` racing it, a `loop.answer`
+// with no receipt.
+#[cfg(unix)]
+#[test]
+fn loop_names_wait_for_the_claim_and_are_receipted_too() {
+    receipts_under("loop");
+}
+
+#[cfg(unix)]
+fn receipts_under(prefix: &str) {
+    let home = std::env::temp_dir().join(format!("impeccable-inbox-{prefix}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let door = Arc::new(Door(Mutex::default()));
     let upstream = Arc::new(Inbox { inbox: Default::default(), door: door.clone(), home: home.clone(), instances: Mutex::default() });
@@ -395,9 +408,9 @@ fn receipts_follow_only_replies_the_agent_was_handed() {
         if slow {
             args["slow"] = json!(true);
         }
-        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "needs_you.answer", "arguments": args } })
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": format!("{prefix}.answer"), "arguments": args } })
     };
-    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": { "from": "web", "title": "t" } } });
+    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": format!("{prefix}.post"), "arguments": { "from": "web", "title": "t" } } });
     let lines = [
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
         post,
@@ -420,7 +433,7 @@ fn receipts_follow_only_replies_the_agent_was_handed() {
     assert_eq!(receipts[0]["deliveries"], json!([handed]));
     assert!(bodies.iter().any(|b| b["action"] == "release"), "{bodies:?}");
     let instance = bodies[0]["instance"].as_str().unwrap();
-    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| t == "needs_you.post").cloned();
-    assert_eq!(posted, Some(("needs_you.post".to_string(), Some(instance.to_string()))));
+    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| *t == format!("{prefix}.post")).cloned();
+    assert_eq!(posted, Some((format!("{prefix}.post"), Some(instance.to_string()))));
     let _ = std::fs::remove_dir_all(&home);
 }
