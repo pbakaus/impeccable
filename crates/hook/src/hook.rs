@@ -873,6 +873,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         let cached = touched_files(&root_cache, &session_id);
         let discovered: Vec<String> = match session_start {
             Some(since) if looks_like_project_root(root) => {
+                // Another session's edits in this window are its own (#1786).
+                let mut skip = cached.clone();
+                skip.extend(crate::stop_discovery::edited_by_other_sessions(&root_cache, &session_id, since));
                 let (files, cut) = crate::stop_discovery::changed_since(
                     root,
                     &home,
@@ -880,7 +883,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                     since,
                     &root_config.extensions,
                     root_config.limits.max_file_bytes,
-                    &cached,
+                    &skip,
                 );
                 // Files discovery didn't name are still unchecked: the window stays.
                 discovery_capped |= cut;

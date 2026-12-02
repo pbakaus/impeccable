@@ -4421,6 +4421,45 @@ fn stop_adds_shell_written_files_to_the_cached_ones() {
 }
 
 #[test]
+fn stop_leaves_another_sessions_edits_to_that_session() {
+    // #1786: two chats in one project. One edits a page; the other edited
+    // nothing, so its Stop stays silent and records nothing. The editing
+    // chat's Stop still reports the page.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    let idle = uuid_v7(now_ms() - 120_000);
+    let editor = uuid_v7(now_ms() - 60_000);
+    let page = t.write("pricing.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &page, &editor));
+    let quiet = hook::run_stop_hook(&r, &codex_stop(&cwd, &idle));
+    assert_eq!(quiet.stdout, "", "{:?}", quiet.audit);
+    assert_eq!(audit_str(&quiet.audit, "skipped"), Some("no-touched-files"));
+    assert!(touched_files(&read_cache(&cwd), &idle).is_empty(), "nothing recorded for the idle session");
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &editor));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("pricing.css"), "{} {:?}", deep.stdout, deep.audit);
+}
+
+#[test]
+fn stop_discovery_keeps_a_shell_write_to_a_file_an_ended_session_edited() {
+    // A session that edited the page and went quiet before this window opened
+    // does not own a later shell write to it.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    let page = t.write("page.css", ".a { color: #333; }\n");
+    let mut cache = read_cache(&cwd);
+    bump_edit_count(&mut cache, "earlier", &page);
+    ensure_session(&mut cache, "earlier").insert("updatedAt".into(), json!(now_ms() - 3_600_000));
+    persist_cache(&r, &cwd, &cache);
+    t.write("page.css", SIDE_TAB_CSS);
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("page.css"), "{} {:?}", deep.stdout, deep.audit);
+}
+
+#[test]
 fn stop_discovery_skips_dependency_and_hidden_dirs() {
     let t = Tmp::new();
     let cwd = t.path();

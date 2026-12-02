@@ -21,13 +21,17 @@
 //! home directory or a filesystem root (compared as real paths). It runs only
 //! in a project root, the rule the per-edit pass keys its cache by. Discovered files
 //! carry no baseline, so their findings keep the attribution-unknown note.
+//!
+//! A file another session's per-edit pass recorded an edit to, while that
+//! session was active in this window, is that session's write, not a shell
+//! write of this one, so discovery leaves it out (#1786).
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::hook_lib::{match_configured_extension, ExtensionEntry, ALLOWED_EXTS};
+use crate::hook_lib::{match_configured_extension, sessions, Cache, ExtensionEntry, ALLOWED_EXTS};
 use impeccable_common::jsp;
 use impeccable_core::js;
 
@@ -91,6 +95,25 @@ pub fn owning_project(dir: &str, home: &str) -> Option<String> {
         }
         dir = parent;
     }
+}
+
+/// Files another session in `cache` edited through its edit tool (`editCount`
+/// above 0), when that session was still active at `since_ms` or later. A
+/// session that went quiet before the window opened claims nothing, so a later
+/// shell write to a file it once edited is still found.
+pub fn edited_by_other_sessions(cache: &Cache, session_id: &str, since_ms: u64) -> Vec<String> {
+    let cutoff = since_ms.saturating_sub(SLACK_MS) as f64;
+    let Some(all) = sessions(cache) else { return Vec::new() };
+    all.iter()
+        .filter(|(id, session)| {
+            id.as_str() != session_id
+                && session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| at >= cutoff)
+        })
+        .filter_map(|(_, session)| session.get("files")?.as_object())
+        .flatten()
+        .filter(|(_, file)| file.get("editCount").and_then(Value::as_f64).is_some_and(|n| n > 0.0))
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 /// UI files under `root` modified at or after `since_ms`, newest first,
