@@ -78,6 +78,13 @@ describe('live-browser source contracts', () => {
     assert.equal(runInNewContext(`maybeCompleteSteer({ type: 'steer_done', id: 's2' })`, ctx), false, 'each id settles once');
   });
 
+  it('points the person at their agent, never at a CLI the install may not put on PATH (#1705)', () => {
+    const literals = SOURCE.match(/'(?:[^'\\\n]|\\.)*'/g) || [];
+    assert.ok(literals.length > 100);
+    assert.deepEqual(literals.filter((s) => /\bimpeccable live-poll\b/.test(s)), []);
+    assert.equal(literals.filter((s) => s.includes('ask your agent to resume live mode')).length, 3);
+  });
+
   it('picks the nearest pickable ancestor of a too-small hover but never leaves the live chrome (#1297)', () => {
     const body = SOURCE.match(/function handleMouseMove\(e\) \{[\s\S]*?\n  \}/)?.[0];
     assert.ok(body);
