@@ -406,8 +406,8 @@
     let h = '';
     if (S.mode === 'asking') {
       // One row, as in the skill's bar: the field, the actions behind one button (any of them draws at once), and Go.
-      const menu = S.menu ? `<div class="menu" role="menu" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
-        `<button type="button" role="menuitem" data-go="${a}">${svg(icon, 1.5)}<span>${label}</span></button>`).join('')}</div>` : '';
+      const menu = S.menu ? `<div class="menu" role="group" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
+        `<button type="button" data-go="${a}">${svg(icon, 1.5)}<span>${label}</span></button>`).join('')}</div>` : '';
       h = `<form class="bar ask">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="row">
         <input class="inp" placeholder="Describe a change" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask ?? '')}">
         <button type="button" class="menu-b" data-a="menu" aria-haspopup="menu" aria-expanded="${S.menu}">Actions${ICON.caret}</button>
