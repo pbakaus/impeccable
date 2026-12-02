@@ -1349,6 +1349,26 @@ mod offline_install_tests {
         assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
         assert_names_the_sandbox(&stderr, "Update failed", "/.claude/skills/impeccable/NEW.md");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_local_bundle_gets_no_write_advice() {
+        // Catches (#1791 review): a refused read of the IMPECCABLE_BUNDLE_PATH archive told as a blocked write.
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture("unreadable-bundle");
+        let zip = format!("{}/bundle.zip", fx.root);
+        std::fs::write(&zip, "never read").unwrap();
+        std::fs::set_permissions(&zip, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = std::fs::read(&zip).is_err();
+        let (code, stdout, stderr) = run(&fx, &[("IMPECCABLE_BUNDLE_PATH", &zip)]);
+        std::fs::set_permissions(&zip, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if !enforced {
+            return; // root ignores the mode
+        }
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stderr.starts_with(&format!("Download failed: EACCES: permission denied, open '{zip}'")), "{stderr}");
+        assert!(!stderr.contains("blocked writing") && !stderr.contains("sandbox"), "{stderr}");
+    }
 }
 
 #[cfg(test)]
