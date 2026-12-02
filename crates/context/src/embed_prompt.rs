@@ -312,6 +312,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             };
             let _ = std::fs::write(&file_abs, out);
             io.out(&format!("EMBEDDED: {} (png tEXt, {} chars)\n", file, plen));
+            io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
             0
         } else if jpeg {
             let mut seg = KEYWORD.to_vec();
@@ -329,6 +330,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             out.extend_from_slice(&buf[2..]);
             let _ = std::fs::write(&file_abs, out);
             io.out(&format!("EMBEDDED: {} (jpeg COM, {} chars)\n", file, plen));
+            io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
             0
         } else {
             let mut m = Map::new();
@@ -336,6 +338,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             m.insert("createdAt".into(), Value::String(iso_now()));
             let _ = std::fs::write(&sidecar_abs, json_pretty(&Value::Object(m)));
             io.out(&format!("EMBEDDED: {} (sidecar fallback for this format)\n", sidecar));
+            io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
             0
         }
     }

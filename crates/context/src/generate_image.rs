@@ -380,6 +380,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
             return 1;
         }
         io.out(&format!("IMAGE: {} ({}x{}, fake synthetic comp, $0.00, no API call)\n", out, w, h));
+        io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
         note_generated_slot(io, &out);
         return 0;
     }
@@ -546,6 +547,7 @@ fn run_with_api_base(args: &[String], io: &mut Io, api_base: &str) -> i32 {
         if embedded { "prompt embedded + sidecar" } else { "sidecar" },
         out
     ));
+    io.out(&format!("{}\n", crate::context_cli::format_image_tools_directive(&io.env)));
     0
 }
 

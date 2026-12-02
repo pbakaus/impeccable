@@ -70,7 +70,8 @@ pub fn mode_rules_block(env: &Env, cwd: &str, mode: &str) -> String {
 /// The PRESENTATION block printed after every roll: new-work.md's decision
 /// round, condensed. `build_path` is the recorded default and its file.
 pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degraded: bool, register: Option<&str>, mode: Option<&str>, build_path: Option<&(String, String)>) -> String {
-    let sq = crate::provider::detect(env, cwd).verb_cmd("serve-question");
+    let provider = crate::provider::detect(env, cwd);
+    let sq = provider.verb_cmd("serve-question");
     let present = fill(if reroll > 0 { t::PRESENT_REROLL } else { t::PRESENT_FIRST }, &[("SQ", &sq)]);
     // Operate and Read surfaces build in code whatever the project records;
     // the recorded default governs Persuade and Experience.
@@ -102,7 +103,13 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     // after serving, before the wait; a single text card has neither.
     let when = if scope == "direction" && single_card { t::WAIT_NOW } else if code_led { t::WAIT_AFTER_SKETCHES } else { t::WAIT_AFTER_COMPS };
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
-    [t::PRESENTATION_HEADER, &present, comps, &wait, &build, t::PRESENT_FALLBACK].join("\n") + "\n"
+    let mut out = [t::PRESENTATION_HEADER, &present, comps, &wait, &build, t::PRESENT_FALLBACK].join("\n") + "\n";
+    if !single_card && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
+        let gen = provider.verb_cmd("generate-image");
+        out.push_str(&fill(t::PRESENT_IMAGE_GEN, &[("GEN", &gen), ("MODEL", crate::generate_image::DEFAULT_MODEL)]));
+        out.push('\n');
+    }
+    out
 }
 
 struct ApiBudget {
@@ -1671,5 +1678,20 @@ mod tests {
         let key = tl(&proj).resolve(&reference).unwrap();
         assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
         assert_eq!(tl(&proj).reference(&key).unwrap(), reference, "the searched path agrees with the fresh one");
+    }
+
+    #[test]
+    fn presentation_emits_image_gen_fallback_when_openai_key_set() {
+        let mut env = Env::from([("IMPECCABLE_SELF".to_string(), "impeccable".to_string())]);
+        let no_key = super::presentation_block(&env, ".", "direction", 0, false, None, Some("persuade"), None);
+        assert!(!no_key.contains("IMAGE_GEN_AVAILABLE:"), "{no_key}");
+
+        env.insert("OPENAI_API_KEY".to_string(), "sk-test".to_string());
+        let with_key = super::presentation_block(&env, ".", "direction", 0, false, None, Some("persuade"), None);
+        assert!(with_key.contains("- IMAGE_GEN_AVAILABLE: prefer a harness-native image tool; OpenAI fallback is `impeccable generate-image --prompt \"...\" --out <file>`"), "{with_key}");
+
+        // Single-card degraded direction rounds declare no comp, so no image-gen line.
+        let degraded = super::presentation_block(&env, ".", "direction", 0, true, None, Some("persuade"), None);
+        assert!(!degraded.contains("IMAGE_GEN_AVAILABLE:"), "{degraded}");
     }
 }
