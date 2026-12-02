@@ -102,7 +102,9 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     // after serving, before the wait; a single text card has neither.
     let when = if scope == "direction" && single_card { t::WAIT_NOW } else if code_led { t::WAIT_AFTER_SKETCHES } else { t::WAIT_AFTER_COMPS };
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
-    [t::PRESENTATION_HEADER, &present, comps, &wait, &build, t::PRESENT_FALLBACK].join("\n") + "\n"
+    // The ask step leads a first roll only: a re-roll follows answers already given.
+    let ask = if reroll == 0 { vec![t::PRESENT_ASK_FIRST] } else { vec![] };
+    [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n"
 }
 
 struct ApiBudget {
