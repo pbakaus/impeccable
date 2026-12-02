@@ -846,7 +846,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             Ok(()) => Err(Flow::Exit(0)),
             Err(e) if e == EXIT_1 => Err(Flow::Exit(1)),
             Err(e) => {
-                err(io, &format!("Install check failed: {e}"));
+                err(io, &format!("Install check failed: {}", util::with_write_denied_advice(&e)));
                 Err(Flow::Exit(1))
             }
         };
@@ -896,7 +896,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         Err(e) => {
             util::rm_rf(&bundle_dir);
             drop(downloading);
-            err(io, &format!("Install failed: {e}"));
+            err(io, &format!("Install failed: {}", util::with_write_denied_advice(&e)));
             return Err(Flow::Exit(1));
         }
     };
@@ -1109,7 +1109,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
                 Err(Flow::Exit(0))
             }
             Err(Flow::Throw(e)) => {
-                err(io, &format!("Update failed: {e}"));
+                err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));
                 Err(Flow::Exit(1))
             }
             // JS: the try/catch around decideHookInstall swallows the prompt
@@ -1170,7 +1170,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     match outcome {
         Ok(()) => Ok(()),
         Err(Flow::Throw(e)) => {
-            err(io, &format!("Update failed: {e}"));
+            err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));
             util::rm_rf(&tmp_dir);
             Err(Flow::Exit(1))
         }
@@ -1225,12 +1225,16 @@ mod offline_install_tests {
     }
 
     fn run(fx: &Fixture, extra_env: &[(&str, &str)]) -> (i32, String, String) {
+        run_args(fx, &["install", "-y", "--providers=claude", "--scope=project", "--no-hooks"], extra_env)
+    }
+
+    fn run_args(fx: &Fixture, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {
         let mut env = fx.env.clone();
         for (k, v) in extra_env {
             env.insert((*k).into(), (*v).into());
         }
         let (mut io, captured) = Io::captured("", PathBuf::from(&fx.project), env);
-        let args: Vec<String> = ["install", "-y", "--providers=claude", "--scope=project", "--no-hooks"].map(String::from).into();
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let code = crate::run(&args, &mut io);
         let stdout = String::from_utf8_lossy(&captured.stdout.borrow()).into_owned();
         let stderr = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
@@ -1289,6 +1293,81 @@ mod offline_install_tests {
         assert!(stderr.contains("Download failed: Could not download skill bundle: Network Error"), "{stderr}");
         assert!(!stderr.contains("verify"), "{stderr}");
         assert!(!std::path::Path::new(&format!("{}/.claude/skills/impeccable", fx.project)).exists());
+    }
+
+    /// Runs `args` with `dir` made read-only, the way a coding agent's sandbox
+    /// refuses writes there; `None` when the mode is not enforced (root).
+    #[cfg(unix)]
+    fn run_read_only(fx: &Fixture, dir: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Option<(i32, String, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = format!("{dir}/probe");
+        let enforced = std::fs::write(&probe, "").is_err();
+        let result = enforced.then(|| run_args(fx, args, extra_env));
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(&probe).ok();
+        result
+    }
+
+    #[cfg(unix)]
+    fn assert_names_the_sandbox(stderr: &str, failed: &str, path_suffix: &str) {
+        assert!(stderr.starts_with(&format!("{failed}: EACCES: permission denied, ")), "{stderr}");
+        assert!(stderr.contains("sandbox, or the folder's permissions, blocked writing to "), "{stderr}");
+        assert!(stderr.contains(&format!("{path_suffix}. Run the same command again with permission to write outside the sandbox")), "{stderr}");
+        assert!(!stderr.contains("retry") && !stderr.contains("report it"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_copy_into_the_project_says_the_sandbox_blocked_it() {
+        // Catches (#1785): Codex's sandbox refusing `.agents/skills/impeccable`, reported as a bare EACCES.
+        let fx = fixture("denied-install");
+        let bundle = format!("{}/bundle", fx.root);
+        std::fs::create_dir_all(format!("{bundle}/.claude/skills/impeccable")).unwrap();
+        std::fs::write(format!("{bundle}/.claude/skills/impeccable/SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+        let provider = format!("{}/.claude", fx.project);
+        std::fs::create_dir(&provider).unwrap();
+        let args = ["install", "-y", "--providers=claude", "--scope=project", "--no-hooks"];
+        let Some((code, stdout, stderr)) = run_read_only(&fx, &provider, &args, &[("IMPECCABLE_BUNDLE_PATH", &bundle)]) else { return };
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_names_the_sandbox(&stderr, "Install failed", "/.claude/skills/impeccable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_write_on_update_says_the_sandbox_blocked_it() {
+        let fx = fixture("denied-update");
+        if install_existing(&fx).is_none() {
+            return;
+        }
+        // A file the installed copy lacks, so the update has to create one in the skill dir.
+        let bundle = format!("{}/bundle", fx.root);
+        std::fs::write(format!("{bundle}/.claude/skills/impeccable/NEW.md"), "new\n").unwrap();
+        let skill = format!("{}/.claude/skills/impeccable", fx.project);
+        let args = ["update", "-y", "--project", "--no-hooks"];
+        let Some((code, stdout, stderr)) = run_read_only(&fx, &skill, &args, &[("IMPECCABLE_BUNDLE_PATH", &bundle)]) else { return };
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_names_the_sandbox(&stderr, "Update failed", "/.claude/skills/impeccable/NEW.md");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_local_bundle_gets_no_write_advice() {
+        // Catches (#1791 review): a refused read of the IMPECCABLE_BUNDLE_PATH archive told as a blocked write.
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture("unreadable-bundle");
+        let zip = format!("{}/bundle.zip", fx.root);
+        std::fs::write(&zip, "never read").unwrap();
+        std::fs::set_permissions(&zip, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = std::fs::read(&zip).is_err();
+        let (code, stdout, stderr) = run(&fx, &[("IMPECCABLE_BUNDLE_PATH", &zip)]);
+        std::fs::set_permissions(&zip, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if !enforced {
+            return; // root ignores the mode
+        }
+        assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stderr.starts_with(&format!("Download failed: EACCES: permission denied, open '{zip}'")), "{stderr}");
+        assert!(!stderr.contains("blocked writing") && !stderr.contains("sandbox"), "{stderr}");
     }
 }
 
