@@ -10,7 +10,11 @@
 //! (`crates/account/src/health.rs`): SHA-256 over the length-prefixed rule,
 //! the repo-relative path and the snippet with its whitespace collapsed, the
 //! first 32 hex characters. The line is left out, so a finding that only
-//! moves is not "fixed" on one line and "new" on another.
+//! moves is not "fixed" on one line and "new" on another. GitLab folds
+//! issues that share a fingerprint into one, so a second copy of the same
+//! rule, path and snippet adds its copy number (2, 3, ...) as a fourth part.
+
+use std::collections::HashMap;
 
 use impeccable_core::findings::Finding;
 use serde_json::{json, Value};
@@ -26,20 +30,29 @@ pub const GITLAB_LIST_RULES_CONFLICT: &str =
 
 /// One Code Quality report. Pretty-printed, no trailing newline (the caller adds it).
 pub fn format_gitlab(findings: &[Finding], cwd: &str, project_dir: Option<&str>) -> String {
+    // Copies of one rule, path and snippet, counted in scan order.
+    let mut copies: HashMap<(String, String, String), u64> = HashMap::new();
     let issues: Vec<Value> = findings
         .iter()
-        .map(|finding| issue(finding, cwd, project_dir))
+        .map(|finding| {
+            let path = reported_path(finding, cwd, project_dir);
+            let check_name = check_name(finding);
+            let copy = copies
+                .entry((check_name.clone(), path.clone(), collapse(&finding.snippet)))
+                .or_default();
+            *copy += 1;
+            issue(finding, path, check_name, *copy)
+        })
         .collect();
     serde_json::to_string_pretty(&issues).unwrap_or_else(|_| "[]".into())
 }
 
-fn issue(finding: &Finding, cwd: &str, project_dir: Option<&str>) -> Value {
-    let path = reported_path(finding, cwd, project_dir);
-    let check_name = check_name(finding);
+fn issue(finding: &Finding, path: String, check_name: String, copy: u64) -> Value {
+    let fingerprint = fingerprint(&check_name, &path, &finding.snippet, copy);
     json!({
         "description": description(finding, &check_name),
         "check_name": check_name,
-        "fingerprint": fingerprint(&check_name, &path, &finding.snippet),
+        "fingerprint": fingerprint,
         "severity": severity(finding),
         "location": {
             "path": path,
@@ -119,12 +132,23 @@ fn begin_line(line: f64) -> u32 {
     }
 }
 
+fn collapse(snippet: &str) -> String {
+    snippet.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// SHA-256 over length-prefixed parts, first 16 bytes as hex (32 characters).
-/// Matches `health.rs`: the line is not a part.
-fn fingerprint(rule: &str, path: &str, snippet: &str) -> String {
-    let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+/// The first copy matches `health.rs`: the line is not a part. Copy 2 and
+/// later add the copy number, so GitLab keeps each one. Copies are numbered
+/// in scan order, so removing one of two copies reports one as fixed.
+fn fingerprint(rule: &str, path: &str, snippet: &str, copy: u64) -> String {
+    let snippet = collapse(snippet);
+    let copy = (copy > 1).then(|| copy.to_string());
+    let mut parts = vec![rule, path, snippet.as_str()];
+    if let Some(copy) = &copy {
+        parts.push(copy);
+    }
     let mut hasher = Sha256::new();
-    for part in [rule, path, snippet.as_str()] {
+    for part in parts {
         hasher.update((part.len() as u64).to_be_bytes());
         hasher.update(part.as_bytes());
     }
@@ -265,20 +289,64 @@ mod tests {
         let spaced = finding("side-tab", "src/card.html", "border-left:   4px\n", 2.0);
         let other = finding("side-tab", "/repo/src/card.html", "border-left: 8px", 1.0);
         let elsewhere = finding("side-tab", "/repo/other.html", "border-left: 4px", 1.0);
-        let report = parse(&[a, moved, spaced, other, elsewhere], None);
-        let fp = |i: usize| report[i]["fingerprint"].as_str().unwrap().to_string();
-        assert_eq!(fp(0), fp(1), "a moved line is the same finding");
+        // One scan each: in one report these would be copies of each other.
+        let fp = |f: Finding| {
+            parse(&[f], None)[0]["fingerprint"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let base = fp(a);
+        assert_eq!(base, fp(moved), "a moved line is the same finding");
         assert_eq!(
-            fp(0),
-            fp(2),
+            base,
+            fp(spaced),
             "whitespace and a relative path do not change it"
         );
-        assert_ne!(fp(0), fp(3), "a different snippet is a different finding");
-        assert_ne!(fp(0), fp(4), "a different path is a different finding");
+        assert_ne!(
+            base,
+            fp(other),
+            "a different snippet is a different finding"
+        );
+        assert_ne!(
+            base,
+            fp(elsewhere),
+            "a different path is a different finding"
+        );
         let mut other_rule = finding("side-tab", "/repo/src/card.html", "border-left: 4px", 1.0);
         other_rule.antipattern = "low-contrast".into();
-        let again = parse(&[other_rule], None);
-        assert_ne!(fp(0), again[0]["fingerprint"].as_str().unwrap());
+        assert_ne!(base, fp(other_rule));
+    }
+
+    #[test]
+    fn repeated_copies_get_distinct_fingerprints_numbered_in_scan_order() {
+        let copy = |line: f64| finding("side-tab", "/repo/src/card.html", "border-left: 4px", line);
+        let report = parse(&[copy(3.0), copy(9.0), copy(20.0)], None);
+        assert_code_quality(&report);
+        let fps: Vec<&str> = (0..3)
+            .map(|i| report[i]["fingerprint"].as_str().unwrap())
+            .collect();
+        assert_ne!(fps[0], fps[1]);
+        assert_ne!(fps[1], fps[2]);
+        assert_ne!(fps[0], fps[2]);
+        // The first copy keeps the single-finding fingerprint, and each copy
+        // keeps its number when the lines move.
+        let single = parse(&[copy(3.0)], None);
+        assert_eq!(fps[0], single[0]["fingerprint"].as_str().unwrap());
+        let moved = parse(&[copy(5.0), copy(40.0)], None);
+        assert_eq!(fps[0], moved[0]["fingerprint"].as_str().unwrap());
+        assert_eq!(fps[1], moved[1]["fingerprint"].as_str().unwrap());
+        // A copy elsewhere in the scan does not shift another file's numbers.
+        let mixed = parse(
+            &[
+                finding("side-tab", "/repo/other.html", "border-left: 4px", 1.0),
+                copy(3.0),
+                copy(9.0),
+            ],
+            None,
+        );
+        assert_eq!(fps[0], mixed[1]["fingerprint"].as_str().unwrap());
+        assert_eq!(fps[1], mixed[2]["fingerprint"].as_str().unwrap());
     }
 
     #[test]

@@ -115,7 +115,7 @@ impeccable:
       codequality: gl-code-quality.json
 ```
 
-Exit code `2` (findings) still publishes the report; exit code `1` (a target couldn't be scanned) fails the job, so GitLab does not publish its artifact. A failed scan with no findings leaves stdout empty. A clean scan writes `[]`, which is what resolves findings that were fixed. Paths are relative to `CI_PROJECT_DIR` when that is set.
+Exit code `2` (findings) still publishes the report. Exit code `1` (a target couldn't be scanned) fails the job and leaves stdout empty, even when other targets had findings: GitLab still collects the report from a failed job, and a partial one would show the unscanned files' findings as fixed. A clean scan writes `[]`, which is what resolves findings that were fixed. Paths are relative to `CI_PROJECT_DIR` when that is set.
 
 Source files like JSX and TSX get the pattern rules only. Rules that need a rendered page, such as low contrast and tiny text, run when you scan a URL, so point the CLI at your dev server too: `npx impeccable detect http://localhost:5173`. An HTML file scan reads the pixels of a local background image that is the ground behind text, so white copy on a near-white photo fails a CI gate without a browser. An image that only decorates its box is left alone, and a remote image is never fetched.
 

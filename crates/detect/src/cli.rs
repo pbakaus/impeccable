@@ -1296,7 +1296,12 @@ fn detect_cli(
         } else if sarif_mode {
             emit_sarif(&mut ctx, &all, &scopes, no_advisory);
         } else if gitlab_mode {
-            emit_gitlab(&mut ctx, &all);
+            // GitLab collects `artifacts:reports` from a failed job too, and
+            // a report missing an unscanned target's findings would show
+            // them as fixed. A partial scan writes no report.
+            if !ctx.had_operational_failure {
+                emit_gitlab(&mut ctx, &all);
+            }
         } else if quiet_mode {
             ctx.io.err(&format!(
                 "{}\n",
@@ -1329,7 +1334,8 @@ fn detect_cli(
         emit_sarif(&mut ctx, &all, &scopes, no_advisory);
     } else if gitlab_mode {
         // A clean report resolves a merge request's open findings, so a scan
-        // that did not run prints nothing rather than `[]` (#1713).
+        // that did not run prints nothing rather than `[]` (#1713), as a
+        // partial scan with findings does above.
         if !ctx.had_operational_failure {
             emit_gitlab(&mut ctx, &all);
         }
