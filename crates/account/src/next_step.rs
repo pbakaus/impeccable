@@ -11,7 +11,7 @@ pub fn login_command(env: &HashMap<String, String>) -> String {
         .get("IMPECCABLE_SELF")
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
-        .map(impeccable_common::launcher::spell_self)
+        .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
         .unwrap_or_else(|| "npx impeccable".to_string());
     format!("{own} login")
 }
@@ -47,6 +47,21 @@ mod tests {
         assert_eq!(login_command(&env(&dir, Some(SELF))), format!("{SELF} login"));
         assert_eq!(login_command(&env(&dir, None)), "npx impeccable login");
         assert_eq!(login_command(&env(&dir, Some("  "))), "npx impeccable login");
+        assert_eq!(login_command(&env(&dir, Some("npx impeccable"))), "npx impeccable login");
+    }
+
+    // Catches (review, Greptile): a launcher under a folder with a space,
+    // printed unquoted, so the pasted command runs the wrong path.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_path_with_a_space_is_quoted_for_the_shell() {
+        let dir = std::env::temp_dir().join(format!("impeccable-next-step-space-{}", std::process::id()));
+        let launcher = dir.join("My Project/impeccable");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "").unwrap();
+        let raw = launcher.to_string_lossy().into_owned();
+        assert_eq!(login_command(&env(&dir, Some(&raw))), format!("'{raw}' login"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Catches a sign-in failure that leaves the person guessing what to run,

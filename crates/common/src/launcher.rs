@@ -59,6 +59,25 @@ pub fn spell_self(raw: &str) -> String {
     }
 }
 
+/// How a printed command spells `IMPECCABLE_SELF`. The skill launcher exports
+/// a raw filename (`is_file`); one with characters a shell would split or
+/// expand is quoted. A command prefix such as `npx impeccable` is not a file
+/// and stays as it is.
+pub fn printed_self(value: &str, is_file: bool) -> String {
+    let plain = value.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':') || (cfg!(windows) && b == b'\\')
+    });
+    if !is_file || plain {
+        return value.to_string();
+    }
+    if cfg!(windows) {
+        // cmd.exe treats single quotes as literal filename characters;
+        // a quoted .cmd launcher also needs PowerShell's call operator.
+        return with_call_operator(value, format!("\"{value}\""));
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
