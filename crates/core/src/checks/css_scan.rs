@@ -3582,6 +3582,13 @@ mod tests {
             ),
             vec!["with-comment".to_string()]
         );
+        // 8. Quoted strings containing `/*`, escaped quotes, or `;` do not hide `transform`.
+        assert_eq!(
+            collect_marquee_keyframes(
+                r#"@keyframes with-quoted-marker { from { transform: translateX(0%); } to { content: "/*; \"/*\""; transform: translateX(-100%); } }"#
+            ),
+            vec!["with-quoted-marker".to_string()]
+        );
     }
 
     #[test]

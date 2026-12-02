@@ -488,24 +488,57 @@ fn scan_decl_translates(decl: &str) -> (Option<f64>, Option<f64>) {
     (has_x.then_some(sum_x), has_y.then_some(sum_y))
 }
 
-/// Strip `/* ... */` CSS block comments from a keyframe step so colons,
-/// semicolons, or commented-out transforms inside comments cannot interfere
-/// with declaration splitting or property matching.
-fn strip_step_comments(step: &str) -> String {
-    let mut out = String::with_capacity(step.len());
-    let mut rest = step;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        out.push(' ');
-        match rest[start + 2..].find("*/") {
-            Some(end) => rest = &rest[start + 2 + end + 2..],
-            None => {
-                rest = "";
-                break;
+/// Remove `/* ... */` CSS block comments and quoted string literals (`"..."`,
+/// `'...'`, honoring backslash escapes and CSS bad-string newlines) from a
+/// keyframe step so markers (`/*`, `;`, `:`) inside strings or comments cannot
+/// interfere with declaration splitting or property matching.
+fn sanitize_step_for_decls(step: &str) -> String {
+    let bytes = step.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut copy_from = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                out.push_str(&step[copy_from..i]);
+                out.push(' ');
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = if i + 1 < len { i + 2 } else { len };
+                copy_from = i;
             }
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                out.push_str(&step[copy_from..i]);
+                out.push(' ');
+                i += 1;
+                while i < len {
+                    let b = bytes[i];
+                    if b == b'\\' {
+                        // Advance past the backslash and the escaped UTF-8 char (if any).
+                        i += 1;
+                        if i < len {
+                            i += step[i..].chars().next().map_or(1, char::len_utf8);
+                        }
+                    } else if b == quote {
+                        i += 1;
+                        break;
+                    } else if b == b'\n' || b == b'\r' {
+                        // CSS Syntax Level 3: unescaped newline ends a bad-string token.
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                copy_from = i;
+            }
+            _ => i += 1,
         }
     }
-    out.push_str(rest);
+    out.push_str(&step[copy_from..]);
     out
 }
 
@@ -531,11 +564,11 @@ fn transform_decl_value(decl: &str) -> Option<&str> {
 /// block: chained `translate*()` functions inside one `transform` declaration
 /// sum together, while a later `transform` declaration (e.g. `transform` after
 /// `-webkit-transform`) overrides an earlier one. Unrelated properties (such as
-/// `--child-transform`) and CSS comments are ignored.
+/// `--child-transform`), quoted strings, and CSS comments are ignored.
 fn collect_step_translates(step: &str, x_pct: &mut Vec<f64>, y_pct: &mut Vec<f64>) {
     let cleaned;
-    let step = if step.contains("/*") {
-        cleaned = strip_step_comments(step);
+    let step = if step.as_bytes().iter().any(|&b| matches!(b, b'/' | b'"' | b'\'')) {
+        cleaned = sanitize_step_for_decls(step);
         cleaned.as_str()
     } else {
         step
