@@ -105,6 +105,9 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": { "title": "t" } } }),
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "needs_you.answer", "arguments": { "from": "tab 2" } } }),
         json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
+        // REN-2504: Loop's tools are loop.*; needs_you.* stays callable until REN-2759.
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "loop.answer", "arguments": { "from": "tab 3" } } }),
     ];
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let seen = std::sync::Arc::new(Seen::default());
@@ -113,6 +116,8 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(1)["from"], "codex-mcp-client");
     assert_eq!(args(2)["from"], "tab 2");
     assert!(args(3).get("from").is_none());
+    assert_eq!(args(4)["from"], "codex-mcp-client");
+    assert_eq!(args(5)["from"], "tab 3");
 
     // A name the service would refuse as a label is cut to what it accepts, and dropped when nothing is left.
     for (name, from) in [("Claude\u{200B} Code\n✨", Some("Claude Code")), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), Some(&*format!("{}bc", "a".repeat(38))))] {

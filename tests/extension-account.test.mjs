@@ -100,6 +100,8 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   // How the revocation door answers, which a test may change.
   const revoking = { status: 200 };
   let issued = 0;
+  // Live's door answers its first request as stale, as the server does for a token that expired on the way.
+  let liveAsked = 0;
   const server = {};
   for (const at of issuers) {
     const { impeccable_sign_in_offered: _, ...rest } = metaOf(at);
@@ -121,6 +123,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
       // The availability probe, marked so the server's logs tell its 401 from a real one.
       [`${at}/extension/v1/me?probe=1`]: () => json(me, {}),
       [`${at}/extension/v1/personas?can=hears`]: () => json(200, { personas: [] }),
+      [`${at}/extension/v1/live/variants`]: () => json(liveAsked++ === 0 ? 401 : 200, {}),
     });
   }
   const state = { use: issuers[0], now: 0 };
@@ -131,7 +134,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   const boot = ({ dies = () => false } = {}) => {
     const never = new Promise(() => {});
     const fetch = async (url, init = {}) => {
-      sent.push({ url, body: init.body ? String(init.body) : '', auth: init.headers?.authorization ?? '', redirect: init.redirect, at: disk.has(state.use) ? 'kept' : 'none' });
+      sent.push({ url, body: init.body ? String(init.body) : '', auth: init.headers?.authorization ?? '', key: init.headers?.['idempotency-key'] ?? '', redirect: init.redirect, at: disk.has(state.use) ? 'kept' : 'none' });
       if (!server[url]) throw new TypeError('network');
       const answered = server[url](init);
       return dies(url) ? never : answered;
@@ -208,6 +211,22 @@ describe('account session', () => {
     } finally {
       globalThis.indexedDB = was;
     }
+  });
+
+  it('sends each Live request with a key of its own, the same on its retry after a stale token', async () => {
+    const { session, sent, open } = harness({ grant: kept() });
+    const ask = async () => {
+      const answer = session.live('/live/variants', { action: 'bolder' });
+      for (let i = 0; i < 4; i++) { await settle(); open(); }
+      return answer;
+    };
+    assert.equal((await ask())?.status, 200);
+    assert.equal((await ask())?.status, 200);
+    const keys = sent.filter((r) => r.url === `${ISSUER}/extension/v1/live/variants`).map((r) => r.key);
+    assert.equal(keys.length, 3);
+    assert.match(keys[0], /^[\w-]{8,128}$/);
+    assert.equal(keys[1], keys[0], 'the retry after the stale token kept its key');
+    assert.notEqual(keys[2], keys[0], 'a second request reused the first one\'s key');
   });
 
   it('refreshes once for callers that ask at the same time', async () => {

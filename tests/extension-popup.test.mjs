@@ -324,7 +324,7 @@ test('the popup is the detector alone, with no account', async () => {
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
-async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' } } = {}) {
+async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' } } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -366,7 +366,7 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.action === 'views') return views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
@@ -390,10 +390,11 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   const switchTo = async (id, next = at) => { front = id; at = next; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // The tab in front commits another address.
   const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
+  const reload = async () => { for (const listener of updated) listener(front, { status: 'complete' }); await tick(); };
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, moveFront, close };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -450,6 +451,24 @@ test('the side panel wears the face the server sends for a walk started elsewher
   };
   assert.deepEqual(await shown({ name: 'Talia', role: 'Employee', face }), [true, 0]);
   assert.deepEqual(await shown({ name: 'Talia', role: 'Employee', face: 'https://elsewhere.example/t.jpg' }), [false, 1], 'only a data: picture');
+});
+
+// REN-2685 (Paul's pick, Loop answer 01a235b8): the person's own agent walking wears a face too, with the robot at its
+// corner whose eyes follow the step: the agent has no picture, so its initial in the face's circle.
+test('the side panel wears a face with the robot badge while the person’s own agent walks, its eyes on what the agent is doing', async () => {
+  const h = await sidePanel({ view: STUBS['agent-walking'], status: signedIn });
+  const head = h.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face');
+  assert.ok(head, 'a face, not an empty head');
+  const [face, robot] = head.children;
+  assert.deepEqual([face.className.split(' ')[0], face.children[0].textContent, robot.className, String(robot.attributes.style).includes('width:47px')], ['face', 'C', 'robot', true], '42% of the 112px face');
+  assert.equal(robot.attributes['data-eyes'], 'sure', 'flat while it drives the page');
+  const eyes = async (stub) => {
+    const shown = await sidePanel({ view: STUBS[stub], status: signedIn });
+    return shown.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face').children[1].attributes['data-eyes'];
+  };
+  assert.deepEqual([await eyes('agent-asking'), await eyes('agent-asking-more')], ['looking', 'looking'], 'round while it waits for the person’s Allow');
+  const persona = await sidePanel({ view: STUBS.walking, status: signedIn });
+  assert.equal(persona.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face'), undefined, 'a persona walking keeps its face alone');
 });
 
 // The list keeps its rows, so they can slide to their new places rather than being drawn again.
@@ -794,15 +813,15 @@ for (const [label, outcome, mood] of [['got through', { finished: true, issues: 
 }
 
 // No walk running: never a dead end. Scan leads, as the popup's did (the panel is the whole extension in Chrome).
-// Signed out, the panel signs in and then shows the personas; with no account, the terminal.
+// Signed out, the panel signs in and then shows the personas; with no account, the detector alone.
 for (const [label, status, offers] of [
   ['signed out', { ok: true, available: true, signedIn: false }, ['settings', 'sign-in']],
   // Before launch (the server's impeccable_sign_in_offered off, missing or unread): no sign-in prompt and no Pro line.
-  ['a server not offering sign-in', { ok: true, available: false }, ['copy']],
+  ['a server not offering sign-in', { ok: true, available: false }, []],
   // The server says who has Impeccable Pro: without it, Get Pro or another account, and no personas asked for.
   ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['get-pro', 'another-account']],
 ]) {
-  test(`with no walk running, the side panel offers ${offers.join(' and ')}: ${label}`, async (t) => {
+  test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     assert.deepEqual(h.acts(), offers);
@@ -1029,6 +1048,50 @@ test('Scan’s Alignment lens checks again on another page, clears old marks fir
   assert.equal(aligns().at(-1), 'align-clear', 'closing the panel takes the marks off the page');
 });
 
+// The Views lens (REN-2750, Paul's pick A): the three views of what is on screen, one laid over the page on hover, and
+// nothing left on the page once the lens is left.
+test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Design', async () => {
+  const drawn = ['squint', 'notan', 'weight'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
+  await h.press('scan');
+  const asks = () => h.sent.filter((m) => String(m.action).startsWith('views')).map(({ action, tabId, dataUrl }) => ({ action, tabId, dataUrl }));
+  assert.deepEqual(asks(), [], 'Design first: nothing is drawn before Views is picked');
+  await h.press('lens-views');
+  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page three ways.');
+  const tiles = h.app.querySelectorAll('li');
+  assert.deepEqual(tiles.map((tile) => [tile.children[1].textContent, tile.children[2].textContent]),
+    [['Squint', 'What stands out first'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands']]);
+  for (const listener of tiles[1].listeners.mouseenter) listener({});
+  for (const listener of tiles[1].listeners.mouseleave) listener({});
+  await h.press('lens-design');
+  assert.deepEqual(asks(), [
+    { action: 'views', tabId: 1, dataUrl: undefined },
+    { action: 'views-show', tabId: 1, dataUrl: 'data:image/webp;base64,notan' },
+    { action: 'views-hide', tabId: 1, dataUrl: undefined },
+    { action: 'views-clear', tabId: 1, dataUrl: undefined },
+  ]);
+  assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+// Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
+test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
+  const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
+  await h.press('scan');
+  await h.press('lens-views');
+  await h.reload();
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.sent.filter((m) => m.action === 'views').length, 2);
+});
+
+test('Scan’s Views lens says so when the page could not be drawn', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: false, why: 'capture' } });
+  await h.press('scan');
+  await h.press('lens-views');
+  assert.equal(h.app.querySelector('.views-hd').textContent, 'Couldn’t draw this page.');
+  assert.deepEqual(h.acts().filter((act) => act.startsWith('views')), ['views-again']);
+});
+
 test('Scan’s Alignment lens says so when every edge lines up, and when the page could not be checked', async () => {
   for (const [align, said] of [[{ ok: true, measurement: { findings: [] } }, 'Every edge lines up.'], [{ ok: false, why: 'origin' }, 'Couldn’t check this page.']]) {
     const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align });
@@ -1066,9 +1129,9 @@ test('the side panel’s first run shows once: Before you start, then the tab gr
   assert.equal(next.body.dataset.screen, 'home');
 });
 
-test('the store build’s side panel asks nothing of an account and offers only the terminal', async () => {
+test('the store build’s side panel asks nothing of an account and offers only the detector', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
-  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], ['copy'], 'off']);
+  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], [], 'off']);
 });
 
 /* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
@@ -1298,6 +1361,7 @@ test('the store build’s side panel shows no sign-in and no Pro', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: store });
   assert.equal(h.body.dataset.screen, 'terminal');
   assert.doesNotMatch(words(h.body), PRO);
+  assert.doesNotMatch(words(h.body), /npx|terminal/i, 'the detector alone: no command to copy');
   const page = readFileSync(path.join(store, 'walks/panel/panel.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
   assert.doesNotMatch(page.replace(/<[^>]+>/g, ' '), PRO);
   assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);

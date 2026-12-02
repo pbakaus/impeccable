@@ -9,13 +9,6 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; }
 export const COPY = {
   product: 'Impeccable',
 
-  /** How a journey is started: the command as the web app publishes it. Change it there and here together. */
-  command: 'npx @impeccable/reviews walk',
-
-  /** No account to start from here (the store build): the terminal. */
-  idle: { how: 'Start a journey from your terminal:' },
-  copy: { action: 'Copy command', done: 'Copied' },
-
   /** Signed in, and the server says the account has no Impeccable Pro. */
   notPro: { line: 'This account doesn’t have Impeccable Pro.', getPro: 'Get Pro', other: 'Use another account' },
   /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
@@ -28,7 +21,19 @@ export const COPY = {
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'personas try your app and say where they got stuck, and your agents can use this browser.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
   /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
-  lens: { design: 'Design', alignment: 'Alignment' },
+  lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
+  /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
+  views: {
+    drawing: 'Drawing what’s on screen…',
+    drawn: 'See the page three ways.',
+    failed: 'Couldn’t draw this page.',
+    again: 'Look again',
+    kinds: {
+      squint: ['Squint', 'What stands out first'],
+      notan: ['Notan', 'Light and dark masses'],
+      weight: ['Weight', 'Where the eye lands'],
+    },
+  },
   align: {
     checking: 'Checking how edges line up…',
     off: (n) => (n === 1 ? '1 edge is off by a few pixels.' : `${n} edges are off by a few pixels.`),

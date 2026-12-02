@@ -103,7 +103,7 @@ fn a_recording_becomes_a_card_ready_walkthrough() {
         (v["film"]["width"].clone(), v["film"]["height"].clone()),
         (640.into(), 362.into())
     );
-    // The digest is the one needs_you.post wants: SHA-256, base64url, no padding.
+    // The digest is the one loop.post wants: SHA-256, base64url, no padding.
     use base64::Engine;
     use sha2::Digest;
     let digest =

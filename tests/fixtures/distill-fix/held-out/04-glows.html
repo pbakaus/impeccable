@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Held-out Glows</title>
+  <style>
+    body { margin: 0; font-family: Georgia, serif; background-color: #0b0e17; color: #f8fafc; }
+    .hero-band {
+      position: relative; width: 920px; height: 480px; padding: 44px;
+      background: radial-gradient(circle at 50% 10%, rgba(56, 189, 248, 0.40), transparent 64%), #0b0e17;
+    }
+    .spot-wrap { position: relative; width: 840px; height: 420px; padding: 36px; background-color: #0b0e17; }
+    .spot-layer {
+      position: absolute; top: 0; left: 0; width: 840px; height: 420px; pointer-events: none;
+      background-image: radial-gradient(circle at 40% 30%, rgba(168, 85, 247, 0.32), transparent 66%);
+    }
+    .glow-panel {
+      background: #111827; border-radius: 12px; padding: 20px; margin-top: 20px;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45), 0 0 26px rgba(139, 92, 246, 0.52);
+    }
+    .neon-title { font-size: 36px; text-shadow: 0 0 16px rgba(56, 189, 248, 0.7); margin: 0; }
+    .action-btn { background: #3b82f6; color: #fff; border: none; padding: 10px 18px; border-radius: 8px; }
+    .action-btn:focus-visible { box-shadow: 0 0 16px rgba(59, 130, 246, 0.75); }
+    .logo-emblem { width: 44px; height: 44px; background: #1e293b; border-radius: 10px; box-shadow: 0 0 18px rgba(56, 189, 248, 0.5); }
+    .dither-card {
+      width: 640px; height: 380px; padding: 24px;
+      background-image: radial-gradient(circle, rgba(34, 197, 94, 0.34), transparent 65%);
+      mask-image: repeating-linear-gradient(0deg, #000 0 2px, transparent 2px 4px);
+    }
+  </style>
+</head>
+<body>
+  <section class="hero-band">
+    <div class="logo-emblem" aria-label="Logo"></div>
+    <h1 class="neon-title">Edge Compute Runtime</h1>
+    <button class="action-btn">Launch</button>
+  </section>
+  <section class="spot-wrap">
+    <div class="spot-layer" aria-hidden="true"></div>
+    <div class="glow-panel">
+      <h2>Cold Start Latency</h2>
+      <p>Isolates boot in 4 milliseconds worldwide.</p>
+    </div>
+  </section>
+  <div class="dither-card">
+    <h3>Hardware Diagram</h3>
+    <p>Masked halftone surface.</p>
+  </div>
+</body>
+</html>

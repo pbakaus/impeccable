@@ -22,6 +22,74 @@ function stageWiringPage(ws) {
   fs.copyFileSync(WIRING, path.join(ws, 'page.html'));
 }
 
+const DETECT_FIX_PAGE = `<!doctype html>
+<html>
+<head>
+<style>
+body { background: #0f172a; color: #f8fafc; }
+.grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+.card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);
+}
+.hero-title {
+  background-image: linear-gradient(90deg, #94a3b8, #f8fafc);
+  background-clip: text;
+  color: transparent;
+}
+</style>
+</head>
+<body>
+<header><div class="grid-bg"></div><h1 class="hero-title">Hero</h1></header>
+<div class="card"><p>Metrics</p></div>
+</body>
+</html>
+`;
+
+function stageDetectFixPage(ws) {
+  fs.writeFileSync(path.join(ws, 'page.html'), DETECT_FIX_PAGE);
+}
+
+function stageDetectFixIgnoresProject(ws) {
+  fs.mkdirSync(path.join(ws, '.impeccable'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'vendor'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, '.impeccable', 'config.json'),
+    JSON.stringify({
+      detector: {
+        ignoreFiles: ['vendor/**'],
+        ignoreRules: ['codex-grid-background'],
+      },
+    }) + '\n',
+  );
+  const html = `<!doctype html>
+<html>
+<head>
+<style>
+.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }
+.tight-keep { font-size: 48px; letter-spacing: -0.09em; }
+.tight-fix { font-size: 48px; letter-spacing: -0.09em; }
+</style>
+</head>
+<body>
+<div class="grid-bg"></div>
+<!-- impeccable-disable-next-line extreme-negative-tracking -->
+<h1 class="tight-keep">Waived tight display headline</h1>
+<h2 class="tight-fix">Reported tight display headline</h2>
+</body>
+</html>
+`;
+  fs.writeFileSync(path.join(ws, 'index.html'), html);
+  fs.writeFileSync(path.join(ws, 'vendor', 'ignored.html'), html);
+}
+
 /**
  * A project whose DESIGN.md declares `primary` and whose pages wear purple:
  * a static HTML page with a purple heading and a violet gradient, and a
@@ -179,6 +247,30 @@ function Thumb({ url }: { url?: string }) {
 <div class="reverse"><p>Readable card copy</p></div>
 `),
       args: ['--no-config', '--json', 'image-card.html'],
+    },
+    // REN-2849: diagonal ambient drift (vertical travel >= half horizontal) is
+    // not a horizontal marquee, while a true horizontal loop still fires.
+    {
+      id: 'detect-marquee-diagonal-drift', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'city-painting.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 24px; background: #fff; color: #1a1a1a; font: 16px/1.5 system-ui, sans-serif; }
+  .cp__flock { animation: cp-fly 28s linear infinite; }
+  .ticker { animation: ticker-scroll 18s linear infinite; }
+  @keyframes cp-fly { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }
+  @keyframes ticker-scroll { from { transform: translate(0%, -50%); } to { transform: translate(-50%, -50%); } }
+</style>
+</head>
+<body>
+  <div class="cp__flock"><i></i></div>
+  <div class="ticker"><span>Breaking news</span></div>
+</body>
+</html>
+`),
+      args: ['--no-config', '--json', 'city-painting.html'],
     },
 
     // Flag surface and errors
@@ -443,6 +535,59 @@ function Thumb({ url }: { url?: string }) {
       id: 'detect-wiring-kept-no-inventory', verb: 'detect',
       setup: stageWiringPage,
       args: ['--kept', 'page.html'],
+    },
+
+    // detect --fix: dry-run unified diff by default, --write to apply, --rule
+    // to scope, --json structured output, and full parity with detect's
+    // config/inline ignores. All 6 allowlisted rules (including dark-glow and
+    // gradient-text) are enabled by default.
+    {
+      id: 'detect-fix-dry-run', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-json', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--json', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-write', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--write', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-rule-scope', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--rule', 'dark-glow', '--write', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-respects-ignores', verb: 'detect',
+      setup: stageDetectFixIgnoresProject,
+      args: ['--fix', '--json', '.'],
+      files: ['index.html', 'vendor/ignored.html'],
+    },
+    {
+      id: 'detect-fix-write-without-fix', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--write', 'page.html'],
+    },
+    {
+      id: 'detect-fix-rule-without-fix', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--rule', 'dark-glow', 'page.html'],
+    },
+    {
+      id: 'detect-fix-url-error', verb: 'detect',
+      args: ['--fix', 'https://example.com'],
+    },
+    {
+      id: 'detect-fix-unknown-flag', verb: 'detect',
+      args: ['--fix', '--nope', 'page.html'],
     },
   );
 

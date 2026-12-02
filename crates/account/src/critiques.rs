@@ -279,8 +279,11 @@ pub(crate) fn send(
     body: Value,
     quiet: bool,
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
+    // Two seconds, which also holds the repo's git questions; a test that lifts
+    // their deadline on a loaded runner lifts this with it, as design.rs does (REN-2190).
+    let budget = crate::health::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
     let left = || {
-        Duration::from_secs(2)
+        budget
             .checked_sub(started.elapsed())
             .filter(|d| !d.is_zero())
     };
@@ -317,7 +320,7 @@ pub(crate) fn send(
         return Err(missing_scope(io));
     }
     let session = if session.existing_access_token().is_none() {
-        match crate::session::renew_for_upload(io, &account, started, "critiques-refresh") {
+        match crate::session::renew_for_upload(io, &account, started, budget, "critiques-refresh") {
             Some(fresh) => fresh,
             // Out of time, the refresh carries on and may still succeed.
             None if left().is_none() => return Err(Stop::Slow),

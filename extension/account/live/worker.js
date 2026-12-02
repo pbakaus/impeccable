@@ -80,14 +80,23 @@ async function* events(response) {
  * The variants the server draws for a picked element: the one place Live's draw reaches the network. `request(path,
  * body, signal)` is the session's Live request; `signal` cancels the fetch, and the server stops drawing.
  */
-export async function* drawVariants({ action, ask, pick }, { request, signal }) {
-  const body = { action, ask, label: pick.label, url: pick.url, html: pick.html, css: pick.css };
+export async function* drawVariants({ context, pick }, { request, signal }) {
+  const body = { ...context, label: pick.label, url: pick.url };
   yield* events(await request('/live/variants', body, signal).catch(() => null));
 }
 
-/** One variant drawn again with the check's `reasons`: the same events, for that variant alone. */
-export async function* redrawVariant({ pick, variant, receipt, reasons, previous }, { request, signal }) {
-  yield* events(await request('/live/redraw', { pick, variant, receipt, reasons, previous }, signal).catch(() => null));
+/**
+ * What a pick asked for, as the server reads it and a redraw sends back: a typed ask with no action is `freeform`,
+ * and an empty ask is left out.
+ */
+export const contextOf = ({ action, ask, pick }) => ({ action: action || 'freeform', ...(ask ? { ask } : {}), html: pick.html, css: pick.css });
+
+/**
+ * One variant drawn again with the check's `reasons`: the same events, for that variant alone. The server's receipt
+ * holds for exactly this pick, variant, output and `direction`, and `context` is the pick as it was asked.
+ */
+export async function* redrawVariant({ pick, variant, receipt, reasons, previous, direction, context }, { request, signal }) {
+  yield* events(await request('/live/redraw', { pick, variant, receipt, reasons, previous, direction, context }, signal).catch(() => null));
 }
 
 /**
@@ -153,6 +162,8 @@ export function serveLive({ session, chosen, panel }) {
     const post = (message) => { try { port.postMessage(message); } catch { /* the tab went */ } };
     let draws = new Set();
     let pick = null;
+    let context = null;
+    let directions = new Map();
     let receipts = new Map();
     let redrawn = new Set();
     let noMore = false;
@@ -169,6 +180,7 @@ export function serveLive({ session, chosen, panel }) {
         for await (const event of stream(controller.signal)) {
           if (controller.signal.aborted) return;
           if (event.pick) pick = event.pick;
+          if (event.direction) directions.set(event.direction.index, event.direction.text);
           if (event.variant) receipts.set(event.variant.index, event.variant.receipt);
           if (event.failed === 'too-many' && tag.redraw !== undefined) noMore = true;
           // The receipt stays here: the pill needs only the variant.
@@ -207,15 +219,18 @@ export function serveLive({ session, chosen, panel }) {
         return;
       }
       if (message?.draw) {
-        pick = null; receipts = new Map(); redrawn = new Set(); noMore = false;
+        pick = null; directions = new Map(); receipts = new Map(); redrawn = new Set(); noMore = false;
         const { action, ask, pick: picked, id } = message.draw;
-        await run((signal) => drawVariants({ action, ask, pick: picked }, { request, signal }), { draw: id });
+        context = contextOf({ action, ask, pick: picked });
+        await run((signal) => drawVariants({ context, pick: picked }, { request, signal }), { draw: id });
       } else if (message?.redraw) {
         const { variant, reasons, previous, id } = message.redraw;
-        // One redraw a variant at most, and none after the server said no more.
-        if (!pick || noMore || redrawn.has(variant) || !receipts.has(variant)) { post({ redraw: variant, draw: id, failed: 'too-many' }); return; }
+        // One redraw a variant at most, and none after the server said no more; a variant the stream never named fails.
+        if (!pick || !receipts.has(variant) || !directions.has(variant)) { post({ redraw: variant, draw: id, failed: 'failed' }); return; }
+        if (noMore || redrawn.has(variant)) { post({ redraw: variant, draw: id, failed: 'too-many' }); return; }
         redrawn.add(variant);
-        await run((signal) => redrawVariant({ pick, variant, receipt: receipts.get(variant), reasons, previous }, { request, signal }), { redraw: variant, draw: id });
+        const direction = directions.get(variant);
+        await run((signal) => redrawVariant({ pick, variant, receipt: receipts.get(variant), reasons, previous, direction, context }, { request, signal }), { redraw: variant, draw: id });
       }
     });
     port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
