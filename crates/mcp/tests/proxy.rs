@@ -3,15 +3,15 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, NO_BROWSER};
+use impeccable_mcp::{serve, service, Upstream, NO_BROWSER};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
 
 fn talk(env: &std::collections::HashMap<String, String>, browser_here: bool, line: &Value) -> Value {
-    let mut up = service(env.clone(), browser_here, Box::new(|url: &str| { browser(url); true }));
+    let up = std::sync::Arc::new(service(env.clone(), browser_here, Box::new(|url: &str| { browser(url); true })));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    serve(line.to_string().as_bytes(), &mut out, &mut err, &mut up);
+    serve(line.to_string().as_bytes(), &mut out, &mut err, up);
     let out = String::from_utf8(out).unwrap();
     serde_json::from_str(out.lines().last().unwrap()).unwrap()
 }
@@ -64,29 +64,36 @@ fn opens_the_browser_only_for_a_missing_scope() {
 fn answers_at_once_when_the_browser_does_not_open() {
     let fake = Fake::start();
     let env = fake.env("mcp-no-opener");
-    let mut up = service(env.clone(), true, Box::new(|_: &str| false));
+    let up = std::sync::Arc::new(service(env.clone(), true, Box::new(|_: &str| false)));
     let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let started = std::time::Instant::now();
-    serve(call.to_string().as_bytes(), &mut out, &mut err, &mut up);
+    serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
     let said: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
     assert_eq!(said["result"]["content"][0]["text"], NO_BROWSER);
     // A second call while that sign-in is still waiting answers at once too, and starts no second sign-in.
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    serve(call.to_string().as_bytes(), &mut out, &mut err, &mut up);
+    serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
     let again: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
     assert_eq!(again["result"]["content"][0]["text"], NO_BROWSER);
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 /// Records what reaches the service.
-struct Seen(Vec<Value>);
+#[derive(Default)]
+struct Seen(std::sync::Mutex<Vec<Value>>);
 impl impeccable_mcp::Upstream for Seen {
-    fn call(&mut self, request: &Value) -> Result<Value, impeccable_mcp::Failure> {
-        self.0.push(request.clone());
+    fn call(&self, request: &Value) -> Result<Value, impeccable_mcp::Failure> {
+        self.0.lock().unwrap().push(request.clone());
         Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": {} }))
     }
-    fn sign_in(&mut self) -> Result<(), String> { Ok(()) }
+    fn sign_in(&self) -> Result<(), String> { Ok(()) }
+}
+impl Seen {
+    /// What reached the service for the request with this id (calls run side by side, so not by order).
+    fn by_id(&self, id: u64) -> Value {
+        self.0.lock().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or(Value::Null)
+    }
 }
 
 // Catches Claude Code and Codex, sharing the CLI's one sign-in, reading and replacing each other's Needs-you
@@ -100,9 +107,9 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
         json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
     ];
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let mut seen = Seen(Vec::new());
-    serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), &mut seen);
-    let args = |i: usize| seen.0[i]["params"]["arguments"].clone();
+    let seen = std::sync::Arc::new(Seen::default());
+    serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), seen.clone());
+    let args = |i: u64| seen.by_id(i + 1)["params"]["arguments"].clone();
     assert_eq!(args(1)["from"], "codex-mcp-client");
     assert_eq!(args(2)["from"], "tab 2");
     assert!(args(3).get("from").is_none());
@@ -114,8 +121,27 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
         ];
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let mut seen = Seen(Vec::new());
-        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), &mut seen);
-        assert_eq!(seen.0[1]["params"]["arguments"]["from"].as_str(), from);
+        let seen = std::sync::Arc::new(Seen::default());
+        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), seen.clone());
+        assert_eq!(seen.by_id(2)["params"]["arguments"]["from"].as_str(), from);
     }
+}
+
+// Catches (review, Greptile) a slow start serving the previous person's tools and instructions: what a session keeps
+// belongs to the sign-in that fetched it, gone once that sign-in ends and never shown to the next one.
+#[test]
+fn kept_answers_belong_to_the_sign_in_that_fetched_them() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-kept");
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": "loop.post" }] } }).to_string());
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let up = std::sync::Arc::new(service(env.clone(), false, Box::new(|_: &str| false)));
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    serve(format!("{list}\n").as_bytes(), &mut Vec::new(), &mut Vec::new(), up.clone());
+    assert_eq!(up.kept("tools/list").unwrap()["tools"][0]["name"], "loop.post");
+
+    impeccable_account::logout(&env).unwrap();
+    assert!(up.kept("tools/list").is_none(), "signed out");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(up.kept("tools/list").is_none(), "a later sign-in");
 }
