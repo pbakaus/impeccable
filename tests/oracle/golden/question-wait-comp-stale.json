@@ -1,5 +1,5 @@
 {
-  "stdout": "WAITING: no answer yet after 0s; run --wait --key k1 again\nCOMP STALE: files left from an earlier round sit at this hand's slots, and the page is showing them: .impeccable/mocks/decision/a.png. Regenerate each into its slot now under the comp rules in <REPO>/skill/reference/visualize.md, with its prompt sidecar, before the user decides.\n",
+  "stdout": "WAITING: no answer yet after 0s; the user is still deciding. Run --wait --key k1 again without messaging them.\nCOMP STALE: files left from an earlier round sit at this hand's slots, and the page is showing them: .impeccable/mocks/decision/a.png. Regenerate each into its slot now under the comp rules in <REPO>/skill/reference/visualize.md, with its prompt sidecar, before the user decides.\n",
   "stderr": "",
   "exit": 3,
   "signal": null,
