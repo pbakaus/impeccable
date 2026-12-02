@@ -8067,7 +8067,7 @@
   function handleServerLost() {
     const recoveryState = currentSessionId ? state : 'IDLE';
     if (state === 'GENERATING' || state === 'CYCLING' || state === 'SAVING') {
-      showToast('Live server connection lost. Your session is saved; reopen this page or restart `impeccable live-poll` to continue.', 6000);
+      showToast('Live server connection lost. Your session is saved; reopen this page or ask your agent to resume live mode.', 6000);
     }
     hideBar();
     hideHighlight();
@@ -10679,7 +10679,7 @@ void main() {
   const STEER_AWAIT_TIMEOUT_MS = 120000;
   const AGENT_STATUS_POLL_MS = 5000;
   const AGENT_DISCONNECTED_MARK = 'oklch(62% 0 0 / 0.78)';
-  const AGENT_DISCONNECTED_TIP = 'Agent disconnected - run impeccable live-poll to connect';
+  const AGENT_DISCONNECTED_TIP = 'Agent disconnected - ask your agent to resume live mode';
   // The indicator tracks whether a poll is parked, which is what decides if
   // steering can reach the agent right now. That goes quiet two ways, and they
   // need different copy: nobody is polling at all, or the agent took the work
@@ -11267,7 +11267,7 @@ void main() {
       return head + 'The agent is still busy with the current generation. Your message is queued and the agent picks it up once the variants land.';
     }
     if (!agentPollingConnected) {
-      return head + 'No agent is polling right now. Your message is queued: run impeccable live-poll and the agent picks it up.';
+      return head + 'No agent is polling right now. Your message is queued: ask your agent to resume live mode and it picks it up.';
     }
     return head + 'The agent picked it up but never replied with steer_done. Check the agent session for a stalled or failed steer.';
   }
