@@ -19,6 +19,7 @@
   const LOUPE = 168;
 
   let host = null;
+  let quiet = null;
   let svg = null;
   let marks = null;
   let dim = null;
@@ -59,6 +60,11 @@
     loupe.className = 'loupe';
     root.append(style, svg, loupe);
     document.documentElement.append(host);
+    // One lens at a time: the detector's outlines (overlay.js) step aside while these marks show, and come back on
+    // clear. A style of its own, so the detector's own shown or hidden state is never touched.
+    quiet = document.createElement('style');
+    quiet.textContent = '.impeccable-overlay, .impeccable-spotlight-backdrop { visibility: hidden !important; }';
+    document.documentElement.append(quiet);
   }
 
   /** A tag that ends at x, in the gutter left of the edge it names, so it never covers the text. */
@@ -176,7 +182,8 @@
   /** Takes everything off the page. */
   function clear() {
     host?.remove();
-    host = svg = marks = dim = loupe = null;
+    quiet?.remove();
+    host = svg = marks = dim = loupe = quiet = null;
     findings = [];
   }
 

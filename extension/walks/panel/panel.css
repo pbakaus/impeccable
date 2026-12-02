@@ -387,6 +387,8 @@ b { font-weight: 500; }
 .align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .align-acts { display: flex; margin-top: 12px; }
+/* The quiet button's ink, not its padding, meets the gold button's right edge, as Scan's does (shared/scan.css). */
+.align-acts .btn-quiet { margin-right: -10px; }
 .chips { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }
 /* A chip's meaning: its title on hover; under the chips while it has keyboard focus. */
 .need-line { display: none; }
