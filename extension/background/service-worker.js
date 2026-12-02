@@ -229,6 +229,30 @@ async function sendScanToTab(tabId) {
   }
 }
 
+// Whether a message came from this extension's own popup or side panel, never
+// from a tab: Chrome sets `sender.tab` for content scripts.
+const fromExtensionPage = (sender) => sender?.id === chrome.runtime.id && !sender.tab && typeof sender.url === 'string'
+  && [chrome.runtime.getURL('popup/'), chrome.runtime.getURL('walks/panel/')].some((page) => sender.url.startsWith(page));
+
+// The align instrument on one tab: inject and start the core as a scan does,
+// then the tab measures and answers the Measurement. Leaves the tab's scan alone.
+async function alignTab(tabId) {
+  const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
+  if (!ok) return { ok: false, why: `Couldn’t measure this page${error ? `: ${error}` : '.'}` };
+  try {
+    await ensureOffscreenDocument();
+  } catch (err) {
+    return { ok: false, why: `Couldn’t start the rule core: ${err?.message || err}` };
+  }
+  try {
+    const r = await chrome.tabs.sendMessage(tabId, { action: 'align' });
+    if (!r || r.error) return { ok: false, why: r?.error || 'The page did not answer.' };
+    return { ok: true, measurement: r.measurement };
+  } catch (err) {
+    return { ok: false, why: err?.message || String(err) };
+  }
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -256,6 +280,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     prepareRuleCore(tabId, msg.scanId).then(sendResponse, err => {
       sendResponse({ error: err?.message || String(err) });
     });
+  }
+
+  else if (msg.action === 'align') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
+    else alignTab(msg.tabId).then(sendResponse);
   }
 
   else if (msg.action === 'scan' && tabId) {
