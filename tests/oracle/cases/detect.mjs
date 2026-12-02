@@ -180,6 +180,30 @@ function Thumb({ url }: { url?: string }) {
 `),
       args: ['--no-config', '--json', 'image-card.html'],
     },
+    // REN-2849: diagonal ambient drift (vertical travel >= half horizontal) is
+    // not a horizontal marquee, while a true horizontal loop still fires.
+    {
+      id: 'detect-marquee-diagonal-drift', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'city-painting.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 24px; background: #fff; color: #1a1a1a; font: 16px/1.5 system-ui, sans-serif; }
+  .cp__flock { animation: cp-fly 28s linear infinite; }
+  .ticker { animation: ticker-scroll 18s linear infinite; }
+  @keyframes cp-fly { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }
+  @keyframes ticker-scroll { from { transform: translate(0%, -50%); } to { transform: translate(-50%, -50%); } }
+</style>
+</head>
+<body>
+  <div class="cp__flock"><i></i></div>
+  <div class="ticker"><span>Breaking news</span></div>
+</body>
+</html>
+`),
+      args: ['--no-config', '--json', 'city-painting.html'],
+    },
 
     // Flag surface and errors
     { id: 'detect-help', verb: 'detect', args: ['--help'] },

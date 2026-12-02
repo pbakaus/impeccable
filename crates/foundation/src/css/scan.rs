@@ -337,15 +337,6 @@ fn brace_body(content: &str, from: usize, i: usize, closed: bool) -> &str {
 // The percentage may sit inside a `calc()`, the usual gap-compensated loop
 // (`translateX(calc(-100% - 32px))`); the first percentage is the travel.
 re!(
-    TRANSLATE_X_PCT_RE,
-    format!(
-        r"{B}{translate}(?:[xX]|3[dD])?\({WS}*(?:{calc}\({WS}*)?(-?[0-9.]+)%",
-        translate = ci("translate"),
-        calc = ci("calc")
-    )
-);
-
-re!(
     SCALE_OR_OPACITY_RE,
     format!(
         r"{B}{scale}\(|{B}{opacity}{WS}*:",
@@ -354,8 +345,90 @@ re!(
     )
 );
 
+/// Scan a balanced parenthesized call body starting at `open_idx` (which must
+/// point at `'('`). Returns `(inner, next_idx)` where `next_idx` is right after
+/// the matching `')'` (or `s.len()` when unclosed).
+fn scan_balanced_parens(s: &str, open_idx: usize) -> (&str, usize) {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (&s[open_idx + 1..i], i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (&s[open_idx + 1..], bytes.len())
+}
+
+/// Extract a leading percentage from a `translate*()` argument, optionally
+/// inside `calc(...)` (e.g. `-50%`, `calc(-100% - 32px)`).
+fn extract_translate_pct(arg: &str) -> Option<f64> {
+    let mut s = js::trim(arg);
+    if s.len() >= 5 && s.as_bytes()[..4].eq_ignore_ascii_case(b"calc") {
+        let rest = js::trim(&s[4..]);
+        if let Some(inner) = rest.strip_prefix('(') {
+            s = js::trim(inner);
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
+        i += 1;
+    }
+    let start_digits = i;
+    let mut has_digit = false;
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+        if bytes[i].is_ascii_digit() {
+            has_digit = true;
+        }
+        i += 1;
+    }
+    if has_digit && i > start_digits && i < bytes.len() && bytes[i] == b'%' {
+        let v = parse_float(&s[..i]);
+        if v.is_finite() {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn extract_translate_y_pct(arg: &str) -> Option<f64> {
+    extract_translate_pct(arg).or_else(|| is_zero_offset(Some(arg)).then_some(0.0))
+}
+
+fn axis_travel_pct(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    if vals.len() == 1 {
+        return vals[0].abs();
+    }
+    let mut mx = f64::NEG_INFINITY;
+    let mut mn = f64::INFINITY;
+    for &p in vals {
+        mx = math_max(mx, p);
+        mn = math_min(mn, p);
+    }
+    mx - mn
+}
+
 /// JS: checks.mjs#collectMarqueeKeyframes (a Set, in insertion order)
 pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
+    #[derive(Clone, Copy)]
+    enum TranslateKind {
+        X,
+        Y,
+        XY,
+    }
+
     let mut names: Vec<String> = Vec::new();
     let mut pos = 0usize;
     while let Some(m) = KEYFRAMES_RE.captures_at(content, pos) {
@@ -363,32 +436,78 @@ pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
         let (i, closed) = scan_brace_block(content, after);
         let body = brace_body(content, after, i, closed);
         pos = i;
-        let pct: Vec<f64> = TRANSLATE_X_PCT_RE
-            .captures_iter(body)
-            .map(|xm| parse_float(&xm[1]))
-            .collect();
-        if pct.is_empty() {
+
+        let mut x_pct: Vec<f64> = Vec::new();
+        let mut y_pct: Vec<f64> = Vec::new();
+        let bytes = body.as_bytes();
+        let mut idx = 0usize;
+        while idx + 10 <= bytes.len() {
+            if (bytes[idx] | 0x20) == b't'
+                && (idx == 0 || !is_word_byte(bytes[idx - 1]))
+                && bytes[idx..idx + 9].eq_ignore_ascii_case(b"translate")
+            {
+                let suffix = &bytes[idx + 9..];
+                let hit = match suffix {
+                    [b'(', ..] => Some((TranslateKind::XY, idx + 9)),
+                    [b'x' | b'X', b'(', ..] => Some((TranslateKind::X, idx + 10)),
+                    [b'y' | b'Y', b'(', ..] => Some((TranslateKind::Y, idx + 10)),
+                    [b'3', b'd' | b'D', b'(', ..] => Some((TranslateKind::XY, idx + 11)),
+                    _ => None,
+                };
+                if let Some((kind, open)) = hit {
+                    let (inner, next_idx) = scan_balanced_parens(body, open);
+                    let args = split_commas_outside_parens(inner);
+                    match kind {
+                        TranslateKind::X => {
+                            if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                                x_pct.push(p);
+                            }
+                        }
+                        TranslateKind::Y => {
+                            if let Some(p) = args.first().and_then(|a| extract_translate_y_pct(a)) {
+                                y_pct.push(p);
+                            }
+                        }
+                        TranslateKind::XY => {
+                            if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                                x_pct.push(p);
+                            }
+                            if let Some(y_arg) = args.get(1) {
+                                if let Some(p) = extract_translate_y_pct(y_arg) {
+                                    y_pct.push(p);
+                                }
+                            } else {
+                                y_pct.push(0.0);
+                            }
+                        }
+                    }
+                    idx = next_idx;
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+
+        if x_pct.is_empty() {
             continue;
         }
-        if pct.len() == 1 && SCALE_OR_OPACITY_RE.is_match(body) {
+        if x_pct.len() == 1 && SCALE_OR_OPACITY_RE.is_match(body) {
             continue;
         }
-        let travel_pct = if pct.len() > 1 {
-            let mut mx = f64::NEG_INFINITY;
-            let mut mn = f64::INFINITY;
-            for &p in &pct {
-                mx = math_max(mx, p);
-                mn = math_min(mn, p);
-            }
-            mx - mn
-        } else {
-            pct[0].abs()
-        };
-        if travel_pct >= 20.0 {
-            let name = m[1].to_string();
-            if !names.contains(&name) {
-                names.push(name);
-            }
+        let travel_x = axis_travel_pct(&x_pct);
+        if travel_x < 20.0 {
+            continue;
+        }
+        // A marquee travels along one horizontal axis; when the same keyframes
+        // also move vertically by at least half the horizontal travel, it is a
+        // diagonal ambient drift rather than a horizontal loop (REN-2849).
+        let travel_y = axis_travel_pct(&y_pct);
+        if travel_y >= travel_x * 0.5 {
+            continue;
+        }
+        let name = m[1].to_string();
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     names
