@@ -4,7 +4,7 @@ Typography carries information, hierarchy, and voice. Improve it inside the esta
 
 ## Visitor mode
 
-- **Persuade + Experience:** display type may carry the voice. Use decisive contrast and responsive scale when the composition benefits. Before proposing or replacing a face, check the training-data defaults in [new-work.md](new-work.md)'s "Choose faces like objects" paragraph; `overused-font` checks a different list.
+- **Persuade + Experience:** display type may carry the voice. Use decisive contrast and responsive scale when the composition benefits. Clear each face you propose against the **training-data defaults** in [new-work.md](new-work.md) ("Choose faces like objects") first, so the build never undoes the pick; that list governs, not `overused-font`.
 - **Operate + Read:** stability, scanability, and measure come first. A single well-tuned family and fixed role scale are often right.
 - **Native:** follow [ios.md](ios.md) or [android.md](android.md), including platform scaling and accessibility behavior.
 

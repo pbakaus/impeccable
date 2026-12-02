@@ -15,7 +15,7 @@ describe('skill reference authoring contracts', () => {
   it('points typeset at the one training-data defaults list (#1720)', () => {
     const read = (f) => readFileSync(join(ROOT, 'skill/reference', f), 'utf-8').replace(/\r\n?/g, '\n');
     const typeset = read('typeset.md');
-    assert.match(typeset, /training-data defaults in \[new-work\.md\]\(new-work\.md\)'s "Choose faces like objects" paragraph/);
+    assert.match(typeset, /\*\*training-data defaults\*\* in \[new-work\.md\]\(new-work\.md\) \("Choose faces like objects"\)/);
     assert.match(read('new-work.md'), /Choose faces like objects from the subject's world[^\n]*training-data defaults/);
     assert.doesNotMatch(typeset, /Newsreader|Instrument Sans|Fraunces/);
   });
