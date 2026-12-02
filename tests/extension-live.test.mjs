@@ -342,8 +342,8 @@ describe('Live pill', () => {
   });
   // A real click: the pill acts only on the person's own input.
   const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
-  // The actions sit behind one button; any of them draws at once.
-  const drawWith = async (action) => { await press('[data-a="menu"]'); await press(`[data-go="${action}"]`); };
+  // Every action is a key under the field; a press draws at once.
+  const drawWith = (action) => press(`[data-go="${action}"]`);
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
   const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelector('.count')?.textContent.endsWith('/${n}')
@@ -382,20 +382,15 @@ describe('Live pill', () => {
     await pillPage.mouse.move(cta.x + 8, cta.y + 8);
     assert.equal((await ui()).tag, 'a');
     await pillPage.mouse.click(cta.x + 8, cta.y + 8);
-    assert.match((await ui()).pill, /Describe a change Actions Go/);
+    assert.match((await ui()).pill, /Describe a change Go Bolder/);
     // Esc lets go of the link, and the hero is picked instead.
     await pillPage.keyboard.press('Escape');
     const hero = await (await pillPage.$('#hero')).boundingBox();
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
     assert.equal((await ui()).tag, 'Hero');
-    await press('[data-a="menu"]');
     assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('[data-go]')].map((b) => b.textContent)),
       ['Bolder', 'Quieter', 'Distill', 'Polish', 'Typeset', 'Colorize', 'Layout', 'Delight', 'Overdrive']);
-    // Esc closes the actions first; the hero stays picked.
-    await pillPage.keyboard.press('Escape');
-    assert.equal((await ui()).tag, 'Hero');
-    assert.doesNotMatch((await ui()).pill, /Bolder/);
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 

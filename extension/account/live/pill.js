@@ -1,27 +1,20 @@
-// Live (REN-2536, REN-2866): the picker and the bar. The skill's Live bar (skill/scripts/live-browser.js) carried over
-// to the extension: its tight gold outline, its dark one-row bar under the element with the actions behind one button
-// in its icon grid, and its arrows to step through variants; with the extension's own calmer states, Compare and Keep.
+// Live (REN-2536, REN-2866): the picker and the bar. The skill's Live bar (skill/scripts/live-browser.js) gave the
+// controls people know: the outline, a bar under the element, arrows to step through variants, a way out. The pill gave
+// the simplifications: one field with the actions as plain keys under it, plain working words with Stop, Compare, Keep.
+// The look is the app's and Loop's (pristine brand.css and design-system/DESIGN.md: paper, ink, one gold key, mono
+// legends), light or dark as the person's system is, as Loop follows it.
 // The person points at an element of their own page and clicks it; the bar under it asks what to change, says it is
-// working while a gold light travels the element's outline, steps through the variants that pass the check, and copies
-// the one kept for their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow
+// working while a light travels the element's outline, steps through the variants that pass the check, and copies the
+// one kept for their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow
 // tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
 // A classic script for the content world, loaded after sanitize, edits, capture, render and checks; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
-  /** The skill bar's action grid, in its order, and its icons (crates/live/src/vocabulary.rs), for the actions Live draws. */
-  const ACTIONS = [
-    ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
-    ['quieter', 'Quieter', '<rect x="6" y="5" width="4" height="14" rx="0.5"/><rect x="14" y="12" width="4" height="7" rx="0.5"/>'],
-    ['distill', 'Distill', '<path d="M4 5h16l-6 8v7l-4-2v-5z"/>'],
-    ['polish', 'Polish', '<path d="M15 3l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/><path d="M7 13l0.6 1.8 1.8 0.6-1.8 0.6-0.6 1.8-0.6-1.8-1.8-0.6 1.8-0.6z"/>'],
-    ['typeset', 'Typeset', '<path d="M5 6h14" stroke-width="2.6"/><path d="M5 12h9" stroke-width="1.9"/><path d="M5 18h5" stroke-width="1.3"/>'],
-    ['colorize', 'Colorize', '<circle cx="9" cy="10" r="5"/><circle cx="15" cy="10" r="5"/><circle cx="12" cy="15" r="5"/>'],
-    ['layout', 'Layout', '<rect x="3" y="4" width="8" height="16" rx="0.5"/><rect x="13" y="4" width="8" height="7" rx="0.5"/><rect x="13" y="13" width="8" height="7" rx="0.5"/>'],
-    ['delight', 'Delight', '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],
-    ['overdrive', 'Overdrive', '<path d="M13 3L5 13h5l-1 8 9-12h-6z"/>'],
-  ];
+  /** The actions Live draws, in the skill bar's order (crates/live/src/vocabulary.rs). */
+  const ACTIONS = [['bolder', 'Bolder'], ['quieter', 'Quieter'], ['distill', 'Distill'], ['polish', 'Polish'], ['typeset', 'Typeset'],
+    ['colorize', 'Colorize'], ['layout', 'Layout'], ['delight', 'Delight'], ['overdrive', 'Overdrive']];
   /** The check's reasons (checks.js `verdict`) as the redraw's words. */
   const REASONS = [[/box inside another box/, 'nested-box'], [/border or container/, 'border']];
   const LINES = {
@@ -34,108 +27,103 @@
     insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
-  const svg = (body, w = 1.8) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes), drawn at 16px.
+  const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   const ICON = {
-    go: svg('<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>', 2.5),
-    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.2),
-    x: svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 2),
-    prev: svg('<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>', 2),
-    next: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>', 2),
-    caret: svg('<path d="m7 10 5 5 5-5"/>', 2),
-    cmp: svg('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M12 2.5v19"/>'),
-    grip: svg('<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>', 2),
+    go: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
+    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+    x: svg('<path d="M7 7l10 10M17 7 7 17"/>'),
+    prev: svg('<path d="m14.5 6-6 6 6 6"/>'),
+    next: svg('<path d="m9.5 6 6 6-6 6"/>'),
+    cmp: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 3v18"/>'),
+    grip: svg('<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>'),
   };
 
-  // The skill bar's tokens (live-browser.js `C` and `barPaletteForTheme`): lacquer ink, a neutral hairline, kinpaku gold.
+  // Tokens from pristine brand.css (light :81, dark :822 and :995), roles from design-system/DESIGN.md. The page can't
+  // load the brand faces into this root, so Albert Sans and JetBrains Mono fall to their own stated stacks.
+  const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --field: oklch(100% 0 0); --inset: oklch(95% 0 0);
+      --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0); --rule: oklch(90% 0 0); --edge: oklch(82% 0 0);
+      --control: oklch(56% 0 0); --hover: oklch(94% 0 0); --current: oklch(89% 0 0); --action: oklch(20% 0 0);
+      --action-hover: oklch(30% 0 0); --on-action: oklch(100% 0 0); --focus: oklch(57% 0 0); --pick: oklch(85% .055 188);
+      --pick-text: oklch(23% .025 188); --shade: oklch(13% 0 0 / .14); --cap-light: oklch(100% 0 0 / .85);`;
+  const DARK = `--paper: oklch(17% 0 0); --float: oklch(32% 0 0); --field: oklch(20% 0 0); --inset: oklch(13% 0 0);
+      --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0); --rule: oklch(30% 0 0); --edge: oklch(38% 0 0);
+      --control: oklch(66% 0 0); --hover: oklch(30% 0 0); --current: oklch(30% 0 0); --action: oklch(95% 0 0);
+      --action-hover: oklch(88% 0 0); --on-action: oklch(13% 0 0); --focus: oklch(64% 0 0); --pick: oklch(38% .055 188);
+      --pick-text: oklch(97% .01 188); --shade: oklch(0% 0 0 / .48); --cap-light: oklch(100% 0 0 / .12);`;
   const CSS = `
     :host { all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important;
       pointer-events: none !important; contain: strict !important; display: block !important; }
     * { box-sizing: border-box; }
-    .ui { --ink: oklch(4% .004 95); --field: oklch(15% .008 95); --raised: oklch(27% 0 0); --line: oklch(92% 0 0 / .13);
-      --text: oklch(91% 0 0); --dim: oklch(72% 0 0); --gold: oklch(84% .19 80.46); --gold-soft: oklch(84% .19 80.46 / .18);
-      --shadow: 0 16px 36px -12px oklch(0% 0 0 / .6);
-      font: 500 12px/18px system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
-    .ui ::selection { background: var(--gold-soft); }
-    svg { width: 14px; height: 14px; flex: none; display: block; }
+    .ui { ${LIGHT}
+      --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0);
+      --overlay: 0 3px 8px var(--shade), 0 18px 48px var(--shade); --raised: 0 1px 3px var(--shade), 0 5px 12px var(--shade);
+      --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade);
+      --sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font: 400 13px/20px var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+    @media (prefers-color-scheme: dark) { .ui { ${DARK} } }
+    .ui ::selection { background: var(--pick); color: var(--pick-text); }
+    svg { width: 16px; height: 16px; flex: none; display: block; }
     [hidden] { display: none !important; }
-    .ring { position: fixed; border: 2px solid var(--gold); border-radius: 3px; }
+    /* A picked picture is an ink ring with a paper halo, so it shows on any page. */
+    .ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
     .run { position: fixed; overflow: visible; }
-    .run rect { fill: none; stroke: var(--gold); }
-    .run .b { stroke-width: 2; opacity: .5; }
-    .run .l { stroke-width: 3; stroke-linecap: round; stroke-dasharray: 14 86; animation: run 2.4s linear infinite; }
+    .run rect { fill: none; }
+    .run .b { stroke: var(--paper); stroke-width: 4; opacity: .7; }
+    .run .l { stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 18 82; animation: run 2.4s linear infinite; }
     @keyframes run { to { stroke-dashoffset: -100; } }
-    .tag, .cmp-l { position: fixed; background: var(--ink); color: oklch(99% 0 0); font-size: 11px; line-height: 16px;
-      padding: 2px 6px; border-radius: 3px; white-space: nowrap; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
+    /* Legends: mono caps printed on a small float. */
+    .tag, .cmp-l { position: fixed; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float); color: var(--text);
+      box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
+      max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
     .pa { position: fixed; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
-    .bar { display: flex; align-items: center; gap: 4px; background: var(--ink); border: 1px solid var(--line); border-radius: 8px;
-      padding: 5px; box-shadow: var(--shadow); white-space: nowrap; }
-    .bar.ask { display: block; width: min(420px, calc(100vw - 16px)); padding: 0; background: var(--field); overflow: hidden; }
-    .bar.ask:focus-within { border-color: var(--gold-soft); }
-    .row { display: flex; align-items: stretch; height: 36px; }
-    .line { padding: 8px 10px 0; color: var(--text); white-space: normal; }
-    .inp { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; padding: 0 10px; margin: 0;
-      color: oklch(94% .02 82); caret-color: oklch(94% .02 82); font: inherit; }
-    .inp::placeholder { color: var(--dim); opacity: 1; }
-    .menu-b { appearance: none; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--dim);
-      font: inherit; padding: 0 8px 0 12px; display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
-    .menu-b:hover, .menu-b[aria-expanded="true"] { color: var(--text); }
-    .go { appearance: none; border: 0; width: 36px; flex: none; display: grid; place-items: center; background: var(--gold);
-      color: var(--ink); cursor: pointer; }
-    .go:hover { filter: brightness(1.1); }
-    .go svg { width: 15px; height: 15px; }
-    .menu { position: absolute; right: 0; bottom: calc(100% + 6px); display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
-      background: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: var(--shadow); }
-    .menu.below { bottom: auto; top: calc(100% + 6px); }
-    .menu button { appearance: none; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 11px;
-      line-height: 1; padding: 8px 6px; min-width: 72px; border-radius: 3px; cursor: pointer; display: flex; flex-direction: column;
-      align-items: center; gap: 6px; }
-    .menu button svg { width: 20px; height: 20px; opacity: .9; }
-    .menu button:hover, .menu button:focus-visible { background: var(--gold-soft); color: var(--gold); outline: none; }
-    .txt { padding: 0 6px; }
-    .ib { appearance: none; border: 0; background: transparent; color: var(--text); font: inherit; height: 26px; padding: 0 10px;
-      border-radius: 3px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-    .ib:hover { background: var(--raised); }
-    .ib:focus-visible, .go:focus-visible, .menu-b:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-    .ib.i { width: 26px; padding: 0; }
-    .ib.q { color: var(--dim); }
-    .ib.q:hover { color: var(--text); }
-    .ib[aria-pressed="true"] { background: var(--gold-soft); color: var(--gold); }
-    .ib.keep { background: var(--gold); color: var(--ink); font-weight: 600; padding: 0 12px 0 10px; }
-    .ib.keep:hover { filter: brightness(1.08); }
-    .ib.keep[disabled] { opacity: .3; cursor: default; filter: none; }
-    .count { font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); min-width: 52px; text-align: center;
-      font-variant-numeric: tabular-nums; }
-    .count.in { animation: arrive .5s cubic-bezier(.16, 1, .3, 1); }
-    @keyframes arrive { from { color: var(--gold); } }
-    .sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 3px; flex: none; }
-    .bar .gold { display: inline-flex; padding-left: 4px; color: var(--gold); }
+    .bar { display: flex; align-items: center; gap: 4px; padding: 4px; background: var(--float); border: 1px solid var(--rule);
+      border-radius: 8px; box-shadow: var(--overlay); white-space: nowrap; }
+    .bar.ask { display: block; width: min(600px, calc(100vw - 16px)); padding: 8px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .line { padding: 0 4px 8px; color: var(--text); white-space: normal; }
+    .inp { flex: 1; min-width: 0; height: 32px; padding: 0 11px; margin: 0; background: var(--field); color: var(--text);
+      border: 1px solid var(--control); border-radius: 4px; box-shadow: inset 0 1px 2px var(--shade); font: inherit; font-size: 14px;
+      outline: none; caret-color: var(--text); }
+    .inp::placeholder { color: var(--muted); opacity: 1; }
+    .inp:focus { border-color: var(--text); }
+    .acts { display: flex; flex-wrap: wrap; gap: 2px; padding-top: 8px; }
+    .k { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 500 13px/20px var(--sans); height: 32px;
+      padding: 0 8px; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .k:hover { background: var(--hover); color: var(--text); }
+    .k:focus-visible { outline: 1.5px solid var(--focus); outline-offset: 2px; }
+    .k.i { width: 32px; padding: 0; }
+    .k[aria-pressed="true"] { background: var(--current); color: var(--text); }
+    .k.ink { background: var(--action); color: var(--on-action); box-shadow: var(--cap); padding: 0 12px; }
+    .k.ink.i { padding: 0; }
+    .k.ink:hover { background: var(--action-hover); color: var(--on-action); }
+    /* The one gold key: the action we want taken here. Gold never wears an outline. */
+    .k.gold { background: var(--gold); color: var(--on-gold); padding: 0 12px 0 10px; }
+    .k.gold:hover { background: var(--gold); color: var(--on-gold); filter: brightness(1.05); }
+    .k.gold[disabled] { background: var(--inset); color: var(--muted); cursor: default; filter: none; }
+    .txt { padding: 0 8px; color: var(--text); }
+    .count { min-width: 56px; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: .02em; color: var(--text-2);
+      font-variant-numeric: tabular-nums; text-transform: uppercase; }
+    .sep { width: 1px; align-self: stretch; background: var(--rule); margin: 4px 4px; flex: none; }
+    .bar .mark { display: inline-flex; padding-left: 6px; color: var(--text); }
     .was { position: fixed; background-repeat: no-repeat; }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
-    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--ink);
-      box-shadow: 0 0 0 1px rgb(255 255 255 / .75); }
+    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
+      box-shadow: 0 0 0 1px var(--paper); }
     .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
     .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 50%;
-      background: var(--ink); color: var(--text); display: grid; place-items: center; box-shadow: var(--shadow); z-index: 1; }
-    @media (max-width: 480px) {
-      .bar .label { display: none; }
-      .ib { padding: 0 8px; }
-    }
-    @media (pointer: coarse) {
-      .ib, .ib.i { min-width: 44px; height: 44px; }
-      .row { height: 44px; }
-      .go { width: 44px; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .run .l { animation: none; stroke-dasharray: none; opacity: .85; }
-      .count.in { animation: none; }
-    }`;
+      background: var(--float); color: var(--text); display: grid; place-items: center; box-shadow: var(--overlay); z-index: 1; }
+    @media (max-width: 480px) { .bar .label { display: none; } }
+    @media (pointer: coarse) { .k, .k.i, .inp { min-width: 44px; height: 44px; } }
+    @media (prefers-reduced-motion: reduce) { .run .l { animation: none; stroke-dasharray: none; opacity: .85; } }`;
 
   let host = null, $ = null, port = null, loop = 0;
   /**
-   * mode: picking (hover outlines, a click picks), asking (the field, and the actions behind `menu`), working (the light
-   * travels), ready (the versions), and kept (the line after Keep, while the next pick may start).
+   * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels), ready
+   * (the versions), and kept (the line after Keep, while the next pick may start).
    */
-  const S = { mode: 'off', hover: null, el: null, pick: null, counts: null, action: null, menu: false, versions: [], cur: 0, cmp: false,
+  const S = { mode: 'off', hover: null, el: null, pick: null, counts: null, action: null, versions: [], cur: 0, cmp: false,
     cx: 0.5, streaming: false, pending: 0, line: '', snap: null, fresh: 0, draw: 0 };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -251,7 +239,7 @@
   async function go(action) {
     const ask = $.pa.querySelector('.inp')?.value.trim() ?? '';
     if (!action && !ask) return;
-    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0; S.menu = false;
+    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0;
     S.streaming = true;
     set('working');
     const draw = ++S.draw;
@@ -275,7 +263,7 @@
     S.el = el;
     S.pick = L.capture.capture(el);
     S.counts = L.checks.count(el);
-    S.hover = null; S.line = ''; S.snap = null; S.menu = false;
+    S.hover = null; S.line = ''; S.snap = null;
     set('asking');
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
@@ -344,7 +332,6 @@
   /** Esc: one step back each time, then Live closes. */
   function back() {
     if (S.mode === 'working' || S.mode === 'ready') discard();
-    else if (S.menu) { S.menu = false; draw(); }
     else if (S.mode === 'asking') { S.el = null; S.pick = null; S.line = ''; set('picking'); }
     else close();
   }
@@ -405,30 +392,28 @@
     const busy = S.streaming || S.pending > 0;
     let h = '';
     if (S.mode === 'asking') {
-      // One row, as in the skill's bar: the field, the actions behind one button (any of them draws at once), and Go.
-      const menu = S.menu ? `<div class="menu" role="group" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
-        `<button type="button" data-go="${a}">${svg(icon, 1.5)}<span>${label}</span></button>`).join('')}</div>` : '';
+      // One way to choose: every action is a plain key under the field, and a press draws at once with what is typed.
       h = `<form class="bar ask">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="row">
         <input class="inp" placeholder="Describe a change" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask ?? '')}">
-        <button type="button" class="menu-b" data-a="menu" aria-haspopup="menu" aria-expanded="${S.menu}">Actions${ICON.caret}</button>
-        <button class="go" data-a="go" aria-label="Go">${ICON.go}</button></div>${menu}</form>`;
+        <button class="k ink i" data-a="go" aria-label="Go">${ICON.go}</button></div>
+        <div class="acts" role="group" aria-label="Actions">${ACTIONS.map(([a, label]) => `<button type="button" class="k" data-go="${esc(a)}">${esc(label)}</button>`).join('')}</div></form>`;
     } else if (S.mode === 'working') {
-      h = `<div class="bar"><span class="txt" role="status">${S.action ? `Making it ${esc(S.action)}` : 'Making your change'}</span><span class="sep"></span><button type="button" class="ib q" data-a="stop">Stop</button></div>`;
+      h = `<div class="bar"><span class="txt" role="status">${esc(S.action ? `Making it ${S.action}` : 'Making your change')}</span><span class="sep"></span><button type="button" class="k" data-a="stop">Stop</button></div>`;
     } else if (S.mode === 'ready') {
       // The skill bar's stepper, with the element itself one step before the first version.
       const n = S.versions.length;
       h = `<div class="bar" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span><span class="sep"></span>` : ''}
-        <button type="button" class="ib i" data-a="prev" aria-label="Previous">${ICON.prev}</button>
-        <span class="count${S.fresh ? ' in' : ''}" role="status" aria-label="Versions">${S.cur ? `${S.cur}/${n}` : 'Original'}</span>
-        <button type="button" class="ib i" data-a="next" aria-label="Next">${ICON.next}</button>
-        ${S.snap ? `<span class="sep"></span><button type="button" class="ib" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
-        <span class="sep"></span><button type="button" class="ib keep" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
-        <button type="button" class="ib i q" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
+        <button type="button" class="k i" data-a="prev" aria-label="Previous">${ICON.prev}</button>
+        <span class="count" role="status" aria-label="Versions">${esc(S.cur ? `${S.cur}/${n}` : 'Original')}</span>
+        <button type="button" class="k i" data-a="next" aria-label="Next">${ICON.next}</button>
+        ${S.snap ? `<span class="sep"></span><button type="button" class="k" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
+        <span class="sep"></span><button type="button" class="k gold" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
+        <button type="button" class="k i" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
     } else if (S.mode === 'kept') {
-      h = `<div class="bar" role="status"><span class="gold">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
+      h = `<div class="bar" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
     // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${S.menu}`;
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
@@ -476,9 +461,6 @@
       const pw = pa.offsetWidth, ph = pa.offsetHeight, gap = 8;
       const top = p.bottom + gap + ph <= innerHeight - gap ? p.bottom + gap : p.top - gap - ph >= gap ? p.top - gap - ph : innerHeight - ph - gap;
       box(pa, Math.max(gap, Math.min(innerWidth - pw - gap, p.left + p.width / 2 - pw / 2)), top);
-      // The actions open over the bar, or under it when the window's top is too near.
-      const menu = pa.querySelector('.menu');
-      if (menu) menu.classList.toggle('below', top < menu.offsetHeight + 2 * gap);
     }
     if (r) {
       // Just above the outline's top-left corner, so it covers nothing; inside the corner when the window's top or the
@@ -523,7 +505,7 @@
     root.innerHTML = `<style>${CSS}</style><div class="ui">
       <div class="was" hidden></div>
       <div class="ring" hidden></div>
-      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="3"/><rect class="l" rx="3" pathLength="100"/></svg>
+      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="4"/><rect class="l" rx="4" pathLength="100"/></svg>
       <div class="cmp-h" hidden><span class="grip">${ICON.grip}</span></div>
       <span class="cmp-l o" hidden>Original</span><span class="cmp-l v" hidden></span>
       <div class="tag" hidden></div>
@@ -535,7 +517,6 @@
       const t = e.target.closest('button');
       if (!t) return;
       if (t.dataset.go) { e.preventDefault(); void go(t.dataset.go); }
-      else if (t.dataset.a === 'menu') { S.menu = !S.menu; draw(); }
       else if (t.dataset.a === 'prev') flip(-1);
       else if (t.dataset.a === 'next') flip(1);
       else if (t.dataset.a === 'stop') discard();
