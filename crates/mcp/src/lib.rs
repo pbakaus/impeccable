@@ -313,7 +313,7 @@ pub fn serve_limited(
                                     // Past its deadline the agent was already told it timed out: it never reaches
                                     // the browser, so a retry can't click or type twice.
                                     if Instant::now() >= until {
-                                        let _ = tx.send(Msg::Done(key, Value::Null));
+                                        let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
                                         continue;
                                     }
                                     let reply = browsed(&request, &socket, &agent, &mut link).unwrap_or(Value::Null);

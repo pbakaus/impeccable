@@ -357,3 +357,47 @@ fn a_browser_call_past_its_deadline_never_runs() {
     drop((to, from));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The account service, slow to answer anything.
+struct SlowStart;
+impl Upstream for SlowStart {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": {} }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a skipped browser call reaching the agent as a bare `null` with no answer for its id:
+// the browser thread skips it while the session is busy (a slow start), before the session times it out itself.
+#[test]
+fn a_skipped_browser_call_is_answered_as_timed_out() {
+    let dir = short_dir("skipped");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    std::thread::spawn(move || {
+        while let Ok(Some(call)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {
+            if call.get("id").is_some() {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = write_frame(&mut ext, &json!({ "id": call["id"], "result": { "content": [] } }), FROM_EXTENSION_MAX);
+            }
+        }
+    });
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_act", "arguments": {} } }),
+        // Holds the session for a second, while the browser thread finds call 2 expired.
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut out = Vec::new();
+    let limits = Limits { browser: Duration::from_millis(200), start: Duration::from_secs(1), ..Limits::default() };
+    serve_limited(input.as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(SlowStart), Some(&socket), None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(!frames.iter().any(Value::is_null), "{frames:?}");
+    let two = frames.iter().find(|f| f["id"] == 2).expect("an answer for call 2");
+    assert_eq!(two["result"]["content"][0]["text"], impeccable_mcp::TIMED_OUT);
+    let _ = std::fs::remove_dir_all(dir);
+}
