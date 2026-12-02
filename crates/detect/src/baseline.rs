@@ -6,8 +6,12 @@
 //! The line is not part of the key, so a finding that moved stays matched.
 //! Counts are a multiset: a key that appears N times absorbs N current
 //! findings, and one more copy is still reported.
+//!
+//! `--json` writes absolute paths, so a baseline saved in another checkout
+//! (a laptop folder, read in a CI workspace) keeps that folder's prefix.
+//! Those saved paths are rebased onto cwd before matching; see [`rebase`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -51,11 +55,11 @@ impl Baseline {
     /// Drop findings the baseline still has a copy of. The rest stay in scan
     /// order. `matched_count` is how many were dropped.
     pub fn filter(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
-        let mut counts = self.counts.clone();
+        let keys: Vec<FindingKey> = findings.iter().map(|f| key(f, &self.cwd)).collect();
+        let mut counts = rebase(&self.counts, &keys.iter().cloned().collect());
         let mut kept = Vec::with_capacity(findings.len());
         let mut matched = 0;
-        for finding in findings {
-            let finding_key = key(&finding, &self.cwd);
+        for (finding, finding_key) in findings.into_iter().zip(keys) {
             if let Some(left) = counts.get_mut(&finding_key) {
                 if *left > 0 {
                     *left -= 1;
@@ -115,6 +119,64 @@ pub fn key(finding: &Finding, cwd: &str) -> FindingKey {
         path: relative_path(&finding.file, cwd),
         snippet: collapse_whitespace(&finding.snippet),
     }
+}
+
+/// Saved paths that stay absolute after [`relative_path`] are outside cwd.
+/// When the baseline came from another checkout, all of them sit under the
+/// directory that scan ran in, so they can be read relative to it. That
+/// directory is the one ancestor of those paths under which the most saved
+/// keys, read relative to it, equal a current key; every saved path under it
+/// is then rebased. A saved key that already equals a current key (a file
+/// really outside cwd) is left alone, and with no ancestor that matches
+/// anything nothing changes. A tie goes to the longer directory, then the
+/// smaller string, so hash order never decides.
+fn rebase(
+    counts: &HashMap<FindingKey, usize>,
+    current: &HashSet<FindingKey>,
+) -> HashMap<FindingKey, usize> {
+    let foreign = |key: &FindingKey| is_absolute_path(&key.path) && !current.contains(key);
+    let mut scores: HashMap<&str, usize> = HashMap::new();
+    for key in counts.keys().filter(|key| foreign(key)) {
+        for (slash, _) in key.path.match_indices('/') {
+            let probe = FindingKey {
+                antipattern: key.antipattern.clone(),
+                path: key.path[slash + 1..].to_string(),
+                snippet: key.snippet.clone(),
+            };
+            if !probe.path.is_empty() && current.contains(&probe) {
+                *scores.entry(&key.path[..slash]).or_default() += 1;
+            }
+        }
+    }
+    let Some(root) = scores
+        .into_iter()
+        .max_by(|(a, an), (b, bn)| an.cmp(bn).then(a.len().cmp(&b.len())).then(b.cmp(a)))
+        .map(|(root, _)| format!("{root}/"))
+    else {
+        return counts.clone();
+    };
+    let mut out: HashMap<FindingKey, usize> = HashMap::with_capacity(counts.len());
+    for (key, n) in counts {
+        let mut key = key.clone();
+        if foreign(&key) {
+            if let Some(rest) = key.path.strip_prefix(&root) {
+                key.path = rest.to_string();
+            }
+        }
+        *out.entry(key).or_default() += n;
+    }
+    out
+}
+
+/// `/...`, or a drive path (`C:/...`) saved on Windows and read anywhere.
+/// A cwd-relative key never starts with either.
+fn is_absolute_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/')
 }
 
 fn collapse_whitespace(snippet: &str) -> String {
@@ -243,6 +305,57 @@ mod tests {
         let local = finding("side-tab", "card.html", "snip", 1.0);
         assert_ne!(key(&outside, "/repo"), key(&local, "/repo"));
         assert_eq!(key(&outside, "/repo").path, "/other/card.html");
+    }
+
+    #[test]
+    fn a_baseline_from_another_checkout_is_rebased_onto_cwd() {
+        let cwd = "/github/workspace";
+        let saved = |file: &str, snippet: &str| finding("side-tab", file, snippet, 1.0);
+        for root in ["/home/alice/app", "C:\\Users\\alice\\app"] {
+            let sep = if root.starts_with('/') { "/" } else { "\\" };
+            let path = |rel: &str| format!("{root}{sep}{}", rel.replace('/', sep));
+            let baseline = Baseline::from_findings(
+                vec![
+                    saved(&path("src/card.html"), "a"),
+                    saved(&path("src/card.html"), "a"),
+                    saved(&path("src/gone.html"), "b"),
+                    saved(&path("index.html"), "c"),
+                    // A real file outside the scan root that still matches as is.
+                    saved("/github/shared/x.css", "d"),
+                ],
+                cwd,
+            );
+            let (kept, matched) = baseline.filter(vec![
+                finding("side-tab", "/github/workspace/src/card.html", "a", 10.0),
+                finding("side-tab", "src/card.html", "a", 11.0),
+                finding("side-tab", "src/card.html", "a", 12.0),
+                finding("side-tab", "index.html", "c", 13.0),
+                // `card.html` at the root is not `src/card.html`.
+                finding("side-tab", "card.html", "a", 14.0),
+                finding("side-tab", "/github/shared/x.css", "d", 15.0),
+            ]);
+            assert_eq!(matched, 4, "{root}");
+            assert_eq!(
+                kept.iter().map(|f| f.line).collect::<Vec<_>>(),
+                vec![12.0, 14.0],
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_paths_that_match_nothing_are_left_alone() {
+        let baseline = Baseline::from_findings(
+            vec![finding("side-tab", "/home/alice/app/card.html", "a", 1.0)],
+            "/repo",
+        );
+        assert_eq!(
+            baseline.counts.keys().next().unwrap().path,
+            "/home/alice/app/card.html"
+        );
+        let (kept, matched) = baseline.filter(vec![finding("side-tab", "card.html", "other", 1.0)]);
+        assert_eq!(matched, 0);
+        assert_eq!(kept.len(), 1);
     }
 
     #[test]

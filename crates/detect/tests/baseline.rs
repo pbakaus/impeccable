@@ -195,6 +195,41 @@ fn baseline_relative_path_matches_absolute_scan_path() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--json` writes absolute paths, so a baseline saved in another checkout
+/// (a laptop folder, read in a CI workspace) carries that folder's prefix.
+/// It still matches once rebased onto cwd, and a new finding is reported.
+#[test]
+fn baseline_saved_in_another_checkout_matches() {
+    let dir = temp("moved");
+    save(
+        &dir,
+        &[
+            finding("side-tab", "/home/alice/app/card.html", "old", 1.0),
+            finding("side-tab", "/home/alice/app/gone.html", "fixed", 1.0),
+        ],
+    );
+    let html = CannedHtml(vec![
+        finding("side-tab", "", "old", 7.0),
+        finding("side-tab", "", "new", 8.0),
+    ]);
+    let (code, out, err) = run_with(
+        &dir,
+        &[
+            "--no-config",
+            "--json",
+            "--baseline",
+            "baseline.json",
+            "card.html",
+        ],
+        &html,
+    );
+    assert_eq!(code, 2, "{err}");
+    let rows = json_findings(&out);
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["snippet"], "new");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn baseline_path_is_part_of_the_key() {
     let dir = temp("paths");
