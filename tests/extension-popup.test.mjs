@@ -794,15 +794,15 @@ for (const [label, outcome, mood] of [['got through', { finished: true, issues: 
 }
 
 // No walk running: never a dead end. Scan leads, as the popup's did (the panel is the whole extension in Chrome).
-// Signed out, the panel signs in and then shows the personas; with no account, the terminal.
+// Signed out, the panel signs in and then shows the personas; with no account, the detector alone.
 for (const [label, status, offers] of [
   ['signed out', { ok: true, available: true, signedIn: false }, ['settings', 'sign-in']],
   // Before launch (the server's impeccable_sign_in_offered off, missing or unread): no sign-in prompt and no Pro line.
-  ['a server not offering sign-in', { ok: true, available: false }, ['copy']],
+  ['a server not offering sign-in', { ok: true, available: false }, []],
   // The server says who has Impeccable Pro: without it, Get Pro or another account, and no personas asked for.
   ['signed in to an account the server says has no Pro', { ok: true, available: true, signedIn: true, pro: false }, ['get-pro', 'another-account']],
 ]) {
-  test(`with no walk running, the side panel offers ${offers.join(' and ')}: ${label}`, async (t) => {
+  test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     assert.deepEqual(h.acts(), offers);
@@ -1066,9 +1066,9 @@ test('the side panel’s first run shows once: Before you start, then the tab gr
   assert.equal(next.body.dataset.screen, 'home');
 });
 
-test('the store build’s side panel asks nothing of an account and offers only the terminal', async () => {
+test('the store build’s side panel asks nothing of an account and offers only the detector', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
-  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], ['copy'], 'off']);
+  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], [], 'off']);
 });
 
 /* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
@@ -1298,6 +1298,7 @@ test('the store build’s side panel shows no sign-in and no Pro', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: store });
   assert.equal(h.body.dataset.screen, 'terminal');
   assert.doesNotMatch(words(h.body), PRO);
+  assert.doesNotMatch(words(h.body), /npx|terminal/i, 'the detector alone: no command to copy');
   const page = readFileSync(path.join(store, 'walks/panel/panel.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
   assert.doesNotMatch(page.replace(/<[^>]+>/g, ' '), PRO);
   assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);

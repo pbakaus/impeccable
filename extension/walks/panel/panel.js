@@ -1403,16 +1403,8 @@ const notPro = () => [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p',
   button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
   button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
 
-/** How to start a walk with no account: the command, and one press to copy it. */
-function terminal() {
-  const copy = el('button', { class: 'btn btn-sec', type: 'button', 'data-act': 'copy', text: COPY.copy.action });
-  copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(COPY.command); } catch { return; }
-    copy.textContent = COPY.copy.done;
-    setTimeout(() => { copy.textContent = COPY.copy.action; }, 1600);
-  });
-  return [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
-}
+/** No account here (the store build, or a server not yet offering sign-in): the detector alone. */
+const terminal = () => [scanTop(), scanBox()];
 
 /* ------------------------------ first run ------------------------------ */
 
