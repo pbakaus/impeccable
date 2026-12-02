@@ -502,7 +502,7 @@ impl Sys {
                 return if project_providers.is_empty() {
                     None
                 } else {
-                    Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "this project" })
+                    Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "project" })
                 };
             }
             None => {}
@@ -511,7 +511,7 @@ impl Sys {
             return Some(UpdateTarget::Ambiguous { project_providers, user_providers });
         }
         if !project_providers.is_empty() {
-            return Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "this project" });
+            return Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "project" });
         }
         if !user_providers.is_empty() {
             return Some(UpdateTarget::Resolved { root: home, scope: Some(Scope::User), agent_scope: Some(Scope::User), providers: user_providers, scope_label: "user level" });
