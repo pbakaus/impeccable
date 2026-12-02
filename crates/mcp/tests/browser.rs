@@ -12,10 +12,10 @@ use std::time::Duration;
 /// The account service, answering tools/list with one remote tool.
 struct Remote;
 impl Upstream for Remote {
-    fn call(&mut self, r: &Value) -> Result<Value, Failure> {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
         Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": { "tools": [{ "name": "taste.get" }] } }))
     }
-    fn sign_in(&mut self) -> Result<(), String> {
+    fn sign_in(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -44,7 +44,7 @@ fn relay(socket: &Path) -> UnixStream {
 fn agent_session(socket: &Path, lines: &[Value]) -> Vec<Value> {
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let mut out = Vec::new();
-    serve_with(input.as_bytes(), &mut out, &mut Vec::new(), &mut Remote, Some(socket));
+    serve_with(input.as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(socket));
     String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
@@ -138,10 +138,10 @@ fn the_driving_agent_keeps_its_tools_when_it_lists_again() {
 /// The account service, unreachable.
 struct Down;
 impl Upstream for Down {
-    fn call(&mut self, _: &Value) -> Result<Value, Failure> {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
         Err(Failure::Other("unreachable".into()))
     }
-    fn sign_in(&mut self) -> Result<(), String> {
+    fn sign_in(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -189,7 +189,7 @@ fn replies_reach_only_the_agent_that_asked() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut out = Vec::new();
-    serve_with(format!("{list}\n").as_bytes(), &mut out, &mut Vec::new(), &mut Down, Some(&socket));
+    serve_with(format!("{list}\n").as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(Down), Some(&socket));
     let reply: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(names(&reply).len(), 4);
     let _ = std::fs::remove_dir_all(dir);
@@ -212,7 +212,7 @@ impl Live {
         let s = socket.to_path_buf();
         let server = std::thread::spawn(move || {
             let mut out = server_out;
-            serve_with(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), &mut Remote, Some(&s));
+            serve_with(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(&s));
         });
         Live { to, from: std::io::BufReader::new(from), server }
     }
