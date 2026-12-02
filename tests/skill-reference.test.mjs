@@ -12,6 +12,14 @@ const newWorkFlow = () => ['new-work.md', 'new-work-world.md', 'new-work-comp.md
   .join('\n');
 
 describe('skill reference authoring contracts', () => {
+  it('points typeset at the one training-data defaults list (#1720)', () => {
+    const read = (f) => readFileSync(join(ROOT, 'skill/reference', f), 'utf-8').replace(/\r\n?/g, '\n');
+    const typeset = read('typeset.md');
+    assert.match(typeset, /training-data defaults in \[new-work\.md\]\(new-work\.md\)'s "Choose faces like objects" paragraph/);
+    assert.match(read('new-work.md'), /Choose faces like objects from the subject's world[^\n]*training-data defaults/);
+    assert.doesNotMatch(typeset, /Newsreader|Instrument Sans|Fraunces/);
+  });
+
   it('never puts page text inside a shell command when saving a report (#1715)', () => {
     for (const file of ['audit.md', 'audit.native.md', 'critique.md']) {
       const text = readFileSync(join(ROOT, 'skill/reference', file), 'utf-8');
