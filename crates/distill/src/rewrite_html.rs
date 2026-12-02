@@ -78,6 +78,17 @@ pub fn rewrite_html_file(
     file_path: &str,
     rules_filter: Option<&HashSet<String>>,
 ) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
+    rewrite_html_file_with_options(source, file_path, rules_filter, true)
+}
+
+/// Rewrite an HTML, Vue, or Svelte file with explicit control over whether inline
+/// `impeccable-disable*` comment waivers are honored (matching `detect --no-inline-ignores`).
+pub fn rewrite_html_file_with_options(
+    source: &str,
+    file_path: &str,
+    rules_filter: Option<&HashSet<String>>,
+    inline_ignores_enabled: bool,
+) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
     let parse_src = prepare_source_for_cascade(source, file_path);
     let mut doc = StaticDocument::parse(&parse_src);
     let file_dir = std::path::Path::new(file_path)
@@ -122,7 +133,9 @@ pub fn rewrite_html_file(
         css.text.as_str()
     };
     let stripped_html_no_scripts = vec![strip_script_blocks(source)];
-    let doc_ignores = [if source.to_ascii_lowercase().contains("impeccable-disable") {
+    let doc_ignores = [if inline_ignores_enabled
+        && source.to_ascii_lowercase().contains("impeccable-disable")
+    {
         Some(impeccable_core::inline_ignores::parse_inline_ignores(Some(
             source,
         )))

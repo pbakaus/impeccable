@@ -153,8 +153,6 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
         "detect" => detect(rest, io, &engines, pack.rule_pack),
-        // Hidden deterministic slop rewriter (REN-2619 climb 4). Never runs in hooks.
-        "distill-fix" => impeccable_distill::run(rest, io),
         "foundations" => crate::foundations::run(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
@@ -397,6 +395,23 @@ fn detect(
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
 ) -> i32 {
     use std::io::Write;
+    let wants_help = args.iter().any(|a| a == "--help");
+    if !wants_help {
+        if args.iter().any(|a| a == "--fix") {
+            return impeccable_distill::run_detect_fix(args, io);
+        }
+        if args.iter().any(|a| a == "--write") {
+            io.err("Error: --write requires --fix\n");
+            return 1;
+        }
+        if args
+            .iter()
+            .any(|a| a == "--rule" || a.starts_with("--rule="))
+        {
+            io.err("Error: --rule requires --fix\n");
+            return 1;
+        }
+    }
     // Most runs can't upload (not signed in, CI, opted out): those don't
     // pay for a report.
     if !impeccable_account::health::wanted(io) {
@@ -647,7 +662,6 @@ const KNOWN_VERBS: &[&str] = &[
     "-v",
     "engine-probe",
     "motion-capture",
-    "distill-fix",
     "ignores",
     "ignore",
     "login",

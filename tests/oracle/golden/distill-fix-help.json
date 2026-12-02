@@ -1,7 +1,0 @@
-{
-  "stdout": "Usage: impeccable distill-fix <path...> [options]\n\nDeterministically rewrites mechanical AI-slop findings across HTML, CSS, JSX,\nTSX, Vue, and Svelte source files. Defaults to dry-run (never edits without\n--write).\n\nDefault rules:\n  codex-grid-background, extreme-negative-tracking, radial-halo,\n  radial-spotlight-glow\n\nExperimental rules (off by default; enable explicitly with --rule <id>):\n  dark-glow, gradient-text\n\nOptions:\n  --dry-run        Preview unified diffs without modifying files (default)\n  --write          Apply rewrites in place\n  --rule <id>      Restrict to one or more rule IDs (repeatable or comma-separated;\n                   required to opt into experimental rules)\n  --json           Output structured JSON outcome\n  -h, --help       Show this help\n",
-  "stderr": "",
-  "exit": 0,
-  "signal": null,
-  "files": {}
-}

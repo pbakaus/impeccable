@@ -1,8 +1,10 @@
-//! `impeccable distill-fix`: deterministic, zero-token slop rewriter.
+//! `impeccable detect --fix`: deterministic, zero-token slop rewriter.
 //!
-//! Hidden engine verb that removes mechanical AI-slop patterns through the
-//! engine's own HTML5 parse, CSS Syntax Level 3 tokenizer, and cascade — never
-//! via raw-text regexes, and never without proving a rewrite is safe.
+//! Removes mechanical AI-slop findings that `impeccable detect` itself reports
+//! through the engine's own HTML5 parse, CSS Syntax Level 3 tokenizer, and
+//! cascade — on the same paths and with the same config, scope, and inline
+//! ignores. Never edits via raw-text regexes, and never without proving a
+//! rewrite is safe.
 //!
 //! Enabled by default:
 //! - `codex-grid-background`
@@ -14,8 +16,8 @@
 //! - `dark-glow`
 //! - `gradient-text`
 //!
-//! Defaults to `--dry-run` (prints a unified diff and structured outcome; never
-//! mutates files unless `--write` is explicitly passed).
+//! Defaults to dry-run (prints unified diffs to stdout and a summary to stderr;
+//! never mutates files unless `--write` is explicitly passed).
 
 pub mod css_spans;
 pub mod edit;
@@ -27,36 +29,23 @@ pub mod rewrite_jsx;
 
 use crate::edit::{apply_span_edits, unified_diff, FileOutcome, RunOutcome, RunSummary, SkipRecord, SpanEdit};
 use impeccable_common::Io;
+use impeccable_core::registry::{filter_by_scopes, rule_scopes};
+use impeccable_detect::config::{
+    filter_detection_findings, read_detection_config, should_ignore_detection_file, DetectionConfig,
+};
+use impeccable_detect::design_system::{load_design_system_for_target, DesignSystemCache};
+use impeccable_detect::file_system::{uses_html_engine, walk_dir_reporting};
+use impeccable_detect::github_annotations::is_advisory;
+use impeccable_detect::jsp;
 use impeccable_html::cascade::{build_static_style_map, collect_static_css_text};
 use impeccable_html::dom::StaticDocument;
+use impeccable_html::{DesignSystemHook, DetectDesignSystemHook};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "\
-Usage: impeccable distill-fix <path...> [options]
-
-Deterministically rewrites mechanical AI-slop findings across HTML, CSS, JSX,
-TSX, Vue, and Svelte source files. Defaults to dry-run (never edits without
---write).
-
-Default rules:
-  codex-grid-background, extreme-negative-tracking, radial-halo,
-  radial-spotlight-glow
-
-Experimental rules (off by default; enable explicitly with --rule <id>):
-  dark-glow, gradient-text
-
-Options:
-  --dry-run        Preview unified diffs without modifying files (default)
-  --write          Apply rewrites in place
-  --rule <id>      Restrict to one or more rule IDs (repeatable or comma-separated;
-                   required to opt into experimental rules)
-  --json           Output structured JSON outcome
-  -h, --help       Show this help
-";
-
 const SUPPORTED_EXTS: &[&str] = &["html", "htm", "css", "jsx", "tsx", "vue", "svelte"];
 
+#[cfg(test)]
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -76,82 +65,270 @@ pub struct DistillOptions {
     pub write: bool,
     pub rules: Option<HashSet<String>>,
     pub json: bool,
+    pub quiet: bool,
+    pub cwd: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub config_enabled: bool,
+    pub inline_ignores_enabled: bool,
+    pub design_system_enabled: bool,
+    pub no_advisory: bool,
+    pub scopes: Vec<String>,
+    pub changed: bool,
 }
 
-/// CLI entry point for `impeccable distill-fix`.
-pub fn run(args: &[String], io: &mut Io) -> i32 {
-    let mut paths: Vec<PathBuf> = Vec::new();
+impl Default for DistillOptions {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            write: false,
+            rules: None,
+            json: false,
+            quiet: false,
+            cwd: None,
+            home: None,
+            config_enabled: true,
+            inline_ignores_enabled: true,
+            design_system_enabled: true,
+            no_advisory: false,
+            scopes: Vec::new(),
+            changed: false,
+        }
+    }
+}
+
+fn is_url_target(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+}
+
+/// CLI entry point for `impeccable detect --fix`.
+pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
+    let mut args: Vec<String> = args_in
+        .iter()
+        .map(|a| match a.as_str() {
+            "-json" => "--json".to_string(),
+            _ => a.clone(),
+        })
+        .collect();
+    if args.first().map(String::as_str) == Some("detect") {
+        args.remove(0);
+    }
+
+    let mut targets: Vec<String> = Vec::new();
     let mut write = false;
     let mut explicit_dry_run = false;
     let mut rules: HashSet<String> = HashSet::new();
+    let mut scopes: Vec<String> = Vec::new();
     let mut json = false;
+    let mut quiet = false;
+    let mut changed = false;
+    let mut config_enabled = true;
+    let mut no_inline_ignores = false;
+    let mut no_design_system = false;
+    let mut no_advisory = false;
 
+    let scopes_valid = rule_scopes().join(", ");
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        match arg {
             "-h" | "--help" => {
-                io.out(USAGE);
+                io.out(impeccable_detect::cli::USAGE);
                 return 0;
             }
+            "--fix" => {}
             "--dry-run" => {
                 explicit_dry_run = true;
             }
-            "--write" | "--apply" => {
+            "--write" => {
                 write = true;
             }
             "--json" => {
                 json = true;
             }
+            "--quiet" => {
+                quiet = true;
+            }
+            "--changed" => {
+                changed = true;
+            }
+            "--no-config" => {
+                config_enabled = false;
+            }
+            "--no-inline-ignores" => {
+                no_inline_ignores = true;
+            }
+            "--no-design-system" => {
+                no_design_system = true;
+            }
+            "--no-advisory" => {
+                no_advisory = true;
+            }
             "--rule" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    io.err("distill-fix: --rule requires a rule id\n");
+                    io.err("Error: --rule requires a rule id\n");
                     return 1;
                 };
+                if val.starts_with("--") {
+                    io.err("Error: --rule requires a rule id\n");
+                    return 1;
+                }
+                let mut added = false;
                 for part in val.split(',') {
                     let trimmed = part.trim();
                     if !trimmed.is_empty() {
                         rules.insert(trimmed.to_string());
+                        added = true;
                     }
                 }
+                if !added {
+                    io.err("Error: --rule requires a rule id\n");
+                    return 1;
+                }
             }
-            arg if arg.starts_with("--rule=") => {
-                let val = &arg["--rule=".len()..];
+            a if a.starts_with("--rule=") => {
+                let val = &a["--rule=".len()..];
+                let mut added = false;
                 for part in val.split(',') {
                     let trimmed = part.trim();
                     if !trimmed.is_empty() {
                         rules.insert(trimmed.to_string());
+                        added = true;
                     }
                 }
+                if !added {
+                    io.err("Error: --rule requires a rule id\n");
+                    return 1;
+                }
             }
-            arg if arg.starts_with('-') => {
-                io.err(&format!("distill-fix: unknown option \"{arg}\"\n"));
+            "--scope" => {
+                i += 1;
+                let parsed: Vec<String> = match args.get(i) {
+                    Some(v) if !v.starts_with("--") => v
+                        .split(',')
+                        .map(|s| impeccable_core::js::trim(s).to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if parsed.is_empty() {
+                    io.err(&format!(
+                        "Error: --scope requires a value. Valid scopes: {scopes_valid}\n"
+                    ));
+                    return 1;
+                }
+                scopes.extend(parsed);
+            }
+            a if a.starts_with("--scope=") => {
+                let val = &a["--scope=".len()..];
+                let parsed: Vec<String> = val
+                    .split(',')
+                    .map(|s| impeccable_core::js::trim(s).to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parsed.is_empty() {
+                    io.err(&format!(
+                        "Error: --scope requires a value. Valid scopes: {scopes_valid}\n"
+                    ));
+                    return 1;
+                }
+                scopes.extend(parsed);
+            }
+            "--github"
+            | "--sarif"
+            | "--list-rules"
+            | "--before"
+            | "--kept"
+            | "--report-unused-ignores"
+            | "--cdp"
+            | "--target"
+            | "--viewport" => {
+                io.err(&format!("Error: --fix cannot be combined with {arg}\n"));
+                return 1;
+            }
+            a if a.starts_with("--cdp=")
+                || a.starts_with("--target=")
+                || a.starts_with("--viewport=") =>
+            {
+                let flag = a.split('=').next().unwrap_or(a);
+                io.err(&format!("Error: --fix cannot be combined with {flag}\n"));
+                return 1;
+            }
+            a if a.starts_with("--") => {
+                io.err(&format!("Error: unknown option \"{a}\"\n"));
                 return 1;
             }
             target => {
-                let p = PathBuf::from(target);
-                let resolved = if p.is_absolute() { p } else { io.cwd.join(p) };
-                paths.push(resolved);
+                targets.push(target.to_string());
             }
         }
         i += 1;
+    }
+
+    let valid_scopes = rule_scopes();
+    let unknown_scopes: Vec<&str> = scopes
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !valid_scopes.contains(s))
+        .collect();
+    if !unknown_scopes.is_empty() {
+        io.err(&format!(
+            "Error: unknown --scope value(s): {}. Valid scopes: {scopes_valid}\n",
+            unknown_scopes.join(", ")
+        ));
+        return 1;
+    }
+
+    if changed && !targets.is_empty() {
+        io.err("Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
+        return 1;
+    }
+
+    for t in &targets {
+        if is_url_target(t) {
+            io.err(&format!(
+                "Error: --fix only works on local files and directories (got \"{t}\")\n"
+            ));
+            return 1;
+        }
     }
 
     if explicit_dry_run {
         write = false;
     }
 
-    if paths.is_empty() {
-        io.err("distill-fix: provide at least one file or directory path\n");
-        io.err(USAGE);
-        return 1;
-    }
+    let paths: Vec<PathBuf> = if changed {
+        Vec::new()
+    } else if targets.is_empty() {
+        vec![io.cwd.clone()]
+    } else {
+        targets
+            .iter()
+            .map(|t| {
+                let p = PathBuf::from(t);
+                if p.is_absolute() { p } else { io.cwd.join(p) }
+            })
+            .collect()
+    };
+
+    let inline_ignores_enabled = config_enabled && !no_inline_ignores;
+    let design_system_enabled = config_enabled && !no_design_system;
 
     let opts = DistillOptions {
         paths,
         write,
         rules: (!rules.is_empty()).then_some(rules),
         json,
+        quiet,
+        cwd: Some(io.cwd.clone()),
+        home: io.home().map(PathBuf::from),
+        config_enabled,
+        inline_ignores_enabled,
+        design_system_enabled,
+        no_advisory,
+        scopes,
+        changed,
     };
 
     match execute(&opts) {
@@ -159,14 +336,88 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             if opts.json {
                 let text = serde_json::to_string_pretty(&outcome).unwrap_or_else(|_| "{}".into());
                 io.out(&format!("{text}\n"));
+            } else if opts.changed && outcome.summary.files_scanned == 0 {
+                if !opts.quiet {
+                    io.err("No changed UI files to fix.\n");
+                }
             } else {
-                render_text_outcome(&outcome, io);
+                render_text_outcome(&outcome, opts.quiet, io);
             }
             0
         }
         Err(msg) => {
-            io.err(&format!("distill-fix: {msg}\n"));
+            if msg.starts_with("Error:") {
+                io.err(&msg);
+                if !msg.ends_with('\n') {
+                    io.err("\n");
+                }
+            } else {
+                io.err(&format!("Error: {msg}\n"));
+            }
             1
+        }
+    }
+}
+
+struct DetectContext {
+    cwd: String,
+    home: String,
+    config: DetectionConfig,
+    inline_ignores_enabled: bool,
+    design_system_enabled: bool,
+    no_advisory: bool,
+    scopes: Vec<String>,
+    ds_cache: DesignSystemCache,
+}
+
+impl DetectContext {
+    fn from_options(opts: &DistillOptions) -> Self {
+        let cwd = opts
+            .cwd
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| {
+                opts.paths.first().and_then(|p| {
+                    let dir = if p.is_dir() { p.as_path() } else { p.parent()? };
+                    Some(dir.to_string_lossy().into_owned())
+                })
+            })
+            .unwrap_or_else(|| ".".to_string());
+        let home = opts
+            .home
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let config = if opts.config_enabled {
+            read_detection_config(&cwd)
+        } else {
+            DetectionConfig::raw()
+        };
+        let design_system_enabled =
+            opts.config_enabled && opts.design_system_enabled && config.design_system_not_disabled();
+        let inline_ignores_enabled = opts.config_enabled && opts.inline_ignores_enabled;
+        Self {
+            cwd,
+            home,
+            config,
+            inline_ignores_enabled,
+            design_system_enabled,
+            no_advisory: opts.no_advisory,
+            scopes: opts.scopes.clone(),
+            ds_cache: DesignSystemCache::new(),
+        }
+    }
+
+    fn raw_with_inline_ignores(inline_ignores_enabled: bool) -> Self {
+        Self {
+            cwd: ".".to_string(),
+            home: String::new(),
+            config: DetectionConfig::raw(),
+            inline_ignores_enabled,
+            design_system_enabled: false,
+            no_advisory: false,
+            scopes: Vec::new(),
+            ds_cache: DesignSystemCache::new(),
         }
     }
 }
@@ -184,26 +435,54 @@ struct LinkedHtmlPage {
     sibling_css_sources: Vec<String>,
 }
 
-/// Run the exact static detector (`impeccable-html` for HTML, `impeccable-detect`
-/// for CSS/JSX/TSX/Vue/Svelte) and return per-rule slop finding counts.
-fn detect_slop_rule_counts(source: &str, path_str: &str, ext: &str) -> HashMap<String, usize> {
-    let findings = match ext {
-        "html" | "htm" => {
-            let text_analyzers = |html: &str, fp: &str| {
-                impeccable_detect::detect_text::run_text_content_analyzers(html, fp, None)
-            };
-            let opts = impeccable_html::DetectHtmlOptions {
-                text_content_analyzers: Some(&text_analyzers),
-                ..Default::default()
-            };
-            impeccable_html::detect_html_source(source, Path::new(path_str), &opts)
-        }
-        _ => impeccable_detect::detect_text::detect_text(
-            source,
-            path_str,
-            &impeccable_detect::detect_text::TextOptions::default(),
-        ),
+/// Run the exact `impeccable detect` static pipeline (HTML or text engine,
+/// design system, inline ignores, `detector.ignoreRules` / `ignoreFiles` /
+/// `ignoreValues`, `--scope`, and `--no-advisory`) and return per-rule counts
+/// for findings `detect` itself reports.
+fn detect_reported_rule_counts(
+    source: &str,
+    path_str: &str,
+    ext: &str,
+    ctx: &mut DetectContext,
+) -> HashMap<String, usize> {
+    let ds = if ctx.design_system_enabled {
+        load_design_system_for_target(path_str, Some(&mut ctx.ds_cache), &ctx.cwd, &ctx.home)
+    } else {
+        None
     };
+    let use_html = matches!(ext, "html" | "htm") || uses_html_engine(path_str, &ctx.config.extensions);
+    let mut findings = if use_html {
+        let text_analyzers = |html: &str, fp: &str| {
+            impeccable_detect::detect_text::run_text_content_analyzers(html, fp, None)
+        };
+        let ds_hook = ds.as_deref().map(|d| DetectDesignSystemHook { design_system: d });
+        let cwd_ref = ctx.cwd.as_str();
+        let cfg_ref = &ctx.config;
+        let ignored_sheet = |p: &str| should_ignore_detection_file(p, cwd_ref, cfg_ref);
+        let opts = impeccable_html::DetectHtmlOptions {
+            inline_ignores_disabled: !ctx.inline_ignores_enabled,
+            design_system: ds_hook.as_ref().map(|h| h as &dyn DesignSystemHook),
+            text_content_analyzers: Some(&text_analyzers),
+            ignored_linked_stylesheet: Some(&ignored_sheet),
+            ..Default::default()
+        };
+        impeccable_html::detect_html_source(source, Path::new(path_str), &opts)
+    } else {
+        let opts = impeccable_detect::detect_text::TextOptions {
+            design_system: ds.as_deref(),
+            inline_ignores: ctx.inline_ignores_enabled,
+            ..Default::default()
+        };
+        impeccable_detect::detect_text::detect_text(source, path_str, &opts)
+    };
+    findings = filter_detection_findings(findings, &ctx.config);
+    if !ctx.scopes.is_empty() {
+        let scope_refs: Vec<&str> = ctx.scopes.iter().map(String::as_str).collect();
+        findings = filter_by_scopes(findings, &scope_refs, |f| f.antipattern.as_str());
+    }
+    if ctx.no_advisory {
+        findings.retain(|f| !is_advisory(f));
+    }
     let mut counts: HashMap<String, usize> = HashMap::new();
     for f in findings {
         if f.category.as_deref() == Some("slop") {
@@ -231,7 +510,10 @@ fn canonical_or_raw(p: &Path) -> PathBuf {
 /// Build a map from canonicalized `.css` path -> referencing HTML pages (parsed
 /// with cascaded styles and exact baseline slop counts) so linked stylesheets
 /// are verified against their real page DOMs while unlinked CSS is skipped.
-fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<LinkedHtmlPage>> {
+fn build_linked_css_index(
+    files_to_scan: &[PathBuf],
+    detect_ctx: &mut DetectContext,
+) -> HashMap<PathBuf, Vec<LinkedHtmlPage>> {
     let css_set: HashSet<PathBuf> = files_to_scan
         .iter()
         .filter(|p| {
@@ -287,6 +569,10 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
             }
             let clean_href = href.split(['?', '#']).next().unwrap_or(href);
             let candidate = html_dir.join(clean_href);
+            let candidate_str = candidate.to_string_lossy();
+            if should_ignore_detection_file(&candidate_str, &detect_ctx.cwd, &detect_ctx.config) {
+                continue;
+            }
             let canon = canonical_or_raw(&candidate);
             if css_set.contains(&canon) {
                 matched_links.push((canon, (el.full_start, el.full_end)));
@@ -296,7 +582,8 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
             continue;
         }
 
-        let before_counts = detect_slop_rule_counts(&html_source, &html_path, "html");
+        let before_counts =
+            detect_reported_rule_counts(&html_source, &html_path, "html", detect_ctx);
         let html_canon = canonical_or_raw(html_file);
         // Also collect every local stylesheet text linked by this page (even those
         // outside `files_to_scan`) so sibling CSS files protect shared vars/classes/keyframes.
@@ -410,18 +697,77 @@ struct HtmlCrossFileInfo {
 }
 
 pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
+    let mut detect_ctx = DetectContext::from_options(opts);
     let mut files_to_scan: Vec<PathBuf> = Vec::new();
-    for p in &opts.paths {
-        if !p.exists() {
-            return Err(format!("path not found: {}", p.display()));
+    if opts.changed {
+        let Some(changed_files) =
+            impeccable_detect::changed::changed_ui_files(&detect_ctx.cwd, &detect_ctx.config.extensions)
+        else {
+            return Err(impeccable_detect::changed::NOT_A_REPO.to_string());
+        };
+        for f in changed_files {
+            if should_ignore_detection_file(&f, &detect_ctx.cwd, &detect_ctx.config) {
+                continue;
+            }
+            let p = PathBuf::from(&f);
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
+            if is_supported_file(&p) || uses_html_engine(&f, &detect_ctx.config.extensions) {
+                files_to_scan.push(p);
+            }
         }
-        collect_files(p, &mut files_to_scan)?;
+    } else {
+        for p in &opts.paths {
+            let resolved = jsp::resolve(&detect_ctx.cwd, &[&p.to_string_lossy()]);
+            let resolved_path = PathBuf::from(&resolved);
+            let stat = std::fs::metadata(&resolved_path)
+                .map_err(|_| format!("cannot access {}", p.display()))?;
+            if stat.is_dir() {
+                let mut walk_err: Option<String> = None;
+                let walked = walk_dir_reporting(
+                    &resolved,
+                    &detect_ctx.config.extensions,
+                    &mut |dir, err| {
+                        if walk_err.is_none() {
+                            walk_err = Some(format!("cannot read directory {dir}: {err}"));
+                        }
+                    },
+                );
+                if let Some(err) = walk_err {
+                    return Err(err);
+                }
+                for f in walked {
+                    if should_ignore_detection_file(&f, &detect_ctx.cwd, &detect_ctx.config) {
+                        continue;
+                    }
+                    let fp = PathBuf::from(&f);
+                    if std::fs::symlink_metadata(&fp).is_ok_and(|m| m.file_type().is_symlink()) {
+                        continue;
+                    }
+                    if is_supported_file(&fp)
+                        || uses_html_engine(&f, &detect_ctx.config.extensions)
+                    {
+                        files_to_scan.push(fp);
+                    }
+                }
+            } else if stat.is_file() {
+                if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
+                    continue;
+                }
+                if is_supported_file(&resolved_path)
+                    || uses_html_engine(&resolved, &detect_ctx.config.extensions)
+                {
+                    files_to_scan.push(resolved_path);
+                }
+            }
+        }
     }
     files_to_scan.sort();
     files_to_scan.dedup();
 
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
-    let linked_css = build_linked_css_index(&files_to_scan);
+    let linked_css = build_linked_css_index(&files_to_scan, &mut detect_ctx);
 
     struct FileResult {
         path: PathBuf,
@@ -448,7 +794,13 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
         let orig = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let path_str = file.to_string_lossy().into_owned();
-        let (rewritten, outcome) = process_source(&orig, &path_str, &ext, opts.rules.as_ref());
+        let (rewritten, outcome) = process_source_with_context(
+            &orig,
+            &path_str,
+            &ext,
+            opts.rules.as_ref(),
+            &mut detect_ctx,
+        );
         let canon = canonical_or_raw(file);
         if matches!(ext.as_str(), "html" | "htm") {
             html_canon_to_idx.insert(canon.clone(), idx);
@@ -500,8 +852,14 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
         let path_str = file.to_string_lossy().into_owned();
         let canon = canonical_or_raw(file);
         let (rewritten, outcome) = if let Some(pages) = linked_css.get(&canon) {
-            let (rew, out) =
-                process_linked_css(&orig, &path_str, pages, &html_cross_info, opts.rules.as_ref());
+            let (rew, out) = process_linked_css(
+                &orig,
+                &path_str,
+                pages,
+                &html_cross_info,
+                opts.rules.as_ref(),
+                &mut detect_ctx,
+            );
             if out.changed {
                 let mut other_css: Vec<String> = Vec::new();
                 for p in pages {
@@ -535,7 +893,13 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
             }
             (rew, out)
         } else {
-            process_source(&orig, &path_str, &ext, opts.rules.as_ref())
+            process_source_with_context(
+                &orig,
+                &path_str,
+                &ext,
+                opts.rules.as_ref(),
+                &mut detect_ctx,
+            )
         };
         results[idx] = Some(FileResult {
             path: file.clone(),
@@ -620,6 +984,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     })
 }
 
+#[cfg(test)]
 fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if path.is_file() {
         if is_supported_file(path) {
@@ -665,6 +1030,17 @@ pub fn process_source(
     ext: &str,
     rules: Option<&HashSet<String>>,
 ) -> (String, FileOutcome) {
+    let mut ctx = DetectContext::raw_with_inline_ignores(true);
+    process_source_with_context(source, path_str, ext, rules, &mut ctx)
+}
+
+fn process_source_with_context(
+    source: &str,
+    path_str: &str,
+    ext: &str,
+    rules: Option<&HashSet<String>>,
+    detect_ctx: &mut DetectContext,
+) -> (String, FileOutcome) {
     // Standalone `.css` with no page DOM behind it skips rather than guesses.
     if ext == "css" {
         let (_edits, skipped) = rewrite_css::rewrite_css_file(source, rules);
@@ -680,9 +1056,9 @@ pub fn process_source(
         );
     }
 
-    // Hard gate (1): run the exact static detector first; never edit any rule
-    // the detector did not flag on this file.
-    let before_counts = detect_slop_rule_counts(source, path_str, ext);
+    // Hard gate (1): run the exact `detect` pipeline first; never edit any rule
+    // `detect` itself did not report on this file (after config, ignores, scope).
+    let before_counts = detect_reported_rule_counts(source, path_str, ext, detect_ctx);
     let flagged: HashSet<String> = before_counts.keys().cloned().collect();
     let effective = filter_effective_rules(&flagged, rules);
     if effective.is_empty() {
@@ -698,24 +1074,35 @@ pub fn process_source(
         );
     }
 
-    let (raw_edits_unfiltered, mut skipped) = match ext {
-        "html" | "htm" | "vue" | "svelte" => {
-            rewrite_html::rewrite_html_file(source, path_str, Some(&effective))
-        }
-        "jsx" | "tsx" => rewrite_jsx::rewrite_jsx_file(source, Some(&effective)),
-        _ => (Vec::new(), Vec::new()),
+    let use_html_rewriter = matches!(ext, "html" | "htm" | "vue" | "svelte")
+        || uses_html_engine(path_str, &detect_ctx.config.extensions);
+    let (raw_edits_unfiltered, mut skipped) = if use_html_rewriter {
+        rewrite_html::rewrite_html_file_with_options(
+            source,
+            path_str,
+            Some(&effective),
+            detect_ctx.inline_ignores_enabled,
+        )
+    } else if matches!(ext, "jsx" | "tsx") {
+        rewrite_jsx::rewrite_jsx_file(source, Some(&effective))
+    } else {
+        (Vec::new(), Vec::new())
     };
 
-    let raw_edits = filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped);
+    let raw_edits = if detect_ctx.inline_ignores_enabled {
+        filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped)
+    } else {
+        raw_edits_unfiltered
+    };
 
     // Hard post-verification per rule: only keep a rule's edits if applying them
-    // actually reduces the detector's finding count for that rule on this file.
+    // actually reduces `detect`'s reported finding count for that rule on this file.
     let verified_edits = verify_edits_reduce_findings(
         source,
         raw_edits,
         &before_counts,
         &mut skipped,
-        |tentative| detect_slop_rule_counts(tentative, path_str, ext),
+        |tentative| detect_reported_rule_counts(tentative, path_str, ext, detect_ctx),
     );
 
     let (mut rewritten, mut applied) = apply_span_edits(source, verified_edits);
@@ -723,12 +1110,12 @@ pub fn process_source(
     // Hard per-file invariant (Round 6): compare before & after DOM. Visible text,
     // element tree, and class lists of every element outside explicit edit targets
     // must be identical — otherwise revert the entire file and record skip "invariant".
-    if changed && matches!(ext, "html" | "htm" | "vue" | "svelte") {
+    if changed && use_html_rewriter {
         if let Err(_why) = verify_html_file_invariant(source, &rewritten, &applied) {
             let rule_id = applied
                 .first()
                 .map(|e| e.rule.clone())
-                .unwrap_or_else(|| "distill-fix".to_string());
+                .unwrap_or_else(|| "detect-fix".to_string());
             rewritten = source.to_string();
             applied.clear();
             changed = false;
@@ -1113,6 +1500,7 @@ fn process_linked_css(
     pages: &[LinkedHtmlPage],
     html_cross_info: &HashMap<PathBuf, HtmlCrossFileInfo>,
     rules: Option<&HashSet<String>>,
+    detect_ctx: &mut DetectContext,
 ) -> (String, FileOutcome) {
     // Union of rules flagged by the static detector on any referencing HTML page.
     let mut flagged: HashSet<String> = HashSet::new();
@@ -1147,9 +1535,10 @@ fn process_linked_css(
         let doc_ignores: Vec<Option<impeccable_core::inline_ignores::InlineIgnores>> = pages
             .iter()
             .map(|p| {
-                if p.html_source
-                    .to_ascii_lowercase()
-                    .contains("impeccable-disable")
+                if detect_ctx.inline_ignores_enabled
+                    && p.html_source
+                        .to_ascii_lowercase()
+                        .contains("impeccable-disable")
                 {
                     Some(impeccable_core::inline_ignores::parse_inline_ignores(Some(
                         &p.html_source,
@@ -1167,7 +1556,11 @@ fn process_linked_css(
             Some(&effective),
         );
         skipped.extend(raw_skipped);
-        let raw_edits = filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped);
+        let raw_edits = if detect_ctx.inline_ignores_enabled {
+            filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped)
+        } else {
+            raw_edits_unfiltered
+        };
 
         // In-memory apples-to-apples post-verification: splice original vs rewritten CSS
         // into each referencing HTML page and verify the detector count strictly drops.
@@ -1175,7 +1568,12 @@ fn process_linked_css(
         if !raw_edits.is_empty() {
             for p in pages {
                 let patched_before = splice_inline_css(&p.html_source, p.link_span, source);
-                before_inlined.push(detect_slop_rule_counts(&patched_before, &p.html_path, "html"));
+                before_inlined.push(detect_reported_rule_counts(
+                    &patched_before,
+                    &p.html_path,
+                    "html",
+                    detect_ctx,
+                ));
             }
         }
 
@@ -1203,7 +1601,8 @@ fn process_linked_css(
                     continue;
                 }
                 let patched_after = splice_inline_css(&p.html_source, p.link_span, &tentative_css);
-                let a_counts = detect_slop_rule_counts(&patched_after, &p.html_path, "html");
+                let a_counts =
+                    detect_reported_rule_counts(&patched_after, &p.html_path, "html", detect_ctx);
                 let after = a_counts.get(&rule_id).copied().unwrap_or(0);
                 if after < before {
                     cleared_any = true;
@@ -1287,36 +1686,38 @@ fn process_linked_css(
     )
 }
 
-fn render_text_outcome(outcome: &RunOutcome, io: &mut Io) {
-    for f in &outcome.files {
-        if !f.diff.is_empty() {
-            io.out(&f.diff);
-        }
-    }
-
-    let any_changes = outcome.files.iter().any(|f| !f.edits.is_empty());
-    let any_skipped = outcome.files.iter().any(|f| !f.skipped.is_empty());
-
-    if any_changes {
-        io.out("\nCHANGED:\n");
+fn render_text_outcome(outcome: &RunOutcome, quiet: bool, io: &mut Io) {
+    if !quiet {
         for f in &outcome.files {
-            for e in &f.edits {
-                io.out(&format!(
-                    "  [{}] {}:{} ({}) {}\n",
-                    e.rule, f.path, e.line, e.action, e.detail
-                ));
+            if !f.diff.is_empty() {
+                io.out(&f.diff);
             }
         }
-    }
 
-    if any_skipped {
-        io.out("\nSKIPPED (needs judgment or protected):\n");
-        for f in &outcome.files {
-            for s in &f.skipped {
-                io.out(&format!(
-                    "  [{}] {}:{} skipped — {} ({})\n",
-                    s.rule, f.path, s.line, s.reason, s.snippet
-                ));
+        let any_changes = outcome.files.iter().any(|f| !f.edits.is_empty());
+        let any_skipped = outcome.files.iter().any(|f| !f.skipped.is_empty());
+
+        if any_changes {
+            io.err("CHANGED:\n");
+            for f in &outcome.files {
+                for e in &f.edits {
+                    io.err(&format!(
+                        "  [{}] {}:{} ({}) {}\n",
+                        e.rule, f.path, e.line, e.action, e.detail
+                    ));
+                }
+            }
+        }
+
+        if any_skipped {
+            io.err("SKIPPED (needs judgment or protected):\n");
+            for f in &outcome.files {
+                for s in &f.skipped {
+                    io.err(&format!(
+                        "  [{}] {}:{} skipped — {} ({})\n",
+                        s.rule, f.path, s.line, s.reason, s.snippet
+                    ));
+                }
             }
         }
     }
@@ -1326,8 +1727,8 @@ fn render_text_outcome(outcome: &RunOutcome, io: &mut Io) {
     } else {
         "applied"
     };
-    io.out(&format!(
-        "\nSUMMARY ({mode}): {} file(s) scanned, {} changed, {} edit(s), {} skipped\n",
+    io.err(&format!(
+        "SUMMARY ({mode}): {} file(s) scanned, {} changed, {} edit(s), {} skipped\n",
         outcome.summary.files_scanned,
         outcome.summary.files_changed,
         outcome.summary.total_edits,
@@ -1352,12 +1753,13 @@ mod tests {
         std::fs::write(&file, original).unwrap();
 
         let (mut io, cap) = Io::captured("", dir.clone(), std::collections::HashMap::new());
-        let code = run(&[file.to_string_lossy().into_owned()], &mut io);
+        let code = run_detect_fix(&["--fix".to_string(), file.to_string_lossy().into_owned()], &mut io);
         assert_eq!(code, 0);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
         let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
-        assert!(stdout.contains("--- a/"), "expected unified diff: {stdout}");
-        assert!(stdout.contains("dry-run (pass --write to apply)"));
+        let stderr = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+        assert!(stdout.contains("--- a/"), "expected unified diff on stdout: {stdout}");
+        assert!(stderr.contains("dry-run (pass --write to apply)"), "expected summary on stderr: {stderr}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1780,6 +2182,7 @@ body { background: #0b0f19; color: #fff; }
             write: true,
             rules: None,
             json: false,
+            ..Default::default()
         };
         let outcome = execute(&opts).unwrap();
         assert!(outcome.summary.files_changed >= 2, "both index.html and linked.css should change: {:?}", outcome);
@@ -1931,6 +2334,7 @@ body { background: #0b0d13; color: #fff; }
             write: true,
             rules: Some(all_allowed_rules()),
             json: false,
+            ..Default::default()
         };
         let outcome = execute(&opts).unwrap();
         assert!(outcome.summary.files_changed >= 2, "expected both css and html updated: {:?}", outcome);
@@ -2215,6 +2619,7 @@ body { background: #0a0a16; color: #fff; }
             write: true,
             rules: None,
             json: false,
+            ..Default::default()
         }).unwrap();
         assert!(out2.summary.files_changed >= 1);
         let new_grid_css = std::fs::read_to_string(dir2.join("grid.css")).unwrap();
@@ -2290,5 +2695,76 @@ body { background: #0a0a16; color: #fff; }
 </body></html>"#;
         let (out_u, _) = process_source(unicode_html, "unicode-class.html", "html", Some(&all_allowed_rules()));
         assert!(out_u.contains("标题"), "unicode class edit must not panic and preserve unicode class: {out_u}");
+    }
+
+    #[test]
+    fn detect_fix_respects_detect_config_ignores_scopes_and_no_inline_ignores() {
+        let dir = std::env::temp_dir().join(format!("distill-detect-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(dir.join("vendor")).unwrap();
+        std::fs::write(
+            dir.join(".impeccable/config.json"),
+            r#"{"detector":{"ignoreFiles":["vendor/**"],"ignoreRules":["codex-grid-background"]}}"#,
+        )
+        .unwrap();
+        let page_html = r#"<!doctype html><html><head><style>
+.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }
+.tight-keep { font-size: 48px; letter-spacing: -0.09em; }
+.tight-fix { font-size: 48px; letter-spacing: -0.09em; }
+</style></head><body>
+<div class="grid-bg"></div>
+<!-- impeccable-disable-next-line extreme-negative-tracking -->
+<h1 class="tight-keep">Waived tight display headline</h1>
+<h2 class="tight-fix">Reported tight display headline</h2>
+</body></html>"#;
+        std::fs::write(dir.join("index.html"), page_html).unwrap();
+        std::fs::write(dir.join("vendor/ignored.html"), page_html).unwrap();
+
+        // 1. Respects config ignoreFiles (vendor/**) + ignoreRules (codex-grid-background) + inline disable comment.
+        let res = execute(&DistillOptions {
+            paths: vec![dir.clone()],
+            cwd: Some(dir.clone()),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res.summary.files_scanned, 1, "vendor/ignored.html must be skipped by ignoreFiles");
+        assert_eq!(res.summary.files_changed, 1);
+        assert!(res.summary.edits_by_rule.get("codex-grid-background").is_none(), "ignoreRules must suppress codex-grid-background");
+        assert_eq!(res.summary.edits_by_rule.get("extreme-negative-tracking"), Some(&1));
+        assert!(res.files[0].diff.contains("+.tight-fix"), "unwaived heading fixed: {}", res.files[0].diff);
+        assert!(!res.files[0].diff.contains("-.tight-keep"), "inline-ignored heading untouched: {}", res.files[0].diff);
+
+        // 2. `--no-config` ignores config.json and inline comments alike (matches `detect --no-config`).
+        let res_raw = execute(&DistillOptions {
+            paths: vec![dir.clone()],
+            cwd: Some(dir.clone()),
+            write: false,
+            config_enabled: false,
+            inline_ignores_enabled: false,
+            design_system_enabled: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_raw.summary.files_scanned, 2, "--no-config scans vendor/ignored.html too");
+        assert!(res_raw.summary.edits_by_rule.get("codex-grid-background").is_some());
+
+        // 3. `--scope type` fixes extreme-negative-tracking and does NOT touch codex-grid-background.
+        let res_scope = execute(&DistillOptions {
+            paths: vec![dir.join("index.html")],
+            cwd: Some(dir.clone()),
+            write: false,
+            config_enabled: false,
+            inline_ignores_enabled: false,
+            design_system_enabled: false,
+            scopes: vec!["type".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(res_scope.summary.edits_by_rule.get("codex-grid-background").is_none(), "--scope type must exclude codex-grid-background");
+        assert!(res_scope.summary.edits_by_rule.get("extreme-negative-tracking").is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

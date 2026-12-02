@@ -1,6 +1,6 @@
 {
   "stdout": "",
-  "stderr": "distill-fix: unknown option \"--nope\"\n",
+  "stderr": "Error: unknown option \"--nope\"\n",
   "exit": 1,
   "signal": null,
   "files": {}

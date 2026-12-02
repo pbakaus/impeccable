@@ -1,6 +1,6 @@
 {
-  "stdout": "--- a/<WS>/page.html\n+++ b/<WS>/page.html\n@@ -13,7 +13,6 @@\n .card {\n   background: #1e293b;\n   border: 1px solid #334155;\n-  box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);\n }\n </style>\n </head>\n\nCHANGED:\n  [dark-glow] <WS>/page.html:16 (remove-glow-shadow) remove chromatic glow `box-shadow` on .card\n\nSUMMARY (applied): 1 file(s) scanned, 1 changed, 1 edit(s), 0 skipped\n",
-  "stderr": "",
+  "stdout": "--- a/<WS>/page.html\n+++ b/<WS>/page.html\n@@ -13,7 +13,6 @@\n .card {\n   background: #1e293b;\n   border: 1px solid #334155;\n-  box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);\n }\n </style>\n </head>\n",
+  "stderr": "CHANGED:\n  [dark-glow] <WS>/page.html:16 (remove-glow-shadow) remove chromatic glow `box-shadow` on .card\nSUMMARY (applied): 1 file(s) scanned, 1 changed, 1 edit(s), 0 skipped\n",
   "exit": 0,
   "signal": null,
   "files": {
