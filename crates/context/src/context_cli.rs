@@ -437,8 +437,17 @@ fn append_detector_fallback(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env, 
     if current_hook_wiring(ctx, cwd, env, provider) || is_native(ctx.platform.as_deref()) {
         return;
     }
+    let manifests = match provider.id.as_str() {
+        "claude-code" | "codex" | "agents" | "cursor" | "grok" | "github" => hook_manifests_for(&provider.id),
+        _ => &[],
+    };
+    let wiring = if manifests.is_empty() {
+        String::new()
+    } else {
+        format!(" Wiring: {} (`impeccable hooks status` / `impeccable hooks on`).", manifests.join(" or "))
+    };
     parts.push(format!(
-        "MANUAL_DETECTOR_REQUIRED: No active design hook. Once web UI edits finish (never during concept selection), run {} once (without git, pass changed files).",
+        "MANUAL_DETECTOR_REQUIRED: No active design hook.{wiring} Once web UI edits finish (never during concept selection), run {} once (without git, pass changed files).",
         changed_detect_command(ctx, cwd, provider),
     ));
 }
