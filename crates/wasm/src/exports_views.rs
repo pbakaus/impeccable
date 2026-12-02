@@ -6,11 +6,13 @@ use impeccable_comp::views;
 use wasm_bindgen::prelude::*;
 
 /// `kind` drawn over `rgba` (`width * height * 4` bytes, RGBA8), as RGBA8 of the same size. Empty for a kind it
-/// doesn't know or bytes that don't match the size.
+/// doesn't know, an empty size, or bytes that don't match the size.
 #[wasm_bindgen]
 pub fn pixel_view(kind: &str, width: u32, height: u32, rgba: Vec<u8>) -> Vec<u8> {
     let (width, height) = (width as usize, height as usize);
-    if rgba.len() != width * height * 4 {
+    // Checked: on wasm32 the product could wrap, and an empty image has nothing for the blur to read.
+    let bytes = width.checked_mul(height).and_then(|px| px.checked_mul(4));
+    if width == 0 || height == 0 || bytes != Some(rgba.len()) {
         return Vec::new();
     }
     let base = Image { width, height, data: rgba };
@@ -55,5 +57,7 @@ mod tests {
     fn refuses_unknown_kinds_and_wrong_sizes() {
         assert!(pixel_view("boxes", 8, 4, page()).is_empty());
         assert!(pixel_view("gray", 9, 4, page()).is_empty());
+        assert!(pixel_view("squint", 0, 1, Vec::new()).is_empty(), "no size, nothing to blur");
+        assert!(pixel_view("mirror", u32::MAX, u32::MAX, page()).is_empty(), "a size that would wrap");
     }
 }
