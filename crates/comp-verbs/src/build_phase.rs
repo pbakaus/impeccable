@@ -59,20 +59,8 @@ fn abs(io: &Io, p: &str) -> PathBuf {
 
 pub(crate) fn self_cmd(io: &Io) -> String {
     let value = io.env.get("IMPECCABLE_SELF").filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| "impeccable".to_string());
-    // The skill launcher exports a raw filename; the npm shim exports a
-    // command prefix such as `npx impeccable`. Quote only a complete filename,
-    // resolving relative launchers against the same cwd as the printed command.
-    if abs(io, &value).is_file()
-        && !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':') || (cfg!(windows) && b == b'\\'))
-    {
-        if cfg!(windows) {
-            // cmd.exe treats single quotes as literal filename characters;
-            // a quoted .cmd launcher also needs PowerShell's call operator.
-            return impeccable_common::launcher::with_call_operator(&value, format!("\"{value}\""));
-        }
-        return format!("'{}'", value.replace('\'', "'\\''"));
-    }
-    value
+    // Relative launchers resolve against the same cwd as the printed command.
+    impeccable_common::launcher::printed_self(&value, abs(io, &value).is_file())
 }
 
 fn now() -> String {

@@ -31,7 +31,7 @@ pub const WAITING: &str = "Waiting for you to approve in the browser";
 /// The answer when nobody approved in time.
 pub const NOT_APPROVED: &str = "Waiting for you to approve in the browser. Approve it there, then ask again.";
 /// The answer where no browser can open (SSH, no display).
-pub const NO_BROWSER: &str = "Sign in again: run `impeccable login`";
+pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
 /// The one tool a signed-out list carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
 /// the agent is then told its tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";

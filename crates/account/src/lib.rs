@@ -26,6 +26,8 @@ pub mod setup;
 pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
+mod next_step;
+pub use next_step::login_command;
 mod stale_grant;
 pub mod store;
 pub mod switches;
@@ -73,7 +75,7 @@ pub fn login(
         store.recorded_state().map(|s| s.generation).unwrap_or(0)
     };
     let meta = oauth::metadata(&client, &account)?;
-    let pending = oauth::start(&account, &meta)?;
+    let pending = oauth::start(&account, &meta, &login_command(env))?;
     open(&pending.url);
     // The browser waits on `callback` until the sign-in is saved; dropped on any
     // early return, it tells the browser the sign-in didn't finish.
@@ -318,7 +320,7 @@ fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
                 LoginOutcome::SignedIn(done.account)
             }
             Err(e) => {
-                finish(io, waiting.take(), &format!("Sign-in failed: {e}"), false);
+                finish(io, waiting.take(), &sign_in_failed(&env, &e), false);
                 LoginOutcome::Failed
             }
         };
@@ -330,10 +332,15 @@ fn sign_in(io: &mut Io, no_browser: bool, skip: Skip) -> LoginOutcome {
             LoginOutcome::SignedIn(done.account)
         }
         Err(e) => {
-            io.err(&format!("Sign-in failed: {e}.\n"));
+            io.err(&format!("{}\n", sign_in_failed(&env, &e)));
             LoginOutcome::Failed
         }
     }
+}
+
+/// A failed sign-in, ending with the command that tries again.
+pub(crate) fn sign_in_failed(env: &HashMap<String, String>, e: &str) -> String {
+    format!("Sign-in failed: {}. {}", e.trim_end_matches('.'), next_step::run_login(env))
 }
 
 /// What a fresh sign-in's plan includes, said after it: Pro rules refreshed, or the plan.
@@ -506,11 +513,11 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             1
         }
         Err(SessionError::NotSignedIn) => {
-            io.err("Not signed in. Run `npx impeccable login`.\n");
+            io.err(&format!("Not signed in. {}\n", next_step::run_login(&io.env)));
             1
         }
         Err(SessionError::Expired) => {
-            io.err("Your sign-in expired. Run `npx impeccable login`.\n");
+            io.err(&format!("Your sign-in expired. {}\n", next_step::run_login(&io.env)));
             1
         }
         Err(e) => {

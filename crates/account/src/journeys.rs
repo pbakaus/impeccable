@@ -10,6 +10,7 @@
 //! no sentence of the service's and no token is ever printed. With `--json`
 //! stdout carries exactly one JSON object and the lines go to stderr.
 //! docs/CLI-CONTRACT.md ("Journeys") has the whole contract.
+use std::collections::HashMap;
 use crate::config::Account;
 use crate::http::{ApiError, Client};
 use crate::session::{Session, SessionError};
@@ -179,9 +180,15 @@ fn failure_line(code: &str, c: &Ctx) -> String {
     }
 }
 
-const SIGNED_OUT: &str =
-    "Journeys need your Impeccable account. Run `impeccable login`, then try again.";
-const EXPIRED: &str = "Your sign-in expired. Run `impeccable login`, then try again.";
+pub(crate) fn signed_out(env: &HashMap<String, String>) -> String {
+    format!("Journeys need your Impeccable account. {}", crate::next_step::run_login(env))
+}
+pub(crate) fn expired(env: &HashMap<String, String>) -> String {
+    format!("Your sign-in expired. {}", crate::next_step::run_login(env))
+}
+pub(crate) fn unreadable(env: &HashMap<String, String>, e: impl std::fmt::Display) -> String {
+    format!("Couldn't read your Impeccable sign-in: {e}. {}", crate::next_step::run_login(env))
+}
 
 impl Stop {
     /// The code `--json` prints.
@@ -231,18 +238,19 @@ impl Stop {
 /// A refused request's situation: its code's when the contract lists it,
 /// the sign-in lines for a grant the service won't take, `unreachable` for
 /// no answer or a server error, else `unknown`.
-fn stop_of(e: SessionError) -> Stop {
+fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
     match e {
-        SessionError::NotSignedIn => Stop::SignIn(SIGNED_OUT.into()),
+        SessionError::NotSignedIn => Stop::SignIn(signed_out(env)),
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
-            Stop::SignIn(EXPIRED.into())
+            Stop::SignIn(expired(env))
         }
         SessionError::Api(ApiError::Status { status, code }) => match code.as_deref() {
-            Some("not-signed-in") => Stop::SignIn(EXPIRED.into()),
+            Some("not-signed-in") => Stop::SignIn(expired(env)),
             // A sign-in from before journeys: the grant lacks their scope.
-            Some("insufficient_scope") => Stop::SignIn(
-                "Journeys need a fresh sign-in. Run `impeccable login`, then try again.".into(),
-            ),
+            Some("insufficient_scope") => Stop::SignIn(format!(
+                "Journeys need a fresh sign-in. {}",
+                crate::next_step::run_login(env)
+            )),
             Some(code) if refusal_line(code, &Ctx::default()).is_some() => {
                 Stop::Refusal(code.into())
             }
@@ -253,7 +261,7 @@ fn stop_of(e: SessionError) -> Stop {
         },
         SessionError::Api(ApiError::Network(_)) => Stop::Unreachable,
         SessionError::Local(e) => {
-            Stop::SignIn(format!("Couldn't read your Impeccable sign-in: {e}."))
+            Stop::SignIn(unreadable(env, e))
         }
     }
 }
@@ -555,13 +563,15 @@ impl Status {
 struct Door {
     session: Session,
     account: Account,
+    /// The run's environment, for the command a sign-in failure names.
+    env: HashMap<String, String>,
 }
 
 impl Door {
     fn open(io: &Io) -> Result<Door, Stop> {
         let account = Account::from_env(&io.env).map_err(|e| Stop::Usage(format!("{e}.")))?;
-        let session = Session::load(&account).map_err(stop_of)?;
-        Ok(Door { session, account })
+        let session = Session::load(&account).map_err(|e| stop_of(e, &io.env))?;
+        Ok(Door { session, account, env: io.env.clone() })
     }
 
     /// One whole request takes at most `deadline`, connect to last byte.
@@ -570,7 +580,7 @@ impl Door {
     }
 
     fn get(&mut self, path: &str) -> Result<Value, Stop> {
-        self.session.get(path).map_err(stop_of)
+        self.session.get(path).map_err(|e| stop_of(e, &self.env))
     }
 
     /// A read over by `by`, though a token refresh it started runs to its end.
@@ -578,7 +588,7 @@ impl Door {
     fn get_by(&mut self, path: &str, by: Instant) -> Result<Value, Stop> {
         self.session.get_by(path, by).map_err(|e| match e {
             SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
-            e => stop_of(e),
+            e => stop_of(e, &self.env),
         })
     }
 
@@ -586,7 +596,7 @@ impl Door {
         let url = format!("{}{path}", self.account.issuer);
         self.session
             .call(|client, token| client.post_json(&url, token, body.clone()))
-            .map_err(stop_of)
+            .map_err(|e| stop_of(e, &self.env))
     }
 }
 
