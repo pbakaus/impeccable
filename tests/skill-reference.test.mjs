@@ -228,6 +228,16 @@ describe('skill reference authoring contracts', () => {
       assert.deepEqual(scores, sections, filename);
     }
   });
+
+  it('typeset and new-work read the overused faces from the detector (#1720)', () => {
+    for (const f of ['typeset.md', 'new-work.md']) {
+      const text = readFileSync(join(ROOT, 'skill/reference', f), 'utf-8');
+      assert.ok(text.includes('impeccable detect --list-overused-fonts'), f);
+      for (const face of ['Fraunces', 'Newsreader', 'Instrument Sans', 'Playfair Display']) {
+        assert.ok(!text.includes(face), `${f} names ${face}; the list lives in the engine only`);
+      }
+    }
+  });
 });
 
 describe('mode rule files', () => {
