@@ -122,7 +122,7 @@
     .quiet.word { padding: 0 14px; color: var(--text-2); }
     .txt { padding: 0 6px 0 10px; color: var(--text); }
     .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
-    .was { position: fixed; background-repeat: no-repeat; }
+    .was { position: fixed; background-repeat: no-repeat; background-color: var(--paper); }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
     .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
       box-shadow: 0 0 0 1px var(--paper); }
@@ -490,16 +490,20 @@
     }
     // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill. The picture
     // stays inside the version's box: a version shorter or narrower than the original never has it hanging past its edge.
+    // A taller version gets the original's side filled to its full height with paper, so none of the version shows
+    // through where the original had nothing.
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
     was.hidden = cmpH.hidden = cmpO.hidden = cmpL.hidden = !comparing;
     if (comparing) {
       const s = S.snap;
       const x = r.left + S.cx * r.width;
-      const ww = Math.max(0, Math.min(s.w, r.width - s.dx)), wh = Math.max(0, Math.min(s.h, r.height - s.dy));
+      const ww = Math.max(0, r.width - s.dx), wh = Math.max(0, r.height - s.dy);
       box(was, r.left + s.dx, r.top + s.dy, ww, wh);
-      was.style.backgroundImage = `url("${s.url}")`;
-      was.style.backgroundSize = `${s.vw}px ${s.vh}px`;
-      was.style.backgroundPosition = `${-s.x}px ${-s.y}px`;
+      // The tab's picture holds the whole page: paper is laid over all of it past the original's own box.
+      const paper = 'linear-gradient(var(--paper), var(--paper))';
+      was.style.backgroundImage = `${paper}, ${paper}, url("${s.url}")`;
+      was.style.backgroundSize = `100% 100%, 100% 100%, ${s.vw}px ${s.vh}px`;
+      was.style.backgroundPosition = `0 ${s.h}px, ${s.w}px 0, ${-s.x}px ${-s.y}px`;
       was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + ww - x)}px 0 0)`;
       const pillTop = pa.hidden ? Infinity : pa.getBoundingClientRect().top;
       const bottom = Math.min(r.bottom, innerHeight, pillTop > r.top ? pillTop - 8 : Infinity);
