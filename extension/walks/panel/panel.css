@@ -391,13 +391,13 @@ b { font-weight: 500; }
 .align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .align-acts { display: flex; margin-top: 12px; }
-/* The Views lens (REN-2750, pick A): the five views of what is on screen, two to a row; one hovered lies over the page. */
+/* The Views lens (REN-2750, pick A): the three views of what is on screen, one to a row and wide; one hovered lies over the page. */
 .views { flex: 1 0 auto; display: flex; flex-direction: column; }
 .views-hd { margin: 40px 0 20px; }
 .views[data-state="drawing"] .views-hd { color: var(--muted); }
-.views-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
+.views-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .views-grid li { border-radius: 8px; outline: none; cursor: default; }
-.views-grid img { display: block; width: 100%; aspect-ratio: 16 / 11; object-fit: cover; object-position: left top; border-radius: 6px; outline: 1px solid var(--rule); }
+.views-grid img { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; object-position: left top; border-radius: 6px; outline: 1px solid var(--rule); }
 .views-grid li:hover img, .views-grid li:focus-visible img { outline: 2px solid var(--ink); outline-offset: 2px; }
 .views-grid b { display: block; margin-top: 7px; font-size: 13px; font-weight: 600; color: var(--ink); }
 .views-grid small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted); }
