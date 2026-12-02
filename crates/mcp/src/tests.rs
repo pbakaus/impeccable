@@ -1,38 +1,52 @@
 use super::*;
+use std::sync::{Arc, Mutex};
 
 /// The account service as a script: each call takes the next answer; `sign_in` answers as told and counts.
 struct Script {
-    answers: Vec<Result<Value, Failure>>,
+    answers: Mutex<Vec<Result<Value, Failure>>>,
     sign_in: Result<(), String>,
-    signed: usize,
-    calls: usize,
+    signed: Mutex<usize>,
+    calls: Mutex<usize>,
 }
 
 impl Upstream for Script {
-    fn call(&mut self, request: &Value) -> Result<Value, Failure> {
-        self.calls += 1;
-        match self.answers.remove(0) {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        *self.calls.lock().unwrap() += 1;
+        match self.answers.lock().unwrap().remove(0) {
             Ok(result) => Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })),
             Err(f) => Err(f),
         }
     }
-    fn sign_in(&mut self) -> Result<(), String> {
-        self.signed += 1;
+    fn sign_in(&self) -> Result<(), String> {
+        *self.signed.lock().unwrap() += 1;
         self.sign_in.clone()
     }
 }
 
-fn script(answers: Vec<Result<Value, Failure>>, sign_in: Result<(), String>) -> Script {
-    Script { answers, sign_in, signed: 0, calls: 0 }
+impl Script {
+    fn signed(&self) -> usize {
+        *self.signed.lock().unwrap()
+    }
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+fn script(answers: Vec<Result<Value, Failure>>, sign_in: Result<(), String>) -> Arc<Script> {
+    Arc::new(Script { answers: Mutex::new(answers), sign_in, signed: Mutex::new(0), calls: Mutex::new(0) })
 }
 
 /// Every frame written for `lines`, and stderr.
-fn talk(lines: &[Value], upstream: &mut Script) -> (Vec<Value>, String) {
+fn talk_with(lines: &[Value], upstream: Arc<dyn Upstream>, limits: Limits) -> (Vec<Value>, String) {
     let input = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    serve(input.as_bytes(), &mut out, &mut err, upstream);
+    serve_limited(input.as_bytes(), &mut out, &mut err, upstream, None, None, limits);
     let frames = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     (frames, String::from_utf8(err).unwrap())
+}
+
+fn talk(lines: &[Value], upstream: &Arc<Script>) -> (Vec<Value>, String) {
+    talk_with(lines, upstream.clone(), Limits::default())
 }
 
 const TOOL: &str = "taste.get";
@@ -45,9 +59,9 @@ fn call(progress: bool) -> Value {
 // waiting, and a reply that is not the service's own.
 #[test]
 fn signs_in_once_and_retries_a_call_the_sign_in_blocked() {
-    let mut up = script(vec![Err(Failure::Auth), Ok(json!({ "content": [{ "type": "text", "text": "rules" }] }))], Ok(()));
-    let (frames, err) = talk(&[call(true)], &mut up);
-    assert_eq!((up.signed, up.calls), (1, 2));
+    let up = script(vec![Err(Failure::Auth), Ok(json!({ "content": [{ "type": "text", "text": "rules" }] }))], Ok(()));
+    let (frames, err) = talk(&[call(true)], &up);
+    assert_eq!((up.signed(), up.calls()), (1, 2));
     assert_eq!(frames[0]["method"], "notifications/progress");
     assert_eq!(frames[0]["params"]["message"], WAITING);
     assert_eq!(frames[1]["result"]["content"][0]["text"], "rules");
@@ -64,12 +78,12 @@ fn says_one_line_when_the_sign_in_cannot_happen() {
     ] {
         let mut answers = vec![Err(Failure::Auth)];
         answers.extend(then);
-        let mut up = script(answers, sign_in);
-        let (frames, _) = talk(&[call(false)], &mut up);
+        let up = script(answers, sign_in);
+        let (frames, _) = talk(&[call(false)], &up);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0]["result"]["isError"], true);
         assert_eq!(frames[0]["result"]["content"][0]["text"], line);
-        assert_eq!(up.signed, 1);
+        assert_eq!(up.signed(), 1);
     }
 }
 
@@ -77,10 +91,10 @@ fn says_one_line_when_the_sign_in_cannot_happen() {
 // notification being answered.
 #[test]
 fn starts_without_signing_in_and_answers_no_notification() {
-    let mut up = script(vec![Err(Failure::Auth)], Ok(()));
+    let up = script(vec![Err(Failure::Auth)], Ok(()));
     let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
-    let (frames, _) = talk(&[init, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })], &mut up);
-    assert_eq!(up.signed, 0);
+    let (frames, _) = talk(&[init, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })], &up);
+    assert_eq!(up.signed(), 0);
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
     assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
@@ -89,9 +103,9 @@ fn starts_without_signing_in_and_answers_no_notification() {
 // Catches an agent's tool list waiting on a sign-in: its start never opens a browser, and the list answers at once.
 #[test]
 fn lists_without_signing_in() {
-    let mut up = script(vec![Err(Failure::Auth)], Ok(()));
-    let (frames, err) = talk(&[json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], &mut up);
-    assert_eq!(up.signed, 0);
+    let up = script(vec![Err(Failure::Auth)], Ok(()));
+    let (frames, err) = talk(&[json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], &up);
+    assert_eq!(up.signed(), 0);
     assert_eq!(frames[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!(SIGN_IN_TOOL)]);
     assert!(!err.contains(WAITING));
 }
@@ -100,10 +114,10 @@ fn lists_without_signing_in() {
 // agent hears its tools changed.
 #[test]
 fn signs_in_from_its_tool_and_says_the_tools_changed() {
-    let mut up = script(vec![Err(Failure::Auth), Ok(json!({ "tools": [{ "name": TOOL }] }))], Ok(()));
+    let up = script(vec![Err(Failure::Auth), Ok(json!({ "tools": [{ "name": TOOL }] }))], Ok(()));
     let ask = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": SIGN_IN_TOOL, "arguments": {}, "_meta": { "progressToken": "p3" } } });
-    let (frames, _) = talk(&[ask], &mut up);
-    assert_eq!(up.signed, 1);
+    let (frames, _) = talk(&[ask], &up);
+    assert_eq!(up.signed(), 1);
     // The wait is heard on the caller's own progress token.
     assert_eq!((frames[0]["method"].as_str(), frames[0]["params"]["progressToken"].as_str()), (Some("notifications/progress"), Some("p3")));
     assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
@@ -114,9 +128,9 @@ fn signs_in_from_its_tool_and_says_the_tools_changed() {
 // Catches a failure that is not about the sign-in opening the browser.
 #[test]
 fn leaves_other_failures_to_the_agent() {
-    let mut up = script(vec![Err(Failure::Other("down".into()))], Ok(()));
-    let (frames, _) = talk(&[call(false)], &mut up);
-    assert_eq!((up.signed, frames[0]["error"]["message"].as_str()), (0, Some("down")));
+    let up = script(vec![Err(Failure::Other("down".into()))], Ok(()));
+    let (frames, _) = talk(&[call(false)], &up);
+    assert_eq!((up.signed(), frames[0]["error"]["message"].as_str()), (0, Some("down")));
 }
 
 #[test]
@@ -131,4 +145,164 @@ fn opens_no_browser_over_ssh() {
         let env: HashMap<String, String> = [("IMPECCABLE_NO_BROWSER".to_string(), off.to_string())].into_iter().collect();
         assert_eq!(can_open_browser(&env), !cfg!(target_os = "linux"), "{off}");
     }
+}
+
+/// A service that never answers in time: each call sleeps `slow` unless its tool is `fast`. What it kept from an
+/// earlier start is what `kept` returns.
+struct Slow {
+    slow: Duration,
+    kept: Option<Value>,
+}
+
+impl Upstream for Slow {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        if request.pointer("/params/name") != Some(&json!("fast")) {
+            std::thread::sleep(self.slow);
+        }
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": "answered" }] } }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn kept(&self, kind: &str) -> Option<Value> {
+        match kind {
+            "tools/list" => self.kept.clone(),
+            _ => Some(json!({ "protocolVersion": "2025-06-18", "instructions": "kept" })),
+        }
+    }
+}
+
+fn tool_call(id: u64, name: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": {} } })
+}
+
+// Catches (REN-1633) an agent's start waiting on a service that doesn't answer: Claude Code gives up on a server
+// whose initialize takes 30 s. The start answers at once, with the tools kept from the last list.
+#[test]
+fn a_hung_service_never_holds_up_the_start() {
+    let kept = json!({ "tools": [{ "name": "loop.post" }] });
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
+    let started = Instant::now();
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
+    assert_eq!(frames[1]["result"]["tools"][0]["name"], "loop.post");
+}
+
+// Catches (REN-1633) requests answered one at a time: a call stuck on the service (a sign-in held for the person,
+// say) held up every call behind it, for half an hour.
+#[test]
+fn a_stuck_call_never_holds_up_another() {
+    let up = Arc::new(Slow { slow: Duration::from_millis(1500), kept: None });
+    let (frames, _) = talk_with(&[tool_call(1, "stuck"), tool_call(2, "fast")], up, Limits::default());
+    let order: Vec<_> = frames.iter().map(|f| f["id"].clone()).collect();
+    assert_eq!(order, [json!(2), json!(1)]);
+}
+
+// Catches (REN-1633) a call that never ends: past its deadline the agent reads one clear line, and the session
+// doesn't wait for the stuck call to end.
+#[test]
+fn a_call_past_its_deadline_says_so() {
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(300), ..Limits::default() };
+    let started = Instant::now();
+    let (frames, _) = talk_with(&[tool_call(1, "stuck")], up, limits);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(frames[0]["result"]["isError"], true);
+    assert_eq!(frames[0]["result"]["content"][0]["text"], TIMED_OUT);
+}
+
+/// Input that stays open for `then` after its lines, as an agent's does.
+struct OpenFor(std::io::Cursor<Vec<u8>>, Duration);
+impl std::io::Read for OpenFor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n == 0 {
+            std::thread::sleep(self.1);
+        }
+        Ok(n)
+    }
+}
+
+/// Signed out, but slow to say so (a refresh the service then refuses).
+struct SlowlySignedOut;
+impl Upstream for SlowlySignedOut {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
+        std::thread::sleep(Duration::from_millis(500));
+        Err(Failure::Auth)
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-out found after the start's wait leaving the agent with no tools at all: it hears
+// its tools changed, and its next list has the sign-in tool.
+#[test]
+fn a_late_sign_out_still_offers_the_sign_in() {
+    let lines = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let input = std::io::BufReader::new(OpenFor(std::io::Cursor::new(lines.into_bytes()), Duration::from_millis(1500)));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut), None, None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(frames[0]["id"], 2);
+    assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+}
+
+/// An upload held for a sign-in: the first call is refused, then the reservation names somewhere to send the bytes,
+/// which takes `upload`.
+struct HeldUpload {
+    refused: Mutex<bool>,
+    upload: Duration,
+}
+impl Upstream for HeldUpload {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        let mut refused = self.refused.lock().unwrap();
+        if !*refused {
+            *refused = true;
+            return Err(Failure::Auth);
+        }
+        let text = json!({ "key": "k1", "upload": { "url": "https://api.example/put", "expiresAt": "t" } }).to_string();
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": text }] } }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), String> {
+        std::thread::sleep(self.upload);
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-in hold cutting an upload's time to a plain call's: after the person signs in, the
+// upload keeps its own allowance.
+#[test]
+fn a_held_upload_keeps_its_own_time() {
+    let dir = std::env::temp_dir().join(format!("impeccable-held-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hero.webp"), vec![7u8; 64]).unwrap();
+    let ask = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": asset::NAME, "arguments": { "path": "hero.webp" } } });
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { call: Duration::from_millis(100), hold: Duration::from_millis(100), upload: Duration::from_secs(3), ..Limits::default() };
+    let env = HashMap::new();
+    let up = Arc::new(HeldUpload { refused: Mutex::new(false), upload: Duration::from_millis(600) });
+    serve_limited(format!("{ask}\n").as_bytes(), &mut out, &mut err, up, None, Some((&env, &dir)), limits);
+    let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+    assert_ne!(reply["result"]["content"][0]["text"], TIMED_OUT, "{reply}");
+    assert_eq!(reply["result"]["isError"], Value::Null, "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (review, Greptile) a slow start handing this client another client's protocol version from what was kept:
+// a client that speaks only 2025-03-26 would refuse the connection.
+#[test]
+fn a_kept_start_answers_in_the_clients_own_version() {
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    let (frames, _) = talk_with(&[init], up, limits);
+    assert_eq!((frames[0]["result"]["protocolVersion"].as_str(), frames[0]["result"]["instructions"].as_str()), (Some("2025-03-26"), Some("kept")));
 }

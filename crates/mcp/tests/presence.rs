@@ -8,10 +8,10 @@ use std::time::Duration;
 
 struct Remote;
 impl Upstream for Remote {
-    fn call(&mut self, r: &Value) -> Result<Value, Failure> {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
         Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": {} }))
     }
-    fn sign_in(&mut self) -> Result<(), String> {
+    fn sign_in(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -39,7 +39,7 @@ fn a_session_is_listed_while_it_runs_by_the_name_it_gives_itself() {
     let (mut agent, server_in) = UnixStream::pair().unwrap();
     let (e, cwd) = (env.clone(), std::env::temp_dir());
     let server = std::thread::spawn(move || {
-        serve_session(std::io::BufReader::new(server_in), &mut Vec::new(), &mut Vec::new(), &mut Remote, None, Some((&e, &cwd)));
+        serve_session(std::io::BufReader::new(server_in), &mut Vec::new(), &mut Vec::new(), std::sync::Arc::new(Remote), None, Some((&e, &cwd)));
     });
     let send = |agent: &mut UnixStream, v: Value| writeln!(agent, "{v}").unwrap();
     send(&mut agent, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex-mcp-client" } } }));
