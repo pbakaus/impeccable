@@ -97,6 +97,8 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   // while), and those it was told to end.
   const live = new Set(grant ? [grant.refresh] : []);
   const ended = [];
+  // How the revocation door answers, which a test may change.
+  const revoking = { status: 200 };
   let issued = 0;
   const server = {};
   for (const at of issuers) {
@@ -111,7 +113,10 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
         if (codeRefused && body.get('grant_type') === 'authorization_code') return json(400, { error: 'invalid_grant' });
         return gated ? new Promise((resolve) => gates.push(() => resolve(issue()))) : issue();
       },
-      [meta.revocation_endpoint]: (init) => { const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {}); },
+      [meta.revocation_endpoint]: (init) => {
+        if (revoking.status !== 200) return json(revoking.status, revoking.body ?? {});
+        const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {});
+      },
       [`${at}/extension/v1/me`]: (init) => (init.headers?.authorization ? json(200, { email: 'mira@example.com', name: 'Mira', pro: true }) : json(401, {})),
       // The availability probe, marked so the server's logs tell its 401 from a real one.
       [`${at}/extension/v1/me?probe=1`]: () => json(me, {}),
@@ -134,7 +139,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
     return createSession({ fetch, store, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now, launch: (url) => (dies('launch') ? never : answer(url)) });
   };
   const open = () => { for (const go of gates.splice(0)) go(); };
-  return { session: boot(), boot, sent, disk, open, state, live, ended };
+  return { session: boot(), boot, sent, disk, open, state, live, ended, revoking };
 }
 const kept = (at = ISSUER, refresh = 'refresh-0') => ({ state: 'signed-in', issuer: at, resource: `${at}/extension/v1`, client: CLIENT_ID, refresh, retire: [] });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -323,6 +328,27 @@ describe('account session', () => {
     });
   }
 
+  it('keeps a token to end until the server says it ended: asked again later after a 429, and dropped on a final refusal', async () => {
+    const h = harness({ grant: kept(), gated: false });
+    h.revoking.status = 429;
+    await h.session.signOut();
+    await settle();
+    assert.deepEqual(h.disk.get(ISSUER)?.retire, ['refresh-0'], 'a 429 keeps it');
+    h.revoking.status = 200;
+    h.session.retry();
+    await settle();
+    assert.deepEqual(h.ended, [], 'not asked again before its wait');
+    h.state.now += 30_000;
+    h.session.retry();
+    await settle();
+    assert.deepEqual([h.ended, h.disk.has(ISSUER)], [['refresh-0'], false]);
+    const refused = harness({ grant: kept(), gated: false });
+    Object.assign(refused.revoking, { status: 400, body: { error: 'unsupported_token_type' } });
+    await refused.session.signOut();
+    await settle();
+    assert.equal(refused.disk.has(ISSUER), false, 'a final refusal ends it');
+  });
+
   it('keeps the grant and the sign-in waiting beside it when a refresh lands while the window is open', async () => {
     let answer;
     const h = harness({ grant: kept(), gated: false, launched: (url) => new Promise((resolve) => {
@@ -377,6 +403,7 @@ describe('account worker', () => {
     storage: { local: area(local), session: area(session), sync: { async get(defaults) { return defaults; } } },
     tabs: { onCreated: none, onUpdated: none, onRemoved: none, onReplaced: none, async create(tab) { opened.push(tab); }, async get(id) { return { id, index: 0, windowId: 1, url: id === 9 ? 'chrome://settings/' : 'https://news.example.com/' }; } },
     debugger: { onEvent: none, onDetach: none },
+    webNavigation: { onCommitted: none },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {}, async setPopup({ popup }) { toolbar.push({ popup }); } },
     sidePanel: { async open(where) { panels.push(where); }, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); }, async setOptions({ enabled }) { offered.push(enabled); } },
     identity: { getRedirectURL: (path) => `https://ext.chromiumapp.org/${path}`, async launchWebAuthFlow() { return ''; } },

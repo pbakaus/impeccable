@@ -340,7 +340,8 @@ describe('Live pill', () => {
       versions: [...(pa?.querySelectorAll('.seg button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
     };
   });
-  const press = (selector) => pill((sel) => ImpeccableLive.pill.root().querySelector(sel).click(), selector);
+  // A real click: the pill acts only on the person's own input.
+  const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
   const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.seg button').length === ${n}
@@ -434,6 +435,16 @@ describe('Live pill', () => {
     await press('[data-go="polish"]');
     await versionsShown(4);
     await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
+    // The page can't keep a version for the person: a made-up Enter does nothing.
+    await pill(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    assert.equal((await ui()).versions.length, 4);
+    assert.equal(await pill(() => window.copied), undefined);
+    // Without the async clipboard (plain http off this machine) nothing is copied, and the versions stay.
+    await pill(() => { window.clipboard = navigator.clipboard; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }); });
+    await pillPage.keyboard.press('Enter');
+    await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copy works on localhost or https.')`);
+    assert.equal((await ui()).versions.length, 4);
+    await pill(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: window.clipboard }));
     await pillPage.keyboard.press('Enter');
     await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copied for your coding agent')`);
     assert.deepEqual(await pageState(), before);
@@ -462,5 +473,85 @@ describe('Live pill', () => {
       return seen;
     }, source('content/content-script.js'));
     assert.deepEqual(excluded, [true, false]);
+  });
+});
+
+// The worker's half (account/live/worker.js) on a stubbed Chrome: who it hears, and when it asks the server.
+describe('Live worker', () => {
+  const PANEL = 'chrome-extension://ext/walks/panel/';
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
+  async function liveWorker() {
+    const heard = { connect: [], committed: [] };
+    const kept = {};
+    const requests = [];
+    const account = { hold: null };
+    globalThis.chrome = {
+      runtime: { id: 'ext', onConnect: { addListener: (f) => heard.connect.push(f) } },
+      webNavigation: { onCommitted: { addListener: (f) => heard.committed.push(f) }, async getFrame() { return { url: 'http://localhost:5173/', documentId: 'doc-1' }; } },
+      tabs: { onRemoved: { addListener() {} }, async get(id) { return { id, windowId: 1 }; } },
+      scripting: { async executeScript() { return [{ result: false, documentId: 'doc-1' }]; } },
+      storage: { session: { async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); } } },
+    };
+    const { serveLive } = await import('../extension/account/live/worker.js');
+    serveLive({
+      chosen: Promise.resolve(),
+      panel: PANEL,
+      session: {
+        async signedIn() { if (account.hold) await account.hold; return true; },
+        async me() { return { pro: true }; },
+        async liveOffered() { return true; },
+        async holds() { return true; },
+        async asks() { return true; },
+        async live(path) { requests.push(path); return new Response('{"pick":"p1"}\n{"done":true}\n', { status: 200 }); },
+      },
+    });
+    const connect = (sender) => {
+      const listeners = [];
+      const posted = [];
+      const port = { name: 'live', sender, onMessage: { addListener: (f) => listeners.push(f) }, onDisconnect: { addListener() {} }, postMessage: (m) => posted.push(m), disconnect() {} };
+      for (const f of heard.connect) f(port);
+      return { send: (m) => { for (const f of listeners) f(m); }, posted };
+    };
+    const navigate = (tabId) => { for (const f of heard.committed) f({ tabId, frameId: 0 }); };
+    return { connect, navigate, requests, account };
+  }
+  const pillIn = (documentId, url = 'http://localhost:5173/') => ({ id: 'ext', tab: { id: 7 }, frameId: 0, documentId, url });
+  const draw = { draw: { id: 1, action: 'bolder', ask: '', pick: { label: 'Hero', url: 'http://localhost:5173/', html: '<section></section>', css: '' } } };
+
+  it('hears a pill only from the document it was put into, and forgets it when the tab navigates', async () => {
+    const w = await liveWorker();
+    const panel = w.connect({ id: 'ext', url: `${PANEL}panel.html` });
+    panel.send({ start: 7 });
+    await wait();
+    assert.deepEqual(panel.posted, [{ started: true }]);
+    const pill = w.connect(pillIn('doc-1'));
+    pill.send(draw);
+    await wait();
+    assert.deepEqual(w.requests, ['/live/variants']);
+    assert.deepEqual(pill.posted.at(-1), { draw: 1, done: true });
+    const other = w.connect(pillIn('doc-2'));
+    other.send(draw);
+    await wait();
+    assert.deepEqual(other.posted, [{ draw: 1, failed: 'failed' }], 'another document in the same tab is not heard');
+    w.navigate(7);
+    await wait();
+    pill.send(draw);
+    await wait();
+    assert.deepEqual(pill.posted.at(-1), { draw: 1, failed: 'failed' });
+    assert.deepEqual(w.requests, ['/live/variants'], 'nothing is asked for after the tab navigated');
+  });
+
+  it('never asks for variants when Stop comes while the account is checked', async () => {
+    const w = await liveWorker();
+    w.connect({ id: 'ext', url: `${PANEL}panel.html` }).send({ start: 7 });
+    await wait();
+    let release;
+    w.account.hold = new Promise((resolve) => { release = resolve; });
+    const pill = w.connect(pillIn('doc-1'));
+    pill.send(draw);
+    pill.send({ stop: true });
+    release();
+    await wait();
+    assert.deepEqual([w.requests, pill.posted], [[], []]);
   });
 });

@@ -108,6 +108,11 @@ export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
 /** What the server says it offers in its metadata, each off unless it says so. */
 const OFFERS_OFF = { signIn: false, live: false };
+/** A revocation refusal that will never change: the token is as good as ended. */
+const RETIRE_FINAL = ['invalid_token', 'unsupported_token_type'];
+/** The first wait before asking again to end a token, doubled each time, up to the longest. */
+const RETIRE_FIRST_WAIT_MS = 30_000;
+const RETIRE_LONGEST_WAIT_MS = 30 * 60_000;
 /** How long one metadata read answers both `available()` and `liveOffered()` after it lands. */
 const OFFERS_SHARED_MS = 2000;
 
@@ -123,6 +128,8 @@ const OFFERS_SHARED_MS = 2000;
 export function createSession({ fetch, store, issuer, launch, redirectUri, now = () => Date.now(), warn = (...args) => console.warn(...args) }) {
   /** The access token, in memory only: `{ token, until, issuer }`. */
   let access = null;
+  /** Each server's wait before its tokens to end are asked again, after an answer that was not final. */
+  const retireWaits = new Map();
   /** The refresh under way for each issuer: a second caller for the same one waits for the first. */
   const refreshing = new Map();
   const doors = new Map();
@@ -294,17 +301,27 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /** Asks `at`'s server to end each refresh token its record still holds to be ended, and forgets those it answered for. */
   async function retire(at) {
+    const wait = retireWaits.get(at);
+    if (wait && wait.until > now()) return;
     const kept = await record(at).catch(() => null);
     if (!kept?.retire.length) return;
     const told = [];
+    let again = false;
     try {
       const { revoke } = await server(at);
       for (const refresh of kept.retire) {
         const answer = await fetch(revoke, { method: 'POST', headers: form, body: revokeBody({ refresh }), ...sealed }).catch(() => null);
-        // Any answer but the server's own trouble is final (RFC 7009 answers 200 for a token it no longer knows).
-        if (answer && answer.status < 500) told.push(refresh);
+        // Ended only on the server's word: a 2xx (RFC 7009 answers 200 for a token it no longer knows), or a refusal
+        // that will never change. A 408, a 429, its own trouble or no answer is asked again, later each time.
+        const error = answer?.status === 400 ? (await answer.json().catch(() => null))?.error : null;
+        if (answer?.ok || RETIRE_FINAL.includes(error)) told.push(refresh);
+        else again = true;
       }
-    } catch { /* not reached: asked again later */ }
+    } catch { again = true; }
+    if (again) {
+      const ms = Math.min(wait ? wait.ms * 2 : RETIRE_FIRST_WAIT_MS, RETIRE_LONGEST_WAIT_MS);
+      retireWaits.set(at, { until: now() + ms, ms });
+    } else retireWaits.delete(at);
     if (told.length) await edit(at, (was) => (was ? { ...was, retire: was.retire.filter((refresh) => !told.includes(refresh)) } : was)).catch(() => undefined);
   }
 

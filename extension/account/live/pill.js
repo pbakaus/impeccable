@@ -18,6 +18,7 @@
     'too-many': 'That’s today’s Live. Back tomorrow.',
     failed: 'Couldn’t draw variants. Try again.',
     copy: 'Couldn’t copy. Try again.',
+    insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
   const ICON = {
@@ -287,22 +288,13 @@
   }
 
   /**
-   * Copies `text`, started at once inside the press. A page over plain http off this machine (a LAN address, a `.local`
-   * name) has no `navigator.clipboard`, so a selected field in the pill copies there instead. Resolves to whether it did.
+   * Copies `text` through the async clipboard, started at once inside the press. It fires no copy event the page could
+   * use to swap the text. A page over plain http off this machine (a LAN address, a `.local` name) has none: `insecure`.
+   * Resolves to `copied`, `insecure` or `failed`.
    */
   function copy(text) {
-    const viaApi = (async () => { await navigator.clipboard.writeText(text); return true; })();
-    return viaApi.catch(() => {
-      const field = document.createElement('textarea');
-      field.value = text;
-      field.setAttribute('style', 'position: fixed; opacity: 0; pointer-events: none;');
-      $.root.append(field);
-      field.select();
-      let done = false;
-      try { done = document.execCommand('copy'); } catch { done = false; }
-      field.remove();
-      return done;
-    });
+    if (typeof navigator.clipboard?.writeText !== 'function') return Promise.resolve('insecure');
+    return navigator.clipboard.writeText(text).then(() => 'copied', () => 'failed');
   }
 
   // TODO(REN-2536): hand the kept version to the person's own coding agent over native messaging (walks/agent.js's
@@ -316,9 +308,10 @@
     // Written while the press still counts as the person's: the clipboard takes nothing later.
     const copied = copy(instruction(v));
     L.render.restore();
-    if (await copied) { S.versions = []; S.cur = 0; set('kept'); return; }
+    const how = await copied;
+    if (how === 'copied') { S.versions = []; S.cur = 0; set('kept'); return; }
     // Not copied: the versions are still there to keep.
-    S.line = LINES.copy;
+    S.line = how === 'insecure' ? LINES.insecure : LINES.copy;
     showCurrent();
     set('ready');
   }
@@ -338,20 +331,21 @@
   /* ------------------------------ page listeners ------------------------------ */
 
   const picking = () => S.mode === 'picking' || S.mode === 'kept';
+  // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
   function onMove(e) {
-    if (!picking()) return;
+    if (!e.isTrusted || !picking()) return;
     const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
   // While picking, the page never hears the press that picks: no link opens, no button runs.
   function onPress(e) {
-    if (!picking() || ours(e) || !pickable(e.target)) return;
+    if (!e.isTrusted || !picking() || ours(e) || !pickable(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'click') pick(e.target);
   }
   function onKey(e) {
-    if (S.mode === 'off') return;
+    if (!e.isTrusted || S.mode === 'off') return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
     const inner = e.target === host ? $.root.activeElement : e.target;
     const field = inner instanceof Element && inner.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
@@ -498,6 +492,7 @@
     const q = (s) => root.querySelector(s);
     $ = { root, ring: q('.ring'), run: q('.run'), tag: q('.tag'), pa: q('.pa'), was: q('.was'), cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v') };
     $.pa.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       const t = e.target.closest('button');
       if (!t) return;
       if (t.dataset.go) { e.preventDefault(); void go(t.dataset.go); }
@@ -507,9 +502,10 @@
       else if (t.dataset.a === 'keep') keep();
       else if (t.dataset.a === 'cmp') toggleCompare();
     });
-    $.pa.addEventListener('submit', (e) => { e.preventDefault(); void go(null); });
+    $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted) void go(null); });
     $.pa.addEventListener('input', (e) => { if (e.target.matches('.inp')) S.ask = e.target.value; });
     $.cmpH.addEventListener('pointerdown', (e) => {
+      if (!e.isTrusted) return;
       $.cmpH.setPointerCapture(e.pointerId);
       const move = (ev) => { const r = shownRoot().getBoundingClientRect(); S.cx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); place(); };
       $.cmpH.addEventListener('pointermove', move);

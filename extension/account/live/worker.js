@@ -91,29 +91,49 @@ export async function* redrawVariant({ pick, variant, receipt, reasons, previous
 }
 
 /**
- * Puts Live into the tab `tabId`, once: a second start only shows the pill again, so a shown variant is never stranded.
- * Only on the person's own app as they develop it (guard.js `isLocalApp`).
+ * Puts Live into the top document of tab `tabId`, once: a second start only shows the pill again, so a shown variant is
+ * never stranded. Only on the person's own app as they develop it (guard.js `isLocalApp`), and only into the document
+ * that was checked. Resolves to that document's id, or null.
  */
 async function inject(tabId) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!isLocalApp(tab?.url ?? '')) return false;
-  const target = { tabId };
-  const [{ result: there } = {}] = await chrome.scripting.executeScript({ target, func: () => Boolean(globalThis.ImpeccableLive?.pill) });
-  if (there) await chrome.scripting.executeScript({ target, func: () => globalThis.ImpeccableLive.pill.start() });
-  else await chrome.scripting.executeScript({ target, files: FILES });
-  return true;
+  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+  if (!frame || !isLocalApp(frame.url)) return null;
+  // A Chrome without document ids injects into frame 0 and checks again that it is still the same address after.
+  const target = frame.documentId ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [0] };
+  const [{ result: there, documentId } = {}] = await chrome.scripting.executeScript({ target, func: () => Boolean(globalThis.ImpeccableLive?.pill) });
+  const id = frame.documentId ?? documentId;
+  if (!id) return null;
+  if (!frame.documentId) {
+    const now = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (!now || now.documentId !== id || !isLocalApp(now.url)) return null;
+  }
+  const into = { tabId, documentIds: [id] };
+  if (there) await chrome.scripting.executeScript({ target: into, func: () => globalThis.ImpeccableLive.pill.start() });
+  else await chrome.scripting.executeScript({ target: into, files: FILES });
+  return id;
 }
 
-/** Answers Live's two ports: the side panel's start, and the pill's draws in a tab Live was put into. */
+/**
+ * Answers Live's two ports: the side panel's start, and the pill's draws. A pill is heard only from the very document
+ * Live was put into, while it is still a local app; a tab that navigates loses it.
+ */
 export function serveLive({ session, chosen, panel }) {
-  // The tabs Live was put into, kept for the browser session so a worker Chrome restarts still knows them.
-  const tabs = {
-    async has(tabId) { return ((await chrome.storage.session.get('liveTabs').catch(() => ({}))).liveTabs ?? []).includes(tabId); },
-    async add(tabId) {
-      const kept = (await chrome.storage.session.get('liveTabs').catch(() => ({}))).liveTabs ?? [];
-      if (!kept.includes(tabId)) await chrome.storage.session.set({ liveTabs: [...kept, tabId].slice(-50) }).catch(() => undefined);
+  // The documents Live was put into, by tab, kept for the browser session so a worker Chrome restarts still knows them.
+  const docs = {
+    async all() { return (await chrome.storage.session.get('liveDocs').catch(() => ({}))).liveDocs ?? {}; },
+    async is(tabId, documentId) { return typeof documentId === 'string' && (await docs.all())[tabId] === documentId; },
+    async set(tabId, documentId) {
+      const kept = await docs.all();
+      if (documentId) kept[tabId] = documentId; else delete kept[tabId];
+      await chrome.storage.session.set({ liveDocs: kept }).catch(() => undefined);
     },
   };
+  /** Each tab's pill connections, cancelled when the tab navigates or closes. */
+  const pills = new Map();
+  const forget = (tabId) => { void docs.set(tabId, null); for (const cancel of pills.get(tabId) ?? []) cancel(); };
+  chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => { if (frameId === 0) forget(tabId); });
+  chrome.tabs.onRemoved.addListener((tabId) => forget(tabId));
+
   const request = (path, body, signal) => session.live(path, body, signal);
   const state = async () => { await chosen; return liveState(session); };
 
@@ -121,20 +141,26 @@ export function serveLive({ session, chosen, panel }) {
     port.onMessage.addListener(async (message) => {
       const tabId = message?.start;
       // A grant without Live's scope still opens the pill, which says to sign in again when asked to draw.
-      const ok = Number.isInteger(tabId) && Boolean(await state()) && (await inject(tabId).catch(() => false));
-      if (ok) await tabs.add(tabId);
-      try { port.postMessage({ started: ok }); } catch { /* the panel closed */ }
+      const id = Number.isInteger(tabId) && Boolean(await state()) ? await inject(tabId).catch(() => null) : null;
+      if (id) await docs.set(tabId, id);
+      try { port.postMessage({ started: Boolean(id) }); } catch { /* the panel closed */ }
     });
   }
 
-  function fromPill(port, tabId) {
+  function fromPill(port, sender) {
+    const tabId = sender.tab.id;
     const post = (message) => { try { port.postMessage(message); } catch { /* the tab went */ } };
     let draws = new Set();
     let pick = null;
     let receipts = new Map();
     let redrawn = new Set();
     let noMore = false;
-    const stop = () => { for (const one of draws) one.abort(); draws = new Set(); };
+    // Bumped by every stop, a new draw, a disconnect and a navigation: work that waited across one is dropped.
+    let generation = 0;
+    const stop = () => { generation++; for (const one of draws) one.abort(); draws = new Set(); };
+    const cancels = pills.get(tabId) ?? new Set();
+    pills.set(tabId, cancels);
+    cancels.add(stop);
     const run = async (stream, tag = {}) => {
       const controller = new AbortController();
       draws.add(controller);
@@ -156,22 +182,28 @@ export function serveLive({ session, chosen, panel }) {
     };
 
     port.onMessage.addListener(async (message) => {
+      // Cancelling is settled before anything waits: a stop, or the draw that replaces the last.
       if (message?.stop) { stop(); return; }
-      const now = (await tabs.has(tabId)) ? await state() : 'gone';
+      if (message?.draw) stop();
+      const at = generation;
+      const still = () => generation === at;
+      const ours = isLocalApp(sender.url) && (await docs.is(tabId, sender.documentId));
+      const now = ours ? await state() : 'gone';
+      if (!still()) return;
       const refused = now === 'ready' ? null : now === 'scope' ? 'scope' : now === 'gone' ? 'failed' : 'not-pro';
       if (refused) {
         const tag = message?.redraw ? { redraw: message.redraw.variant, draw: message.redraw.id } : { draw: message?.draw?.id };
         post(message?.snap ? { snap: null } : { ...tag, failed: refused });
         return;
       }
-      // The tab as it looks before any variant shows, for Compare: only for a tab Live was put into.
+      // The tab as it looks before any variant shows, for Compare: only for the document Live was put into.
       if (message?.snap) {
         const tab = await chrome.tabs.get(tabId).catch(() => null);
-        post({ snap: tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null });
+        const shot = tab && still() ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+        post({ snap: still() ? shot : null });
         return;
       }
       if (message?.draw) {
-        stop();
         pick = null; receipts = new Map(); redrawn = new Set(); noMore = false;
         const { action, ask, pick: picked, id } = message.draw;
         await run((signal) => drawVariants({ action, ask, pick: picked }, { request, signal }), { draw: id });
@@ -183,7 +215,7 @@ export function serveLive({ session, chosen, panel }) {
         await run((signal) => redrawVariant({ pick, variant, receipt: receipts.get(variant), reasons, previous }, { request, signal }), { redraw: variant, draw: id });
       }
     });
-    port.onDisconnect.addListener(stop);
+    port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
   }
 
   chrome.runtime.onConnect.addListener((port) => {
@@ -191,7 +223,7 @@ export function serveLive({ session, chosen, panel }) {
     const sender = port.sender;
     if (sender?.id !== chrome.runtime.id) { port.disconnect(); return; }
     if (!sender.tab && typeof sender.url === 'string' && sender.url.startsWith(panel)) fromPanel(port);
-    else if (Number.isInteger(sender.tab?.id) && sender.frameId === 0) fromPill(port, sender.tab.id);
+    else if (Number.isInteger(sender.tab?.id) && sender.frameId === 0 && typeof sender.documentId === 'string') fromPill(port, sender);
     else port.disconnect();
   });
 }
