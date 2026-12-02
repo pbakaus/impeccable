@@ -1095,7 +1095,7 @@ mod tests {
         &out[at..]
     }
 
-    const ASK_FIRST_LINE: &str = "- Ask first: unless the user already answered this surface's questions in this session, ask them two or three product questions through the structured question tool, in one call, before you present this hand (new-work.md step 2 names them per mode). PRODUCT.md does not answer them.";
+    const ASK_FIRST_LINE: &str = "- Ask first: unless the user already answered this surface's questions in this session, ask them two or three product questions before you present this hand, through the structured question tool in one call (in chat, then wait for the answers, when there is none); new-work.md step 2 names them per mode. PRODUCT.md does not answer them.";
 
     const PRESENT_FIRST_LINE: &str = "- Present this hand on the decision page: write the options payload (`impeccable serve-question --schema` prints its shape), run `impeccable serve-question --start --payload <file>`, and open the URL it prints for the user.";
 
