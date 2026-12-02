@@ -87,8 +87,8 @@ pub fn login(
             http::ApiError::Status { code: Some(c), .. } if c == "invalid_grant" => {
                 "this sign-in expired or was already used".to_string()
             }
-            http::ApiError::Network(_) => "couldn't reach Impeccable".to_string(),
-            http::ApiError::Status { .. } => "Impeccable didn't accept this sign-in".to_string(),
+            // No answer, a refusal, or an answer it couldn't use: one plain line for all of them.
+            _ => "Impeccable couldn't finish this sign-in".to_string(),
         })?;
     let (replaced, heir, login) = {
         let lock = store.lock()?;
