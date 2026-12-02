@@ -57,9 +57,72 @@ function run(cmd, args, { cwd, env } = {}) {
 }
 
 export function slugFor(branch) {
-  const slug = branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-  if (!slug) throw new Error(`cannot make a folder name from branch ${JSON.stringify(branch)}`);
+  const slug = String(branch ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '');
+  // A name of only dots would resolve to the try root or its parent, which --undo deletes.
+  if (!slug || /^\.+$/.test(slug)) throw new Error(`cannot make a folder name from branch ${JSON.stringify(branch)}`);
   return slug;
+}
+
+/** The scratch dir for a branch: always a direct child of ROOT. */
+function branchDir(branch) {
+  let slug;
+  try {
+    slug = slugFor(branch);
+  } catch (e) {
+    die(e.message);
+  }
+  const dir = path.resolve(ROOT, slug);
+  if (path.dirname(dir) !== path.resolve(ROOT)) die(`refusing a scratch dir outside ${ROOT}: ${dir}`);
+  return dir;
+}
+
+// Harness names `--providers` takes, mapped to the provider folders the build and
+// `link` use (crates/skills/src/providers.rs PROVIDER_DISPLAY). Muse is refused: it
+// links into ~/workspace, outside the project, so undo could not keep it contained.
+export const PROVIDER_DIRS = {
+  antigravity: '.agent', codex: '.agents', replit: '.agents', claude: '.claude', cursor: '.cursor', devin: '.devin',
+  dsh: '.dsh', gemini: '.gemini', github: '.github', grok: '.grok', hermes: '.hermes', kiro: '.kiro',
+  opencode: '.opencode', pi: '.pi', omp: '.omp', qoder: '.qoder', 'rovo-dev': '.rovodev', trae: '.trae',
+  'trae-cn': '.trae-cn', vibe: '.vibe',
+};
+
+/** The provider folders to link: the ones asked for, else the project's own, else Claude. */
+export function selectProviderDirs(value, projectRoot) {
+  if (value) {
+    const dirs = [];
+    for (const raw of value.split(',').map((v) => v.trim()).filter(Boolean)) {
+      const key = raw.replace(/^\./, '').toLowerCase();
+      if (key === 'muse' || key === 'workspace') throw new Error('try-branch does not link Muse: it reads ~/workspace, outside the project');
+      const dir = PROVIDER_DIRS[key] ?? (Object.values(PROVIDER_DIRS).includes(raw) ? raw : null);
+      if (!dir) throw new Error(`unknown provider ${raw} (known: ${Object.keys(PROVIDER_DIRS).join(', ')})`);
+      if (!dirs.includes(dir)) dirs.push(dir);
+    }
+    return dirs;
+  }
+  const present = [...new Set(Object.values(PROVIDER_DIRS))].filter((d) => fs.existsSync(path.join(projectRoot, d)));
+  return present.length ? present : ['.claude'];
+}
+
+/** The nearest ancestor holding .git, as `link` resolves the project root. */
+export function gitRoot(start) {
+  let dir = start;
+  for (;;) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) return start;
+    dir = up;
+  }
+}
+
+/** Command files `link` copies (not links) for a provider: OpenCode's command bridge. */
+export function commandFiles(universal, dirs) {
+  const out = [];
+  for (const d of dirs) {
+    const cmds = path.join(universal, d, 'commands');
+    if (!fs.existsSync(cmds)) continue;
+    for (const f of fs.readdirSync(cmds)) out.push(path.join(d, 'commands', f));
+  }
+  return out.sort();
 }
 
 function shellQuote(s) {
@@ -136,18 +199,30 @@ function writeEnvFile(dir, bin, home) {
 }
 
 function tryBranch(branch, project, { providers, replace }) {
-  const slug = slugFor(branch);
-  const dir = path.join(ROOT, slug);
+  const dir = branchDir(branch);
   const src = path.join(dir, 'src');
   const target = path.join(dir, 'target');
   const home = path.join(dir, 'home');
-  const projectRoot = path.resolve(project);
-  if (!fs.existsSync(projectRoot) || !fs.statSync(projectRoot).isDirectory()) die(`project ${projectRoot} is not a folder`);
+  const asked = path.resolve(project);
+  if (!fs.existsSync(asked) || !fs.statSync(asked).isDirectory()) die(`project ${asked} is not a folder`);
+  // `link` works at the git root, so every check and record does too.
+  const projectRoot = gitRoot(asked);
+  if (projectRoot !== asked) console.log(`  using the project's git root, ${projectRoot}`);
   if (projectRoot === REPO || projectRoot.startsWith(`${REPO}${path.sep}`)) die('pick a project outside this checkout');
+  let dirs;
+  try {
+    dirs = selectProviderDirs(providers, projectRoot);
+  } catch (e) {
+    die(e.message);
+  }
   const previous = readManifest(dir);
+  if (previous && previous.branch !== branch) {
+    die(`${dir} belongs to branch ${previous.branch}. Undo it first: node scripts/try-branch.mjs --undo ${previous.branch}`);
+  }
   if (previous && previous.project !== projectRoot) {
     die(`${branch} is already being tried in ${previous.project}. Undo it first: node scripts/try-branch.mjs --undo ${branch}`);
   }
+  const inScope = (rel) => dirs.includes(rel.split(path.sep)[0]);
 
   step(`Resolving ${branch}`);
   const { sha, from } = resolveCommit(branch);
@@ -161,23 +236,33 @@ function tryBranch(branch, project, { providers, replace }) {
     run('git', ['-C', REPO, 'worktree', 'add', '--quiet', '--detach', src, sha]);
   }
 
-  // Refuse before minutes of building: the committed harness copies share the
-  // build's layout, so they name the skill folders `link` will want.
-  if (!replace) {
-    const committed = git(['-C', src, 'ls-files', '--', '*SKILL.md'])
-      .split('\n')
-      .filter((f) => /^(\.[^/]+|workspace)\/.+\/SKILL\.md$/.test(f))
-      .map((f) => path.dirname(f));
-    const early = committed.filter((rel) => {
-      try {
-        return !fs.lstatSync(path.join(projectRoot, rel)).isSymbolicLink();
-      } catch {
-        return false;
-      }
-    });
-    if (early.length) {
-      die(`the project already has its own skill folders: ${early.join(', ')}.\n  Rerun with --replace to move them into ${path.join(dir, 'backup')} (--undo restores them).`);
+  // The manifest exists before anything in the project changes, so an
+  // interrupted run can still be undone. Earlier runs' links stay recorded.
+  const manifest = {
+    branch, sha, from, project: projectRoot, src, providers: dirs,
+    links: previous?.links ?? [], backups: previous?.backups ?? [], copies: previous?.copies ?? [],
+  };
+  const save = () => fs.writeFileSync(manifestPath(dir), `${JSON.stringify(manifest, null, 2)}\n`);
+  save();
+
+  const occupied = (rels) => rels.filter(inScope).filter((rel) => {
+    try {
+      return !fs.lstatSync(path.join(projectRoot, rel)).isSymbolicLink() && !manifest.copies.includes(rel);
+    } catch {
+      return false;
     }
+  });
+  const refuse = (rels) => die(`the project already has its own ${rels.join(', ')}.\n  Rerun with --replace to move them into ${path.join(dir, 'backup')} (--undo restores them).`);
+
+  // Refuse before minutes of building: the committed harness copies share the
+  // build's layout, so they name what `link` will want.
+  if (!replace) {
+    const committed = git(['-C', src, 'ls-files', '--', '*SKILL.md', '*/commands/*'])
+      .split('\n')
+      .filter((f) => /^\.[^/]+\//.test(f))
+      .map((f) => (f.endsWith('SKILL.md') ? path.dirname(f) : f));
+    const early = occupied(committed);
+    if (early.length) refuse(early);
   }
 
   step('Building the engine (first run takes several minutes)');
@@ -192,40 +277,32 @@ function tryBranch(branch, project, { providers, replace }) {
   run('bun', ['run', 'build'], { cwd: src, env: { ...process.env, IMPECCABLE_BIN: bin } });
   const universal = path.join(src, 'dist', 'universal');
   if (!fs.existsSync(universal)) die(`the build wrote no ${universal}`);
+  const skills = skillPaths(universal).filter(inScope);
+  const commands = commandFiles(universal, dirs);
 
-  // Real skill folders `link` would refuse to replace: moved aside only with --replace.
-  const backups = previous?.backups ?? [];
-  const blocked = [];
-  for (const rel of skillPaths(universal)) {
-    const dest = path.join(projectRoot, rel);
-    let st;
-    try {
-      st = fs.lstatSync(dest);
-    } catch {
-      continue;
-    }
-    if (st.isSymbolicLink()) continue;
-    if (!replace) {
-      blocked.push(rel);
-      continue;
-    }
+  // Real folders or files `link` would refuse or overwrite: moved aside only with --replace.
+  const blocked = occupied([...skills, ...commands]);
+  if (blocked.length && !replace) refuse(blocked);
+  for (const rel of blocked) {
     const saved = path.join(dir, 'backup', rel);
     fs.mkdirSync(path.dirname(saved), { recursive: true });
-    fs.renameSync(dest, saved);
-    backups.push(rel);
+    if (!manifest.backups.includes(rel)) manifest.backups.push(rel);
+    save();
+    fs.renameSync(path.join(projectRoot, rel), saved);
     console.log(`  moved ${rel} aside to ${saved}`);
   }
-  if (blocked.length) {
-    die(`the project already has its own skill folders: ${blocked.join(', ')}.\n  Rerun with --replace to move them into ${path.join(dir, 'backup')} (--undo restores them).`);
-  }
 
-  step(`Linking the branch's build into ${projectRoot}`);
+  step(`Linking the branch's build into ${projectRoot} (${dirs.join(', ')})`);
   fs.mkdirSync(home, { recursive: true });
-  const linkEnv = { ...process.env, IMPECCABLE_HOME: home, IMPECCABLE_CREDENTIAL_STORE: 'file', IMPECCABLE_BIN: bin };
-  run(bin, ['link', `--source=${src}`, '-y', ...(providers ? [`--providers=${providers}`] : [])], { cwd: projectRoot, env: linkEnv });
+  // HOME is the scratch home too, so nothing `link` resolves under the user's
+  // home (user-level harness folders) can be touched.
+  const linkEnv = { ...process.env, HOME: home, USERPROFILE: home, IMPECCABLE_HOME: home, IMPECCABLE_CREDENTIAL_STORE: 'file', IMPECCABLE_BIN: bin };
+  for (const rel of commands) if (!manifest.copies.includes(rel)) manifest.copies.push(rel);
+  save();
+  run(bin, ['link', `--source=${src}`, '-y', `--providers=${dirs.join(',')}`], { cwd: projectRoot, env: linkEnv });
 
-  // What the link actually made, for --undo.
-  const links = skillPaths(universal).filter((rel) => {
+  // What the link actually made, for --undo, added to what earlier runs made.
+  const made = skills.filter((rel) => {
     try {
       const dest = path.join(projectRoot, rel);
       return fs.lstatSync(dest).isSymbolicLink() && fs.realpathSync(dest).startsWith(fs.realpathSync(src));
@@ -233,8 +310,10 @@ function tryBranch(branch, project, { providers, replace }) {
       return false;
     }
   });
+  for (const rel of made) if (!manifest.links.includes(rel)) manifest.links.push(rel);
+  save();
+  const links = manifest.links;
   const env = writeEnvFile(dir, bin, home);
-  fs.writeFileSync(manifestPath(dir), `${JSON.stringify({ branch, sha, from, project: projectRoot, src, links, backups }, null, 2)}\n`);
 
   console.log(`\n✓ ${branch} (${sha.slice(0, 12)}) is ready to try in ${projectRoot}`);
   console.log(`  Linked: ${links.join(', ') || '(nothing new)'}`);
@@ -250,8 +329,19 @@ function tryBranch(branch, project, { providers, replace }) {
   console.log(`  removes the links, restores anything --replace moved, removes the worktree and deletes ${dir}`);
 }
 
+/** Removes the now-empty folders above `dest`, up to (not including) `root`. */
+function pruneEmptyParents(dest, root) {
+  for (let d = path.dirname(dest); d.startsWith(`${root}${path.sep}`); d = path.dirname(d)) {
+    try {
+      fs.rmdirSync(d); // fails, and stops the walk, on the first non-empty folder
+    } catch {
+      return;
+    }
+  }
+}
+
 function undo(branch, { keepBuild }) {
-  const dir = path.join(ROOT, slugFor(branch));
+  const dir = branchDir(branch);
   const m = readManifest(dir);
   if (!m && !fs.existsSync(dir)) die(`nothing to undo for ${branch} (no ${dir})`);
   if (m) {
@@ -261,9 +351,17 @@ function undo(branch, { keepBuild }) {
       try {
         if (fs.lstatSync(dest).isSymbolicLink()) {
           fs.unlinkSync(dest);
+          pruneEmptyParents(dest, m.project);
           console.log(`  removed ${rel}`);
         }
       } catch {}
+    }
+    for (const rel of m.copies ?? []) {
+      const dest = path.join(m.project, rel);
+      if (fs.existsSync(dest) && !fs.lstatSync(dest).isSymbolicLink()) {
+        fs.rmSync(dest, { force: true });
+        console.log(`  removed ${rel}`);
+      }
     }
     for (const rel of m.backups ?? []) {
       const saved = path.join(dir, 'backup', rel);
