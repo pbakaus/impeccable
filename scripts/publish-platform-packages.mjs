@@ -8,6 +8,7 @@
  *   bun run release:platform-packages            # publish every target not yet on npm
  *   bun run release:platform-packages -- --dry-run
  *   bun run release:platform-packages -- --target linux-x64
+ *   bun run release:platform-packages -- --tag beta   # publish to the beta dist-tag
  *
  * For each target it downloads the release binary and its .sha256 sidecar
  * (the sidecar is required here: nothing unverified is ever published),
@@ -137,23 +138,33 @@ function npmWhoami() {
   return res.stdout.trim();
 }
 
-function npmPublish(dir, { dryRun }) {
+function npmPublish(dir, { dryRun, tag }) {
   const args = ['publish', '--access', 'public', '--registry', NPM_REGISTRY];
+  // A release publishes to `beta`; promotion moves `latest` (REN-2841).
+  if (tag) args.push('--tag', tag);
   if (dryRun) args.push('--dry-run');
   const res = spawnSync('npm', args, { cwd: dir, stdio: 'inherit' });
   if (res.status !== 0) throw new Error(`npm publish failed in ${dir} (exit ${res.status})`);
 }
 
 function parseArgs(argv) {
-  const opts = { targets: [], dryRun: false, force: false, keep: false };
+  const opts = { targets: [], dryRun: false, force: false, keep: false, tag: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--keep') opts.keep = true;
     else if (a === '--target') opts.targets.push(argv[++i]);
+    else if (a === '--tag') {
+      opts.tag = argv[++i];
+      // npm refuses a semver-shaped tag, and an empty one would publish to `latest`.
+      if (!opts.tag || !/^[a-z][a-z0-9-]*$/.test(opts.tag)) {
+        console.error(`--tag needs a dist-tag name such as beta (got ${JSON.stringify(opts.tag ?? '')})`);
+        process.exit(2);
+      }
+    }
     else if (a === '--help' || a === '-h') {
-      console.log('usage: publish-platform-packages.mjs [--dry-run] [--force] [--keep] [--target <os-arch>]...');
+      console.log('usage: publish-platform-packages.mjs [--dry-run] [--force] [--keep] [--tag <dist-tag>] [--target <os-arch>]...');
       process.exit(0);
     } else {
       console.error(`unknown argument: ${a}`);
@@ -192,7 +203,7 @@ export async function main(argv = process.argv.slice(2)) {
       const template = JSON.parse(fs.readFileSync(path.join(ROOT, 'cli', 'platform-packages', target, 'package.json'), 'utf-8'));
       const dir = stagePackage({ target, version, binary, template, license, outDir });
       console.log(`  ${name}: staged ${dir} (${binary.length} bytes, checksum verified)`);
-      npmPublish(dir, { dryRun: opts.dryRun });
+      npmPublish(dir, { dryRun: opts.dryRun, tag: opts.tag });
       results.push({ target, status: opts.dryRun ? 'dry-run' : 'published' });
     }
   } finally {

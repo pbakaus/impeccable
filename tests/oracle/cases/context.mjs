@@ -252,6 +252,35 @@ const cases = [
   },
   { id: 'context-empty', verb: 'context', workspace: 'ctx-empty', env: env(), files: IMPECCABLE_FILES },
   { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
+  // Release channels (REN-2841). The installed skill is 4.14.0; the update
+  // cache names stable 4.14.0 and beta 4.14.2, and the update host is
+  // unreachable, so the cached versions decide. Stable is never told about a
+  // beta; beta is; a cache with no beta field (an older engine wrote it) falls
+  // back to the stable version.
+  ...[
+    ['context-update-channel-stable', null, { latestVersion: '4.14.0', latestBeta: '4.14.2' }],
+    ['context-update-channel-beta', 'beta', { latestVersion: '4.14.0', latestBeta: '4.14.2' }],
+    ['context-update-channel-beta-no-beta-field', 'beta', { latestVersion: '4.14.1' }],
+  ].map(([id, channel, cache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      write(ws, 'update-check.json', JSON.stringify({ lastCheck: 0, ...cache }));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+      IMPECCABLE_CHANNEL: channel,
+    }),
+  })),
   // The Windows .cmd launcher exports its own path as IMPECCABLE_SELF. A path
   // with spaces is printed with PowerShell's call operator (#744).
   { id: 'context-cmd-launcher-spaced-path', verb: 'context', workspace: 'ctx-empty', env: env({ IMPECCABLE_SELF: 'C:\\Users\\Oracle User\\skill\\scripts\\impeccable.cmd' }) },

@@ -820,7 +820,8 @@ pub fn js_parse_int(s: &str) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
-fn fetch_latest_skill_version(env: &Env) -> Option<String> {
+/// `/api/version`'s stable and beta versions from one fetch (`channel::version_field`).
+fn fetch_latest_skill_versions(env: &Env) -> Option<(Option<String>, Option<String>)> {
     let host = env
         .get("IMPECCABLE_UPDATE_HOST")
         .filter(|v| !v.is_empty())
@@ -837,12 +838,16 @@ fn fetch_latest_skill_version(env: &Env) -> Option<String> {
     }
     let text = res.into_string().ok()?;
     let data: Value = serde_json::from_str(&text).ok()?;
-    data.get("skills").and_then(|v| v.as_str()).map(|s| s.to_string())
+    use crate::channel::{version_field, Channel};
+    Some((version_field(&data, Channel::Stable), version_field(&data, Channel::Beta)))
 }
 
-fn build_update_directive(local: &str, latest: &str) -> String {
+/// `cmd` is `npx impeccable update`, or on the beta channel `npx impeccable@beta update`:
+/// npm's `latest` shim may carry an engine that predates channels, which would
+/// ignore the saved channel and fetch the stable bundle.
+fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     format!(
-        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `npx impeccable update`.\" Do not run `npx impeccable update` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
+        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`.\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
         local, latest, latest
     )
 }
@@ -875,17 +880,29 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telem
     let cache_path = update_cache_path(env);
     let mut cache: Map<String, Value> = read_json(&cache_path).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let last_check = cache.get("lastCheck").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    // The cache file is shared with engines that predate channels, so
+    // `latestVersion` always holds the stable version: a beta-channel engine
+    // writing a beta there would notify every stable install on an older engine.
+    // The beta version rides along under its own key from the same fetch, and
+    // the channel picks between them at read time, so a channel switch needs no
+    // refetch.
     if last_check == 0.0 || now - last_check > CHECK_INTERVAL_MS {
-        let latest = fetch_latest_skill_version(env);
+        let latest = fetch_latest_skill_versions(env);
         cache.insert("lastCheck".into(), Value::from(now as i64));
-        if let Some(l) = latest {
-            if !l.is_empty() {
+        if let Some((stable, beta)) = latest {
+            if let Some(l) = stable {
                 cache.insert("latestVersion".into(), Value::String(l));
             }
+            match beta {
+                Some(b) => cache.insert("latestBeta".into(), Value::String(b)),
+                None => cache.remove("latestBeta"),
+            };
         }
         write_update_cache(&cache_path, &cache);
     }
-    let latest = cache.get("latestVersion").and_then(|v| v.as_str()).map(|s| s.to_string())?;
+    let beta = crate::channel::resolve(env) == crate::channel::Channel::Beta;
+    let key = if beta && cache.get("latestBeta").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) { "latestBeta" } else { "latestVersion" };
+    let latest = cache.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())?;
     if latest.is_empty() || compare_semver(&latest, &local) <= 0 {
         return None;
     }
@@ -897,7 +914,8 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telem
     cache.insert("notifiedVersion".into(), Value::String(latest.clone()));
     cache.insert("notifiedAt".into(), Value::from(now as i64));
     write_update_cache(&cache_path, &cache);
-    Some(build_update_directive(&local, &latest))
+    let cmd = if beta { "npx impeccable@beta update" } else { "npx impeccable update" };
+    Some(build_update_directive(&local, &latest, cmd))
 }
 
 fn write_update_cache(path: &str, cache: &Map<String, Value>) {
@@ -2216,6 +2234,45 @@ mod update_check_tests {
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // A stable install is never told about a beta, a beta install is, and the
+    // shared cache's `latestVersion` (read by engines that predate channels)
+    // keeps the stable version whatever channel read it.
+    #[test]
+    fn beta_channel_reads_latest_beta_and_stable_never_sees_it() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-beta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.14.0\n---\n").unwrap();
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        std::fs::write(tmp.join(".impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        let cache = tmp.join("update-check.json").to_string_lossy().into_owned();
+        let seed = || std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"4.14.0","latestBeta":"4.14.2"}}"#, now_ms() as i64)).unwrap();
+        let boot = |channel: Option<&str>| {
+            let t = tmp.to_string_lossy().into_owned();
+            let mut env = Env::from([("HOME".to_string(), t.clone()), ("USERPROFILE".to_string(), t.clone()), ("IMPECCABLE_SKILL_DIR".to_string(), t), ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.clone()), ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string())]);
+            if let Some(c) = channel {
+                env.insert("IMPECCABLE_CHANNEL".to_string(), c.to_string());
+            }
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        seed();
+        assert!(!boot(None).contains("UPDATE_AVAILABLE"), "stable is not told about a beta");
+        assert!(!boot(Some("stable")).contains("UPDATE_AVAILABLE"));
+        let out = boot(Some("beta"));
+        assert!(out.contains("UPDATE_AVAILABLE") && out.contains("latest v4.14.2"), "{out}");
+        // npm's latest shim may predate channels and would fetch stable, so beta names the beta shim.
+        assert!(out.contains("It runs `npx impeccable@beta update`"), "{out}");
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+        assert_eq!(kept["latestVersion"], "4.14.0", "latestVersion stays the stable version");
+        // A cache an older engine wrote has no latestBeta: beta falls back to stable.
+        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"4.14.0"}}"#, now_ms() as i64)).unwrap();
+        assert!(!boot(Some("beta")).contains("UPDATE_AVAILABLE"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

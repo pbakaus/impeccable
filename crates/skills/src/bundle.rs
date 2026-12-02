@@ -505,6 +505,17 @@ impl From<BundleError> for String {
     }
 }
 
+/// The resolver that redirects to the signed release for this install's channel.
+/// Stable asks exactly what engines before channels asked; beta adds
+/// `?channel=beta`. `IMPECCABLE_UPDATE_HOST` (the boot update check's host) moves
+/// it too, so a staging or preview deploy can serve both; the bundle is still
+/// verified against the compiled keyring wherever it came from.
+fn bundle_resolver_url(env: &util::Env) -> String {
+    let host = env.get("IMPECCABLE_UPDATE_HOST").map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()).unwrap_or(API_BASE);
+    let channel = impeccable_context::channel::resolve(env);
+    format!("{host}/api/download/bundle/universal{}", impeccable_context::channel::bundle_query(channel))
+}
+
 fn download_remote_bundle(
     sys: &Sys,
     fetch: &mut dyn FnMut(&str) -> Result<FetchResponse, String>,
@@ -526,7 +537,7 @@ fn download_and_extract_signed_bundle(
     let result = (|| -> Result<(), BundleError> {
         // Resolve once, then request both assets from that exact release. Never
         // pair a latest-version lookup with a independently changing ZIP URL.
-        let resolver = format!("{API_BASE}/api/download/bundle/universal");
+        let resolver = bundle_resolver_url(&sys.env);
         let response = fetch(&resolver).map_err(Download)?;
         if (500..600).contains(&response.status) {
             if let Ok(url) = url::Url::parse(&resolver) {
@@ -1124,6 +1135,31 @@ pub fn link_provider_skills(sys: &Sys, io: &mut Io, bundle_root: &str, root: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_resolver_follows_channel_and_update_host() {
+        let home = std::env::temp_dir().join(format!("impeccable-bundle-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let h = home.to_string_lossy().into_owned();
+        let env = |extra: &[(&str, &str)]| -> util::Env {
+            let mut e: util::Env = [("HOME".into(), h.clone()), ("USERPROFILE".into(), h.clone())].into();
+            e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            e
+        };
+        // Stable is byte-identical to what engines before channels requested.
+        assert_eq!(bundle_resolver_url(&env(&[])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "beta")])), format!("{API_BASE}/api/download/bundle/universal?channel=beta"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "nightly")])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(
+            bundle_resolver_url(&env(&[("IMPECCABLE_UPDATE_HOST", "https://preview.example.dev/"), ("IMPECCABLE_CHANNEL", "beta")])),
+            "https://preview.example.dev/api/download/bundle/universal?channel=beta"
+        );
+        // A saved channel counts like the variable.
+        impeccable_context::channel::save(&env(&[]), impeccable_context::channel::Channel::Beta).ok().unwrap();
+        assert!(bundle_resolver_url(&env(&[])).ends_with("?channel=beta"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     /// A one-shot HTTP server on 127.0.0.1 that sends `chunks` pieces of a
     /// `chunks * 1024`-byte body, sleeping `gap` before each.
