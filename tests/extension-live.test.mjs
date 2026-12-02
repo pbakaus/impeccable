@@ -416,12 +416,15 @@ describe('Live pill', () => {
     await pillPage.keyboard.press('ArrowRight');
     assert.equal((await ui()).version, '2/3');
     seen.push(await heading());
-    await pillPage.keyboard.press('ArrowRight');
+    // The arrow beside the count steps too.
+    await press('[data-a="next"]');
+    assert.equal((await ui()).version, '3/3');
     seen.push(await heading());
     assert.equal(seen[0], 'Books closed by lunch.');
     assert.deepEqual(seen.slice(1).sort(), ['Month-end, done.', 'Redrawn, calmer.']);
     await pillPage.keyboard.press('ArrowRight');
     assert.equal(await heading(), 'Close your books in an afternoon.');
+    assert.equal((await ui()).version, 'Original');
     await pillPage.keyboard.press('ArrowLeft');
     assert.equal(await heading(), seen[2]);
     // Esc discards: the page is exactly as it was.

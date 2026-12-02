@@ -111,10 +111,11 @@
     .bar .gold { display: inline-flex; padding-left: 4px; color: var(--gold); }
     .was { position: fixed; background-repeat: no-repeat; }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
-    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--gold); }
+    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--ink);
+      box-shadow: 0 0 0 1px rgb(255 255 255 / .75); }
     .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
     .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 50%;
-      background: var(--ink); color: var(--gold); display: grid; place-items: center; box-shadow: var(--shadow); z-index: 1; }
+      background: var(--ink); color: var(--text); display: grid; place-items: center; box-shadow: var(--shadow); z-index: 1; }
     @media (max-width: 480px) {
       .bar .label { display: none; }
       .ib { padding: 0 8px; }
@@ -463,9 +464,6 @@
       const w = r.width + 4, h = r.height + 4;
       box(ring, r.left - 2, r.top - 2, w, h);
       tag.textContent = picking() ? labelOf(anchor) : S.pick?.label ?? '';
-      // Just above the outline's top-left corner, so it covers nothing; inside it when the element meets the top.
-      const above = r.top - 4 - tag.offsetHeight;
-      box(tag, Math.max(r.left - 2, 4), above >= 4 ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - tag.offsetHeight));
       box(run, r.left - 2, r.top - 2, w, h);
       run.setAttribute('width', w); run.setAttribute('height', h);
       for (const rect of run.querySelectorAll('rect')) {
@@ -481,6 +479,14 @@
       // The actions open over the bar, or under it when the window's top is too near.
       const menu = pa.querySelector('.menu');
       if (menu) menu.classList.toggle('below', top < menu.offsetHeight + 2 * gap);
+    }
+    if (r) {
+      // Just above the outline's top-left corner, so it covers nothing; inside the corner when the window's top or the
+      // bar is in the way.
+      const left = Math.max(r.left - 2, 4), th = tag.offsetHeight, tw = tag.offsetWidth, above = r.top - 4 - th;
+      const bar = pa.hidden ? null : pa.getBoundingClientRect();
+      const blocked = bar && bar.bottom > above && bar.top < above + th && bar.right > left && bar.left < left + tw;
+      box(tag, left, above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
     }
     // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill.
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
