@@ -1038,16 +1038,25 @@ fn vue_inline_selection_can_generate_tune_and_accept_without_lost_edits() {
         let (_, missing) = fixture.accept("1");
         assert_eq!(missing["handled"], false, "{missing}");
         assert_eq!(fixture.source(), wrapped, "missing variant changed source");
+        let style_tag = result["styleTag"]
+            .as_str()
+            .unwrap()
+            .replace("SESSION_ID", "ab12cd34");
+        let css = format!("{style_tag}\n@scope ([data-impeccable-variant=\"1\"]) {{ .chosen {{ padding: calc(var(--p-space, 8) * 1px); }} }}\n</component>");
         fs::write(fixture.0.join("StatusCard.vue"), wrapped.replace(marker,
-            &format!("{marker}\n<div data-impeccable-variant=\"1\"><span class=\"x chosen\" style=\"padding: calc(var(--p-space, 8) * 1px)\">edited</span></div>"))).unwrap();
+            &format!("{marker}\n{css}\n<div data-impeccable-variant=\"1\"><span class=\"x chosen\">edited</span></div>"))).unwrap();
         let (code, accepted) = fixture.accept("1");
         assert_eq!(code, 0, "{accepted}");
         assert_eq!(accepted["handled"], true, "{accepted}");
         assert_ne!(accepted["mode"], "error", "{accepted}");
+        assert_eq!(accepted["carbonize"], true, "{accepted}");
         let source = fixture.source();
         assert!(source.contains("chosen"), "{source}");
         assert!(source.contains("edited"), "{source}");
-        assert!(source.contains("23"), "Tune value lost: {source}");
+        assert!(
+            source.contains("impeccable-param-values ab12cd34: {\"space\":23}"),
+            "Tune value lost: {source}"
+        );
         assert!(source.contains("<p>"), "{source}");
         assert!(source.contains("</p>"), "{source}");
         assert!(!source.contains("data-impeccable-variants="), "{source}");
