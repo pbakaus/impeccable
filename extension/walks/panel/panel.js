@@ -212,8 +212,14 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
  */
 async function startLive() {
   if (account?.live === 'scope') {
+    const was = account.email;
     await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
+    // The window may have signed in another account: its Pro and scope are read again before Live starts, and its
+    // personas and History replace the last one's.
     await knowAccount();
+    if (account?.signedIn === true && account.email !== was) { void loadPersonas(); void loadHistory(); }
+    render();
+    if (!account?.live) return;
   }
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (tab?.id == null) return;

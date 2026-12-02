@@ -89,7 +89,7 @@ const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
 // `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
 // never answers.
-function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true } = {}) {
+function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
   const gates = [];
@@ -108,6 +108,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
       [meta.token_endpoint]: (init) => {
         const body = new URLSearchParams(String(init.body));
         if (body.get('grant_type') === 'refresh_token' && !live.has(body.get('refresh_token'))) return json(400, { error: 'invalid_grant' });
+        if (codeRefused && body.get('grant_type') === 'authorization_code') return json(400, { error: 'invalid_grant' });
         return gated ? new Promise((resolve) => gates.push(() => resolve(issue()))) : issue();
       },
       [meta.revocation_endpoint]: (init) => { const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {}); },
@@ -302,13 +303,14 @@ describe('account session', () => {
   // Signing in again while signed in adds a scope (Live's `live:generate`): the kept grant stays until a new one
   // replaces it, and the replaced one is ended at the server.
   const backWith = (query) => async (url) => `${REDIRECT}?${new URLSearchParams({ state: new URL(url).searchParams.get('state'), iss: ISSUER, ...query })}`;
-  for (const [label, launched, after] of [
+  for (const [label, launched, after, codeRefused = false] of [
     ['comes back: the new grant replaces the kept one, which the server is told to end', undefined, { ok: true, ended: ['refresh-0'] }],
     ['is closed: the kept grant stays', async () => { throw new Error('The user did not approve access.'); }, { ok: false, why: 'cancelled', refresh: 'refresh-0', ended: [] }],
     ['is refused: the kept grant stays', backWith({ error: 'access_denied' }), { ok: false, why: 'denied', refresh: 'refresh-0', ended: [] }],
+    ['fails at the token trade: the kept grant stays, and nothing is ended', undefined, { ok: false, why: 'token', refresh: 'refresh-0', ended: [] }, true],
   ]) {
     it(`signs in over a kept grant that ${label}`, async () => {
-      const h = harness({ grant: kept(), gated: false, launched });
+      const h = harness({ grant: kept(), gated: false, launched, codeRefused });
       const answer = await h.session.signIn();
       await settle();
       assert.deepEqual(answer, after.ok ? { ok: true } : { ok: false, why: after.why });
@@ -320,6 +322,25 @@ describe('account session', () => {
       assert.deepEqual(h.ended, after.ended);
     });
   }
+
+  it('keeps the grant and the sign-in waiting beside it when a refresh lands while the window is open', async () => {
+    let answer;
+    const h = harness({ grant: kept(), gated: false, launched: (url) => new Promise((resolve) => {
+      answer = () => resolve(`${REDIRECT}?code=code-0123456789&state=${new URL(url).searchParams.get('state')}&iss=${encodeURIComponent(ISSUER)}`);
+    }) });
+    const signingIn = h.session.signIn();
+    await settle();
+    assert.equal((await h.session.me())?.email, 'mira@example.com', 'a refresh while the window is open');
+    const during = h.disk.get(ISSUER);
+    assert.equal(typeof during.pending?.state, 'string');
+    assert.notEqual(during.refresh, 'refresh-0');
+    assert.equal(await h.session.signedIn(), true);
+    answer();
+    assert.deepEqual(await signingIn, { ok: true });
+    await settle();
+    assert.equal('pending' in h.disk.get(ISSUER), false);
+    assert.deepEqual(h.ended, [during.refresh], 'the grant the refresh made is the one replaced and ended');
+  });
 
   it('keeps nothing from a sign-in that comes back with the wrong state', async () => {
     const { session, sent, disk } = harness({ launched: async () => `${REDIRECT}?code=code-0123456789&state=other&iss=${encodeURIComponent(ISSUER)}` });

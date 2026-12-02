@@ -379,7 +379,13 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async recover() {
       const at = issuer();
-      await edit(at, (was) => (was?.state === 'signing-in' ? to('signed-out')(was) : was));
+      // A sign-in over a kept grant whose window went with the worker leaves that grant as it was.
+      await edit(at, (was) => {
+        if (was?.state === 'signing-in') return to('signed-out')(was);
+        if (!was?.pending) return was;
+        const { pending: _pending, ...kept } = was;
+        return kept;
+      });
       void retire(at);
     },
 
