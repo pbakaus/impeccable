@@ -27,6 +27,20 @@ export const COPY = {
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'personas try your app and say where they got stuck, and your agents can use this browser.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
+  /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
+  lens: { design: 'Design', alignment: 'Alignment' },
+  align: {
+    checking: 'Checking how edges line up…',
+    off: (n) => (n === 1 ? '1 edge is off by a few pixels.' : `${n} edges are off by a few pixels.`),
+    clean: 'Every edge lines up.',
+    failed: 'Couldn’t check this page.',
+    copy: 'Copy for your agent',
+    copied: 'Copied',
+    again: 'Check again',
+    arrow: { left: '←', right: '→', up: '↑', down: '↓' },
+    /** What the agent gets: the page, then each fix, one per line. */
+    forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
+  },
   /** The cog's popover: who is signed in, and Sign out. */
   account: { title: 'Account', signedIn: 'Signed in as', help: 'Having problems?', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
