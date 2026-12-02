@@ -273,10 +273,12 @@
     if (w < 160 || h < 85) return null;
     try {
       const effectiveOpacity = (node) => {
+        const selfCs = getComputedStyle(node);
+        if (selfCs.visibility === 'hidden' || selfCs.visibility === 'collapse') return 0;
         let op = 1;
         for (let cur = node; cur && cur !== svg.parentElement; cur = cur.parentElement) {
-          const ncs = getComputedStyle(cur);
-          if (ncs.display === 'none' || ncs.visibility === 'hidden') return 0;
+          const ncs = cur === node ? selfCs : getComputedStyle(cur);
+          if (ncs.display === 'none') return 0;
           const o = parseFloat(ncs.opacity);
           if (!Number.isNaN(o)) op *= o;
           if (op <= 0.02) return 0;
