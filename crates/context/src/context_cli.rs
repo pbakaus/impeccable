@@ -2257,7 +2257,7 @@ mod instruments_flag_tests {
 
         // 1. Default off across separate home, repo, and child project dirs.
         let base = boot(&[]);
-        assert!(base.contains("apps/web") || base.contains(r"apps\web"), "expected child projectRoot in {base}");
+        assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
         assert!(!base.contains("INSTRUMENTS:"));
 
         // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
