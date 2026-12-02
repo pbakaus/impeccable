@@ -78,7 +78,15 @@ const MAX_BASELINE_BYTES: u64 = 32 * 1024 * 1024;
 /// The path must be a regular file of at most [`MAX_BASELINE_BYTES`].
 pub fn load_baseline(path: &str, cwd: &str) -> Result<Baseline, String> {
     let resolved = crate::jsp::resolve(cwd, &[path]);
-    let file = std::fs::File::open(&resolved).map_err(|err| read_error(path, &err))?;
+    let file = std::fs::File::open(&resolved).map_err(|err| {
+        // Windows refuses to open a directory (EACCES) before a stat could
+        // say it is not a file, so report it the same way on every platform.
+        if std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
+            not_regular_error(path)
+        } else {
+            read_error(path, &err)
+        }
+    })?;
     let meta = file.metadata().map_err(|err| read_error(path, &err))?;
     // Size 0 is not "empty" for a device (`/dev/zero`), so a non-file is
     // refused before any byte is kept. `take` still stops the read if a
