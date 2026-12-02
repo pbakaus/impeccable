@@ -582,6 +582,18 @@ Cutting `skill/SKILL.src.md` from 12,732 bytes to 4,780 bytes (tight variant; 7,
 
 No regression on any scenario (104/105 vs 101/105; -23.4% suite input tokens).
 
+### Pareto per-use floors & 24 KB build-path ceiling (2026-12-01, REN-2755, REN-2754)
+
+Trimming `polish.md`, `critique.md`, `document.md` (28,271 -> 13,939 B), and `new-work.md` (35,896 -> 20,114 B, step 2 untouched) on top of `climb/pareto-tokens` (`origin/main` `9aa25c2e4`, engine `0.1.34`):
+
+| Model | `origin/main` (0.1.34) | `climb/pareto-floors` (0.1.34) | Input tokens (`main` -> branch) |
+|---|---|---|---|
+| `claude-sonnet-5` | 34/35 (S19 planning-only) | 34/35 (known S17 heading-split flake; S19 4/4, S23, S24 12/12, S25 3/3 pass) | 1,882,907 -> 1,133,427 (-39.8%) |
+| `gpt-5.6-terra` | 34/35 (S16 missing-context) | 35/35 | 665,419 -> 422,169 (-36.6%) |
+| `gemini-3.7-flash` | 33/35 (S19-doc timeout, S23) | 35/35 | 1,350,565 -> 752,874 (-44.3%) |
+
+No regression on any scenario (104/105 vs 101/105; -40.8% total suite input tokens).
+
 ## Release baseline (2026-12-02, 4.13.1)
 
 The full run on the release commit (engine 0.1.35): gpt-5.6-terra 35/35,
