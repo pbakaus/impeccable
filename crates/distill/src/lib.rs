@@ -706,14 +706,15 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
             return Err(impeccable_detect::changed::NOT_A_REPO.to_string());
         };
         for f in changed_files {
-            if should_ignore_detection_file(&f, &detect_ctx.cwd, &detect_ctx.config) {
+            let resolved = jsp::resolve(&detect_ctx.cwd, &[&f]);
+            if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
                 continue;
             }
-            let p = PathBuf::from(&f);
+            let p = PathBuf::from(&resolved);
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 continue;
             }
-            if is_supported_file(&p) || uses_html_engine(&f, &detect_ctx.config.extensions) {
+            if is_supported_file(&p) || uses_html_engine(&resolved, &detect_ctx.config.extensions) {
                 files_to_scan.push(p);
             }
         }
@@ -2764,6 +2765,31 @@ body { background: #0a0a16; color: #fff; }
         .unwrap();
         assert!(res_scope.summary.edits_by_rule.get("codex-grid-background").is_none(), "--scope type must exclude codex-grid-background");
         assert!(res_scope.summary.edits_by_rule.get("extreme-negative-tracking").is_some());
+
+        // 4. `--changed` resolves returned relative paths against `opts.cwd` (not process cwd).
+        let repo_dir = std::env::temp_dir().join(format!("distill-changed-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo_dir);
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let git_ok = std::process::Command::new("git")
+            .args(["-c", "init.defaultBranch=main", "init", "-q"])
+            .current_dir(&repo_dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        if git_ok {
+            let changed_html = r#"<!doctype html><html><head><style>.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }</style></head><body><div class="grid-bg"></div><h1>Hi</h1></body></html>"#;
+            std::fs::write(repo_dir.join("dirty.html"), changed_html).unwrap();
+            let res_changed = execute(&DistillOptions {
+                cwd: Some(repo_dir.clone()),
+                changed: true,
+                write: false,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(res_changed.summary.files_scanned, 1, "--changed must resolve dirty.html against opts.cwd");
+            assert_eq!(res_changed.summary.files_changed, 1);
+            assert!(res_changed.files[0].path.ends_with("dirty.html"));
+        }
+        let _ = std::fs::remove_dir_all(&repo_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
