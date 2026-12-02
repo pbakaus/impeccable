@@ -315,11 +315,11 @@ pub fn serve_limited(
                             c.named(&from);
                         }
                     }
-                    // A Needs-you call waits on its own thread for a claim in flight, so it carries the instance.
-                    let settle = inbox.clone().filter(|_| is_needs_you_call(&request)).map(|c| {
-                        let ticket = c.called();
-                        (c, ticket)
-                    });
+                    let ticket = inbox.as_ref().filter(|_| is_needs_you_call(&request)).map(|c| c.called());
+                    // A post joins the inbox only if its instance holds the claim as it lands, so it waits (on its own
+                    // thread) for a claim in flight. Other calls check the claim afresh each time.
+                    let posting = request.pointer("/params/name") == Some(&json!("needs_you.post"));
+                    let settle = inbox.clone().zip(ticket).filter(|_| posting);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
                         frame(out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -395,7 +395,7 @@ pub fn serve_limited(
     });
     // The session ended: its inbox is released, with a moment for the server to confirm.
     if let Some(c) = inbox {
-        c.stop(Duration::from_secs(3));
+        c.stop(Duration::from_secs(5));
     }
 }
 
@@ -852,15 +852,16 @@ struct ClaimsDoor {
 }
 
 impl claims::Door for ClaimsDoor {
-    fn post(&self, body: &Value) -> Result<Value, lease::Answer> {
+    fn post(&self, body: &Value, deadline: Duration) -> Result<Value, lease::Answer> {
         let account = Account::from_env(&self.env).map_err(|_| lease::Answer::Failed)?;
         let url = format!("{}/cli/v1/needs-you/claims", account.issuer);
         let mut session = Session::load_quietly(&account).map_err(|_| lease::Answer::Failed)?;
-        // Well inside a lease, so a hung request leaves time to try again before it runs out.
-        session.client = impeccable_account::http::Client::with_deadline(&account, Duration::from_secs(10));
+        session.client = impeccable_account::http::Client::with_deadline(&account, deadline);
         match session.call(|client, token| client.post_json(&url, token, body.clone())) {
             Ok(v) => Ok(v),
             Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
+            // No workspace to claim in, or a field the server won't take: the same body won't do better.
+            Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
             Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
             Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
             Err(_) => Err(lease::Answer::Failed),

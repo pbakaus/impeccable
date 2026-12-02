@@ -7,7 +7,7 @@
 //! - **Handles:** a random instance handle that lives only in this process's memory, and the installation handle kept
 //!   once in `<IMPECCABLE_HOME>/installation`. Neither reaches a tool's arguments or results, so a model can't pass or
 //!   forge one. Calls to `/mcp` carry the instance as `Impeccable-Instance` while the claim is held.
-//! - **Rebind:** `<IMPECCABLE_HOME>/claims/<hash>.json` keeps the inbox's name only, so an MCP restarted in the same
+//! - **Rebind:** `<IMPECCABLE_HOME>/claims/<hash>.json` keeps the inbox's name and the claim that wrote it, so an MCP restarted in the same
 //!   harness session claims the same inbox before the agent names itself.
 //! - **Switch:** read once from the service's metadata when the session starts. Off, nothing is sent or written.
 //! - **Wake proof:** Loop's `claims/<hash>.json` names the claim Loop may wake, checked against Loop's own sign-in.
@@ -32,11 +32,16 @@ const RECORD_MAX: u64 = 4096;
 const TICK: Duration = Duration::from_secs(1);
 /// How long a session start waits before reading an unreachable switch again.
 const SWITCH_RETRY: Duration = Duration::from_secs(30);
+/// The longest a request to the door waits, and the shortest: within that, a sixth of the lease, so a hung request
+/// leaves time to try again before the lease runs out.
+const DOOR_MAX: Duration = Duration::from_secs(10);
+const DOOR_MIN: Duration = Duration::from_secs(1);
 
 /// `POST /cli/v1/needs-you/claims` under the CLI's own sign-in.
 pub trait Door: Send + Sync {
-    /// The door's JSON on success; otherwise what the refusal means (`Missing`, `Conflict`, `Lapsed` or `Failed`).
-    fn post(&self, body: &Value) -> Result<Value, Answer>;
+    /// The door's JSON on success; otherwise what the refusal means (`Missing`, `Conflict`, `Lapsed`, `Rejected` or
+    /// `Failed`). Gives up after `deadline`.
+    fn post(&self, body: &Value, deadline: Duration) -> Result<Value, Answer>;
     /// The account service's issuer origin, as Loop's sign-in names it.
     fn issuer(&self) -> Option<String>;
     /// Whether the service has claims on: Some(on), or None when its metadata couldn't be read.
@@ -127,10 +132,10 @@ impl Claims {
         }
     }
 
-    /// Any Needs-you call: a claim that isn't held is tried now rather than at the next tick. Returns the ticket to
-    /// [`Claims::settle`] on.
+    /// Any Needs-you call: a claim that isn't held is tried now rather than at the next tick, and a session that lost
+    /// its inbox tries again once a lease has passed. Returns the ticket to [`Claims::settle`] on.
     pub fn called(&self) -> u64 {
-        self.send(In::Event(Event::Tick))
+        self.send(In::Event(Event::Call))
     }
 
     /// Waits, at most `wait`, until the driver has taken in `ticket` and no claim is out: the call that names the
@@ -260,9 +265,10 @@ impl Driver {
         match action {
             Action::Send { seq, req } => {
                 let body = self.body(place, &req);
+                let deadline = self.deadline();
                 let (door, tx) = (self.door.clone(), self.tx.clone());
                 std::thread::spawn(move || {
-                    let answer = match door.post(&body) {
+                    let answer = match door.post(&body, deadline) {
                         Ok(v) if matches!(req, Req::Claim { .. }) => granted(&v),
                         Ok(v) => Answer::Done { lease: lease_ms(&v) },
                         Err(a) => a,
@@ -282,14 +288,22 @@ impl Driver {
                     let _ = std::fs::remove_file(&place.proof);
                 }
             }
-            Action::WriteRebind { name } => {
-                write_private(&place.rebind, json!({ "name": name }).to_string().as_bytes());
+            Action::WriteRebind { name, claim } => {
+                write_private(&place.rebind, json!({ "name": name, "claim": claim }).to_string().as_bytes());
             }
-            Action::RemoveRebind => {
-                let _ = std::fs::remove_file(&place.rebind);
+            // Only this claim's: a session that took the inbox over since keeps its own.
+            Action::RemoveRebind { claim } => {
+                if read_private(&place.rebind).is_some_and(|r| r["claim"].as_str() == Some(claim.as_str())) {
+                    let _ = std::fs::remove_file(&place.rebind);
+                }
             }
             Action::Tell(line) => lock(&self.shared).note = Some(line),
         }
+    }
+
+    fn deadline(&self) -> Duration {
+        let lease = lock(&self.shared).lease.as_ref().map_or(LEASE_FALLBACK, Lease::lease);
+        (Duration::from_millis(lease) / 6).clamp(DOOR_MIN, DOOR_MAX)
     }
 
     fn body(&self, place: &Place, req: &Req) -> Value {
@@ -317,12 +331,13 @@ impl Driver {
     /// Receipts for the claim held now; a refusal comes back to the machine as an event.
     fn receipt(&self, ids: Vec<String>) {
         let Some(grant) = lock(&self.shared).lease.as_ref().and_then(|l| l.held(now()).cloned()) else { return };
+        let deadline = self.deadline();
         let (door, tx, instance) = (self.door.clone(), self.tx.clone(), self.instance.clone());
         std::thread::spawn(move || {
             for chunk in ids.chunks(RECEIPT_MAX) {
                 let body = json!({ "action": "receipt", "claim": grant.claim, "generation": grant.generation,
                     "instance": instance, "deliveries": chunk });
-                if let Err(answer @ (Answer::Lapsed | Answer::Conflict | Answer::Missing)) = door.post(&body) {
+                if let Err(answer @ (Answer::Lapsed | Answer::Conflict | Answer::Missing)) = door.post(&body, deadline) {
                     let _ = tx.send(In::Event(Event::Receipt { claim: grant.claim.clone(), answer }));
                     return;
                 }

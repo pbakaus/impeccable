@@ -2,21 +2,25 @@
 //! driver feeds it the wall-clock time and what happened, and carries out the actions it returns. Wall-clock time,
 //! not `Instant`, because a Mac's monotonic clock stops while it sleeps and a lease does not.
 //!
-//! The claims door's contract: a claim never beats a live lease unless it comes from the
-//! same instance and installation, which keeps the claim at its generation. So:
+//! The claims door's contract: a claim never beats a live lease unless it comes from the same instance and
+//! installation, which keeps the claim at its generation. So:
 //! - A claim holds until `sent + lease`, counted from when the request left. Past that deadline it's gone whatever the
-//!   server could be reached to say, and the next tick claims again: a laptop that slept gets its inbox back.
+//!   server could be reached to say, and the next tick claims again: a laptop that slept gets its inbox back, and its
+//!   proof stays while that claim retries.
 //! - A renewal the server refuses (409, or lapsed) is never retried: one claim follows, which restores the same
-//!   claim if no one else took it. Only a 409 on that claim means another instance holds the inbox.
+//!   claim if no one else took it. A 409 on a claim means another instance holds the inbox: nothing more is claimed
+//!   until the agent's next Needs-you call, at least a lease later. A claim refused as malformed (400) waits the same
+//!   way for the next call.
 //! - Renewals that fail in passing back off, but never past the point where the lease would run out.
 //! - A 404 means this server has no claims door: nothing more until the next session start reads the switch again.
-//! - Only the holder removes what it wrote: the proof names its claim, and the rebind file goes only once the server
-//!   confirmed the release.
+//! - Stop never claims. A claim answered after Stop is released at once.
+//! - Only the holder removes what it wrote: the proof and the rebind file each name their claim, and the rebind file
+//!   goes only once the server confirmed the release.
 
 /// Milliseconds since the Unix epoch.
 pub type Ms = u64;
 
-/// How long a conflict waits: one lease, after which a gone holder has lapsed.
+/// The lease assumed before the server names one.
 pub const LEASE_FALLBACK: Ms = 60_000;
 /// The longest wait between attempts the service keeps failing.
 pub const RETRY_CEILING: Ms = 60_000;
@@ -52,6 +56,8 @@ pub enum Answer {
     Lapsed,
     /// 409: no live lease of this instance's to renew, or (on a claim) another instance holds the inbox.
     Conflict,
+    /// 400: the claim can't be taken as sent (no workspace, a bad field): sending it again won't help.
+    Rejected,
     /// 404: there is no claims door on this server.
     Missing,
     /// Anything passing: a 5xx, a 429, no answer.
@@ -62,7 +68,9 @@ pub enum Answer {
 pub enum Event {
     /// A Needs-you call named the session (validated by the caller).
     Named(String),
-    /// About once a second, and on every Needs-you call.
+    /// The agent made a Needs-you call.
+    Call,
+    /// About once a second.
     Tick,
     /// The answer to the request sent as `seq`.
     Answer { seq: u64, answer: Answer },
@@ -78,8 +86,9 @@ pub enum Action {
     WriteProof(Grant),
     /// Remove Loop's wake proof only if it still names `claim`.
     RemoveProof { claim: String },
-    WriteRebind { name: String },
-    RemoveRebind,
+    WriteRebind { name: String, claim: String },
+    /// Remove the rebind file only if it still names `claim`.
+    RemoveRebind { claim: String },
     /// One line for the agent.
     Tell(String),
 }
@@ -90,17 +99,22 @@ enum Phase {
     /// A claim is out; `had` is the claim it may restore, whose proof stays until another instance is found holding.
     Claiming { seq: u64, sent: Ms, had: Option<Grant> },
     Held { grant: Grant, deadline: Ms, next: Ms, renewing: Option<(u64, Ms)> },
-    /// Another instance holds the inbox: try again once its lease could have lapsed.
-    Waiting { until: Ms },
+    /// Another instance holds the inbox, or the claim was refused: nothing is claimed until the agent's next
+    /// Needs-you call at or after `until`.
+    Resting { until: Ms },
     /// No door on this server.
     Off,
-    Stopping { seq: u64 },
+    /// Stop came while the claim `seq` was out: a grant for it is released.
+    Abandoning { seq: u64 },
+    Stopping { seq: u64, claim: String },
     Stopped,
 }
 
 pub struct Lease {
     name: Option<String>,
     phase: Phase,
+    /// A claim whose proof stays while claiming it again keeps failing in passing.
+    kept: Option<Grant>,
     /// The latest time seen, to notice the wall clock stepping back.
     last: Ms,
     seq: u64,
@@ -114,7 +128,7 @@ impl Lease {
     /// Made only when the service's metadata says claims are on. `name` is the inbox's name when one is already
     /// known (the harness's, or the rebind file's); `seed` spreads retries apart.
     pub fn new(name: Option<String>, seed: u64) -> Lease {
-        Lease { name, phase: Phase::Idle, last: 0, seq: 0, backoff: 0, retry_at: 0, told: false, rng: seed | 1 }
+        Lease { name, phase: Phase::Idle, kept: None, last: 0, seq: 0, backoff: 0, retry_at: 0, told: false, rng: seed | 1 }
     }
 
     /// The claim to name in `Impeccable-Instance` calls and receipts: held, and inside its lease at `now`.
@@ -123,6 +137,14 @@ impl Lease {
         match &self.phase {
             Phase::Held { grant, deadline, .. } if now < deadline.saturating_sub(back) => Some(grant),
             _ => None,
+        }
+    }
+
+    /// The lease of the claim held or being restored, else the fallback: what a request's deadline is measured by.
+    pub fn lease(&self) -> Ms {
+        match &self.phase {
+            Phase::Held { grant, .. } | Phase::Claiming { had: Some(grant), .. } => grant.lease,
+            _ => self.kept.as_ref().map_or(LEASE_FALLBACK, |g| g.lease),
         }
     }
 
@@ -138,12 +160,19 @@ impl Lease {
     pub fn on(&mut self, now: Ms, event: Event) -> Vec<Action> {
         let mut out = Vec::new();
         self.clock(now);
+        // Before the deadline check: a session ending never claims.
+        if event == Event::Stop {
+            self.stop(&mut out);
+            return out;
+        }
         self.expire(now, &mut out);
         match event {
             Event::Named(n) => {
                 self.name.get_or_insert(n);
+                self.called(now);
             }
-            Event::Tick => {}
+            Event::Call => self.called(now),
+            Event::Tick | Event::Stop => {}
             Event::Answer { seq, answer } => self.answer(now, seq, answer, &mut out),
             Event::Receipt { claim, answer } => {
                 let mine = matches!(&self.phase, Phase::Held { grant, .. } if grant.claim == claim);
@@ -151,25 +180,48 @@ impl Lease {
                     self.refused(now, answer, &mut out);
                 }
             }
-            Event::Stop => {
-                self.phase = match std::mem::replace(&mut self.phase, Phase::Stopped) {
-                    Phase::Held { grant, .. } => {
-                        self.seq += 1;
-                        out.push(Action::RemoveProof { claim: grant.claim.clone() });
-                        out.push(Action::Send { seq: self.seq, req: Req::Release { claim: grant.claim, generation: grant.generation } });
-                        Phase::Stopping { seq: self.seq }
-                    }
-                    Phase::Claiming { had: Some(grant), .. } => {
-                        out.push(Action::RemoveProof { claim: grant.claim });
-                        Phase::Stopped
-                    }
-                    _ => Phase::Stopped,
-                };
-                return out;
-            }
         }
         self.step(now, &mut out);
         out
+    }
+
+    /// The session is ending: a held claim is released, a claim in flight is released if it is granted, and nothing
+    /// is claimed.
+    fn stop(&mut self, out: &mut Vec<Action>) {
+        if let Some(g) = self.kept.take() {
+            out.push(Action::RemoveProof { claim: g.claim });
+        }
+        self.phase = match std::mem::replace(&mut self.phase, Phase::Stopped) {
+            Phase::Held { grant, .. } => {
+                out.push(Action::RemoveProof { claim: grant.claim.clone() });
+                self.release(grant, out)
+            }
+            Phase::Claiming { seq, had, .. } => {
+                if let Some(g) = had {
+                    out.push(Action::RemoveProof { claim: g.claim });
+                }
+                Phase::Abandoning { seq }
+            }
+            Phase::Abandoning { seq } => Phase::Abandoning { seq },
+            Phase::Stopping { seq, claim } => Phase::Stopping { seq, claim },
+            _ => Phase::Stopped,
+        };
+    }
+
+    fn release(&mut self, grant: Grant, out: &mut Vec<Action>) -> Phase {
+        self.seq += 1;
+        out.push(Action::Send { seq: self.seq, req: Req::Release { claim: grant.claim.clone(), generation: grant.generation } });
+        Phase::Stopping { seq: self.seq, claim: grant.claim }
+    }
+
+    /// The agent's Needs-you call ends a rest that has run its time.
+    fn called(&mut self, now: Ms) {
+        if let Phase::Resting { until } = self.phase {
+            if now >= until {
+                self.phase = Phase::Idle;
+                self.retry_at = now;
+            }
+        }
     }
 
     /// A step back in the wall clock moves every time this machine holds back by as much, so it never lengthens a
@@ -191,31 +243,31 @@ impl Lease {
                     s(sent);
                 }
             }
-            Phase::Waiting { until } => s(until),
+            Phase::Resting { until } => s(until),
             _ => {}
         }
     }
 
     /// Past its deadline the claim may be gone: claim it again at once, which restores it if no one else took it.
-    /// The proof stays until another instance is found holding, so Loop can still wake a laptop that slept.
+    /// The proof stays until another instance is found holding, so Loop can still wake a laptop that slept. What the
+    /// renewals backed off before the sleep doesn't carry over.
     fn expire(&mut self, now: Ms, out: &mut Vec<Action>) {
         if let Phase::Held { grant, deadline, .. } = &self.phase {
             if now >= *deadline {
                 let had = grant.clone();
+                self.backoff = 0;
                 self.claim(now, Some(had), out);
             }
         }
     }
 
-    /// What is due now: a claim, a renewal, the end of a wait.
+    /// What is due now: a claim, or a renewal.
     fn step(&mut self, now: Ms, out: &mut Vec<Action>) {
-        if let Phase::Waiting { until } = self.phase {
-            if now >= until {
-                self.phase = Phase::Idle;
-            }
-        }
         match &mut self.phase {
-            Phase::Idle if now >= self.retry_at => self.claim(now, None, out),
+            Phase::Idle if now >= self.retry_at => {
+                let had = self.kept.take();
+                self.claim(now, had, out);
+            }
             Phase::Held { grant, next, renewing, .. } if renewing.is_none() && now >= *next => {
                 self.seq += 1;
                 *renewing = Some((self.seq, now));
@@ -248,7 +300,7 @@ impl Lease {
                 Answer::Granted(grant) => {
                     self.backoff = 0;
                     let name = self.name.clone().unwrap_or_default();
-                    out.push(Action::WriteRebind { name });
+                    out.push(Action::WriteRebind { name, claim: grant.claim.clone() });
                     out.push(Action::WriteProof(grant.clone()));
                     self.phase = Phase::Held { deadline: sent + grant.lease, next: sent + grant.lease / 3, renewing: None, grant };
                 }
@@ -256,18 +308,22 @@ impl Lease {
                     if let Some(g) = &had {
                         out.push(Action::RemoveProof { claim: g.claim.clone() });
                     }
-                    self.phase = Phase::Waiting { until: now + had.as_ref().map_or(LEASE_FALLBACK, |g| g.lease) };
+                    self.phase = Phase::Resting { until: now + had.as_ref().map_or(LEASE_FALLBACK, |g| g.lease) };
                     if !std::mem::replace(&mut self.told, true) {
                         let name = self.name.clone().unwrap_or_default();
                         out.push(Action::Tell(format!("Another session holds {name} in this project.")));
                     }
                 }
-                Answer::Missing => self.door_missing(had.as_ref(), out),
-                _ => {
-                    // The service failed in passing: the old proof can't be vouched for any longer.
+                Answer::Rejected => {
                     if let Some(g) = had {
                         out.push(Action::RemoveProof { claim: g.claim });
                     }
+                    self.phase = Phase::Resting { until: now };
+                }
+                Answer::Missing => self.door_missing(had.as_ref(), out),
+                _ => {
+                    // The service failed in passing: the old proof stays while the claim is tried again.
+                    self.kept = had;
                     self.retry_at = now + self.back_off(LEASE_FALLBACK / 3);
                 }
             },
@@ -288,9 +344,15 @@ impl Lease {
                     self.refused(now, other, out);
                 }
             },
-            Phase::Stopping { seq: s } if s == seq => {
+            Phase::Abandoning { seq: s } if s == seq => {
+                self.phase = match answer {
+                    Answer::Granted(grant) => self.release(grant, out),
+                    _ => Phase::Stopped,
+                };
+            }
+            Phase::Stopping { seq: s, claim } if s == seq => {
                 if matches!(answer, Answer::Done { .. }) {
-                    out.push(Action::RemoveRebind);
+                    out.push(Action::RemoveRebind { claim });
                 }
                 self.phase = Phase::Stopped;
             }
@@ -407,7 +469,7 @@ mod tests {
         let mut r = Run::holding();
         assert!(r.held());
         assert!(r.done.contains(&Action::WriteProof(grant("7", LEASE))));
-        assert!(r.done.contains(&Action::WriteRebind { name: "t1jp".into() }));
+        assert!(r.done.contains(&Action::WriteRebind { name: "t1jp".into(), claim: "c1".into() }));
         r.at(T0 + 19_000);
         assert_eq!(r.count(renew), 0);
         r.at(T0 + 20_000);
@@ -477,7 +539,7 @@ mod tests {
             }
         });
         assert!(!r.held());
-        assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }), "the proof goes once it can't be vouched for");
+        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveProof { .. })), "the proof stays while the claim is retried");
         let claims = r.count(claim);
         assert!((3..=12).contains(&claims), "claims backed off, not every second: {claims}");
         r.ticks_for(61_000, |_| {});
@@ -498,7 +560,8 @@ mod tests {
     }
 
     #[test]
-    fn a_409_on_that_claim_is_a_takeover_the_proof_goes_and_it_waits_a_lease() {
+    fn a_409_on_that_claim_is_a_takeover_and_only_the_agents_next_call_after_a_lease_claims_again() {
+        // Catches (review of #1801, finding 3): a session that lost its inbox claiming it back every minute.
         let mut r = Run::holding();
         r.at(T0 + 20_000);
         r.answer(Answer::Conflict);
@@ -506,24 +569,38 @@ mod tests {
         assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }));
         assert!(r.done.contains(&Action::Tell("Another session holds t1jp in this project.".into())));
         let claims = r.count(claim);
-        r.ticks_for(LEASE - 2_000, |_| {});
-        assert_eq!(r.count(claim), claims, "nothing before the other lease could lapse");
-        r.ticks_for(3_000, |_| {});
+        r.ev(Event::Call);
+        r.ticks_for(10 * LEASE, |_| {});
+        assert_eq!(r.count(claim), claims, "no claim on ticks, nor on a call within the lease");
+        r.ev(Event::Call);
         assert_eq!(r.count(claim), claims + 1);
+        r.answer(Answer::Conflict);
+        assert_eq!(r.done.iter().filter(|a| matches!(a, Action::Tell(_))).count(), 1, "told once");
     }
 
     #[test]
-    fn two_live_sessions_settle_at_one_claim_per_lease_and_the_agent_is_told_once() {
+    fn a_claim_the_server_rejects_waits_for_the_agents_next_call() {
         let mut r = Run::named();
-        r.answer(Answer::Conflict);
-        r.ticks_for(10 * LEASE, |r| {
-            if matches!(r.sent.last(), Some((_, Req::Claim { .. }))) {
-                r.answer(Answer::Conflict);
-            }
-        });
-        let claims = r.count(claim);
-        assert!((10..=12).contains(&claims), "{claims}");
-        assert_eq!(r.done.iter().filter(|a| matches!(a, Action::Tell(_))).count(), 1);
+        r.answer(Answer::Rejected);
+        r.ticks_for(5 * LEASE, |_| {});
+        assert_eq!(r.count(claim), 1);
+        r.ev(Event::Call);
+        assert_eq!(r.count(claim), 2);
+    }
+
+    #[test]
+    fn two_processes_across_a_sleep_never_swap_the_inbox() {
+        // Catches (review of #1801): the loser of a takeover taking the inbox back while the holder's Mac sleeps.
+        let mut a = Run::holding();
+        let mut b = Run::named();
+        b.answer(Answer::Conflict);
+        // A sleeps ten minutes; B ticks on, its agent idle.
+        b.ticks_for(10 * LEASE, |_| {});
+        assert_eq!(b.count(claim), 1);
+        a.at(T0 + 10 * LEASE);
+        assert_eq!(a.last(), &Req::Claim { name: "t1jp".into() });
+        a.answer(Answer::Granted(grant("7", LEASE)));
+        assert!(a.held());
     }
 
     #[test]
@@ -541,7 +618,7 @@ mod tests {
         r.at(T0 + 20_000);
         r.answer(Answer::Missing);
         assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }));
-        assert!(!r.done.contains(&Action::RemoveRebind));
+        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveRebind { .. })));
         let sent = r.sent.len();
         r.ev(Event::Named("t1jp".into()));
         r.ticks_for(10 * LEASE, |_| {});
@@ -570,10 +647,86 @@ mod tests {
         r.ev(Event::Stop);
         assert_eq!(r.last(), &Req::Release { claim: "c1".into(), generation: "7".into() });
         assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }));
-        assert!(!r.done.contains(&Action::RemoveRebind));
+        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveRebind { .. })));
         r.answer(Answer::Done { lease: None });
-        assert!(r.done.contains(&Action::RemoveRebind));
+        assert!(r.done.contains(&Action::RemoveRebind { claim: "c1".into() }));
         assert!(r.lease.stopped());
+    }
+
+    #[test]
+    fn stop_during_a_claim_releases_a_grant_that_comes_after() {
+        // Catches (review of #1801, finding 1): a claim granted after the session ended, held by no one, keeping the
+        // next session out for a lease.
+        let mut r = Run::named();
+        r.ev(Event::Stop);
+        assert!(!r.lease.stopped());
+        r.answer(Answer::Granted(grant("7", LEASE)));
+        assert_eq!(r.last(), &Req::Release { claim: "c1".into(), generation: "7".into() });
+        assert!(!r.done.iter().any(|a| matches!(a, Action::WriteProof(_) | Action::WriteRebind { .. })));
+        r.answer(Answer::Done { lease: None });
+        assert!(r.lease.stopped());
+        let mut r = Run::named();
+        r.ev(Event::Stop);
+        r.answer(Answer::Failed);
+        assert!(r.lease.stopped());
+        assert_eq!(r.sent.len(), 1);
+    }
+
+    #[test]
+    fn stop_as_the_first_event_after_a_lapse_never_claims() {
+        let mut r = Run::holding();
+        r.now += 10 * LEASE;
+        r.ev(Event::Stop);
+        assert_eq!(r.count(claim), 1);
+        assert_eq!(r.last(), &Req::Release { claim: "c1".into(), generation: "7".into() });
+    }
+
+    #[test]
+    fn a_wake_with_the_network_down_keeps_the_proof_and_retries_soon() {
+        // Catches (review of #1801, finding 4): the proof dropped on the first failed claim after a sleep, and the
+        // renewals' backoff from before the sleep stretching that claim's retry.
+        let mut r = Run::holding();
+        r.ticks_for(LEASE - 2_000, |r| {
+            if matches!(r.sent.last(), Some((_, Req::Renew { .. }))) {
+                r.answer(Answer::Failed);
+                r.sent.push((0, Req::Claim { name: "marker".into() }));
+            }
+        });
+        r.sent.clear();
+        r.at(T0 + 10 * LEASE);
+        r.answer(Answer::Failed);
+        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveProof { .. })));
+        let failed_at = r.now;
+        r.ticks_for(30_000, |_| {});
+        let retry = r.sent.iter().filter(|(_, q)| claim(q)).count();
+        assert_eq!(retry, 2, "retried within 20-25 s");
+        assert!(r.now - failed_at <= 30_000);
+        r.answer(Answer::Granted(grant("7", LEASE)));
+        r.ev(Event::Stop);
+        assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }));
+    }
+
+    #[test]
+    fn a_renewal_that_never_answers_still_claims_once_the_lease_runs_out() {
+        let mut r = Run::holding();
+        r.at(T0 + 20_000);
+        let renewal = r.sent.last().unwrap().0;
+        r.ticks_for(LEASE, |_| {});
+        assert!(!r.held());
+        assert_eq!(r.count(claim), 2);
+        r.ev(Event::Answer { seq: renewal, answer: Answer::Failed });
+        assert!(r.lease.claiming(), "the hung renewal's late answer changes nothing");
+    }
+
+    #[test]
+    fn the_clock_stepping_back_during_a_claim_never_lengthens_the_lease() {
+        let mut r = Run::named();
+        r.at(T0 - 3_600_000);
+        r.answer(Answer::Granted(grant("7", LEASE)));
+        r.now += LEASE - 1_000;
+        assert!(r.held());
+        r.now += 1_000;
+        assert!(!r.held());
     }
 
     #[test]
@@ -582,7 +735,7 @@ mod tests {
         let mut r = Run::holding();
         r.ev(Event::Stop);
         r.answer(Answer::Conflict);
-        assert!(!r.done.contains(&Action::RemoveRebind));
+        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveRebind { .. })));
         assert_eq!(r.done.iter().filter(|a| matches!(a, Action::RemoveProof { .. })).count(), 1, "only its own claim's proof");
     }
 

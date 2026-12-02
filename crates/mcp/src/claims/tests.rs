@@ -13,7 +13,7 @@ struct Fake {
     switch: Option<bool>,
 }
 impl Door for Fake {
-    fn post(&self, body: &Value) -> Result<Value, Answer> {
+    fn post(&self, body: &Value, _deadline: Duration) -> Result<Value, Answer> {
         self.log.lock().unwrap().push(body.clone());
         (self.answer)(body)
     }
@@ -151,7 +151,7 @@ fn claims_proves_receipts_and_releases() {
         json!({ "harness": "claude", "session": SESSION, "claimId": "c1aim-1", "generation": "7", "userId": USER, "issuer": "https://api.staging.impeccable.style" })
     );
     assert_eq!(mode(&place.proof), 0o600);
-    assert_eq!(read(&place.rebind), Some(json!({ "name": "web" })));
+    assert_eq!(read(&place.rebind), Some(json!({ "name": "web", "claim": "c1aim-1" })));
     // No handle on disk.
     assert!(!std::fs::read_to_string(&place.proof).unwrap().contains(&instance));
 
@@ -164,6 +164,20 @@ fn claims_proves_receipts_and_releases() {
     assert_eq!(actions(&door).last().map(String::as_str), Some("release"));
     assert!(claims.instance().is_none());
     assert!(!place.proof.exists() && !place.rebind.exists());
+}
+
+// Catches (review of #1801, finding 2) a released session removing a rebind file a newer claim wrote since.
+#[test]
+fn a_release_leaves_a_rebind_file_another_claim_wrote() {
+    let d = Dir::new("rebind");
+    let place = d.place(Some("web"));
+    let door = fake(grants);
+    let claims = Claims::start(door.clone(), { let p = place.clone(); move || Some(p) }).unwrap();
+    assert!(soon(|| read(&place.rebind).is_some()));
+    write_private(&place.rebind, json!({ "name": "web", "claim": "c1aim-2" }).to_string().as_bytes());
+    claims.stop(Duration::from_secs(3));
+    assert_eq!(actions(&door).last().map(String::as_str), Some("release"));
+    assert_eq!(read(&place.rebind), Some(json!({ "name": "web", "claim": "c1aim-2" })));
 }
 
 // Catches a session that lost its inbox removing the new holder's proof or rebind file on its way out.

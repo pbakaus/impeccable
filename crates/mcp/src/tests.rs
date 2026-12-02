@@ -312,11 +312,11 @@ struct Inbox {
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
     door: Arc<Door>,
     home: PathBuf,
-    instances: Mutex<Vec<Option<String>>>,
+    instances: Mutex<Vec<(String, Option<String>)>>,
 }
 struct Door(Mutex<Vec<Value>>);
 impl claims::Door for Door {
-    fn post(&self, body: &Value) -> Result<Value, lease::Answer> {
+    fn post(&self, body: &Value, _deadline: Duration) -> Result<Value, lease::Answer> {
         self.0.lock().unwrap().push(body.clone());
         Ok(match body["action"].as_str() {
             // Slow enough that a call not waiting for it would go first.
@@ -337,7 +337,17 @@ impl claims::Door for Door {
 impl Upstream for Inbox {
     fn call(&self, request: &Value) -> Result<Value, Failure> {
         if request["method"] == "tools/call" {
-            self.instances.lock().unwrap().push(self.inbox.get().and_then(|c| c.instance()));
+            let tool = request.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+            self.instances.lock().unwrap().push((tool, self.inbox.get().and_then(|c| c.instance())));
+        }
+        // Deliveries go only to the instance holding the inbox: an answer waits for the claim, as a later call would.
+        if request.pointer("/params/name") == Some(&json!("needs_you.answer")) {
+            for _ in 0..300 {
+                if self.inbox.get().and_then(|c| c.instance()).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         let delivery = request.pointer("/params/arguments/delivery").cloned().unwrap_or(Value::Null);
         if request.pointer("/params/arguments/slow").is_some() {
@@ -368,8 +378,8 @@ impl Upstream for Inbox {
 }
 
 // Catches a receipt for a reply the agent never got (it timed out first), a Needs-you reply handed over without its
-// receipt, the call that names the session racing its claim (and going without the instance), and a session end that
-// never releases the inbox.
+// receipt, a post racing the claim in flight (a card posted without the instance never joins the inbox), and a session
+// end that never releases the inbox.
 #[cfg(unix)]
 #[test]
 fn receipts_follow_only_replies_the_agent_was_handed() {
@@ -386,14 +396,16 @@ fn receipts_follow_only_replies_the_agent_was_handed() {
         }
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "needs_you.answer", "arguments": args } })
     };
+    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": { "from": "web", "title": "t" } } });
     let lines = [
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
-        answer(2, handed, false),
-        answer(3, late, true),
+        post,
+        answer(3, handed, false),
+        answer(4, late, true),
     ];
     let limits = Limits { start: Duration::from_millis(50), call: Duration::from_millis(1000), ..Limits::default() };
     let (frames, _) = talk_with(&lines, upstream.clone(), limits);
-    assert!(frames.iter().any(|f| f["id"] == 3 && f["result"]["content"][0]["text"] == TIMED_OUT), "{frames:?}");
+    assert!(frames.iter().any(|f| f["id"] == 4 && f["result"]["content"][0]["text"] == TIMED_OUT), "{frames:?}");
     // A receipt posts on its own thread: give it a moment.
     for _ in 0..100 {
         if door.0.lock().unwrap().iter().any(|b| b["action"] == "receipt") {
@@ -407,6 +419,7 @@ fn receipts_follow_only_replies_the_agent_was_handed() {
     assert_eq!(receipts[0]["deliveries"], json!([handed]));
     assert!(bodies.iter().any(|b| b["action"] == "release"), "{bodies:?}");
     let instance = bodies[0]["instance"].as_str().unwrap();
-    assert_eq!(*upstream.instances.lock().unwrap(), vec![Some(instance.to_string()); 2]);
+    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| t == "needs_you.post").cloned();
+    assert_eq!(posted, Some(("needs_you.post".to_string(), Some(instance.to_string()))));
     let _ = std::fs::remove_dir_all(&home);
 }
