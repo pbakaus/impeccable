@@ -134,6 +134,8 @@
     @media (max-width: 480px) {
       .palette { grid-template-columns: repeat(5, 1fr); }
       .pill .label { display: none; }
+      .pill .strip { flex: 1 0 100%; }
+      .pill .strip .k { flex: 1 1 auto; }
       .key { padding: 0 10px; }
     }
     @media (pointer: coarse) { .k, .go { min-width: 44px; min-height: 44px; } .inp { height: 44px; } }

@@ -463,6 +463,30 @@ describe('Live pill', () => {
     assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px \}\n\nApply this design to the source of this element\.$/);
   });
 
+  it('keeps the bar inside the window: wrapped in a narrow one, and held on screen when its element scrolls away', async () => {
+    const hero = await (await pillPage.$('#hero')).boundingBox();
+    await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await drawWith('polish');
+    await versionsShown(4);
+    const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    try {
+      await pillPage.setViewport({ width: 320, height: 700 });
+      await frames();
+      const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]
+        .map((b) => [b.dataset.a ?? b.dataset.v, b.getBoundingClientRect()]).filter(([, r]) => r.left < 0 || r.right > innerWidth).map(([name]) => name));
+      assert.deepEqual(outside, []);
+      await pill(() => { document.body.style.height = '4000px'; scrollTo(0, 3000); });
+      await frames();
+      const bar = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight }; });
+      assert.ok(bar.top >= 0 && bar.bottom <= bar.height, `the bar sits at ${bar.top}..${bar.bottom} in a window ${bar.height} high`);
+    } finally {
+      await pill(() => { scrollTo(0, 0); document.body.style.height = ''; });
+      await pillPage.setViewport({ width: 1024, height: 700 });
+      await pillPage.keyboard.press('Escape');
+    }
+  });
+
   it('starts only on a local app', () => {
     const local = ['http://localhost:5173/', 'https://127.0.0.1:3000/x', 'http://[::1]:8080/', 'http://shop.localhost/', 'http://mac.local/',
       'http://fernbook.test/', 'http://10.0.0.4/', 'http://172.20.1.1/', 'http://192.168.1.20:3000/'];
