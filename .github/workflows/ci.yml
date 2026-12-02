@@ -199,6 +199,15 @@ jobs:
         with:
           cache: rust
 
+      # A version bump that leaves Cargo.lock behind breaks every `cargo build
+      # --locked` (the 0.1.35 bump did, REN-2842). Fails before the build.
+      - name: Cargo.lock matches the manifests
+        run: |
+          if ! cargo metadata --locked --format-version 1 > /dev/null; then
+            echo "::error title=Stale Cargo.lock::Cargo.lock does not match the workspace manifests. Run cargo update -w --offline and commit Cargo.lock."
+            exit 1
+          fi
+
       - name: Build
         run: cargo build --workspace --all-targets
 

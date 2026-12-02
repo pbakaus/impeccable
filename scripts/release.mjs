@@ -550,6 +550,19 @@ async function releaseEngine() {
   // pro/verify.rs). With no key there, every Pro build fails its signature
   // check and every user falls back to the open rules, and only another engine
   // release fixes it, so refuse to tag one.
+  // The release binary is built from this tree; a lock the version bump left
+  // behind makes every `cargo build --locked` refuse (the 0.1.35 bump did).
+  // (A tree without the workspace, such as the release tests' fixtures, has no lock to check.)
+  if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    step('Checking Cargo.lock matches the workspace manifests');
+    try {
+      execSync('cargo metadata --locked --format-version 1', { cwd: repoRoot, stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch {
+      fail('Cargo.lock does not match the workspace manifests. Run `cargo update -w --offline`, commit Cargo.lock, then retry.');
+    }
+    ok('Cargo.lock is current');
+  }
+
   step('Checking a Pro release key is compiled in');
   let releaseKeys = {};
   try {
