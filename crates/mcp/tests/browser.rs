@@ -2,7 +2,7 @@
 //! `impeccable mcp` processes on the other.
 #![cfg(unix)]
 use impeccable_mcp::browser::{self, read_frame, write_frame, BUSY, FROM_EXTENSION_MAX};
-use impeccable_mcp::{serve_with, Failure, Upstream};
+use impeccable_mcp::{serve_limited, serve_with, Failure, Limits, Upstream};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -320,5 +320,40 @@ fn a_waiting_browser_call_holds_up_nothing_else() {
     live.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } }));
     live.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }));
     assert_eq!(live.read()["id"], 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Catches (review, Greptile) a browser action that ran out of time in the queue still clicking or typing after the
+// agent was told it timed out: a queued call past its deadline never reaches the browser.
+#[test]
+fn a_browser_call_past_its_deadline_never_runs() {
+    let dir = short_dir("expired");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    let (seen_tx, seen) = std::sync::mpsc::channel::<String>();
+    // The extension answers the first call late, after the second call's deadline has passed.
+    std::thread::spawn(move || {
+        while let Ok(Some(call)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {
+            let Some(tool) = call["tool"].as_str() else { continue };
+            let _ = seen_tx.send(tool.to_string());
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = write_frame(&mut ext, &json!({ "id": call["id"], "result": { "content": [] } }), FROM_EXTENSION_MAX);
+        }
+    });
+    let (to, server_in) = UnixStream::pair().unwrap();
+    let (server_out, from) = UnixStream::pair().unwrap();
+    let s = socket.clone();
+    let limits = Limits { browser: Duration::from_millis(300), ..Limits::default() };
+    std::thread::spawn(move || {
+        let mut out = server_out;
+        serve_limited(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(&s), None, limits);
+    });
+    let mut to = to;
+    use std::io::Write as _;
+    writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } })).unwrap();
+    writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_act", "arguments": {} } })).unwrap();
+    assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), "browser_open");
+    assert!(seen.recv_timeout(Duration::from_millis(1500)).is_err(), "the expired browser_act reached the browser");
+    drop((to, from));
     let _ = std::fs::remove_dir_all(dir);
 }

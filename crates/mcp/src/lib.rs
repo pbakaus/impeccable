@@ -92,18 +92,18 @@ pub struct Limits {
     pub upload: Duration,
     /// Added once a call is held for the person's sign-in.
     pub hold: Duration,
+    /// A browser call's, from when it is queued: the relay's own wait (a site approval), and a little more.
+    pub browser: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { start: Duration::from_secs(5), call: Duration::from_secs(90), upload: Duration::from_secs(660), hold: SIGN_IN_WAIT }
+        Limits { start: Duration::from_secs(5), call: Duration::from_secs(90), upload: Duration::from_secs(660), hold: SIGN_IN_WAIT, browser: Duration::from_secs(6 * 60 + 30) }
     }
 }
 
 /// What a call past its deadline answers.
 pub const TIMED_OUT: &str = "Impeccable didn't answer in time. Try again in a minute.";
-/// A browser call's: the relay's own wait (a site approval), and a little more.
-const BROWSER_WAIT: Duration = Duration::from_secs(6 * 60 + 30);
 
 /// `impeccable mcp`: serve stdin until it closes.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
@@ -201,7 +201,7 @@ pub fn serve_limited(
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
     // thread, which owns the connection, so a site approval's wait holds up nothing else.
     let driving = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut browser_calls: Option<std::sync::mpsc::Sender<(String, Value, String)>> = None;
+    let mut browser_calls: Option<std::sync::mpsc::Sender<(String, Value, String, Instant)>> = None;
     // Browser calls in flight, by id, and lists that came while one was: a list answers after the browser call before
     // it, as it did when calls ran in turn, so it shows whether this agent now drives.
     let mut browsing: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -302,13 +302,20 @@ pub fn serve_limited(
                     if let (Some(socket), true, Some(id)) = (socket, browser_tool, request.get("id").cloned()) {
                         let key = id.to_string();
                         browsing.insert(key.clone());
-                        flying.insert(key.clone(), InFlight { request: request.clone(), until: Instant::now() + BROWSER_WAIT, allowance: BROWSER_WAIT });
+                        let until = Instant::now() + limits.browser;
+                        flying.insert(key.clone(), InFlight { request: request.clone(), until, allowance: limits.browser });
                         let calls = browser_calls.get_or_insert_with(|| {
-                            let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String)>();
+                            let (calls, queue) = std::sync::mpsc::channel::<(String, Value, String, Instant)>();
                             let (tx, socket, driving) = (tx.clone(), socket.to_path_buf(), driving.clone());
                             std::thread::spawn(move || {
                                 let mut link: Option<browser::Link> = None;
-                                for (key, request, agent) in queue {
+                                for (key, request, agent, until) in queue {
+                                    // Past its deadline the agent was already told it timed out: it never reaches
+                                    // the browser, so a retry can't click or type twice.
+                                    if Instant::now() >= until {
+                                        let _ = tx.send(Msg::Done(key, Value::Null));
+                                        continue;
+                                    }
                                     let reply = browsed(&request, &socket, &agent, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
                                     let _ = tx.send(Msg::Done(key, reply));
@@ -316,7 +323,7 @@ pub fn serve_limited(
                             });
                             calls
                         });
-                        let _ = calls.send((key, request, agent.clone().unwrap_or_else(|| "Your agent".into())));
+                        let _ = calls.send((key, request, agent.clone().unwrap_or_else(|| "Your agent".into()), until));
                         continue;
                     }
                     // A notification is never answered, nor passed on.
@@ -363,7 +370,14 @@ fn started(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration) -> Val
     let asked = request.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL);
     let mut result = match within(upstream, request, wait, "initialize", None) {
         Some(Ok(reply)) => reply.get("result").cloned().unwrap_or_else(|| json!({})),
-        _ => upstream.kept("initialize").unwrap_or_else(|| json!({ "protocolVersion": asked })),
+        // What was kept may be another client's start: this client gets its own version.
+        _ => match upstream.kept("initialize") {
+            Some(mut kept) => {
+                kept["protocolVersion"] = json!(asked);
+                kept
+            }
+            None => json!({ "protocolVersion": asked }),
+        },
     };
     result["serverInfo"] = json!({ "name": "Impeccable", "version": env!("CARGO_PKG_VERSION") });
     result["capabilities"] = json!({ "tools": { "listChanged": true } });

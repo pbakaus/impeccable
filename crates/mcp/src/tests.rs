@@ -165,7 +165,10 @@ impl Upstream for Slow {
         Ok(())
     }
     fn kept(&self, kind: &str) -> Option<Value> {
-        (kind == "tools/list").then(|| self.kept.clone()).flatten()
+        match kind {
+            "tools/list" => self.kept.clone(),
+            _ => Some(json!({ "protocolVersion": "2025-06-18", "instructions": "kept" })),
+        }
     }
 }
 
@@ -291,4 +294,15 @@ fn a_held_upload_keeps_its_own_time() {
     assert_ne!(reply["result"]["content"][0]["text"], TIMED_OUT, "{reply}");
     assert_eq!(reply["result"]["isError"], Value::Null, "{reply}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (review, Greptile) a slow start handing this client another client's protocol version from what was kept:
+// a client that speaks only 2025-03-26 would refuse the connection.
+#[test]
+fn a_kept_start_answers_in_the_clients_own_version() {
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    let (frames, _) = talk_with(&[init], up, limits);
+    assert_eq!((frames[0]["result"]["protocolVersion"].as_str(), frames[0]["result"]["instructions"].as_str()), (Some("2025-03-26"), Some("kept")));
 }
