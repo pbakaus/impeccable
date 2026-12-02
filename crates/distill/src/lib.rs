@@ -1212,8 +1212,23 @@ fn snapshot_doc_elements(clean_html: &str) -> (String, Vec<ElInvariantSnap>) {
     (visible_text, els)
 }
 
-fn is_strict_class_subset(after: &[String], before: &[String]) -> bool {
-    after.len() < before.len() && after.iter().all(|c| before.contains(c))
+fn is_allowed_class_edit(after: &[String], before: &[String]) -> bool {
+    if after.len() < before.len() && after.iter().all(|c| before.contains(c)) {
+        return true;
+    }
+    // Also allow Tailwind `gradient-text` fallback replacement: `bg-clip-text` +
+    // `text-transparent` removed and replaced by at most one explicit `text-*` color class.
+    let had_grad_text =
+        before.iter().any(|c| c == "bg-clip-text") && before.iter().any(|c| c == "text-transparent");
+    let removed_grad_text =
+        !after.iter().any(|c| c == "bg-clip-text") && !after.iter().any(|c| c == "text-transparent");
+    if had_grad_text && removed_grad_text {
+        let added: Vec<&String> = after.iter().filter(|c| !before.contains(c)).collect();
+        if added.len() == 1 && added[0].starts_with("text-") {
+            return true;
+        }
+    }
+    false
 }
 
 fn count_deleted_empty_tags_in_slice(slice: &str) -> usize {
@@ -1319,7 +1334,7 @@ pub fn verify_html_file_invariant(
             && b.href == a.href
             && b.src == a.src
             && b.text_empty == a.text_empty
-            && is_strict_class_subset(&a.classes, &b.classes)
+            && is_allowed_class_edit(&a.classes, &b.classes)
             && allowed_class_edits > 0
         {
             allowed_class_edits -= 1;
@@ -1341,7 +1356,7 @@ pub fn verify_html_file_invariant(
             && b.id == a.id
             && b.href == a.href
             && b.src == a.src
-            && is_strict_class_subset(&a.classes, &b.classes)
+            && is_allowed_class_edit(&a.classes, &b.classes)
             && allowed_class_edits > 0
         {
             allowed_class_edits -= 1;
@@ -2489,7 +2504,7 @@ body { background: #0b0d13; color: #fff; }
         assert!(clean_out.contains("class=\"font-semibold\""), "non-animation class kept: {clean_out}");
         assert!(!clean_out.contains("animate-gradient"), "dead animate-gradient class must be removed: {clean_out}");
         assert!(!clean_out.contains("bg-[length:200%_auto]"), "dead bg-[length:...] must be removed: {clean_out}");
-        assert!(clean_out.contains("<h2 class=\"font-bold\">Ship faster</h2>"), "h2 keeps font-bold: {clean_out}");
+        assert!(clean_out.contains("<h2 class=\"font-bold text-pink-500\">Ship faster</h2>"), "h2 keeps font-bold and gets contrast-checked text-pink-500: {clean_out}");
         assert!(!clean_out.contains("AskAiButton_label__4YyvX::after"), "both ::after base & modifier rules must be deleted: {clean_out}");
         assert!(!clean_out.contains("@keyframes AskAiButton_label-gradient-in__n3UzD"), "orphan ::after @keyframes must be deleted: {clean_out}");
     }
@@ -2577,7 +2592,7 @@ body { background: #0a0a16; color: #fff; }
         let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", Some(&all_allowed_rules()));
         assert!(res_r.changed, "expected outreign cleanups: {:?}", res_r.skipped);
         assert!(!out_r.contains("animate-shiny"), "dead animate-shiny must be stripped: {out_r}");
-        assert!(out_r.contains("<h3 class=\"font-bold\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3: {out_r}");
+        assert!(out_r.contains("<h3 class=\"font-bold text-pink-500\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3 and replaced with contrast-checked color: {out_r}");
         assert!(out_r.contains("style=\"filter: url(&quot;#c3-noise&quot;);\""), "leftover inline style must have no leading space and preserve &quot;: {out_r}");
         assert!(!out_r.contains("style=\" filter:"), "must not leave leading space in style attr: {out_r}");
     }
@@ -2792,5 +2807,81 @@ body { background: #0a0a16; color: #fff; }
         let _ = std::fs::remove_dir_all(&repo_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_dark_glow_partial_state_series_and_near_matching_fill_toggle_skipped() {
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // #31 codecanary.org: `.uniq-pct` / `.uniq-pct.warn` share a state series with
+        // `.uniq-pct.mid` (var glow) and `.uniq-pct.ok` (not in initial DOM) -> skip whole series!
+        let state_series_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.uniq-pct { font-size: 48px; color: #ff6b5c; text-shadow: 0 0 22px rgba(255,107,92,.28); }
+.uniq-pct.warn { color: #ff6b5c; text-shadow: 0 0 22px rgba(255,107,92,.28); }
+.uniq-pct.mid { color: #f59e0b; text-shadow: 0 0 22px var(--amber-glow); }
+.uniq-pct.ok { color: #52c7b0; text-shadow: 0 0 22px rgba(82,199,176,.28); }
+</style></head><body><div class="uniq-pct warn">94%</div></body></html>"#;
+        let (out1, res1) = process_source(state_series_html, "codecanary.html", "html", Some(&glow_only));
+        assert!(!res1.changed, "partial state series must be skipped whole: {:?}", res1.edits);
+        assert_eq!(out1, state_series_html);
+
+        // #34 zoptron.framer.ai: Framer toggle knob `rgb(0, 16, 79)` on track `rgb(0, 11, 42)`
+        // has no border and near-identical fill -> inset blue shadow is sole visible edge -> skip!
+        let framer_html = r#"<!doctype html><html><head><style>body { background: #000820; }</style></head><body>
+<div data-framer-name="Toggle" style="background-color: var(--token-a, rgb(0, 11, 42)); opacity: 1;">
+  <div class="framer-e1rg9f" data-framer-name="Indicator" style="background-color: var(--token-b, rgb(0, 16, 79)); box-shadow: inset 1px 2px 12px 0px var(--token-c, rgb(3, 74, 216)), inset -1px -2px 12px 0px var(--token-c, rgb(3, 74, 216)); opacity: 1;"></div>
+</div>
+</body></html>"#;
+        let (out2, res2) = process_source(framer_html, "framer-toggle.html", "html", Some(&glow_only));
+        assert!(!res2.changed, "Framer toggle knob whose fill nearly matches track must be skipped: {:?}", res2.edits);
+        assert_eq!(out2, framer_html);
+    }
+
+    #[test]
+    fn round8_gradient_text_explicit_contrast_fallback_dark_variants_and_strict_keyframes() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+
+        // #42 cochat.ai/pricing/: on dark section with unverified inherited ink, write explicit
+        // contrast-checked dominant stop (`color: #ffffff`) instead of deleting the rule!
+        let cochat_dark = r##"<!doctype html><html><head><style>
+body { background: #0b0d13; }
+.pxl-heading__style-gradient { background: linear-gradient(90deg, #fff 17.81%, #535353 131.33%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+</style></head><body><h2 class="pxl-heading__style-gradient">Simple Pricing</h2></body></html>"##;
+        let (out1, res1) = process_source(cochat_dark, "cochat-pricing.html", "html", Some(&grad_only));
+        assert!(res1.changed, "expected cochat gradient-text rewritten: {:?}", res1.skipped);
+        assert!(out1.contains("color: #ffffff"), "must emit explicit readable dominant stop color: {out1}");
+        assert!(!out1.contains("background-clip: text"), "gradient clip must be removed: {out1}");
+
+        // #57 myrecomy.com + #52 dark: variants:
+        // - Dark card price "Free" (no light inherited color) gets explicit `text-[#E5B962]`!
+        // - Cream hero h1 ("Now get paid") inside `<h1 class="text-[#4A3520]">` unwraps cleanly!
+        // - `dark:from-accent dark:to-purple-400` stripped cleanly!
+        let myrecomy_html = r##"<!doctype html><html><body class="bg-[#FAF6F0]">
+<h1 class="text-4xl font-bold text-[#4A3520]">Recommend for free. <span class="bg-gradient-to-r from-[#E5B962] to-[#C69C36] bg-clip-text text-transparent dark:from-accent dark:to-purple-400">Now get paid</span></h1>
+<div class="bg-[#16120F] border-[#36302A]">
+  <h3 class="text-[#F2EBE0]">Starter</h3>
+  <div class="flex items-end"><span class="text-3xl font-bold bg-gradient-to-r from-[#E5B962] to-[#C69C36] bg-clip-text text-transparent">Free</span></div>
+</div>
+</body></html>"##;
+        let (out2, res2) = process_source(myrecomy_html, "myrecomy.html", "html", Some(&grad_only));
+        assert!(res2.changed, "expected myrecomy gradient-text rewrites: {:?}", res2.skipped);
+        assert!(out2.contains("Recommend for free. Now get paid</h1>"), "readable parent heading span unwraps cleanly: {out2}");
+        assert!(!out2.contains("dark:from-accent"), "dark:from-accent must be stripped: {out2}");
+        assert!(!out2.contains("dark:to-purple-400"), "dark:to-purple-400 must be stripped: {out2}");
+        assert!(out2.contains("text-3xl font-bold text-[#E5B962]\">Free</span>"), "dark card Free must get explicit contrast-checked text-[#E5B962]: {out2}");
+
+        // #56 adant.ai: unrelated `@keyframes studio-report-start-sweep` must NEVER be deleted
+        // when only `.lp-sweep-text` (referencing `lp-text-sweep`) is removed!
+        let adant_html = r##"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111111; }
+.lp-sweep-text { background-image: linear-gradient(90deg, #111, #38bdf8); background-clip: text; color: transparent; animation: 1s ease lp-text-sweep; }
+@keyframes lp-text-sweep { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@keyframes studio-report-start-sweep { 0% { background-position: 130% 0; } 100% { background-position: -30% 0; } }
+</style></head><body><h1 class="lp-sweep-text">Launch</h1></body></html>"##;
+        let (out3, res3) = process_source(adant_html, "adant.html", "html", Some(&grad_only));
+        assert!(res3.changed);
+        assert!(!out3.contains("@keyframes lp-text-sweep"), "referenced lp-text-sweep keyframes must be deleted: {out3}");
+        assert!(out3.contains("@keyframes studio-report-start-sweep"), "unreferenced-by-removed-rule studio-report-start-sweep must be preserved: {out3}");
     }
 }
