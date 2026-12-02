@@ -9,13 +9,6 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; }
 export const COPY = {
   product: 'Impeccable',
 
-  /** How a journey is started: the command as the web app publishes it. Change it there and here together. */
-  command: 'npx @impeccable/reviews walk',
-
-  /** No account to start from here (the store build): the terminal. */
-  idle: { how: 'Start a journey from your terminal:' },
-  copy: { action: 'Copy command', done: 'Copied' },
-
   /** Signed in, and the server says the account has no Impeccable Pro. */
   notPro: { line: 'This account doesn’t have Impeccable Pro.', getPro: 'Get Pro', other: 'Use another account' },
   /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
