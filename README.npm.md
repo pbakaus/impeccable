@@ -60,7 +60,7 @@ Upload that log with `github/codeql-action/upload-sarif` (`sarif_file: impeccabl
 - Purple/violet gradients and cyan-on-dark palettes
 - Dark mode with glowing accents, border + border-radius clashes
 
-**Typography Issues**: overused fonts (Inter, Roboto), flat type hierarchy, single font families
+**Typography Issues**: overused fonts (Roboto, Fraunces), flat type hierarchy, single font families
 
 **Color & Contrast**: WCAG AA violations, gray text on colored backgrounds, pure black/white
 

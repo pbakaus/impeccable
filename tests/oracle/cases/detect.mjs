@@ -59,7 +59,7 @@ const GIT_ENV = {
   GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
 };
 const git = (ws, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.defaultBranch=main', ...args], { cwd: ws, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
-const FLAGGED_CSS = '.a { font-family: Inter, sans-serif; }\n';
+const FLAGGED_CSS = '.a { font-family: Montserrat, sans-serif; }\n';
 function stageChangedRepo(ws, { dirty = true } = {}) {
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
@@ -75,8 +75,8 @@ function stageChangedRepo(ws, { dirty = true } = {}) {
   if (!dirty) return;
   put('src/modified.css', FLAGGED_CSS);
   fs.rmSync(path.join(ws, 'src/deleted.css'));
-  put('src/New.jsx', 'export const New = () => <p style={{ fontFamily: "Inter" }}>new</p>;\n');
-  put('src/notes.md', 'font-family: Inter\n');
+  put('src/New.jsx', 'export const New = () => <p style={{ fontFamily: "Montserrat" }}>new</p>;\n');
+  put('src/notes.md', 'font-family: Montserrat\n');
   put('ignored/skip.css', FLAGGED_CSS);
 }
 
@@ -248,6 +248,7 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-list-rules', verb: 'detect', args: ['--list-rules'] },
     { id: 'detect-list-rules-json', verb: 'detect', args: ['--list-rules', '--json'] },
     { id: 'detect-list-rules-quiet', verb: 'detect', args: ['--list-rules', '--quiet'] },
+    { id: 'detect-list-overused-fonts', verb: 'detect', args: ['--list-overused-fonts'] },
     { id: 'detect-list-rules-with-target', verb: 'detect', args: ['--list-rules', 'src/'] },
     { id: 'detect-list-rules-with-cdp', verb: 'detect', args: ['--list-rules', '--cdp', '9222'] },
     { id: 'detect-no-args', verb: 'detect', args: [] },

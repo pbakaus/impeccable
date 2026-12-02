@@ -10,11 +10,11 @@
     @font-face points at a file that is not there, so document.fonts lists
     the face at "error", and the canvas probe finds Recoleta drawn nowhere:
     the labels render in the fallback. Recoleta is a commercial face no test
-    host installs; Inter is avoided here because a host that installs it
+    host installs; Montserrat is avoided here because a host that installs it
     draws it, and then the finding rightly stands. The URL engine does not
     report Recoleta as the page's face. The static engine cannot know and
     keeps reporting. Its should-flag twin is overused-font-share-flag.html,
-    the same page with a face that loads (Inter, from a data: URI).
+    the same page with a face that loads (Montserrat, from a data: URI).
   -->
   <style>
     @font-face { font-family: Recoleta; src: url(missing-recoleta-face.woff2) format("woff2"); }

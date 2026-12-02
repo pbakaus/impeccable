@@ -19,7 +19,7 @@ defineProps({
 .card {
   border-left: 4px solid #6366f1;
   border-radius: 12px;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Montserrat', sans-serif;
 }
 
 .card h2 {

@@ -8,7 +8,7 @@ export const Card = styled.div`
   border-left: 4px solid #3b82f6;
   border-radius: 12px;
   padding: 24px;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Montserrat', sans-serif;
 `;
 
 // styled-components: pure black background + gradient text

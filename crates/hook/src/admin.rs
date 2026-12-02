@@ -1102,7 +1102,7 @@ fn add_ignore_value(rt: &Runtime, cwd: &str, args: &[String]) -> Result<String, 
     let cmd = &rt.impeccable_command;
     if parsed.rule.is_empty() || parsed.value.is_empty() {
         return Err(format!(
-            "Pass a rule id and value, e.g. {cmd} hooks ignore-value overused-font Inter"
+            "Pass a rule id and value, e.g. {cmd} hooks ignore-value overused-font Roboto"
         ));
     }
     if parsed.shared && parsed.local {

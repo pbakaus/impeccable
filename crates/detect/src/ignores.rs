@@ -37,9 +37,9 @@ Value options:
 
 Examples:
   impeccable ignores add-file \"src/legacy/**\"
-  impeccable ignores add-value overused-font Inter --reason \"Brand font\"
+  impeccable ignores add-value overused-font Roboto --reason \"Brand font\"
   impeccable ignores add-value design-system-color \"*\" --file \"src/demo.css\"
-  impeccable ignores remove-value overused-font Inter
+  impeccable ignores remove-value overused-font Roboto
 ";
 
 fn action_for(arg: &str) -> Option<&'static str> {
@@ -148,7 +148,7 @@ fn parse_value_args(args: &[String], allow_unscoped_wildcard: bool) -> R<ValueAr
     let value = normalize_ignore_value(&positionals.get(1..).unwrap_or(&[]).join(" "));
     if rule.is_empty() || value.is_empty() {
         return Err(
-            "Pass a rule id and value, e.g. impeccable ignores add-value overused-font Inter"
+            "Pass a rule id and value, e.g. impeccable ignores add-value overused-font Roboto"
                 .to_string(),
         );
     }

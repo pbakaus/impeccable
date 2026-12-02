@@ -12,7 +12,7 @@ use impeccable_detect::{Engines, MissingHtmlEngine};
 
 /// A CSS line every scan flags (overused-font), so the files a scan read
 /// show up in its findings.
-const FLAGGED: &str = ".a { font-family: Inter, sans-serif; }\n";
+const FLAGGED: &str = ".a { font-family: Montserrat, sans-serif; }\n";
 
 fn tmp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("impeccable-changed-{name}-{}", std::process::id()));
@@ -86,7 +86,7 @@ fn repo(name: &str) -> PathBuf {
     std::fs::remove_file(dir.join("src/deleted.css")).unwrap();
     git(&dir, &["mv", "src/old-name.css", "src/new-name.css"]);
     write(&dir, "src/Untracked.jsx", &format!("export const U = () => <style>{{`{}`}}</style>;\n", FLAGGED.trim()));
-    write(&dir, "src/notes.md", "font-family: Inter\n");
+    write(&dir, "src/notes.md", "font-family: Montserrat\n");
     write(&dir, "ignored/gitignored.css", FLAGGED);
     write(&dir, "src/bundle.min.css", FLAGGED);
     write(&dir, "node_modules/pkg/x.css", FLAGGED);
