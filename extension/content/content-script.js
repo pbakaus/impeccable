@@ -231,7 +231,7 @@
     if (generation !== scanGeneration) return;
     disconnectLazy();
     ui.clearOverlays();
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     capture = cap;
     visualIO = snapshot.visualIO(cap);
@@ -272,7 +272,7 @@
     const ready = await chrome.runtime.sendMessage({ action: 'prepare-rule-core', scanId });
     if (generation !== scanGeneration || ready?.superseded) return;
     if (!ready?.ok) throw new Error(ready?.error || 'the rule core did not answer');
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     const priorCapture = capture;
     const priorIO = visualIO;
@@ -310,7 +310,7 @@
   // the scan's outlines and spotlight backdrop (overlay.js), and the root of
   // the align marks. Not every `impeccable-*` class: overlay.js marks the
   // page's own <body> `impeccable-hidden`.
-  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align'];
+  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-live'];
   const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
 
   // The align instrument: one capture and its geometry facts, read in one

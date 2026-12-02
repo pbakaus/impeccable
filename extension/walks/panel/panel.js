@@ -11,7 +11,7 @@ import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
-import { isLoopback } from '../guard.js';
+import { isLocalApp, isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -197,9 +197,35 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
       const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
       if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
     }) : null,
+    // Live (REN-2536): signed in with Pro where the server offers it. Its grant without Live's scope signs in again first.
+    // Only on the person's own app as they develop it: anywhere else the button says where it works.
+    tools && BUILD.account && account?.live ? el('button', { class: 'btn btn-sec sm', type: 'button', 'data-act': 'live', text: COPY.top.live,
+      disabled: !isLocalApp(url), title: isLocalApp(url) ? undefined : COPY.top.liveLocal, onclick: startLive }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
+}
+
+/**
+ * Puts Live's picker on the front tab (account/live/worker.js), after the sign-in that adds Live's scope when it is
+ * missing. A sign-in closed or refused keeps the grant as it was, and the pill says to sign in again.
+ */
+async function startLive() {
+  if (account?.live === 'scope') {
+    const was = account.email;
+    await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
+    // The window may have signed in another account: its Pro and scope are read again before Live starts, and its
+    // personas and History replace the last one's.
+    await knowAccount();
+    if (account?.signedIn === true && account.email !== was) { void loadPersonas(); void loadHistory(); }
+    render();
+    if (!account?.live) return;
+  }
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (tab?.id == null) return;
+  const port = chrome.runtime.connect({ name: 'live' });
+  port.onMessage.addListener(() => port.disconnect());
+  port.postMessage({ start: tab.id });
 }
 
 /** The cog, and the account popover under it while open. */
