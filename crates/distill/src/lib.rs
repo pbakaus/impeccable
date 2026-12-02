@@ -2884,4 +2884,59 @@ body { background: #ffffff; color: #111111; }
         assert!(!out3.contains("@keyframes lp-text-sweep"), "referenced lp-text-sweep keyframes must be deleted: {out3}");
         assert!(out3.contains("@keyframes studio-report-start-sweep"), "unreferenced-by-removed-rule studio-report-start-sweep must be preserved: {out3}");
     }
+
+    #[test]
+    fn round9_r8_verdict_fixes_best_contrast_unproven_bg_tw_vars_and_hover_glow() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // R8 #37 (v0-tripura-sundari-mandir): gradient ancestor surface cannot be proven as
+        // a single solid background -> skip rather than write palest stop `#fff3b0`.
+        let mandir_html = r##"<!doctype html><html><head><style>
+.text-gold-gradient { background-image: linear-gradient(rgb(255, 243, 176), rgb(255, 215, 0) 45%, rgb(224, 154, 0)); background-clip: text; color: transparent; }
+</style></head><body><section class="bg-gradient-to-br from-[#2B0A0A] via-[#5A0000] to-[#8F0000]"><h1 class="text-gold-gradient">FAQ</h1></section></body></html>"##;
+        let (out1, res1) = process_source(mandir_html, "mandir.html", "html", Some(&grad_only));
+        assert!(!res1.changed, "unproven gradient ancestor background must be skipped: {out1}");
+
+        // R8 #39 (heynoah.io): prefer the highest-contrast stop (`#111111`), not first stop (`#828282`).
+        let noah_html = r#"<!doctype html><html><head><style>body { background: #ffffff; color: #111111; }</style></head><body><h2 style="background-image:linear-gradient(-73.5deg, rgb(130, 130, 130) 3.86%, rgb(17, 17, 17) 49.7%);-webkit-background-clip:text;-webkit-text-fill-color:transparent">Seamlessly integrated</h2></body></html>"#;
+        let (out2, res2) = process_source(noah_html, "noah.html", "html", Some(&grad_only));
+        assert!(res2.changed, "expected heynoah gradient removal");
+        assert!(out2.contains("color: #111111"), "must pick highest-contrast stop #111111 over #828282: {out2}");
+        assert!(!out2.contains("#828282"), "must not pick weaker #828282 stop: {out2}");
+
+        // R8 #27 (vantage.neuron.com): strip orphaned `--tw-gradient-*` decls in same rule AND exact-selector sibling rules.
+        let neuron_html = r##"<!doctype html><html><head><style>
+body { background: #0a0c12; color: #f8fafc; }
+.text-gradient { --tw-gradient-position: to right; }
+.text-gradient { --tw-gradient-position: to right in oklab; }
+.text-gradient { background-image: linear-gradient(var(--tw-gradient-stops)); --tw-gradient-from: #7dd3dc; --tw-gradient-to: #a855f7; --tw-gradient-stops: var(--tw-gradient-position), var(--tw-gradient-from), var(--tw-gradient-to); color: rgba(0, 0, 0, 0); background-clip: text; }
+.other { background-image: linear-gradient(var(--tw-gradient-stops)); }
+</style></head><body><h1 class="text-gradient">Vantage</h1></body></html>"##;
+        let (out3, res3) = process_source(neuron_html, "neuron.html", "html", Some(&grad_only));
+        assert!(res3.changed, "expected neuron gradient removal: {:?}", res3.skipped);
+        assert!(!out3.contains("--tw-gradient-from"), "orphaned --tw-gradient-from must be removed: {out3}");
+        assert!(!out3.contains("--tw-gradient-to"), "orphaned --tw-gradient-to must be removed: {out3}");
+        assert!(!out3.contains("--tw-gradient-position"), "orphaned sibling --tw-gradient-position rules must be removed: {out3}");
+
+        // R8 #16: all-or-none state series applies to state pseudo-classes too:
+        // (a) `:hover` keeps its glow (`var(--hp-glow)`) -> base glow skipped too;
+        // (b) both base and `:hover` glows removable -> both removed together;
+        // (c) neutral elevation on `:hover` -> base glow still removed cleanly.
+        let hover_glow_html = r#"<!doctype html><html><head><style>
+:root { --hp-glow: rgba(57,211,83,0.65); }
+body { background: #0d1117; color: #f8fafc; }
+.hp-btn-kept { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }
+.hp-btn-kept:hover { background-color: #4be063; box-shadow: 0 0 28px var(--hp-glow); }
+.hp-btn-both { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }
+.hp-btn-both:hover { background-color: #4be063; box-shadow: 0 0 28px rgba(57,211,83,0.65); }
+.neutral-hover-card { background: #161b22; border: 1px solid #30363d; box-shadow: 0 0 24px rgba(57,211,83,0.55); }
+.neutral-hover-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.25); }
+</style></head><body><a class="hp-btn-kept">Kept</a><a class="hp-btn-both">Both</a><div class="neutral-hover-card">Card</div></body></html>"#;
+        let (out4, res4) = process_source(hover_glow_html, "hover-glow.html", "html", Some(&glow_only));
+        assert!(res4.changed, "hp-btn-both and neutral-hover-card glows should be removed");
+        assert!(out4.contains(".hp-btn-kept { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }"), "base glow whose :hover keeps its glow must stay untouched: {out4}");
+        assert!(!out4.contains("box-shadow: 0 0 28px rgba(57,211,83,0.65)"), "removable :hover glow must be removed alongside base: {out4}");
+        assert!(!out4.contains("box-shadow: 0 0 24px rgba(57,211,83,0.55)"), "base glow with neutral :hover elevation must still be removed: {out4}");
+    }
 }

@@ -27,7 +27,8 @@ use impeccable_html::adapters::{
     check_element_borders, check_element_glow, check_element_radial_spotlight, scoped_ignore_active,
 };
 use impeccable_html::background::{
-    resolve_background, resolve_border_radius_scalar_px, resolve_side_accent_corners, sv,
+    resolve_background, resolve_background_info, resolve_border_radius_scalar_px,
+    resolve_side_accent_corners, sv,
 };
 use impeccable_html::dom::{StaticDocument, StaticElement};
 use impeccable_html::quality::pf0;
@@ -361,23 +362,23 @@ pub fn rewrite_css_rules(
     cleanup_zero_hover_shadows(rules, ctx, edits);
     cleanup_orphan_animation_delays(rules, ctx, edits);
     cleanup_orphan_pseudo_modifiers(rules, ctx, edits);
+    cleanup_orphan_tw_gradient_sibling_rules(rules, ctx, edits);
     cleanup_orphan_custom_props(rules, ctx, edits);
     cleanup_orphan_z_lifts(rules, ctx, edits);
 }
 
-/// Extract the base state-series stem from a simple non-state-pseudo selector
-/// so sibling state variants (`.uniq-pct`, `.uniq-pct.warn`, `.uniq-pct.mid`,
-/// `.uniq-pct.ok`, or `.badge--warn`, `.badge--ok`) group into one series (#31).
+/// Extract the base state-series stem from a selector so sibling state variants
+/// (`.uniq-pct`, `.uniq-pct.warn`, `.uniq-pct.mid`, `.uniq-pct.ok`, `.badge--warn`,
+/// `.badge--ok`, AND interactive state pseudo-classes like `.hp-btn-primary:hover`)
+/// group into one series (#31, R8 #16).
 fn extract_state_series_stem(selector: &str) -> Option<String> {
     let trimmed = selector.trim();
     if trimmed.is_empty() || trimmed.contains(',') {
         return None;
     }
-    // Skip interactive state pseudos (`:hover`, `:focus`, `:active`).
-    if without_state_pseudos(trimmed) != trimmed {
-        return None;
-    }
-    let last = trimmed
+    let base = without_state_pseudos(trimmed);
+    let last = base
+        .trim()
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
         .filter(|s| !s.is_empty())
         .last()?;
@@ -401,11 +402,34 @@ fn extract_state_series_stem(selector: &str) -> Option<String> {
     Some(format!(".{stem}"))
 }
 
-/// All-or-none guard for sibling `dark-glow` state/variant series (#31 `codecanary.org`):
+fn decl_has_unresolved_or_chromatic_glow(prop: &str, value_raw: &str, dark_page: bool) -> bool {
+    let lower = value_raw.to_ascii_lowercase();
+    if lower.contains("var(") {
+        return true;
+    }
+    let is_box = prop == "box-shadow";
+    let bg = if dark_page {
+        Rgba { r: 15.0, g: 23.0, b: 42.0, a: Some(1.0) }
+    } else {
+        Rgba { r: 255.0, g: 255.0, b: 255.0, a: Some(1.0) }
+    };
+    let opts = GlowOpts {
+        box_shadow: is_box.then(|| value_raw.to_string()),
+        text_shadow: (!is_box).then(|| value_raw.to_string()),
+        effective_bg: Some(bg),
+        element_opacity: None,
+        element_size: None,
+        surface: None,
+    };
+    !check_glow(&opts).is_empty()
+}
+
+/// All-or-none guard for sibling `dark-glow` state/variant series (#31 `codecanary.org`,
+/// R8 #16 `soc-workflows-ai-cyb-tstb.bolt.host`):
 /// if `.uniq-pct` and `.uniq-pct.warn` had their `text-shadow` removed while sibling
-/// state rules `.uniq-pct.mid` / `.uniq-pct.ok` kept theirs (e.g. because they don't
-/// match the initial DOM or use `var(--amber-glow)`), revert the whole series so
-/// status states never render inconsistently.
+/// state rules `.uniq-pct.mid` / `.uniq-pct.ok` kept theirs, OR if `.hp-btn-primary`
+/// had its glow removed while `.hp-btn-primary:hover` kept its chromatic glow, revert
+/// the whole series so states never render inconsistently.
 fn revert_partial_dark_glow_state_series(
     rules: &[CssRuleSpan],
     ctx: &CssRewriteCtx<'_>,
@@ -449,15 +473,38 @@ fn revert_partial_dark_glow_state_series(
         let family: Vec<&CssRuleSpan> = rules
             .iter()
             .filter(|r| {
-                extract_state_series_stem(&r.selector).as_deref() == Some(stem.as_str())
-                    && r.decls.iter().any(|d| {
-                        d.prop_lower == prop
-                            && !d.value_raw.eq_ignore_ascii_case("none")
-                            && !is_all_zero_box_shadow(&d.value_raw)
-                    })
+                if extract_state_series_stem(&r.selector).as_deref() != Some(stem.as_str()) {
+                    return false;
+                }
+                let is_state_pseudo = without_state_pseudos(r.selector.trim()) != r.selector.trim();
+                let edited_by_dark_glow = edits.iter().any(|e| {
+                    e.rule == "dark-glow"
+                        && ((e.start <= r.rule_start && e.end >= r.rule_end)
+                            || r.decls.iter().any(|d| {
+                                d.prop_lower == prop
+                                    && e.start <= d.full_start
+                                    && e.end >= d.full_end
+                            }))
+                });
+                r.decls.iter().any(|d| {
+                    if d.prop_lower != prop
+                        || d.value_raw.eq_ignore_ascii_case("none")
+                        || is_all_zero_box_shadow(&d.value_raw)
+                    {
+                        return false;
+                    }
+                    // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
+                    // join the all-or-none series if the state rule itself carries a glow
+                    // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
+                    if is_state_pseudo && !edited_by_dark_glow {
+                        decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
+                    } else {
+                        true
+                    }
+                })
             })
             .collect();
-        // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid`).
+        // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`).
         let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
         if distinct_sels.len() < 2 {
             continue;
@@ -604,6 +651,102 @@ fn cleanup_orphan_pseudo_modifiers(
         }
     }
     edits.extend(extra);
+}
+
+fn is_tw_gradient_prop(prop_lower: &str) -> bool {
+    matches!(
+        prop_lower,
+        "--tw-gradient-from"
+            | "--tw-gradient-via"
+            | "--tw-gradient-to"
+            | "--tw-gradient-stops"
+            | "--tw-gradient-position"
+            | "--tw-gradient-from-position"
+            | "--tw-gradient-via-position"
+            | "--tw-gradient-to-position"
+    )
+}
+
+/// Remove orphaned Tailwind `--tw-gradient-*` declarations on sibling CSS rules
+/// sharing the exact same selector whose gradient `background-image` was removed
+/// (R8 #27 `vantage.neuron.com`: `.text-gradient { --tw-gradient-position: to right; }`).
+fn cleanup_orphan_tw_gradient_sibling_rules(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    let mut grad_removed_selectors: HashSet<&str> = HashSet::new();
+    for rule in rules {
+        let removed_grad = rule.decls.iter().any(|d| {
+            matches!(d.prop_lower.as_str(), "background" | "background-image")
+                && d.value_raw.to_ascii_lowercase().contains("gradient(")
+                && edits.iter().any(|e| {
+                    e.rule == "gradient-text"
+                        && e.start <= d.full_start
+                        && e.end >= d.full_end
+                })
+        });
+        if removed_grad {
+            grad_removed_selectors.insert(rule.selector.trim());
+        }
+    }
+    if grad_removed_selectors.is_empty() {
+        return;
+    }
+
+    // Never clean sibling `--tw-gradient-*` if another rule on the exact same selector
+    // still keeps an unedited `background`/`background-image` gradient.
+    for rule in rules {
+        let sel = rule.selector.trim();
+        if !grad_removed_selectors.contains(sel) {
+            continue;
+        }
+        let keeps_grad = rule.decls.iter().any(|d| {
+            matches!(d.prop_lower.as_str(), "background" | "background-image")
+                && d.value_raw.to_ascii_lowercase().contains("gradient(")
+                && !edits
+                    .iter()
+                    .any(|e| e.start <= d.full_start && e.end >= d.full_end)
+        });
+        if keeps_grad {
+            grad_removed_selectors.remove(sel);
+        }
+    }
+    if grad_removed_selectors.is_empty() {
+        return;
+    }
+
+    for rule in rules {
+        let sel = rule.selector.trim();
+        if !grad_removed_selectors.contains(sel)
+            || edit_covers_span(edits, rule.rule_start, rule.rule_end)
+        {
+            continue;
+        }
+        let mut rule_edits = Vec::new();
+        for d in &rule.decls {
+            if is_tw_gradient_prop(&d.prop_lower)
+                && !edits
+                    .iter()
+                    .any(|e| e.start <= d.full_start && e.end >= d.full_end)
+            {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-orphan-custom-prop",
+                    format!(
+                        "remove orphaned `{}` paired with removed text gradient on {}",
+                        d.prop_lower, rule.selector
+                    ),
+                    &mut rule_edits,
+                );
+            }
+        }
+        if !rule_edits.is_empty() {
+            collapse_dead_css_rule(rule, &[], ctx.file_source, rule_edits, edits);
+        }
+    }
 }
 
 /// Strip `<script>...</script>` blocks from HTML so JS flight payloads (e.g. Next.js
@@ -782,6 +925,7 @@ fn cleanup_zero_hover_shadows(
     edits.extend(extra);
 }
 
+
 /// Remove `animation-delay` (and other orphan `animation-*` longhands/rules)
 /// targeting selectors whose `animation` / `animation-name` was deleted.
 fn cleanup_orphan_animation_delays(
@@ -904,6 +1048,7 @@ fn cleanup_orphan_animation_delays(
     }
     edits.extend(extra);
 }
+
 
 /// Collect `var(--name...)` custom property names from a CSS snippet.
 fn extract_var_refs(snippet: &str) -> Vec<String> {
@@ -1350,6 +1495,7 @@ fn cleanup_orphan_z_lifts(
     }
     edits.extend(extra);
 }
+
 
 /// Dead-code cleanup (Item 4): never leave behind an empty `{ }` CSS rule, an
 /// orphan invisible `::before`/`::after` pseudo-element, or a paintless
@@ -1816,94 +1962,178 @@ fn parse_color_with_rules(raw: &str, rules: &[CssRuleSpan]) -> Option<Rgba> {
     None
 }
 
-fn element_own_bg_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option<Rgba> {
+enum AncBg {
+    Solid(Rgba),
+    Unresolved,
+    None,
+}
+
+fn is_non_color_tw_bg_utility(spec: &str) -> bool {
+    matches!(
+        spec,
+        "transparent"
+            | "none"
+            | "current"
+            | "inherit"
+            | "cover"
+            | "contain"
+            | "auto"
+            | "center"
+            | "top"
+            | "bottom"
+            | "left"
+            | "right"
+            | "left-top"
+            | "left-bottom"
+            | "right-top"
+            | "right-bottom"
+            | "fixed"
+            | "local"
+            | "scroll"
+            | "no-repeat"
+            | "repeat"
+            | "repeat-x"
+            | "repeat-y"
+            | "repeat-round"
+            | "repeat-space"
+    ) || spec.starts_with("clip-")
+        || spec.starts_with("origin-")
+        || spec.starts_with("opacity-")
+        || spec.starts_with("blend-")
+        || spec.starts_with("[length:")
+        || spec.starts_with("[size:")
+        || spec.starts_with("[position:")
+}
+
+fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg {
+    let is_text_clipped = el
+        .style()
+        .get("backgroundClip")
+        .is_some_and(|v| v.eq_ignore_ascii_case("text"))
+        || el
+            .style()
+            .get("webkitBackgroundClip")
+            .is_some_and(|v| v.eq_ignore_ascii_case("text"));
+
+    // Any ancestor painting a gradient or image covers lower ancestors with an unproven surface.
+    if !is_text_clipped {
+        if let Some(bg_img) = el.style().get("backgroundImage") {
+            let lower = bg_img.to_ascii_lowercase();
+            if lower.contains("gradient(") || lower.contains("url(") {
+                return AncBg::Unresolved;
+            }
+        }
+    }
     if let Some(raw) = el.style().get("backgroundColor") {
-        if let Some(c) = parse_color_with_rules(raw, rules) {
-            if c.alpha_or_one() >= 0.5 {
-                return Some(c);
+        let lower = raw.trim().to_ascii_lowercase();
+        if !lower.is_empty()
+            && !matches!(
+                lower.as_str(),
+                "transparent" | "none" | "initial" | "inherit" | "unset" | "rgba(0, 0, 0, 0)" | "rgba(0,0,0,0)"
+            )
+        {
+            if let Some(c) = parse_color_with_rules(raw, rules) {
+                if c.alpha_or_one() >= 0.85 {
+                    return AncBg::Solid(c);
+                }
+            } else {
+                return AncBg::Unresolved;
             }
         }
     }
     if let Some(style_attr) = el.get_attribute("style") {
         for d in crate::css_spans::parse_inline_decls_spanned(style_attr, 0) {
-            if matches!(d.prop_lower.as_str(), "background-color" | "background") {
+            let val_lower = d.value_raw.trim().to_ascii_lowercase();
+            if matches!(d.prop_lower.as_str(), "background" | "background-image")
+                && !is_text_clipped
+                && (val_lower.contains("gradient(") || val_lower.contains("url("))
+            {
+                return AncBg::Unresolved;
+            }
+            if matches!(d.prop_lower.as_str(), "background-color" | "background")
+                && !val_lower.is_empty()
+                && !matches!(
+                    val_lower.as_str(),
+                    "transparent" | "none" | "initial" | "inherit" | "unset"
+                )
+            {
                 if let Some(c) = parse_color_with_rules(&d.value_raw, rules) {
-                    if c.alpha_or_one() >= 0.5 {
-                        return Some(c);
+                    if c.alpha_or_one() >= 0.85 {
+                        return AncBg::Solid(c);
                     }
+                } else {
+                    return AncBg::Unresolved;
                 }
             }
         }
     }
     if let Some(cls) = el.get_attribute("class") {
-        let mut has_bg_grad = false;
-        let mut grad_from_color: Option<Rgba> = None;
+        let has_clip_text_cls = cls.split_whitespace().any(|t| t == "bg-clip-text");
         for tok in cls.split_whitespace() {
             if tok.contains(':') {
                 continue;
             }
-            if tok.starts_with("bg-gradient-to-") || tok.starts_with("bg-[linear-gradient(") {
-                has_bg_grad = true;
-                continue;
-            }
-            if let Some(spec) = tok.strip_prefix("from-") {
-                if grad_from_color.is_none() {
-                    if let Some(c) = parse_tailwind_color_spec(spec) {
-                        if c.alpha_or_one() >= 0.5 {
-                            grad_from_color = Some(c);
-                        }
-                    }
-                }
-                continue;
+            if !has_clip_text_cls
+                && (tok.starts_with("bg-gradient-to-")
+                    || tok.starts_with("bg-linear-to-")
+                    || tok.starts_with("bg-radial")
+                    || tok.starts_with("bg-conic")
+                    || tok.starts_with("bg-[linear-gradient(")
+                    || tok.starts_with("bg-[radial-gradient(")
+                    || tok.starts_with("bg-[url("))
+            {
+                return AncBg::Unresolved;
             }
             if let Some(spec) = tok.strip_prefix("bg-") {
-                if !spec.starts_with("gradient")
-                    && !spec.starts_with("clip-")
-                    && !spec.starts_with("[linear-gradient")
-                    && !spec.starts_with("[radial-gradient")
-                    && !spec.starts_with("[length:")
-                    && !spec.starts_with("[size:")
-                {
-                    if let Some(c) = parse_tailwind_color_spec(spec) {
-                        if c.alpha_or_one() >= 0.5 {
-                            return Some(c);
-                        }
-                    }
+                if is_non_color_tw_bg_utility(spec) {
+                    continue;
                 }
-            }
-        }
-        if has_bg_grad {
-            if let Some(c) = grad_from_color {
-                return Some(c);
+                if let Some(c) = parse_tailwind_color_spec(spec) {
+                    if c.alpha_or_one() >= 0.85 {
+                        return AncBg::Solid(c);
+                    }
+                } else {
+                    // Unrecognized Tailwind color token (e.g. `bg-background`, `bg-card`):
+                    // cannot prove the background color statically.
+                    return AncBg::Unresolved;
+                }
             }
         }
     }
-    None
+    AncBg::None
 }
 
-/// Resolve the effective background color behind `el` for text readability checks,
-/// checking cascaded backgrounds, `var(--..., fallback)` fills, and Tailwind `bg-*`
-/// classes on ancestors before falling back to `dark_page` (#42, #57).
+fn element_own_bg_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option<Rgba> {
+    match element_own_bg_probe(el, rules) {
+        AncBg::Solid(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Resolve a **proven** opaque background color behind `el` for text readability checks.
+/// Returns `None` whenever an ancestor paints a gradient/image/unresolvable custom color
+/// or the background cannot be resolved (R8 #37: skip rather than guess).
 pub fn resolve_bg_for_text(
     el: &StaticElement<'_>,
-    dark_page: bool,
     rules: &[CssRuleSpan],
-) -> Rgba {
+) -> Option<Rgba> {
     let mut cur = el.parent_element();
     while let Some(anc) = cur {
-        if let Some(c) = element_own_bg_color(&anc, rules) {
-            return c;
+        match element_own_bg_probe(&anc, rules) {
+            AncBg::Solid(c) => return Some(c),
+            AncBg::Unresolved => return None,
+            AncBg::None => {}
         }
         cur = anc.parent_element();
     }
-    if let Some(bg) = resolve_background(el, None) {
-        return bg;
+    let Some(parent) = el.parent_element() else {
+        return None;
+    };
+    let info = resolve_background_info(&parent, None);
+    if info.unresolved {
+        return None;
     }
-    if dark_page {
-        Rgba { r: 15.0, g: 23.0, b: 42.0, a: Some(1.0) }
-    } else {
-        Rgba { r: 255.0, g: 255.0, b: 255.0, a: Some(1.0) }
-    }
+    info.color
 }
 
 fn element_explicit_text_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option<Rgba> {
@@ -2044,14 +2274,10 @@ fn lookup_custom_prop_color(var_name: &str, ctx: &CssRewriteCtx<'_>) -> Option<R
     None
 }
 
-/// Choose the dominant readable gradient stop against `bg` (preferring the first stop
-/// if it passes `min_cr`, else the highest-contrast stop meeting `min_cr`).
+/// Choose the gradient stop with the **best** WCAG contrast against `bg` meeting
+/// `min_cr` (R8 #37, #39: prefer the higher-contrast stop, e.g. `#111` over `#828282`,
+/// never the lightest or first stop blindly).
 pub fn pick_readable_stop(stops: &[Rgba], bg: &Rgba, min_cr: f64) -> Option<Rgba> {
-    if let Some(first) = stops.first() {
-        if contrast_ratio(first, bg) >= min_cr {
-            return Some(*first);
-        }
-    }
     stops
         .iter()
         .copied()
@@ -2104,40 +2330,58 @@ fn decide_css_gradient_fallback_color(
         .unwrap_or("");
     let stops = extract_css_gradient_stops(grad_val, ctx);
 
-    let first_el = &matched_els[0];
-    let bg = resolve_bg_for_text(first_el, ctx.dark_page, ctx.stylesheet_rules);
-    let min_cr = min_text_contrast_for_element(first_el);
+    // Every matched element must have a proven resolvable background (R8 #37).
+    let mut resolved_bgs: Vec<(Rgba, f64)> = Vec::with_capacity(matched_els.len());
+    for el in matched_els {
+        let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
+            return Err(());
+        };
+        resolved_bgs.push((ebg, min_text_contrast_for_element(el)));
+    }
 
-    let all_in_readable_heading = matched_els.iter().all(|el| {
-        let ebg = resolve_bg_for_text(el, ctx.dark_page, ctx.stylesheet_rules);
-        let mcr = min_text_contrast_for_element(el);
-        parent_heading_has_proven_readable_ink(el, &ebg, mcr, ctx.stylesheet_rules)
-    });
+    let all_in_readable_heading = matched_els
+        .iter()
+        .zip(resolved_bgs.iter())
+        .all(|(el, (ebg, mcr))| {
+            parent_heading_has_proven_readable_ink(el, ebg, *mcr, ctx.stylesheet_rules)
+        });
     if all_in_readable_heading {
         return Ok(None);
     }
 
-    // Prefer writing an explicit contrast-verified dominant stop color rather than
-    // relying on implicit inheritance (#42 cochat.ai/pricing/, #57 myrecomy.com).
-    if let Some(best) = pick_readable_stop(&stops, &bg, min_cr) {
-        let ok_for_all = matched_els.iter().all(|el| {
-            let ebg = resolve_bg_for_text(el, ctx.dark_page, ctx.stylesheet_rules);
-            let mcr = min_text_contrast_for_element(el);
-            contrast_ratio(&best, &ebg) >= mcr
-        });
-        if ok_for_all {
-            return Ok(Some(best));
-        }
+    // Pick the gradient stop with the highest worst-case contrast across all matched
+    // elements (meeting every element's contrast threshold) (#42, #57, R8 #37, #39).
+    let best_stop = stops
+        .iter()
+        .copied()
+        .filter_map(|stop| {
+            let mut min_seen = f64::INFINITY;
+            for (ebg, mcr) in &resolved_bgs {
+                let cr = contrast_ratio(&stop, ebg);
+                if cr < *mcr {
+                    return None;
+                }
+                if cr < min_seen {
+                    min_seen = cr;
+                }
+            }
+            Some((stop, min_seen))
+        })
+        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(c, _)| c);
+    if let Some(best) = best_stop {
+        return Ok(Some(best));
     }
 
     // Fall back to inheritance only when an explicit ancestor text color is proven
     // readable against the resolved background on every matched element.
-    let all_inherited_readable = matched_els.iter().all(|el| {
-        let ebg = resolve_bg_for_text(el, ctx.dark_page, ctx.stylesheet_rules);
-        let mcr = min_text_contrast_for_element(el);
-        resolve_inherited_text_color(el, ctx.stylesheet_rules)
-            .is_some_and(|c| contrast_ratio(&c, &ebg) >= mcr)
-    });
+    let all_inherited_readable = matched_els
+        .iter()
+        .zip(resolved_bgs.iter())
+        .all(|(el, (ebg, mcr))| {
+            resolve_inherited_text_color(el, ctx.stylesheet_rules)
+                .is_some_and(|c| contrast_ratio(&c, ebg) >= *mcr)
+        });
     if all_inherited_readable {
         return Ok(None);
     }
@@ -2447,6 +2691,16 @@ fn check_rule_gradient_text(
                     "gradient-text",
                     "remove-css-decl",
                     format!("remove dead `{}` paired with text gradient on {}", d.prop_lower, rule.selector),
+                    edits,
+                );
+            }
+            prop if is_tw_gradient_prop(prop) => {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-orphan-custom-prop",
+                    format!("remove dead Tailwind gradient variable `{}` on {}", d.prop_lower, rule.selector),
                     edits,
                 );
             }

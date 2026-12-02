@@ -1819,7 +1819,7 @@ fn strip_non_state_tw_variant(tok: &str) -> Option<&str> {
 fn decide_tailwind_gradient_fallback(
     el: &StaticElement<'_>,
     class_val: &str,
-    dark_page: bool,
+    _dark_page: bool,
     stylesheet_rules: &[CssRuleSpan],
 ) -> Result<Option<String>, &'static str> {
     let tokens: Vec<&str> = class_val.split_whitespace().collect();
@@ -1831,16 +1831,17 @@ fn decide_tailwind_gradient_fallback(
         return Ok(None);
     }
 
-    let bg = resolve_bg_for_text(el, dark_page, stylesheet_rules);
+    let Some(bg) = resolve_bg_for_text(el, stylesheet_rules) else {
+        return Err("cannot prove background color behind gradient text");
+    };
     let min_cr = min_text_contrast_for_element(el);
     if parent_heading_has_proven_readable_ink(el, &bg, min_cr, stylesheet_rules) {
         return Ok(None);
     }
 
-    // Collect candidate Tailwind stops in dominant order (`from-*`, `via-*`, `to-*`),
-    // ignoring `dark:`/`sm:` prefixed overrides when picking the base color.
-    // Prefer writing an explicit contrast-verified dominant stop color (#57 myrecomy.com)
-    // instead of relying on uncertain inheritance.
+    // Collect candidate Tailwind stops (`from-*`, `via-*`, `to-*`), ignoring `dark:`/`sm:`
+    // prefixed overrides, and pick the stop with the **best** WCAG contrast against `bg`
+    // (R8 #37, #39).
     let mut stops: Vec<(String, Rgba)> = Vec::new();
     for prefix in ["from-", "via-", "to-"] {
         for &tok in &tokens {
@@ -1856,9 +1857,6 @@ fn decide_tailwind_gradient_fallback(
                 }
             }
         }
-    }
-    if let Some((cls, _)) = stops.first().filter(|(_, c)| contrast_ratio(c, &bg) >= min_cr) {
-        return Ok(Some(cls.clone()));
     }
     if let Some((cls, _)) = stops
         .iter()
