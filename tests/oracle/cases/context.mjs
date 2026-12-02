@@ -252,6 +252,35 @@ const cases = [
   },
   { id: 'context-empty', verb: 'context', workspace: 'ctx-empty', env: env(), files: IMPECCABLE_FILES },
   { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
+  // The stable path for a user who never opts in (REN-2841, recorded against
+  // main's binary before channels): the same UPDATE_AVAILABLE text, and no beta
+  // cache file, directive or request. One case has a newer stable cached; one
+  // has no cache and an unreachable host, so the check runs and writes only the
+  // stable file.
+  ...[
+    ['context-update-stable-unchanged-notice', { lastCheck: 0, latestVersion: '4.14.1' }],
+    ['context-update-stable-unchanged-quiet', null],
+  ].map(([id, cache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      if (cache) write(ws, 'update-check.json', JSON.stringify(cache));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_CHANNEL: null,
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+    }),
+    files: ['update-check-beta.json', '.oracle-home/.impeccable/config.json'],
+  })),
   // Release channels (REN-2841). The installed skill is 4.14.0 and the update
   // host is unreachable, so the cached versions decide. Stable reads
   // update-check.json (shared with engines before channels) and is never told
