@@ -373,6 +373,22 @@ b { font-weight: 500; }
 .seg button { height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 9px; font-size: 13px; color: var(--muted); }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed="true"] { background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px oklch(13% 0 0 / .12); }
+
+/* Scan's two lenses, Design and Alignment (REN-2750), and the Alignment lens: the edges that are off, one row each. */
+.seg.lens { grid-template-columns: 1fr 1fr; margin-bottom: 4px; }
+.align { flex: 1 0 auto; display: flex; flex-direction: column; }
+.align-hd { margin: 40px 0 20px; }
+.align[data-state="checking"] .align-hd { color: var(--muted); }
+.align-rows { border-top: 1px solid var(--rule); margin-bottom: 20px; }
+.align-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 11px 10px; margin: 0 -10px; border-bottom: 1px solid var(--rule); border-radius: 3px; cursor: default; outline: none; }
+.align-rows li:hover, .align-rows li:focus-visible { background: var(--paper-deep); }
+.align-rows li:focus-visible { box-shadow: inset 0 0 0 2px oklch(46% .08 188); }
+.align-name { color: var(--ink); font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.align-acts { display: flex; margin-top: 12px; }
+/* The quiet button's ink, not its padding, meets the gold button's right edge, as Scan's does (shared/scan.css). */
+.align-acts .btn-quiet { margin-right: -10px; }
 .chips { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }
 /* A chip's meaning: its title on hover; under the chips while it has keyboard focus. */
 .need-line { display: none; }

@@ -256,12 +256,99 @@ const scanTop = ({ withCog = false } = {}) => el('div', { class: 'top' },
 /** The screens that show Scan: its own, and every one before Pro, where it leads as the popup's did. */
 const SCANS = new Set(['scan', 'signed-out', 'not-pro', 'terminal']);
 
-/** Scan, from the home's tools, with the way back. */
+/**
+ * Scan, from the home's tools, with the way back. Signed in, it has two lenses: Design (the detector) and Alignment
+ * (REN-2750, the align instrument). Only this screen has them, so no screen before sign-in shows Alignment at all.
+ */
 function scan() {
+  const back = () => { leaveAlign(); pre.screen = pre.back ?? 'home'; render(); };
+  const alignment = pre.lens === 'alignment';
   return [
-    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', () => { pre.screen = pre.back ?? 'home'; render(); }), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
-    scanBox(),
+    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', back), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
+    el('div', { class: 'seg lens', role: 'group', 'aria-label': COPY.top.scan }, ['design', 'alignment'].map((lens) => el('button', {
+      type: 'button', 'data-act': `lens-${lens}`, 'aria-pressed': (pre.lens ?? 'design') === lens ? 'true' : 'false',
+      onclick: () => { if ((pre.lens ?? 'design') === lens) return; if (lens === 'design') leaveAlign(); pre.lens = lens; render(); if (lens === 'alignment') void checkAlign(); },
+    }, COPY.lens[lens]))),
+    alignment ? alignBox() : scanBox(),
   ];
+}
+
+/* ------------------------------ alignment (REN-2750) ------------------------------ */
+
+/**
+ * The Alignment lens: `{ tab, state, measurement, why }`, state `checking`, `found`, `clean` or `failed`. Opening it
+ * checks the front tab at once, as Scan scans; the page then marks only its edges that are off (content/align-overlay.js),
+ * and a row hovered or focused dims the page around that one miss and magnifies it.
+ */
+let aligned = null;
+let alignTurn = 0;
+
+async function checkAlign() {
+  const turn = ++alignTurn;
+  // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (turn !== alignTurn) return;
+  if (tab?.id == null) { aligned = { tab: null, state: 'failed' }; render(); return; }
+  // `page`: the panel's own idea of the page (`hereUrl`, which follows navigations), so another page is noticed.
+  aligned = { tab: tab.id, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
+  render();
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'align', tabId: tab.id })).catch(() => null);
+  if (turn !== alignTurn) return;
+  if (answer?.ok !== true || !answer.measurement) { aligned = { ...aligned, state: 'failed' }; render(); return; }
+  const findings = answer.measurement.findings ?? [];
+  aligned = { ...aligned, state: findings.length ? 'found' : 'clean', measurement: answer.measurement };
+  render();
+  void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-show', tabId: tab.id, measurement: answer.measurement })).catch(() => undefined);
+}
+
+/** Off the page: leaving the lens, the screen, or the tab takes its marks away. */
+function leaveAlign() {
+  alignTurn += 1;
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  aligned = null;
+  pre.lens = 'design';
+}
+
+/** A row's miss, alone on the page: asked for a moment after the pointer or focus settles, as a capture is not free. */
+let focusFor = null;
+function focusMiss(index) {
+  clearTimeout(focusFor);
+  focusFor = setTimeout(() => { if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-focus', tabId: aligned.tab, index })).catch(() => undefined); }, 120);
+}
+function blurMiss() {
+  clearTimeout(focusFor);
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-blur', tabId: aligned.tab })).catch(() => undefined);
+}
+
+/** A page, apart from its fragment: a jump within it keeps the check, another page does not. */
+const pageOf = (url) => String(url ?? '').split('#')[0];
+
+function alignBox() {
+  // Another tab came to the front, or this one went to another page: a check of its own (checkAlign clears the
+  // last one's marks first), never the old page's fixes.
+  const moved = aligned && aligned.tab !== null && aligned.state !== 'checking'
+    && ((here !== undefined && aligned.tab !== here) || pageOf(hereUrl) !== aligned.page);
+  if (moved) { aligned = { ...aligned, state: 'checking', measurement: null }; queueMicrotask(() => void checkAlign()); }
+  const state = aligned?.state ?? 'checking';
+  const findings = aligned?.measurement?.findings ?? [];
+  const head = { checking: COPY.align.checking, found: COPY.align.off(findings.length), clean: COPY.align.clean, failed: COPY.align.failed }[state];
+  const copy = button('align-copy', COPY.align.copy, 'gold full', async () => {
+    try { await navigator.clipboard.writeText(COPY.align.forAgent(aligned.url, findings)); } catch { return; }
+    copy.textContent = COPY.align.copied;
+    setTimeout(() => { copy.textContent = COPY.align.copy; }, 1600);
+  });
+  return el('div', { class: 'align', 'data-state': state },
+    el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
+    state === 'found' ? el('ul', { class: 'align-rows' }, findings.map((f, i) => el('li', {
+      tabindex: '0', 'data-miss': String(i),
+      onmouseenter: () => focusMiss(i), onmouseleave: blurMiss, onfocus: () => focusMiss(i), onblur: blurMiss,
+    }, el('span', { class: 'align-name', text: f.subject?.label || f.subject?.selector || '' }),
+    el('span', { class: 'align-sel', text: f.fix?.selector ?? f.subject?.selector ?? '' }),
+    el('span', { class: 'align-fix', text: `${f.fix?.px ?? f.measure?.value}px ${COPY.align.arrow[f.fix?.direction] ?? ''}` })))) : null,
+    state === 'found' ? copy : null,
+    state === 'checking' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('align-again', COPY.align.again, 'quiet', () => { void checkAlign(); })),
+  );
 }
 
 function button(action, text, kind = 'sec', onclick = () => act(action)) {
@@ -1351,6 +1438,8 @@ const SCREENS = { loading, walking: walkingScreen, end, terminal, 'signed-out': 
 function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
+  // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
+  if (shown !== 'scan' && (aligned || pre.lens === 'alignment')) leaveAlign();
   // The account popover belongs to the home, and signed out to that screen: another screen closes it.
   if (shown !== 'home' && shown !== 'loading' && shown !== 'signed-out') pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -1367,7 +1456,8 @@ function render() {
   body.dataset.reason = view.state === 'failed' ? view.failure?.reason ?? '' : '';
   app.className = `screen screen-${shown}`;
   // Scan's box lives in the page, not in a screen: put it back in the body before the screens are swapped, or it goes with them.
-  if (!SCANS.has(shown)) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
+  // The Alignment lens draws in its place, so it goes back too.
+  if (!SCANS.has(shown) || (shown === 'scan' && pre.lens === 'alignment')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
   // A step list the person scrolled away from its top (the current step) stays where they put it as new steps come.
   const list = app.querySelector('.sofar');
   const kept = list && list.scrollTop > 4 ? { top: list.scrollTop, height: list.scrollHeight } : null;
@@ -1478,7 +1568,7 @@ async function start() {
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && site)) && !isLive(view)) render(); } });
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || pre.lens === 'alignment'))) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
@@ -1492,6 +1582,8 @@ async function start() {
 }
 
 // The panel closing ends the mic: the recognition and the stream the bars read.
+// The panel closing ends the Alignment lens too: its marks, spotlight and the detector's hidden outlines leave the page.
 addEventListener('pagehide', () => hush());
+addEventListener('pagehide', () => { if (aligned || pre.lens === 'alignment') leaveAlign(); });
 
 void start();
