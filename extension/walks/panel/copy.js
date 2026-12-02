@@ -21,7 +21,21 @@ export const COPY = {
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'personas try your app and say where they got stuck, and your agents can use this browser.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
   /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
-  lens: { design: 'Design', alignment: 'Alignment' },
+  lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
+  /** The Views lens: what is on screen, five ways. Hover one to see it on the page. */
+  views: {
+    drawing: 'Drawing what’s on screen…',
+    drawn: 'See the page five ways.',
+    failed: 'Couldn’t draw this page.',
+    again: 'Look again',
+    kinds: {
+      squint: ['Squint', 'What stands out first'],
+      gray: ['Gray', 'Contrast without color'],
+      notan: ['Notan', 'Light and dark masses'],
+      weight: ['Weight', 'Where the eye lands'],
+      mirror: ['Mirror', 'Balance, flipped'],
+    },
+  },
   align: {
     checking: 'Checking how edges line up…',
     off: (n) => (n === 1 ? '1 edge is off by a few pixels.' : `${n} edges are off by a few pixels.`),
