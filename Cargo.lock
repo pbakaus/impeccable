@@ -690,6 +690,7 @@ version = "0.1.34"
 dependencies = [
  "impeccable-common",
  "impeccable-core",
+ "libc",
  "once_cell",
  "regex",
  "serde",
