@@ -395,6 +395,23 @@ fn detect(
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
 ) -> i32 {
     use std::io::Write;
+    let wants_help = args.iter().any(|a| a == "--help");
+    if !wants_help {
+        if args.iter().any(|a| a == "--fix") {
+            return impeccable_distill::run_detect_fix(args, io);
+        }
+        if args.iter().any(|a| a == "--write") {
+            io.err("Error: --write requires --fix\n");
+            return 1;
+        }
+        if args
+            .iter()
+            .any(|a| a == "--rule" || a.starts_with("--rule="))
+        {
+            io.err("Error: --rule requires --fix\n");
+            return 1;
+        }
+    }
     // Most runs can't upload (not signed in, CI, opted out): those don't
     // pay for a report.
     if !impeccable_account::health::wanted(io) {

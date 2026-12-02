@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Dark Glow Cases</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #0b0f19; color: #f8fafc; }
+    .grid { display: flex; flex-direction: column; gap: 20px; max-width: 640px; }
+    /* SHOULD REWRITE #1: pure chromatic glow box-shadow */
+    .glow-card {
+      background: #111827;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 0 28px rgba(99, 102, 241, 0.55);
+    }
+    /* SHOULD REWRITE #2: multi-layer shadow: strip glow, KEEP neutral elevation */
+    .multi-shadow-card {
+      background: #111827;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), 0 0 24px rgba(34, 211, 238, 0.5);
+    }
+    /* SHOULD REWRITE #3: chromatic text-shadow glow */
+    .glow-heading {
+      font-size: 32px;
+      margin: 0;
+      text-shadow: 0 0 18px rgba(168, 85, 247, 0.7);
+    }
+    /* MUST NOT TOUCH #1: keyboard focus indicator */
+    .primary-btn {
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+    }
+    .primary-btn:focus-visible {
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5), 0 0 14px rgba(59, 130, 246, 0.45);
+    }
+    /* MUST NOT TOUCH #2: brand logo tile */
+    .brand-tile {
+      width: 48px;
+      height: 48px;
+      background: #1e293b;
+      border-radius: 10px;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
+    }
+    /* MUST NOT TOUCH #3: small status LED indicator */
+    .status-led {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #22c55e;
+      box-shadow: 0 0 10px rgba(34, 197, 94, 0.7);
+    }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="brand-tile" aria-label="Brand mark"></div>
+    <h1 class="glow-heading">Observability Console</h1>
+    <div class="glow-card">
+      <h3>Trace Ingestion</h3>
+      <p>1.2M spans per second.</p>
+    </div>
+    <div class="multi-shadow-card">
+      <h3>Query Engine</h3>
+      <p>Sub-second rollups over 30-day windows.</p>
+    </div>
+    <button class="primary-btn">Inspect</button>
+    <span class="status-led" role="status" aria-label="Healthy"></span>
+  </div>
+</body>
+</html>
