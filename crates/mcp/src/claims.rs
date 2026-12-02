@@ -215,7 +215,10 @@ impl Driver {
         let mut early = Vec::new();
         loop {
             let on = self.door.switch();
-            lock(&self.shared).finding = false;
+            // On, the session is still being found until its lease exists; otherwise calls stop waiting for it.
+            if on != Some(true) {
+                lock(&self.shared).finding = false;
+            }
             match on {
                 Some(true) => break,
                 Some(false) => return,
@@ -236,10 +239,15 @@ impl Driver {
             place.installation = installation(&place.home);
         }
         if place.installation.is_none() {
+            lock(&self.shared).finding = false;
             return;
         }
         let seed = u64::from_str_radix(&self.instance[..16], 16).unwrap_or(1);
-        lock(&self.shared).lease = Some(Lease::new(place.name.clone(), seed));
+        {
+            let mut s = lock(&self.shared);
+            s.lease = Some(Lease::new(place.name.clone(), seed));
+            s.finding = false;
+        }
         // Claimed at once when the inbox already has a name.
         let mut queued = std::iter::once((In::Event(Event::Tick), 0)).chain(early.into_iter().map(|m| (m, 1)));
         loop {
