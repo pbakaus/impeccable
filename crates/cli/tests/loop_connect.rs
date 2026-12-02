@@ -223,7 +223,7 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
     // No agent signs in on its own: one CLI sign-in serves every agent's server.
-    assert!(said.contains("Sign in: run impeccable login.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
+    assert!(said.contains("Sign in: run `npx impeccable login`.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
 
     // The MCP server: the local one, for both agents, in their own files.
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -580,7 +580,7 @@ fn loops_staging_server_is_the_one_every_entry_names() {
     let staging = "https://api.staging.impeccable.style";
     assert_eq!(claude_entry(&b.home().join(".claude.json"))["env"]["IMPECCABLE_ACCOUNT_URL"], staging);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["agents"][0]["signIn"], format!("run IMPECCABLE_ACCOUNT_URL={staging} impeccable login."));
+    assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable login`."));
     // Status agrees: the entry is the one Loop's server needs.
     let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     assert_eq!(status["account"], staging);
@@ -1220,7 +1220,7 @@ exit 0
     let said = text(&b.run(&["loop", "connect", "--agent", "claude"]));
     assert!(
         said.contains("Claude Code: connected.")
-            && said.contains("Sign in: run impeccable login."),
+            && said.contains("Sign in: run `npx impeccable login`."),
         "{said}"
     );
     assert!(!said.contains("Codex"), "{said}");
@@ -1679,7 +1679,7 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         let out = b.run(&args);
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["agents"][0]["signIn"], "run impeccable login.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
         let read = |file: &str| -> serde_json::Value {
             serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
         };
@@ -1820,7 +1820,7 @@ fn copilot_connect_roundtrip_merges_and_gates_hooks() {
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["agents"][0]["then"], serde_json::json!([FOLLOW_UP]));
-        assert_eq!(report["agents"][0]["signIn"], "run impeccable login.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
         let mcp: serde_json::Value = serde_json::from_slice(&fs::read(root.join("mcp-config.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"], serde_json::json!({"other":{"url":"https://other"},"impeccable":{"type":"local","command":b.launcher(),"args":["mcp"],"env":{"IMPECCABLE_ACCOUNT_URL":ACCOUNT},"tools":["*"]}}));
         if wake {

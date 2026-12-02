@@ -2546,7 +2546,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   impeccable --env … -- <command> mcp`), Cursor `{command, args, env}`, Copilot `{type: "local",
   command, args, env, tools: ["*"]}`, opencode `{type: "local", command: [<command>, "mcp"],
   environment, enabled: true}`. It works under the CLI's own sign-in (`impeccable mcp` above), so
-  no agent signs in on its own; `signIn` is `run impeccable login.` (with the variable for
+  no agent signs in on its own; `signIn` is ``run `npx impeccable login`.`` (with the variable for
   staging) while the CLI isn't signed in to that account, else null. The account is
   `IMPECCABLE_ACCOUNT_URL` when set (Loop sets it when it runs connect), else the installed
   Loop's: its Settings pick (`impeccable.server`, `staging` or `production`, in
@@ -2844,9 +2844,9 @@ Exact output strings:
 - `<name> is now this project's design system.`, then `Wrote DESIGN.md and .impeccable/design.json.` and `Next: ask your agent for your next page, like /impeccable craft a pricing page. It builds in <name>.`
 - `<file> already exists, so nothing was written. To merge this world into it, run impeccable world <id> --print and fold its DESIGN.md into yours.`
 - `"<id>" isn't a world id. Copy the id from the world in the Impeccable worlds catalog.`
-- `Using a world needs your Impeccable account. Run npx impeccable login, then try again.`
-- `Your sign-in expired. Run npx impeccable login, then try again.`
-- `Using a world needs a fresh sign-in. Run npx impeccable login, then try again.`
+- `` Using a world needs your Impeccable account. Run `npx impeccable login`. ``
+- `` Your sign-in expired. Run `npx impeccable login`. ``
+- `` Using a world needs a fresh sign-in. Run `npx impeccable login`. ``
 - `The world <id> needs Pro. See impeccable.style/pricing`
 - `No world has the id <id>. Copy the id from the world in the Impeccable worlds catalog.`
 - `Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.`
@@ -3141,6 +3141,17 @@ there is no sign-in, it expired or the service ended it, it cannot be read, or
 it lacks a scope the service now offers (the case every "needs a fresh
 sign-in" notice sends here). `--force` always signs in again. The first scan
 below runs after either kind of success.
+
+## Sign-in failures name the command (REN-2669)
+
+Every sign-in failure ends with the command that fixes it: `<self> login`,
+where `<self>` is the launcher `IMPECCABLE_SELF` names (spelled as
+`launcher::spell_self` spells it), else `npx impeccable`. `login` prints
+``Sign-in failed: {error}. Run `<self> login`.``; the browser tab of a
+sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
+in your terminal:` and the command; `whoami` prints ``Not signed in. Run
+`<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
+taste and journeys sign-in lines end the same way.
 
 ## `login`: the first scan of a repository
 
@@ -3579,7 +3590,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 - **No browser** (`SSH_CONNECTION` or `SSH_TTY` set, `IMPECCABLE_NO_BROWSER`
   set to `1`, `true`, `yes` or `on` as `impeccable login` reads it, or Linux
   without `DISPLAY`/`WAYLAND_DISPLAY`): no wait, and the tool error result is the one
-  line ``Sign in again: run `impeccable login` ``.
+  line ``Sign in again: run `npx impeccable login` ``.
 - **Each agent its own asker.** Every agent on the machine shares the CLI's
   one sign-in, so a `needs_you.*` call whose arguments carry no `from` is sent
   with `from` set to the `clientInfo.name` the agent gave at `initialize`

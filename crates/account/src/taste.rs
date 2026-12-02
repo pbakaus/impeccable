@@ -100,16 +100,19 @@ pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
     0
 }
 
-const LOGIN: &str = "Run impeccable login to sign in with taste access.";
+/// Taste needs a sign-in that granted it.
+pub(crate) fn login_needed(env: &std::collections::HashMap<String, String>) -> String {
+    format!("Taste needs a sign-in with taste access. {}", crate::next_step::run_login(env))
+}
 
 /// Foreground reads and the detached worker share validators, fallback and locks.
 fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     let repository = crate::health::github_repository(&io.cwd.to_string_lossy());
     let account = Account::from_env(&io.env)?;
     let store = Store::new(&account);
-    let state = store.state().filter(|s| s.signed_in && s.taste).ok_or(LOGIN)?;
-    let mut session = load_session(&account).ok_or(LOGIN)?;
-    if !session.state.taste || session.state.login != state.login { return Err(LOGIN.into()); }
+    let state = store.state().filter(|s| s.signed_in && s.taste).ok_or_else(|| login_needed(&io.env))?;
+    let mut session = load_session(&account).ok_or_else(|| login_needed(&io.env))?;
+    if !session.state.taste || session.state.login != state.login { return Err(login_needed(&io.env)); }
     let path = account.home.join(taste::cache_name(focus));
     let snapshot = taste::read(&path);
     let previous = snapshot.clone().filter(|v| v["issuer"] == account.issuer && v["repository"].as_str() == repository.as_deref());
@@ -129,10 +132,10 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     // Order installation/deletion with logout and reject a replaced sign-in.
     let lock = store.lock()?;
     match held(&state, store.state().as_ref()) {
-        Held::Replaced => return Err(LOGIN.into()),
+        Held::Replaced => return Err(login_needed(&io.env)),
         Held::Revoked => {
             store.clear_taste(&lock);
-            return Err(LOGIN.into());
+            return Err(login_needed(&io.env));
         }
         Held::Current => {}
     }
@@ -146,9 +149,9 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
         Ok((304, _, _)) => previous.map(|mut v| { v["fetchedAt"] = now().into(); v }).ok_or_else(|| "No cached taste for this revision.".to_string()),
         Err(SessionError::Api(ApiError::Status { status: 403 | 404, .. })) => {
             store.clear_taste_holding(&taste_lock);
-            return Err(LOGIN.into());
+            return Err(login_needed(&io.env));
         }
-        Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. })) => return Err(LOGIN.into()),
+        Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. })) => return Err(login_needed(&io.env)),
         Err(error) => return Err(error.to_string()),
         _ => return Err("The account service returned invalid taste.".into()),
     }?;
@@ -320,7 +323,7 @@ fn read_command(args: &[String], io: &Io) -> Result<Value, String> {
     }
     if opted_out(io) { return Ok(json!("Taste is off.")); }
     let account = Account::from_env(&io.env)?;
-    let state = Store::new(&account).state().filter(|s| s.signed_in).ok_or(LOGIN)?;
+    let state = Store::new(&account).state().filter(|s| s.signed_in).ok_or_else(|| login_needed(&io.env))?;
     if !state.taste { return Ok(json!("Taste is off.")); }
     let value = refresh(focus, io)?;
     if value["state"] == "paused" { return Ok(json!("Taste is off.")); }
@@ -375,13 +378,13 @@ fn note_body(args: &[String], io: &Io) -> Result<Value, String> {
 fn note(args: &[String], io: &Io) -> Result<Value, String> {
     let body = note_body(args, io)?;
     if opted_out(io) { return Err("Taste is disabled by IMPECCABLE_NO_TASTE.".into()); }
-    let login = "Run impeccable login to sign in with taste access.";
+    let login = login_needed(&io.env);
     let account = Account::from_env(&io.env)?;
     let mut session = Session::load_quietly(&account).map_err(|e| match e {
-        SessionError::NotSignedIn | SessionError::Expired => login.to_string(),
+        SessionError::NotSignedIn | SessionError::Expired => login.clone(),
         _ => e.to_string(),
     })?;
-    if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login.into()); }
+    if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
     let url = format!("{}/cli/v1/taste/calls", account.issuer);
     let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
         SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
