@@ -22,6 +22,7 @@ use impeccable_core::checks::text_rules::{is_cjk_text, tracking_is_crushed, DISP
 use impeccable_core::color::{
     parse_any_color, relative_luminance, split_top_level_commas, Rgba,
 };
+use impeccable_core::inline_ignores::{is_inline_ignored, IgnorableFinding, InlineIgnores};
 use impeccable_html::adapters::{
     check_element_borders, check_element_glow, check_element_radial_spotlight, scoped_ignore_active,
 };
@@ -70,6 +71,9 @@ pub struct CssRewriteCtx<'a> {
     /// Referencing HTML sources (with `<script>` stripped) so orphan custom
     /// property cleanup never deletes a variable still used in inline styles.
     pub extra_sources: &'a [String],
+    /// Parsed `impeccable-disable*` comment waivers aligned 1-to-1 with `docs`,
+    /// so HTML comment ignores above an element also waive CSS rules matching it.
+    pub doc_ignores: &'a [Option<InlineIgnores>],
 }
 
 impl<'a> CssRewriteCtx<'a> {
@@ -127,7 +131,7 @@ pub fn rewrite_css_file_with_docs(
     docs: &[&StaticDocument],
     rules_filter: Option<&HashSet<String>>,
 ) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
-    rewrite_css_file_with_context(source, docs, &[], rules_filter)
+    rewrite_css_file_with_context(source, docs, &[], &[], rules_filter)
 }
 
 /// Rewrite a `.css` file with referencing page DOMs and stripped HTML sources
@@ -136,6 +140,7 @@ pub fn rewrite_css_file_with_context(
     source: &str,
     docs: &[&StaticDocument],
     extra_sources: &[String],
+    doc_ignores: &[Option<InlineIgnores>],
     rules_filter: Option<&HashSet<String>>,
 ) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
     let parsed = parse_css_rules_spanned(source, 0);
@@ -153,6 +158,7 @@ pub fn rewrite_css_file_with_context(
         is_inline: false,
         stylesheet_rules: &parsed,
         extra_sources,
+        doc_ignores,
     };
     let mut edits = Vec::new();
     let mut skipped = Vec::new();
@@ -193,6 +199,7 @@ pub fn rewrite_inline_css_rule(
         is_inline: true,
         stylesheet_rules: ctx.stylesheet_rules,
         extra_sources: ctx.extra_sources,
+        doc_ignores: ctx.doc_ignores,
     };
     let matched_els = [*el];
     let empty_set: HashSet<String> = HashSet::new();
@@ -200,10 +207,12 @@ pub fn rewrite_inline_css_rule(
 }
 
 /// Extract simple class names (e.g. `grid-bg`) whose sole CSS overlay rule was
-/// deleted via `remove-empty-rule` and no other rule in the stylesheet references,
+/// deleted via `remove-empty-rule` and no other rule in the stylesheet (or any
+/// sibling stylesheet / `<style>` block passed in `other_css_sources`) references,
 /// so referencing HTML files can also delete now-empty decorative overlay elements.
 pub fn extract_deleted_overlay_classes(
     css_source: &str,
+    other_css_sources: &[String],
     edits: &[SpanEdit],
 ) -> Vec<(String, String)> {
     let parsed = parse_css_rules_spanned(css_source, 0);
@@ -215,13 +224,15 @@ pub fn extract_deleted_overlay_classes(
         for rule in &parsed {
             if e.start <= rule.rule_start && e.end >= rule.rule_end {
                 if let Some(cls) = extract_trailing_single_class(&rule.selector) {
-                    // Only safe to delete `<div class="cls">` if NO remaining CSS rule in the stylesheet
-                    // still references `.cls`.
+                    // Only safe to delete `<div class="cls">` if NO remaining CSS rule in this
+                    // stylesheet or any sibling stylesheet loaded by the page still references `.cls`.
                     let dot_cls = format!(".{cls}");
                     let still_referenced = parsed.iter().any(|other| {
                         !edit_covers_span(edits, other.rule_start, other.rule_end)
                             && count_ident_occurrences(&other.selector, &dot_cls) > 0
-                    });
+                    }) || other_css_sources
+                        .iter()
+                        .any(|s| count_ident_occurrences(s, &dot_cls) > 0);
                     if !still_referenced && !out.iter().any(|(c, _)| c == &cls) {
                         out.push((cls, e.rule.clone()));
                     }
@@ -1310,9 +1321,18 @@ fn collapse_dead_css_rule(
         )
     });
 
-    let should_delete_whole_rule = all_deleted
-        || (removed_paint && !has_remaining_paint && is_pseudo && has_empty_content)
-        || (removed_paint && !has_remaining_paint && (is_decorative_overlay || is_empty_animated_overlay));
+    // Never collapse a rule block that contains nested CSS rules (`& strong { ... }`
+    // or nested `@media { ... }`) because `parse_decl_list` only parses top-level declarations.
+    let has_nested_block = rule.block_open + 1 < rule.block_close
+        && rule.block_close <= file_source.len()
+        && file_source[rule.block_open + 1..rule.block_close].contains('{');
+
+    let should_delete_whole_rule = !has_nested_block
+        && (all_deleted
+            || (removed_paint && !has_remaining_paint && is_pseudo && has_empty_content)
+            || (removed_paint
+                && !has_remaining_paint
+                && (is_decorative_overlay || is_empty_animated_overlay)));
 
     if should_delete_whole_rule {
         let primary = &rule_edits[0];
@@ -1397,8 +1417,66 @@ fn match_rule_elements<'a>(
     out
 }
 
-fn any_waived(els: &[StaticElement<'_>], rule_id: &str) -> bool {
-    els.iter().any(|el| scoped_ignore_active(el, rule_id))
+struct ElementIgnoreProbe<'a> {
+    rule: &'a str,
+    line: f64,
+}
+
+impl IgnorableFinding for ElementIgnoreProbe<'_> {
+    fn antipattern(&self) -> Option<&str> {
+        Some(self.rule)
+    }
+
+    fn line_number(&self) -> f64 {
+        self.line
+    }
+}
+
+fn any_waived(
+    ctx: &CssRewriteCtx<'_>,
+    els: &[StaticElement<'_>],
+    selector: &str,
+    rule_id: &str,
+) -> bool {
+    if els.iter().any(|el| scoped_ignore_active(el, rule_id)) {
+        return true;
+    }
+    if !ctx.doc_ignores.iter().any(Option::is_some) {
+        return false;
+    }
+    if ctx.is_inline || ctx.docs.len() == 1 {
+        if let Some(ig) = ctx.doc_ignores.first().and_then(|o| o.as_ref()) {
+            return els.iter().any(|el| {
+                is_inline_ignored(
+                    &ElementIgnoreProbe {
+                        rule: rule_id,
+                        line: el.source_line(),
+                    },
+                    ig,
+                )
+            });
+        }
+        return false;
+    }
+    for (doc_idx, doc) in ctx.docs.iter().enumerate() {
+        let Some(ig) = ctx.doc_ignores.get(doc_idx).and_then(|o| o.as_ref()) else {
+            continue;
+        };
+        let one_doc = [*doc];
+        let doc_els = match_rule_elements(&one_doc, selector);
+        if doc_els.iter().any(|el| {
+            is_inline_ignored(
+                &ElementIgnoreProbe {
+                    rule: rule_id,
+                    line: el.source_line(),
+                },
+                ig,
+            )
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn push_decl_delete(
@@ -1488,7 +1566,7 @@ fn check_rule_gradient_text(
     }
 
     let line = line_of_offset(ctx.file_source, rule.rule_start);
-    if any_waived(matched_els, "gradient-text") {
+    if any_waived(ctx, matched_els, &rule.selector, "gradient-text") {
         skipped.push(SkipRecord {
             rule: "gradient-text".to_string(),
             line,
@@ -1973,7 +2051,7 @@ fn check_rule_side_tab(
                     return;
                 }
             }
-            if any_waived(matched_els, "side-tab") {
+            if any_waived(ctx, matched_els, &rule.selector, "side-tab") {
                 skipped.push(SkipRecord {
                     rule: "side-tab".to_string(),
                     line,
@@ -2040,7 +2118,7 @@ fn check_rule_side_tab(
             if !removed {
                 continue;
             }
-            if any_waived(matched_els, "side-tab") {
+            if any_waived(ctx, matched_els, &rule.selector, "side-tab") {
                 skipped.push(SkipRecord {
                     rule: "side-tab".to_string(),
                     line: line_of_offset(ctx.file_source, d.full_start),
@@ -2201,7 +2279,7 @@ fn check_rule_side_tab(
             });
             continue;
         }
-        if any_waived(matched_els, rule_id) {
+        if any_waived(ctx, matched_els, &rule.selector, rule_id) {
             skipped.push(SkipRecord {
                 rule: rule_id.to_string(),
                 line: d_line,
@@ -2744,7 +2822,7 @@ fn check_rule_dark_glow(
             });
             continue;
         }
-        if any_waived(matched_els, "dark-glow") {
+        if any_waived(ctx, matched_els, &rule.selector, "dark-glow") {
             skipped.push(SkipRecord {
                 rule: "dark-glow".to_string(),
                 line: d_line,
@@ -3006,9 +3084,9 @@ fn check_rule_radial_glow(
             });
             continue;
         }
-        if any_waived(matched_els, rule_id)
-            || any_waived(matched_els, "radial-halo")
-            || any_waived(matched_els, "radial-spotlight-glow")
+        if any_waived(ctx, matched_els, &rule.selector, rule_id)
+            || any_waived(ctx, matched_els, &rule.selector, "radial-halo")
+            || any_waived(ctx, matched_els, &rule.selector, "radial-spotlight-glow")
         {
             skipped.push(SkipRecord {
                 rule: rule_id.to_string(),
@@ -3292,7 +3370,7 @@ fn check_rule_bounce_easing(
         }
 
         let d_line = line_of_offset(ctx.file_source, d.full_start);
-        if any_waived(matched_els, "bounce-easing") {
+        if any_waived(ctx, matched_els, &rule.selector, "bounce-easing") {
             skipped.push(SkipRecord {
                 rule: "bounce-easing".to_string(),
                 line: d_line,
@@ -3387,7 +3465,7 @@ fn check_rule_pulsing_dot(
             continue;
         }
         let d_line = line_of_offset(ctx.file_source, d.full_start);
-        if any_waived(matched_els, "pulsing-dot") {
+        if any_waived(ctx, matched_els, &rule.selector, "pulsing-dot") {
             skipped.push(SkipRecord {
                 rule: "pulsing-dot".to_string(),
                 line: d_line,
@@ -3532,7 +3610,7 @@ fn check_rule_repeating_stripes(
             });
             continue;
         }
-        if any_waived(matched_els, "repeating-stripes-gradient") {
+        if any_waived(ctx, matched_els, &rule.selector, "repeating-stripes-gradient") {
             skipped.push(SkipRecord {
                 rule: "repeating-stripes-gradient".to_string(),
                 line: d_line,
@@ -3645,7 +3723,7 @@ fn check_rule_grid_background(
     }
 
     let line = line_of_offset(ctx.file_source, rule.rule_start);
-    if any_waived(matched_els, "codex-grid-background") {
+    if any_waived(ctx, matched_els, &rule.selector, "codex-grid-background") {
         skipped.push(SkipRecord {
             rule: "codex-grid-background".to_string(),
             line,
@@ -3684,20 +3762,38 @@ fn check_rule_grid_background(
     }
 
     let mut removed_bg_image = false;
-    let mut keeps_url_image = false;
+    let mut keeps_other_bg_image = false;
     for d in &rule.decls {
         if matches!(d.prop_lower.as_str(), "background" | "background-image")
             && d.value_raw.to_ascii_lowercase().contains("linear-gradient(")
         {
+            let is_shorthand = d.prop_lower == "background";
             let layers = split_top_level_commas(&d.value_raw);
-            let kept: Vec<String> = layers
-                .into_iter()
-                .filter(|l| !l.to_ascii_lowercase().contains("linear-gradient("))
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            if kept.iter().any(|l| l.to_ascii_lowercase().contains("url(")) {
-                keeps_url_image = true;
+            let mut stripped_any = false;
+            let mut kept: Vec<String> = Vec::new();
+            for l in &layers {
+                if is_grid_line_gradient_layer(l) {
+                    stripped_any = true;
+                    if let Some(preserved) =
+                        strip_grid_gradient_preserving_solid_color(l, is_shorthand)
+                    {
+                        kept.push(preserved);
+                    }
+                } else {
+                    let t = l.trim();
+                    if !t.is_empty() {
+                        kept.push(t.to_string());
+                    }
+                }
+            }
+            if !stripped_any {
+                continue;
+            }
+            if kept.iter().any(|l| {
+                let low = l.to_ascii_lowercase();
+                low.contains("url(") || low.contains("gradient(")
+            }) {
+                keeps_other_bg_image = true;
             }
             removed_bg_image = true;
             if kept.is_empty() {
@@ -3722,7 +3818,7 @@ fn check_rule_grid_background(
             }
         }
     }
-    if removed_bg_image && !keeps_url_image {
+    if removed_bg_image && !keeps_other_bg_image {
         for d in &rule.decls {
             if matches!(
                 d.prop_lower.as_str(),
@@ -3746,6 +3842,90 @@ fn check_rule_grid_background(
                 );
             }
         }
+    }
+}
+
+/// Returns `true` if a single `background` / `background-image` layer is a
+/// thin grid-line `linear-gradient(...)` (thin 1–2px color stop paired with
+/// `transparent`) rather than a real gradient backdrop.
+fn is_grid_line_gradient_layer(layer: &str) -> bool {
+    let lower = layer.to_ascii_lowercase();
+    let Some(g_idx) = lower.find("linear-gradient(") else {
+        return false;
+    };
+    let open = g_idx + "linear-gradient(".len();
+    let mut depth = 1usize;
+    let mut close = lower.len();
+    for (off, ch) in lower[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = open + off;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = &lower[open..close];
+    if !inner.contains("transparent") {
+        return false;
+    }
+    inner.contains(" 1px")
+        || inner.contains(" 2px")
+        || inner.contains(" 1.5px")
+        || inner.contains(" 0.5px")
+        || inner.contains(") 1px")
+        || inner.contains(") 2px")
+}
+
+/// Remove only the `linear-gradient(...)` function call from a grid-line
+/// `background` shorthand layer while preserving any trailing solid color
+/// (e.g. `#0f172a`, `rgb(...)`, `var(--bg)`) that sits on the final layer.
+fn strip_grid_gradient_preserving_solid_color(layer: &str, is_shorthand: bool) -> Option<String> {
+    if !is_grid_line_gradient_layer(layer) {
+        let t = layer.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if !is_shorthand {
+        return None;
+    }
+    let lower = layer.to_ascii_lowercase();
+    let g_idx = lower.find("linear-gradient(")?;
+    let open = g_idx + "linear-gradient(".len();
+    let mut depth = 1usize;
+    let mut end = layer.len();
+    for (off, ch) in layer[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + off + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let remainder = format!("{} {}", &layer[..g_idx], &layer[end..]);
+    let mut solid_colors: Vec<&str> = Vec::new();
+    for tok in split_shadow_tokens(&remainder) {
+        if tok.eq_ignore_ascii_case("transparent") || tok.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        if parse_any_color(Some(tok)).is_some()
+            || tok.to_ascii_lowercase().starts_with("var(")
+        {
+            solid_colors.push(tok);
+        }
+    }
+    if solid_colors.is_empty() {
+        None
+    } else {
+        Some(solid_colors.join(" "))
     }
 }
 
@@ -3834,7 +4014,7 @@ fn check_rule_extreme_negative_tracking(
             continue;
         }
 
-        if any_waived(matched_els, "extreme-negative-tracking") {
+        if any_waived(ctx, matched_els, &rule.selector, "extreme-negative-tracking") {
             skipped.push(SkipRecord {
                 rule: "extreme-negative-tracking".to_string(),
                 line: d_line,

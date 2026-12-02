@@ -172,7 +172,7 @@ pub fn unified_diff(path: &str, before: &str, after: &str) -> String {
         for line in hunk.lines {
             out.push_str(&line);
             if !line.ends_with('\n') {
-                out.push('\n');
+                out.push_str("\n\\ No newline at end of file\n");
             }
         }
     }

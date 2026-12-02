@@ -178,6 +178,10 @@ struct LinkedHtmlPage {
     link_span: (usize, usize),
     doc: StaticDocument,
     before_counts: HashMap<String, usize>,
+    /// Sibling local stylesheets linked by the same HTML page (excluding this
+    /// page's own `css_canon`), so shared custom properties, keyframes, and
+    /// overlay class names used in another stylesheet are never deleted.
+    sibling_css_sources: Vec<String>,
 }
 
 /// Run the exact static detector (`impeccable-html` for HTML, `impeccable-detect`
@@ -294,10 +298,49 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
 
         let before_counts = detect_slop_rule_counts(&html_source, &html_path, "html");
         let html_canon = canonical_or_raw(html_file);
+        // Also collect every local stylesheet text linked by this page (even those
+        // outside `files_to_scan`) so sibling CSS files protect shared vars/classes/keyframes.
+        let mut all_page_links: Vec<(PathBuf, String)> = Vec::new();
+        for el in &index.elements {
+            if el.tag_lower != "link" {
+                continue;
+            }
+            if !el
+                .attr("rel")
+                .is_some_and(|a| a.value.to_ascii_lowercase().contains("stylesheet"))
+            {
+                continue;
+            }
+            let Some(href_attr) = el.attr("href") else {
+                continue;
+            };
+            let href = href_attr.value.trim();
+            if href.is_empty()
+                || href.starts_with("http://")
+                || href.starts_with("https://")
+                || href.starts_with("//")
+                || href.starts_with("data:")
+            {
+                continue;
+            }
+            let clean_href = href.split(['?', '#']).next().unwrap_or(href);
+            let candidate = html_dir.join(clean_href);
+            let canon = canonical_or_raw(&candidate);
+            if !all_page_links.iter().any(|(c, _)| c == &canon) {
+                if let Ok(text) = std::fs::read_to_string(&candidate) {
+                    all_page_links.push((canon, text));
+                }
+            }
+        }
         for (css_canon, link_span) in matched_links {
             let mut doc = StaticDocument::parse(&html_source);
             let (css, _) = collect_static_css_text(&doc, html_dir, None, &html_path, None, None);
             build_static_style_map(&mut doc, &css, None, &html_path);
+            let sibling_css_sources: Vec<String> = all_page_links
+                .iter()
+                .filter(|(c, _)| c != &css_canon)
+                .map(|(_, text)| text.clone())
+                .collect();
             map.entry(css_canon).or_default().push(LinkedHtmlPage {
                 html_canon: html_canon.clone(),
                 html_path: html_path.clone(),
@@ -305,6 +348,7 @@ fn build_linked_css_index(files_to_scan: &[PathBuf]) -> HashMap<PathBuf, Vec<Lin
                 link_span,
                 doc,
                 before_counts: before_counts.clone(),
+                sibling_css_sources,
             });
         }
     }
@@ -459,8 +503,23 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
             let (rew, out) =
                 process_linked_css(&orig, &path_str, pages, &html_cross_info, opts.rules.as_ref());
             if out.changed {
+                let mut other_css: Vec<String> = Vec::new();
+                for p in pages {
+                    for s in &p.sibling_css_sources {
+                        other_css.push(s.clone());
+                    }
+                    // Also include `<style>` blocks inside the referencing HTML page.
+                    let html = html_cross_info
+                        .get(&p.html_canon)
+                        .map(|i| i.rewritten.as_str())
+                        .unwrap_or(&p.html_source);
+                    let h_idx = html_spans::scan_html_source(html);
+                    for sb in &h_idx.style_blocks {
+                        other_css.push(html[sb.content_start..sb.content_end].to_string());
+                    }
+                }
                 let removed_classes =
-                    rewrite_css::extract_deleted_overlay_classes(&orig, &out.edits);
+                    rewrite_css::extract_deleted_overlay_classes(&orig, &other_css, &out.edits);
                 if !removed_classes.is_empty() {
                     for p in pages {
                         let entry = pending_html_overlay_classes
@@ -572,14 +631,21 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         .map_err(|e| format!("cannot read directory {}: {e}", path.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("dir entry type error: {e}"))?;
+        // Never follow discovered symlinks (prevents symlink loops and escaping the target tree).
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
-        if p.is_dir() {
+        if ft.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if SKIP_DIRS.contains(&name) {
                 continue;
             }
             collect_files(&p, out)?;
-        } else if is_supported_file(&p) {
+        } else if ft.is_file() && is_supported_file(&p) {
             out.push(p);
         }
     }
@@ -632,13 +698,15 @@ pub fn process_source(
         );
     }
 
-    let (raw_edits, mut skipped) = match ext {
+    let (raw_edits_unfiltered, mut skipped) = match ext {
         "html" | "htm" | "vue" | "svelte" => {
             rewrite_html::rewrite_html_file(source, path_str, Some(&effective))
         }
         "jsx" | "tsx" => rewrite_jsx::rewrite_jsx_file(source, Some(&effective)),
         _ => (Vec::new(), Vec::new()),
     };
+
+    let raw_edits = filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped);
 
     // Hard post-verification per rule: only keep a rule's edits if applying them
     // actually reduces the detector's finding count for that rule on this file.
@@ -916,6 +984,76 @@ pub fn verify_html_file_invariant(
     Ok(())
 }
 
+struct EditIgnoreProbe<'a> {
+    rule: &'a str,
+    line: usize,
+}
+
+impl impeccable_core::inline_ignores::IgnorableFinding for EditIgnoreProbe<'_> {
+    fn antipattern(&self) -> Option<&str> {
+        Some(self.rule)
+    }
+
+    fn line_number(&self) -> f64 {
+        self.line as f64
+    }
+}
+
+/// Filter out any candidate edit whose span (or containing CSS rule start line)
+/// falls under an inline `impeccable-disable*` comment waiver.
+fn filter_inline_ignored_edits(
+    source: &str,
+    edits: Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) -> Vec<SpanEdit> {
+    if edits.is_empty() || !source.to_ascii_lowercase().contains("impeccable-disable") {
+        return edits;
+    }
+    let ignores = impeccable_core::inline_ignores::parse_inline_ignores(Some(source));
+    let mut kept = Vec::with_capacity(edits.len());
+    for e in edits {
+        let start_line = crate::edit::line_of_offset(source, e.start);
+        let end_off = e.end.saturating_sub(1).max(e.start).min(source.len());
+        let end_line = crate::edit::line_of_offset(source, end_off);
+        let mut ignored = (start_line..=end_line).any(|ln| {
+            impeccable_core::inline_ignores::is_inline_ignored(
+                &EditIgnoreProbe {
+                    rule: &e.rule,
+                    line: ln,
+                },
+                &ignores,
+            )
+        });
+        if !ignored && e.start <= source.len() {
+            if let Some(open_brace) = source[..e.start].rfind('{') {
+                if !source[open_brace..e.start].contains('}') {
+                    let rule_line = crate::edit::line_of_offset(source, open_brace);
+                    if impeccable_core::inline_ignores::is_inline_ignored(
+                        &EditIgnoreProbe {
+                            rule: &e.rule,
+                            line: rule_line,
+                        },
+                        &ignores,
+                    ) {
+                        ignored = true;
+                    }
+                }
+            }
+        }
+        if ignored {
+            skipped.push(SkipRecord {
+                rule: e.rule,
+                line: e.line,
+                snippet: e.detail,
+                reason: "waived via impeccable-disable comment".to_string(),
+            });
+        } else {
+            kept.push(e);
+        }
+    }
+    kept
+}
+
 fn verify_edits_reduce_findings<F>(
     source: &str,
     raw_edits: Vec<SpanEdit>,
@@ -985,7 +1123,7 @@ fn process_linked_css(
     }
     let effective = filter_effective_rules(&flagged, rules);
 
-    let extra_html_stripped: Vec<String> = pages
+    let mut extra_sources_all: Vec<String> = pages
         .iter()
         .map(|p| {
             let html = html_cross_info
@@ -995,19 +1133,41 @@ fn process_linked_css(
             rewrite_css::strip_script_blocks(html)
         })
         .collect();
+    for p in pages {
+        for sib in &p.sibling_css_sources {
+            extra_sources_all.push(sib.clone());
+        }
+    }
 
     let mut verified_edits: Vec<SpanEdit> = Vec::new();
     let mut skipped: Vec<SkipRecord> = Vec::new();
 
     if !effective.is_empty() {
         let doc_refs: Vec<&StaticDocument> = pages.iter().map(|p| &p.doc).collect();
-        let (raw_edits, raw_skipped) = rewrite_css::rewrite_css_file_with_context(
+        let doc_ignores: Vec<Option<impeccable_core::inline_ignores::InlineIgnores>> = pages
+            .iter()
+            .map(|p| {
+                if p.html_source
+                    .to_ascii_lowercase()
+                    .contains("impeccable-disable")
+                {
+                    Some(impeccable_core::inline_ignores::parse_inline_ignores(Some(
+                        &p.html_source,
+                    )))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let (raw_edits_unfiltered, raw_skipped) = rewrite_css::rewrite_css_file_with_context(
             source,
             &doc_refs,
-            &extra_html_stripped,
+            &extra_sources_all,
+            &doc_ignores,
             Some(&effective),
         );
         skipped.extend(raw_skipped);
+        let raw_edits = filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped);
 
         // In-memory apples-to-apples post-verification: splice original vs rewritten CSS
         // into each referencing HTML page and verify the detector count strictly drops.
@@ -1096,7 +1256,7 @@ fn process_linked_css(
         rewrite_css::cleanup_cross_file_orphan_animations(
             source,
             &post_doc_refs,
-            &extra_html_stripped,
+            &extra_sources_all,
             &deleted_html_text,
             if html_rule_id.is_empty() {
                 "radial-spotlight-glow"
@@ -2015,5 +2175,112 @@ body { background: #0a0a16; color: #fff; }
         assert!(out_r.contains("<h3 class=\"font-bold\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3: {out_r}");
         assert!(out_r.contains("style=\"filter: url(&quot;#c3-noise&quot;);\""), "leftover inline style must have no leading space and preserve &quot;: {out_r}");
         assert!(!out_r.contains("style=\" filter:"), "must not leave leading space in style attr: {out_r}");
+    }
+
+    #[test]
+    fn greptile_pr1761_regressions_all_fixed() {
+        // 1. Grid removal preserves solid background color & unrelated linear gradients.
+        let grid_bg_html = r#"<!doctype html><html><head><style>
+.hero {
+  background: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px) #0f172a;
+  background-size: 40px 40px;
+}
+.banner {
+  background-image: linear-gradient(180deg, #0b0d13, #141a2b), linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+}
+</style></head><body><section class="hero"><h1>Hero</h1></section><section class="banner"><h2>Banner</h2></section></body></html>"#;
+        let (out_g, res_g) = process_source(grid_bg_html, "grid-preserve.html", "html", None);
+        assert!(res_g.changed);
+        assert!(out_g.contains("background: #0f172a;"), "solid color in background shorthand must be preserved: {out_g}");
+        assert!(out_g.contains("linear-gradient(180deg, #0b0d13, #141a2b)"), "non-grid gradient layer must be preserved: {out_g}");
+
+        // 2. Shared custom property in sibling linked stylesheet is never deleted.
+        let dir2 = std::env::temp_dir().join(format!("distill-sibling-css-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir2);
+        std::fs::write(
+            dir2.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="./grid.css"><link rel="stylesheet" href="./theme.css"></head><body><div class="grid-bg"></div><p class="accent">Hi</p></body></html>"#,
+        ).unwrap();
+        std::fs::write(
+            dir2.join("grid.css"),
+            ":root { --accent: rgba(99,102,241,0.12); }\n.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(var(--accent) 1px, transparent 1px), linear-gradient(90deg, var(--accent) 1px, transparent 1px); background-size: 32px 32px; }\n",
+        ).unwrap();
+        std::fs::write(
+            dir2.join("theme.css"),
+            ".accent { color: var(--accent); }\n",
+        ).unwrap();
+        let out2 = execute(&DistillOptions {
+            paths: vec![dir2.clone()],
+            write: true,
+            rules: None,
+            json: false,
+        }).unwrap();
+        assert!(out2.summary.files_changed >= 1);
+        let new_grid_css = std::fs::read_to_string(dir2.join("grid.css")).unwrap();
+        assert!(new_grid_css.contains("--accent: rgba(99,102,241,0.12);"), "shared --accent used in sibling theme.css must not be deleted: {new_grid_css}");
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        // 3. Empty overlay element referenced by `<script>` is NOT deleted.
+        let script_html = r#"<!doctype html><html><head><style>
+.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }
+</style></head><body><div class="grid-bg"></div><h1>Hi</h1><script>document.querySelector('.grid-bg').animate([], 100);</script></body></html>"#;
+        let (out_s, res_s) = process_source(script_html, "script-ref.html", "html", None);
+        assert!(res_s.changed);
+        assert!(!out_s.contains(".grid-bg { position"), "grid rule deleted: {out_s}");
+        assert!(out_s.contains("<div class=\"grid-bg\"></div>"), "script-referenced overlay div must stay in DOM: {out_s}");
+
+        // 4. Inline `impeccable-disable-next-line` comment protects ignored rule (both CSS comment and HTML comment above heading) while unignored sibling still rewrites.
+        let ignore_html = r#"<!doctype html><html><head><style>
+/* impeccable-disable-next-line extreme-negative-tracking */
+.tight-keep { font-size: 48px; letter-spacing: -0.09em; }
+.tight-keep-html { font-size: 48px; letter-spacing: -0.09em; }
+.tight-fix { font-size: 48px; letter-spacing: -0.09em; }
+</style></head><body>
+<h1 class="tight-keep">Keep this tight display headline</h1>
+<!-- impeccable-disable-next-line extreme-negative-tracking -->
+<h2 class="tight-keep-html">Keep via HTML comment ignore</h2>
+<h2 class="tight-fix">Fix this tight display headline</h2>
+</body></html>"#;
+        let (out_i, res_i) = process_source(ignore_html, "ignore-comment.html", "html", None);
+        assert!(res_i.changed);
+        assert!(out_i.contains(".tight-keep { font-size: 48px; letter-spacing: -0.09em; }"), "CSS comment-ignored rule must stay untouched: {out_i}");
+        assert!(out_i.contains(".tight-keep-html { font-size: 48px; letter-spacing: -0.09em; }"), "HTML comment-ignored heading rule must stay untouched: {out_i}");
+        assert!(out_i.contains(".tight-fix { font-size: 48px; letter-spacing: -0.04em; }"), "unignored rule must still be fixed: {out_i}");
+
+        // 5. CSS rule containing nested `& strong { ... }` keeps outer block instead of deleting nested styles.
+        let nested_html = r#"<!doctype html><html><head><style>
+.title {
+  background: linear-gradient(90deg, #6366f1, #ec4899);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  & strong { font-weight: 900; color: #111; }
+}
+</style></head><body><h1 class="title">Hello <strong>World</strong></h1></body></html>"#;
+        let (out_n, res_n) = process_source(nested_html, "nested.html", "html", Some(&all_allowed_rules()));
+        assert!(res_n.changed);
+        assert!(out_n.contains("& strong { font-weight: 900; color: #111; }"), "nested CSS rule inside outer block must not be deleted: {out_n}");
+
+        // 6. `collect_files` skips directory symlinks (no loop, no escape).
+        #[cfg(unix)]
+        {
+            let dir6 = std::env::temp_dir().join(format!("distill-symlink-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir6);
+            std::fs::create_dir_all(dir6.join("sub")).unwrap();
+            std::fs::write(dir6.join("sub/index.html"), "<html></html>").unwrap();
+            std::os::unix::fs::symlink(&dir6, dir6.join("sub/loop")).unwrap();
+            let mut found = Vec::new();
+            collect_files(&dir6, &mut found).unwrap();
+            assert_eq!(found.len(), 1, "symlink loop must be skipped: {:?}", found);
+            let _ = std::fs::remove_dir_all(&dir6);
+        }
+
+        // 7. `unified_diff` emits standard `\ No newline at end of file` marker.
+        let diff_no_nl = unified_diff("a.txt", "line1\nold", "line1\nnew");
+        assert!(
+            diff_no_nl.contains("\\ No newline at end of file"),
+            "unified_diff must mark unterminated EOF lines: {diff_no_nl}"
+        );
     }
 }

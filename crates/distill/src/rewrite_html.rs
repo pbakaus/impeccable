@@ -122,6 +122,13 @@ pub fn rewrite_html_file(
         css.text.as_str()
     };
     let stripped_html_no_scripts = vec![strip_script_blocks(source)];
+    let doc_ignores = [if source.to_ascii_lowercase().contains("impeccable-disable") {
+        Some(impeccable_core::inline_ignores::parse_inline_ignores(Some(
+            source,
+        )))
+    } else {
+        None
+    }];
     let css_ctx = CssRewriteCtx {
         file_source: source,
         rules_filter,
@@ -131,6 +138,7 @@ pub fn rewrite_html_file(
         is_inline: false,
         stylesheet_rules: &cascaded_rules,
         extra_sources: &[],
+        doc_ignores: &doc_ignores,
     };
     let css_edit_start = edits.len();
     rewrite_css_rules(&all_css_rules, &css_ctx, &mut edits, &mut skipped);
@@ -510,7 +518,11 @@ fn cleanup_dead_overlay_elements_in_doc(
     let mut extra = Vec::new();
     for (cls, rule_id) in removed_classes {
         let selector = format!(".{cls}");
-        let used_in_script = script_mentions_class(source, cls);
+        // Never delete elements or strip classes that a `<script>` references
+        // (e.g. `document.querySelector('.grid-bg').animate(...)`).
+        if script_mentions_class(source, cls) {
+            continue;
+        }
         for el in doc.query_selector_all(&selector) {
             let Some(&span_idx) = node_spans.get(&el.id()) else {
                 continue;
@@ -578,10 +590,7 @@ fn cleanup_dead_overlay_elements_in_doc(
 
             // Round 5 dead-code cleanup (#8): when the element stays (e.g. has children/text
             // or other styles), strip the now-dead class token `cls` from its `class="..."`
-            // attribute (provided `cls` is not referenced by `<script>`).
-            if used_in_script {
-                continue;
-            }
+            // attribute.
             if class_attr.value.contains('{') {
                 continue;
             }
