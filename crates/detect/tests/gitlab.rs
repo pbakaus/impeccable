@@ -345,8 +345,11 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// GitLab collects `artifacts:reports` from a failed job, so a report from a
+/// partial scan would show the unscanned file's findings as fixed. Nothing is
+/// written, even though the scanned file had a finding.
 #[test]
-fn gitlab_partial_scan_exits_1_and_keeps_the_finding() {
+fn gitlab_partial_scan_exits_1_with_no_report() {
     let dir = temp("partial");
     stage_card(&dir);
     let html = CannedHtml(vec![finding("side-tab", "", "snip", 1.0)]);
@@ -358,9 +361,7 @@ fn gitlab_partial_scan_exits_1_and_keeps_the_finding() {
     );
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("cannot access"), "{err}");
-    let report = gitlab(&out);
-    assert_eq!(report.as_array().unwrap().len(), 1);
-    assert_eq!(report[0]["check_name"], "side-tab");
+    assert_eq!(out, "");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
