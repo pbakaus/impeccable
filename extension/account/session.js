@@ -105,6 +105,8 @@ const notPro = (answer) => answer?.status === 403 && answer.json?.error === 'not
 /** How long asking whether sign-in is offered may take, each read and its body: past it, no. */
 export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
+/** What the server says it offers in its metadata, each off unless it says so. */
+const OFFERS_OFF = { signIn: false, live: false };
 
 /**
  * A session against the server `issuer()` names. `fetch` and `store` are the network and the disk; `launch` opens
@@ -185,7 +187,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     let current = false;
     await edit(at, (was) => {
       current = was?.state === expected;
-      return current ? { state: 'signed-in', retire: was.retire, refresh: tokens.refresh } : { ...(was ?? { state: 'signed-out' }), retire: [...(was?.retire ?? []), tokens.refresh] };
+      // What the grant holds, as the token server said it; a refresh that says nothing keeps what it held.
+      const scope = tokens.scope ?? (expected === 'refreshing' ? was?.scope : undefined);
+      return current ? { state: 'signed-in', retire: was.retire, refresh: tokens.refresh, ...(typeof scope === 'string' ? { scope } : {}) } : { ...(was ?? { state: 'signed-out' }), retire: [...(was?.retire ?? []), tokens.refresh] };
     });
     if (!current) { void retire(at); return false; }
     access = { token: tokens.access, until: now() + tokens.expiresIn * 1000 - 30_000, issuer: at };
@@ -220,19 +224,25 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /**
    * A request to `at`'s extension door with its access token (a GET, `body` posted as JSON, or `method`): once more
-   * after a refresh if the server says it is stale. Resolves to `{ status, json }`, or null when nothing could be sent.
+   * after a refresh if the server says it is stale. Resolves to the server's Response, or null when nothing could be
+   * sent. `signal` cancels it, body and all.
    */
-  async function call(at, path, body, method = body ? 'POST' : undefined) {
+  async function send(at, path, body, method = body ? 'POST' : undefined, signal = undefined) {
     for (let tries = 0; tries < 2; tries++) {
       const bearer = tries === 0 ? await token(at) : await refresh(at);
       // No token, or one that came back after the server in use changed: nothing is sent anywhere.
       if (!bearer || issuer() !== at) return null;
       const headers = { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
-      const answer = await fetch(`${resourceFor(at)}${path}`, { headers, ...(method ? { method } : {}), ...(body ? { body: JSON.stringify(body) } : {}), ...sealed });
+      const answer = await fetch(`${resourceFor(at)}${path}`, { headers, ...(method ? { method } : {}), ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}), ...sealed });
       if (answer.status === 401) { if (access?.token === bearer) access = null; continue; }
-      return { status: answer.status, json: await answer.json().catch(() => null) };
+      return answer;
     }
     return null;
+  }
+  /** `send`, read whole: `{ status, json }`, or null when nothing could be sent. */
+  async function call(at, path, body, method) {
+    const answer = await send(at, path, body, method);
+    return answer && { status: answer.status, json: await answer.json().catch(() => null) };
   }
   const read = async (at, path) => { const answer = await call(at, path); return answer && answer.status >= 200 && answer.status < 300 ? answer.json : null; };
 
@@ -289,6 +299,21 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     if (told.length) await edit(at, (was) => (was ? { ...was, retire: was.retire.filter((refresh) => !told.includes(refresh)) } : was)).catch(() => undefined);
   }
 
+  /**
+   * What `at` offers by its metadata, in one read with a deadline (its body included): `signIn`
+   * (`impeccable_sign_in_offered`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
+   */
+  async function offers(at) {
+    try {
+      const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
+      if (!meta.ok) return OFFERS_OFF;
+      const json = await within(meta.json());
+      return { signIn: json?.impeccable_sign_in_offered === true, live: json?.impeccable_live_offered === true };
+    } catch {
+      return OFFERS_OFF;
+    }
+  }
+
   return {
     /**
      * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
@@ -305,12 +330,28 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
         // server reads as no rather than holding the panel (and its Scan) on loading.
         const door = await within(fetch(`${resourceFor(at)}/me?probe=1`, read));
         if (door.status !== 401) return false;
-        const meta = await within(fetch(metadataUrl(at), read));
-        if (!meta.ok) return false;
-        return (await within(meta.json()))?.impeccable_sign_in_offered === true;
+        return (await offers(at)).signIn;
       } catch {
         return false;
       }
+    },
+
+    /** Whether the server in use offers Live (`impeccable_live_offered: true` in its metadata). Missing or an error: no. */
+    async liveOffered() { return (await offers(issuer())).live; },
+
+    /** Whether the grant kept for the server in use holds `scope`, as the token server last said. */
+    async holds(scope) { return (await grantOf(issuer()))?.scope?.split(' ').includes(scope) === true; },
+
+    /** Whether a sign-in to the server in use would ask for `scope`: the server lists it. */
+    async asks(scope) { try { return (await server(issuer())).scope.split(' ').includes(scope); } catch { return false; } },
+
+    /**
+     * A Live request (`/live/…`, `body` posted as JSON) with the access token: the server's Response, its body a stream
+     * the caller reads, or null when nothing could be sent. `signal` cancels it, so the server stops drawing.
+     */
+    async live(path, body, signal) {
+      if (!/^\/live\/[a-z]+$/.test(path)) return null;
+      return send(issuer(), path, body, 'POST', signal);
     },
 
     /**

@@ -197,9 +197,25 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
       const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
       if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
     }) : null,
+    // Live (REN-2536): signed in with Pro where the server offers it. Its grant without Live's scope signs in again first.
+    tools && BUILD.account && account?.live ? button('live', COPY.top.live, 'sec sm', startLive) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
+}
+
+/** Puts Live's picker on the front tab (account/live/worker.js), after the sign-in that adds Live's scope when it is missing. */
+async function startLive() {
+  if (account?.live === 'scope') {
+    await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
+    await knowAccount();
+    if (account?.live !== 'ready') return;
+  }
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (tab?.id == null) return;
+  const port = chrome.runtime.connect({ name: 'live' });
+  port.onMessage.addListener(() => port.disconnect());
+  port.postMessage({ start: tab.id });
 }
 
 /** The cog, and the account popover under it while open. */

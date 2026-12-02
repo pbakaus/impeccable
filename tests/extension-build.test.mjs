@@ -194,6 +194,24 @@ describe('extension packaging', () => {
   });
 });
 
+describe('Live in the builds', () => {
+  it('leaves Live out of the store and Firefox builds', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-live-builds-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      stageStore(source, path.join(dir, 'store'));
+      stageFirefox(source, path.join(dir, 'firefox'));
+      for (const build of ['store', 'firefox']) {
+        for (const file of ['worker', 'pill', 'capture', 'render']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
+      }
+      assert.doesNotMatch(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import .*account/m);
+      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: false/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('extension badge colors', () => {
   // Optional-call syntax on a method a browser does not implement returns
   // undefined, and .catch on undefined throws: updateBadge would abort before

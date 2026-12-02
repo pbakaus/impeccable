@@ -7,8 +7,8 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const LIVE = ['sanitize', 'edits', 'capture', 'render', 'checks']
-  .map((f) => readFileSync(new URL(`../extension/account/live/${f}.js`, import.meta.url), 'utf8')).join('\n');
+const source = (file) => readFileSync(new URL(`../extension/${file}`, import.meta.url), 'utf8');
+const LIVE = ['sanitize', 'edits', 'capture', 'render', 'checks'].map((f) => source(`account/live/${f}.js`)).join('\n');
 
 const TEXTURE = 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%278%27 height=%278%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23c33%27/%3E%3C/svg%3E';
 const PAGE = `<!doctype html><html><head><style>
@@ -271,5 +271,184 @@ describe('Live fixed code', () => {
       polish: ['polish adds a border or container'], p3: ['polish adds a border or container'], bolder: [],
       nested: ['adds a box inside another box'],
     });
+  });
+});
+
+// The pill (REN-2536) on a page of its own, its port standing in for the worker's: the real drawVariants and
+// redrawVariant (account/live/worker.js) read the server's NDJSON from an intercepted route.
+const PILL_PAGE = `<!doctype html><html><head><style>
+  body { margin: 0; font: 16px/1.4 sans-serif; background: #f6f5ef; }
+  .hero { width: 560px; margin: 80px auto 0; padding: 32px; background: #0b3a26; color: #f3efe2; border-radius: 20px; }
+  .hero h1 { margin: 0 0 12px; font-size: 40px; }
+  .hero a { color: #e08a4f; }
+</style></head><body><section class="hero" id="hero"><h1>Close your books in an afternoon.</h1>
+  <p>Fernbook matches every bank line to its invoice.</p><a href="/elsewhere" id="cta">Start free</a></section>
+  <p id="after">Plans that grow with your studio.</p></body></html>`;
+const NESTED = '<section class="hero v-root"><div style="border:1px solid #333;padding:8px"><div style="border:1px solid #333;padding:8px">Boxed</div></div></section>';
+const NDJSON = [
+  { pick: 'pk_1' },
+  { direction: 0, text: 'Scale' },
+  { variant: 0, receipt: 'r0', html: '<section class="hero v-root"><h1>Books closed by lunch.</h1></section>', css: '.v-root h1 { font-size: 64px }' },
+  { variant: 1, receipt: 'r1', html: NESTED, css: '' },
+  { variant: 2, receipt: 'r2', edits: [{ op: 'text', target: 'h1', text: 'Month-end, done.' }], css: '' },
+  { variant: 3, receipt: 'r3', html: NESTED, css: '' },
+  { done: true },
+].map((line) => JSON.stringify(line)).join('\n');
+// Variant 1 comes back from its redraw without the nested box; variant 3's redraw is refused, so it is dropped.
+const REDRAWN = [{ variant: 1, receipt: 'r1b', html: '<section class="hero v-root"><h1>Redrawn, calmer.</h1></section>', css: '' }, { done: true }]
+  .map((line) => JSON.stringify(line)).join('\n');
+
+const FAKE_PORT = `
+  const { drawVariants, redrawVariant } = await import('/live-worker.js');
+  const request = (path, body, signal) => fetch('/extension/v1' + path, { method: 'POST', body: JSON.stringify(body), signal });
+  const heard = [], runs = new Set(), receipts = new Map();
+  let pick = null;
+  const post = (m) => heard.forEach((f) => f(m));
+  async function handle(m) {
+    if (m.snap) return post({ snap: null });
+    if (m.stop) { runs.forEach((c) => c.abort()); return; }
+    if (m.keep) return post({ kept: true });
+    const c = new AbortController();
+    runs.add(c);
+    const tag = m.draw ? { draw: m.draw.id } : { draw: m.redraw.id, redraw: m.redraw.variant };
+    const stream = m.draw ? drawVariants(m.draw, { request, signal: c.signal })
+      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous }, { request, signal: c.signal });
+    for await (const e of stream) {
+      if (c.signal.aborted) return;
+      if (e.pick) pick = e.pick;
+      if (e.variant) receipts.set(e.variant.index, e.variant.receipt);
+      post({ ...tag, ...e });
+    }
+  }
+  window.ImpeccableLive = { connect: () => ({
+    onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
+    postMessage: (m) => setTimeout(() => handle(m)),
+  }) };`;
+
+describe('Live pill', () => {
+  let pillPage;
+  const posted = [];
+  const pill = (fn, ...args) => pillPage.evaluate(fn, ...args);
+  const ui = () => pill(() => {
+    const root = ImpeccableLive.pill?.root();
+    const pa = root?.querySelector('.pa');
+    return {
+      tag: root?.querySelector('.tag:not([hidden])')?.textContent ?? null,
+      pill: pa && !pa.hidden ? [...pa.querySelectorAll('input, button, span, div:not(:has(*))')].map((n) => n.textContent.trim() || n.getAttribute('aria-label') || n.placeholder).filter(Boolean).join(' ') : '',
+      versions: [...(pa?.querySelectorAll('.seg button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+    };
+  });
+  const press = (selector) => pill((sel) => ImpeccableLive.pill.root().querySelector(sel).click(), selector);
+  const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
+  const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
+  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.seg button').length === ${n}
+    && !ImpeccableLive.pill.root().querySelector('.pill[aria-busy="true"]')`);
+
+  before(async () => {
+    pillPage = await browser.newPage();
+    await pillPage.setViewport({ width: 1024, height: 700 });
+    await pillPage.setRequestInterception(true);
+    pillPage.on('request', (r) => {
+      const url = new URL(r.url());
+      if (url.pathname === '/live-worker.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('account/live/worker.js') });
+      if (url.pathname === '/extension/v1/live/variants') { posted.push(['variants', JSON.parse(r.postData())]); return r.respond({ status: 200, contentType: 'application/x-ndjson', body: NDJSON }); }
+      if (url.pathname === '/extension/v1/live/redraw') {
+        const body = JSON.parse(r.postData());
+        posted.push(['redraw', body]);
+        return body.variant === 1 ? r.respond({ status: 200, contentType: 'application/x-ndjson', body: REDRAWN })
+          : r.respond({ status: 429, contentType: 'application/json', body: '{"error":"too-many"}' });
+      }
+      if (url.hostname === 'app.test') return r.respond({ status: 200, contentType: 'text/html', body: PILL_PAGE });
+      return r.abort();
+    });
+    await pillPage.goto('http://app.test/pill');
+    await pillPage.addScriptTag({ type: 'module', content: FAKE_PORT });
+    await waitFor('window.ImpeccableLive?.connect');
+    await pillPage.addScriptTag({ content: LIVE + '\n' + source('account/live/pill.js') });
+  });
+  after(async () => pillPage?.close());
+
+  it('outlines what the pointer is on, picks it on a click the page never hears, and names it', async () => {
+    let navigated = false;
+    pillPage.once('framenavigated', () => { navigated = true; });
+    const cta = await (await pillPage.$('#cta')).boundingBox();
+    await pillPage.mouse.move(cta.x + 5, cta.y + 5);
+    await pillPage.mouse.move(cta.x + 8, cta.y + 8);
+    assert.equal((await ui()).tag, 'a');
+    await pillPage.mouse.click(cta.x + 8, cta.y + 8);
+    assert.match((await ui()).pill, /Polish/);
+    // Esc lets go of the link, and the hero is picked instead.
+    await pillPage.keyboard.press('Escape');
+    const hero = await (await pillPage.$('#hero')).boundingBox();
+    await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    const shown = await ui();
+    assert.equal(shown.tag, 'Hero');
+    assert.match(shown.pill, /Polish Bolder Quieter Distill Colorize Layout Delight Typeset Overdrive/);
+    assert.equal(navigated, false, 'a picking click opened the link');
+  });
+
+  it('draws the variants that pass the check, redraws each that fails once, and flips them with the arrow keys', async () => {
+    const before = await pageState();
+    await press('[data-go="bolder"]');
+    await versionsShown(4);
+    const [, body] = posted[0];
+    assert.deepEqual({ action: body.action, label: body.label, url: body.url }, { action: 'bolder', label: 'Hero', url: 'http://app.test/pill' });
+    assert.match(body.html, /Close your books/);
+    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons]).sort();
+    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box']], ['pk_1', 3, 'r3', ['nested-box']]]);
+    // Variant 3 was dropped after its one redraw: three versions, numbered as they came, never "3 of 4".
+    assert.deepEqual((await ui()).versions, ['Original', '1*', '2', '3']);
+    const heading = () => pill(() => document.querySelector('[data-live-variant] h1')?.textContent ?? document.querySelector('#hero h1').textContent);
+    // The redraw and the stream race, so versions 2 and 3 come in either order.
+    const seen = [await heading()];
+    await pillPage.keyboard.press('ArrowRight');
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2*', '3']);
+    seen.push(await heading());
+    await pillPage.keyboard.press('ArrowRight');
+    seen.push(await heading());
+    assert.equal(seen[0], 'Books closed by lunch.');
+    assert.deepEqual(seen.slice(1).sort(), ['Month-end, done.', 'Redrawn, calmer.']);
+    await pillPage.keyboard.press('ArrowRight');
+    assert.equal(await heading(), 'Close your books in an afternoon.');
+    await pillPage.keyboard.press('ArrowLeft');
+    assert.equal(await heading(), seen[2]);
+    // Esc discards: the page is exactly as it was.
+    await pillPage.keyboard.press('Escape');
+    assert.deepEqual(await pageState(), before);
+    assert.match((await ui()).pill, /Describe a change|Polish/);
+  });
+
+  it('keeps on Enter, not while a button has focus, and leaves the page exactly as it was', async () => {
+    const before = await pageState();
+    await press('[data-go="polish"]');
+    await versionsShown(4);
+    // Enter on a focused Discard presses Discard.
+    await pill(() => ImpeccableLive.pill.root().querySelector('[data-a="discard"]').focus());
+    await pillPage.keyboard.press('Enter');
+    assert.deepEqual((await ui()).versions, []);
+    assert.deepEqual(await pageState(), before);
+    await press('[data-go="polish"]');
+    await versionsShown(4);
+    await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
+    await pillPage.keyboard.press('Enter');
+    await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Sent to your coding agent')`);
+    assert.deepEqual(await pageState(), before);
+  });
+
+  it('is left out of the align capture', async () => {
+    const excluded = await pill(async (script) => {
+      let listener;
+      let seen;
+      window.__impeccableSnapshot = {
+        capture(options) { seen = [options.exclude(document.querySelector('.impeccable-live')), options.exclude(document.getElementById('hero'))]; return { error: 'stop' }; },
+      };
+      window.__impeccableCreateOverlay = () => ({});
+      Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage: async () => ({}) } } });
+      (0, eval)(script);
+      await new Promise((resolve) => listener({ action: 'align' }, {}, resolve));
+      return seen;
+    }, source('content/content-script.js'));
+    assert.deepEqual(excluded, [true, false]);
   });
 });
