@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Repeating-gradient stripes fixture</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px;
+    width: 1280px;
+    font: 400 15px/1.5 system-ui, -apple-system, sans-serif;
+    background: #f4f5f0;
+    color: #1f2421;
+  }
+  h1 { margin: 0 0 24px 0; font-size: 24px; }
+  .cols { display: grid; grid-template-columns: 580px 580px; gap: 48px; align-items: start; }
+  .col > h2 { margin: 0 0 16px 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: #525866; }
+  .case { background: #ffffff; border: 1px solid #d4d8d0; padding: 20px; margin-bottom: 20px; width: 580px; }
+  .case > h3 { margin: 0 0 12px 0; font-size: 15px; font-weight: 700; }
+
+  /* SHOULD FLAG (decorative repeating-gradient stripes on non-data surfaces) */
+  .flag-hero-stripes {
+    height: 110px;
+    padding: 20px;
+    background: #fef9ec repeating-linear-gradient(45deg, transparent 0 8px, rgba(180, 120, 20, 0.16) 8px 16px);
+    border: 1px solid #d4d8d0;
+  }
+  .flag-card-stripes {
+    height: 96px;
+    padding: 16px;
+    background: #eef2ff repeating-linear-gradient(-45deg, rgba(59, 130, 246, 0.14) 0 6px, transparent 6px 12px);
+    border: 1px solid #cbd5e1;
+  }
+  .flag-banner-stripes {
+    height: 64px;
+    padding: 16px;
+    background: #1e293b repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.09) 0 4px, transparent 4px 10px);
+    color: #f8fafc;
+  }
+  .flag-radial-rings {
+    height: 100px;
+    padding: 16px;
+    background: repeating-radial-gradient(circle at center, rgba(15, 23, 42, 0.08) 0 6px, transparent 6px 14px);
+    border: 1px solid #d4d8d0;
+  }
+
+  /* SHOULD PASS (data marks + legend swatches + key-matched material hatches) */
+  :root {
+    --frame: #edcb5f;
+    --frame-ink: #7d5f0c;
+  }
+
+  /* Pass 1: Hatched progress-bar fill inside role="progressbar" (town-plan shape) */
+  .track {
+    position: relative;
+    width: 360px;
+    height: 16px;
+    border: 1.5px dashed #2b2420;
+    background: #f3f4ee;
+  }
+  .fill {
+    position: absolute;
+    inset: -1.5px auto -1.5px -1.5px;
+    width: 216px;
+    border: 1.5px solid #2b2420;
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125, 95, 12, 0.55) 5px 6px);
+  }
+
+  /* Pass 2: Native <meter> / <progress> bar */
+  progress.hatched-progress {
+    width: 320px;
+    height: 14px;
+    appearance: none;
+  }
+  progress.hatched-progress::-webkit-progress-value {
+    background: #c7d2fe repeating-linear-gradient(135deg, transparent 0 4px, rgba(55, 48, 163, 0.4) 4px 6px);
+  }
+
+  /* Pass 3: Hatched chart bar inside a bar chart figure */
+  .chart-bars { display: flex; align-items: flex-end; gap: 16px; height: 90px; width: 320px; }
+  .chart-bar-projected {
+    width: 48px;
+    height: 68px;
+    border: 1px solid #334155;
+    background: #e2e8f0 repeating-linear-gradient(45deg, transparent 0 4px, rgba(51, 65, 85, 0.35) 4px 6px);
+  }
+
+  /* Pass 4: Legend swatch + matching data series bar */
+  .legend-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .legend-swatch {
+    width: 28px;
+    height: 18px;
+    border: 1px solid #4d7c0f;
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77, 124, 15, 0.45) 4px 5px);
+  }
+  .series-bar {
+    width: 240px;
+    height: 18px;
+    border: 1px solid #4d7c0f;
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77, 124, 15, 0.45) 4px 5px);
+  }
+
+  /* Pass 5: Non-progress status box repeating the map key's SVG <pattern> hatch */
+  .key-matched-chip {
+    width: 180px;
+    height: 28px;
+    padding: 4px 10px;
+    border: 1px solid #2b2420;
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125, 95, 12, 0.55) 5px 6px);
+  }
+</style>
+</head>
+<body>
+  <h1>Repeating-Gradient Stripes Fixture</h1>
+  <div class="cols">
+    <div class="col" id="should-flag">
+      <h2>Should Flag</h2>
+
+      <div class="case" id="flag-1">
+        <h3>Flag 1: Decorative diagonal stripes on hero surface</h3>
+        <div class="flag-hero-stripes">Launch announcement surface with decorative hatch backdrop.</div>
+      </div>
+
+      <div class="case" id="flag-2">
+        <h3>Flag 2: Decorative striped card background</h3>
+        <div class="flag-card-stripes">Feature card using repeating diagonal stripes as ornament.</div>
+      </div>
+
+      <div class="case" id="flag-3">
+        <h3>Flag 3: Decorative dark striped announcement banner</h3>
+        <div class="flag-banner-stripes">Promotional banner with repeating diagonal stripes.</div>
+      </div>
+
+      <div class="case" id="flag-4">
+        <h3>Flag 4: Decorative repeating radial rings</h3>
+        <div class="flag-radial-rings">Concentric decorative rings behind plain copy.</div>
+      </div>
+    </div>
+
+    <div class="col" id="should-pass">
+      <h2>Should Pass</h2>
+
+      <div class="case" id="pass-1">
+        <h3>Pass 1: Hatched progress-bar fill matching map key</h3>
+        <div class="track" role="progressbar" aria-label="Dark mode progress" aria-valuenow="60" aria-valuemin="0" aria-valuemax="100">
+          <div class="fill"></div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-2">
+        <h3>Pass 2: Native progress element with hatched value fill</h3>
+        <progress class="hatched-progress" value="60" max="100">60%</progress>
+      </div>
+
+      <div class="case" id="pass-3">
+        <h3>Pass 3: Chart bar encoding projected values</h3>
+        <figure role="img" aria-label="Quarterly revenue bar chart">
+          <div class="chart-bars">
+            <div class="chart-bar-projected" aria-label="Q4 projected"></div>
+          </div>
+          <figcaption>Q4 projected bar</figcaption>
+        </figure>
+      </div>
+
+      <div class="case" id="pass-4">
+        <h3>Pass 4: Legend swatch and matching hatched bar</h3>
+        <div class="legend-row"><span class="legend-swatch"></span><span>Estimated</span></div>
+        <div class="series-bar" role="meter" aria-valuenow="72" aria-valuemin="0" aria-valuemax="100"></div>
+      </div>
+
+      <div class="case" id="pass-5">
+        <h3>Pass 5: Material hatch repeated in SVG map key</h3>
+        <svg width="220" height="36" viewBox="0 0 220 36" role="img" aria-label="Map key">
+          <defs>
+            <pattern id="framing" patternUnits="userSpaceOnUse" width="10" height="10">
+              <rect width="10" height="10" fill="#edcb5f"/>
+              <path d="M0 10L10 0M-2 2L2-2M8 12L12 8" stroke="#7d5f0c" stroke-width="0.8" opacity="0.6"/>
+            </pattern>
+          </defs>
+          <text x="4" y="23" font-size="13" font-weight="700" fill="#2b2420">Key</text>
+          <rect x="42" y="7" width="34" height="22" fill="url(#framing)" stroke="#2b2420" stroke-width="1.5"/>
+          <text x="84" y="23" font-size="13" fill="#2b2420">Under way · frame</text>
+        </svg>
+        <div class="key-matched-chip">Framed material</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
