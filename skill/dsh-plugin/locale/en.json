@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Impeccable design hook",
+    "description": "Runs the Impeccable design detector after UI-file edits and again as the turn closes, then hands the findings back to the model as advisory context. Findings never block a tool call or a turn.",
+    "detail": "README.md"
+  }
+}
