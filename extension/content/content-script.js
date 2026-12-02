@@ -231,7 +231,7 @@
     if (generation !== scanGeneration) return;
     disconnectLazy();
     ui.clearOverlays();
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     capture = cap;
     visualIO = snapshot.visualIO(cap);
@@ -272,7 +272,7 @@
     const ready = await chrome.runtime.sendMessage({ action: 'prepare-rule-core', scanId });
     if (generation !== scanGeneration || ready?.superseded) return;
     if (!ready?.ok) throw new Error(ready?.error || 'the rule core did not answer');
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     const priorCapture = capture;
     const priorIO = visualIO;

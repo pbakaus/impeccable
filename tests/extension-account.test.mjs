@@ -89,7 +89,7 @@ const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
 // `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
 // never answers.
-function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false } = {}) {
+function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false, scopes } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
   const gates = [];
@@ -103,7 +103,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   const server = {};
   for (const at of issuers) {
     const { impeccable_sign_in_offered: _, ...rest } = metaOf(at);
-    const meta = offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered };
+    const meta = { ...(offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered }), ...(scopes ? { scopes_supported: scopes } : {}) };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
       [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
@@ -327,6 +327,12 @@ describe('account session', () => {
       assert.deepEqual(h.ended, after.ended);
     });
   }
+
+  it('holds the scopes it asked for when the token answer says nothing of scope', async () => {
+    const h = harness({ gated: false, scopes: ['account:read', 'personas:read', 'live:generate'] });
+    assert.deepEqual(await h.session.signIn(), { ok: true });
+    assert.equal(await h.session.holds('live:generate'), true);
+  });
 
   it('keeps a token to end until the server says it ended: asked again later after a 429, and dropped on a final refusal', async () => {
     const h = harness({ grant: kept(), gated: false });

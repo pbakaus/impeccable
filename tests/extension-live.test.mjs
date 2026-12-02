@@ -459,20 +459,22 @@ describe('Live pill', () => {
     assert.deepEqual([local.filter(isLocalApp), remote.filter(isLocalApp)], [local, []]);
   });
 
-  it('is left out of the align capture', async () => {
+  it('is left out of the align and scan captures', async () => {
     const excluded = await pill(async (script) => {
       let listener;
-      let seen;
+      const seen = [];
       window.__impeccableSnapshot = {
-        capture(options) { seen = [options.exclude(document.querySelector('.impeccable-live')), options.exclude(document.getElementById('hero'))]; return { error: 'stop' }; },
+        capture(options) { seen.push([options?.exclude?.(document.querySelector('.impeccable-live')) ?? false, options?.exclude?.(document.getElementById('hero')) ?? false]); return { error: 'stop' }; },
       };
-      window.__impeccableCreateOverlay = () => ({});
+      window.__impeccableCreateOverlay = () => ({ clearOverlays() {} });
       Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage: async () => ({}) } } });
       (0, eval)(script);
       await new Promise((resolve) => listener({ action: 'align' }, {}, resolve));
+      await new Promise((resolve) => listener({ action: 'scan', scanId: 's1' }, {}, resolve));
+      for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
       return seen;
     }, source('content/content-script.js'));
-    assert.deepEqual(excluded, [true, false]);
+    assert.deepEqual(excluded, [[true, false], [true, false]]);
   });
 });
 
@@ -480,17 +482,28 @@ describe('Live pill', () => {
 describe('Live worker', () => {
   const PANEL = 'chrome-extension://ext/walks/panel/';
   const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
+  // Every storage call answers a little later, as Chrome's does, so writes that overlap really overlap.
+  const later = (value) => new Promise((resolve) => setTimeout(() => resolve(value), 2));
   async function liveWorker() {
     const heard = { connect: [], committed: [] };
     const kept = {};
     const requests = [];
     const account = { hold: null };
+    const tabs = { active: true, captured: 0 };
     globalThis.chrome = {
       runtime: { id: 'ext', onConnect: { addListener: (f) => heard.connect.push(f) } },
-      webNavigation: { onCommitted: { addListener: (f) => heard.committed.push(f) }, async getFrame() { return { url: 'http://localhost:5173/', documentId: 'doc-1' }; } },
-      tabs: { onRemoved: { addListener() {} }, async get(id) { return { id, windowId: 1 }; } },
-      scripting: { async executeScript() { return [{ result: false, documentId: 'doc-1' }]; } },
-      storage: { session: { async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); } } },
+      webNavigation: { onCommitted: { addListener: (f) => heard.committed.push(f) }, async getFrame({ tabId }) { return { url: 'http://localhost:5173/', documentId: `doc-${tabId}` }; } },
+      tabs: {
+        onRemoved: { addListener() {} },
+        async get(id) { return { id, windowId: 1, active: tabs.active }; },
+        async captureVisibleTab() { tabs.captured++; return 'data:image/png;base64,AAAA'; },
+      },
+      scripting: { async executeScript({ target }) { return [{ result: false, documentId: `doc-${target.tabId}` }]; } },
+      storage: { session: {
+        async get(key) { return later({ [key]: kept[key] }); },
+        async set(values) { await later(); Object.assign(kept, values); },
+        async remove(key) { await later(); delete kept[key]; },
+      } },
     };
     const { serveLive } = await import('../extension/account/live/worker.js');
     serveLive({
@@ -512,10 +525,11 @@ describe('Live worker', () => {
       for (const f of heard.connect) f(port);
       return { send: (m) => { for (const f of listeners) f(m); }, posted };
     };
+    const start = (tabId) => connect({ id: 'ext', url: `${PANEL}panel.html` }).send({ start: tabId });
     const navigate = (tabId) => { for (const f of heard.committed) f({ tabId, frameId: 0 }); };
-    return { connect, navigate, requests, account };
+    return { connect, start, navigate, requests, account, tabs };
   }
-  const pillIn = (documentId, url = 'http://localhost:5173/') => ({ id: 'ext', tab: { id: 7 }, frameId: 0, documentId, url });
+  const pillIn = (tabId, documentId = `doc-${tabId}`) => ({ id: 'ext', tab: { id: tabId }, frameId: 0, documentId, url: 'http://localhost:5173/' });
   const draw = { draw: { id: 1, action: 'bolder', ask: '', pick: { label: 'Hero', url: 'http://localhost:5173/', html: '<section></section>', css: '' } } };
 
   it('hears a pill only from the document it was put into, and forgets it when the tab navigates', async () => {
@@ -524,12 +538,12 @@ describe('Live worker', () => {
     panel.send({ start: 7 });
     await wait();
     assert.deepEqual(panel.posted, [{ started: true }]);
-    const pill = w.connect(pillIn('doc-1'));
+    const pill = w.connect(pillIn(7));
     pill.send(draw);
     await wait();
     assert.deepEqual(w.requests, ['/live/variants']);
     assert.deepEqual(pill.posted.at(-1), { draw: 1, done: true });
-    const other = w.connect(pillIn('doc-2'));
+    const other = w.connect(pillIn(7, 'doc-other'));
     other.send(draw);
     await wait();
     assert.deepEqual(other.posted, [{ draw: 1, failed: 'failed' }], 'another document in the same tab is not heard');
@@ -541,17 +555,45 @@ describe('Live worker', () => {
     assert.deepEqual(w.requests, ['/live/variants'], 'nothing is asked for after the tab navigated');
   });
 
+  it('keeps each tab right when Live starts in one while another navigates', async () => {
+    const w = await liveWorker();
+    w.start(8);
+    await wait();
+    w.start(7);
+    w.navigate(8);
+    await wait();
+    const [seven, eight] = [w.connect(pillIn(7)), w.connect(pillIn(8))];
+    seven.send(draw);
+    eight.send(draw);
+    await wait();
+    assert.deepEqual([seven.posted.at(-1), eight.posted.at(-1)], [{ draw: 1, done: true }, { draw: 1, failed: 'failed' }]);
+  });
+
   it('never asks for variants when Stop comes while the account is checked', async () => {
     const w = await liveWorker();
-    w.connect({ id: 'ext', url: `${PANEL}panel.html` }).send({ start: 7 });
+    w.start(7);
     await wait();
     let release;
     w.account.hold = new Promise((resolve) => { release = resolve; });
-    const pill = w.connect(pillIn('doc-1'));
+    const pill = w.connect(pillIn(7));
     pill.send(draw);
     pill.send({ stop: true });
     release();
     await wait();
     assert.deepEqual([w.requests, pill.posted], [[], []]);
+  });
+
+  it('pictures the tab for Compare only while it is the window’s active tab', async () => {
+    const w = await liveWorker();
+    w.start(7);
+    await wait();
+    const pill = w.connect(pillIn(7));
+    w.tabs.active = false;
+    pill.send({ snap: true });
+    await wait();
+    w.tabs.active = true;
+    pill.send({ snap: true });
+    await wait();
+    assert.deepEqual([pill.posted, w.tabs.captured], [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }], 1]);
   });
 });

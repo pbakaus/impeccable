@@ -118,14 +118,15 @@ async function inject(tabId) {
  * Live was put into, while it is still a local app; a tab that navigates loses it.
  */
 export function serveLive({ session, chosen, panel }) {
-  // The documents Live was put into, by tab, kept for the browser session so a worker Chrome restarts still knows them.
+  // The document Live was put into, one key per tab (so two tabs never write over each other), kept for the browser
+  // session so a worker Chrome restarts still knows them.
   const docs = {
-    async all() { return (await chrome.storage.session.get('liveDocs').catch(() => ({}))).liveDocs ?? {}; },
-    async is(tabId, documentId) { return typeof documentId === 'string' && (await docs.all())[tabId] === documentId; },
+    key: (tabId) => `liveDoc:${tabId}`,
+    async is(tabId, documentId) {
+      return typeof documentId === 'string' && (await chrome.storage.session.get(docs.key(tabId)).catch(() => ({})))[docs.key(tabId)] === documentId;
+    },
     async set(tabId, documentId) {
-      const kept = await docs.all();
-      if (documentId) kept[tabId] = documentId; else delete kept[tabId];
-      await chrome.storage.session.set({ liveDocs: kept }).catch(() => undefined);
+      await (documentId ? chrome.storage.session.set({ [docs.key(tabId)]: documentId }) : chrome.storage.session.remove(docs.key(tabId))).catch(() => undefined);
     },
   };
   /** Each tab's pill connections, cancelled when the tab navigates or closes. */
@@ -196,10 +197,12 @@ export function serveLive({ session, chosen, panel }) {
         post(message?.snap ? { snap: null } : { ...tag, failed: refused });
         return;
       }
-      // The tab as it looks before any variant shows, for Compare: only for the document Live was put into.
+      // The tab as it looks before any variant shows, for Compare. Chrome pictures a window's active tab, so only while
+      // Live's tab is that one and still shows the document Live was put into; else no picture, and no Compare.
       if (message?.snap) {
-        const tab = await chrome.tabs.get(tabId).catch(() => null);
-        const shot = tab && still() ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+        const [tab, frame] = await Promise.all([chrome.tabs.get(tabId).catch(() => null), chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)]);
+        const shown = tab?.active === true && frame?.documentId === sender.documentId && still();
+        const shot = shown ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
         post({ snap: still() ? shot : null });
         return;
       }

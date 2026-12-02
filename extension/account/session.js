@@ -576,7 +576,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       if (!ours(await record(at))) return { ok: false, why: 'pending' };
       const traded = await trade(at, codeBody({ code: back.code, verifier, redirectUri, issuer: at }));
       if (!traded.tokens) return over('token');
-      return (await keep(at, 'signing-in', traded.tokens, ours)) ? { ok: true } : { ok: false, why: 'pending' };
+      // A token answer that says nothing of scope granted what was asked (RFC 6749 §5.1); a narrower one it says wins.
+      const tokens = { ...traded.tokens, scope: traded.tokens.scope ?? scope };
+      return (await keep(at, 'signing-in', tokens, ours)) ? { ok: true } : { ok: false, why: 'pending' };
     },
 
     /** Signs this browser out of the server in use at once; the server is asked to end the grant after, not waited for. */
