@@ -757,7 +757,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             let bdir = bundle_dir.clone().unwrap_or_default();
 
             if !update_check_skipped && !copy_targets.is_empty() && !bundle::is_up_to_date(&sys, &install_root, &copy_targets, &bdir, scope_opt, scope_opt)? {
-                sys.migrate_unprefix_impeccable(&install_root, scope_opt);
+                sys.migrate_unprefix_impeccable(&install_root, scope_opt, PROVIDER_DIRS);
                 let refreshed = bundle::refresh_provider_skills(&sys, &bdir, &install_root, &copy_targets, scope_opt)?;
                 updated = refreshed.len();
                 let agents = bundle::copy_provider_agents(&sys, &bdir, &install_root, &copy_targets, scope_opt)?;
@@ -878,7 +878,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         }
     };
 
-    sys.migrate_unprefix_impeccable(&install_root, scope_opt);
+    sys.migrate_unprefix_impeccable(&install_root, scope_opt, PROVIDER_DIRS);
 
     let outcome: Result<(bundle::CopySkillsResult, Vec<bundle::AgentResult>, Vec<String>), String> = (|| {
         let copied = bundle::copy_provider_skills(&sys, &bundle_dir, &install_root, &targets, scope_opt)?;
@@ -1095,7 +1095,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         util::rm_rf(&tmp_dir);
         return match outcome {
             Ok((hook_targets, want_hooks)) => {
-                let v = sys.get_skills_version(&root, scope);
+                let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
                 out(io, &format!("Skills are up to date{}.", version_suffix(&v)));
                 report_hook_targets(&sys, io, &hook_targets, if want_hooks { &copy_providers } else { &[] });
                 if codex_in_scope {
@@ -1134,7 +1134,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     }
 
     let outcome: R<()> = (|| {
-        let migrated = sys.migrate_unprefix_impeccable(&root, scope);
+        let migrated = sys.migrate_unprefix_impeccable(&root, scope, &providers);
         if migrated > 0 {
             out(io, "Migrated a prefixed install back to /impeccable (the i- prefix is no longer used).");
         }
@@ -1152,7 +1152,8 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             Vec::new()
         };
         util::rm_rf(&tmp_dir);
-        let v = sys.get_skills_version(&root, scope);
+        // The updated providers' version, not the first copy in any folder (`--providers`).
+        let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
         out(io, &format!("Updated {} skill(s){}.", refreshed.len(), to_version_suffix(&v)));
         install_engine_binaries(&sys, io, &refreshed);
         report_hook_targets(&sys, io, &hook_targets, if want_hooks { &providers } else { &[] });

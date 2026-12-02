@@ -292,10 +292,11 @@ impl Sys {
         None
     }
 
-    /// JS: migrateUnprefixImpeccable(root, scope)
-    pub fn migrate_unprefix_impeccable(&self, root: &str, scope: Option<Scope>) -> usize {
+    /// JS: migrateUnprefixImpeccable(root, scope), over `providers` only, so
+    /// a scoped update leaves the installs it excludes alone.
+    pub fn migrate_unprefix_impeccable(&self, root: &str, scope: Option<Scope>, providers: &[&str]) -> usize {
         let mut migrated = 0;
-        for d in PROVIDER_DIRS {
+        for d in providers {
             for skills_dir in self.existing_skills_dirs(root, d, scope) {
                 let Some(entries) = util::read_dir_names(&skills_dir) else { continue };
                 for name in entries {

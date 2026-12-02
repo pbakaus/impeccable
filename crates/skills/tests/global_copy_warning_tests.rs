@@ -122,3 +122,41 @@ fn update_user_with_providers_leaves_other_harnesses_alone() {
     assert_eq!(code, 1);
     assert!(stderr.contains("Unknown provider(s): nope"), "{stderr}");
 }
+
+// Update's prefix migration (`i-impeccable` to `impeccable`) deletes the
+// unprefixed copy before renaming, so it must stay inside the selected providers.
+#[test]
+fn scoped_update_leaves_an_excluded_prefixed_install_alone() {
+    let Some(fx) = fixture("update-scoped-prefixed", &[".claude", ".cursor"]) else { return };
+    let (claude, cursor) = (format!("{}/.claude/skills", fx.home), format!("{}/.cursor/skills", fx.home));
+    write_skill(&claude, "4.7.1");
+    write_skill(&cursor, "4.7.1");
+    std::fs::create_dir_all(format!("{cursor}/i-impeccable")).unwrap();
+    std::fs::write(format!("{cursor}/i-impeccable/SKILL.md"), "---\nname: i-impeccable\nversion: 4.0.0\n---\n").unwrap();
+
+    let (code, stdout, stderr) = run(&fx, &["update", "--user", "--providers=claude", "-y", "--no-hooks"]);
+    assert_eq!(code, 0, "update failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}\n{stdout}"));
+    assert!(read(&format!("{cursor}/i-impeccable/SKILL.md")).contains("version: 4.0.0"), "Cursor's prefixed copy moved");
+    assert!(read(&format!("{cursor}/impeccable/SKILL.md")).contains("version: 4.7.1"), "Cursor's copy was replaced");
+    assert!(read(&format!("{claude}/impeccable/SKILL.md")).contains("version: 9.9.9"), "Claude copy was not updated");
+}
+
+// Catches the version line reading the first copy in any folder: Claude sits
+// first in that order, so an update of Cursor alone reported Claude's version.
+#[test]
+fn scoped_update_reports_the_updated_providers_version() {
+    let Some(fx) = fixture("update-scoped-version", &[".claude", ".cursor"]) else { return };
+    write_skill(&format!("{}/.claude/skills", fx.home), "4.7.1");
+    write_skill(&format!("{}/.cursor/skills", fx.home), "4.6.0");
+    let args = ["update", "--user", "--providers=cursor", "-y", "--no-hooks"];
+
+    let (code, stdout, stderr) = run(&fx, &args);
+    assert_eq!(code, 0, "update failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("Updated 1 skill(s) to v9.9.9."), "{stdout}");
+    assert!(!stdout.contains("4.7.1"), "reported Claude's version:\n{stdout}");
+
+    let (code, stdout, stderr) = run(&fx, &args);
+    assert_eq!(code, 0, "repeat update failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("Skills are up to date (v9.9.9)."), "{stdout}");
+}
