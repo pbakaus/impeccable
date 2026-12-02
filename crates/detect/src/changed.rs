@@ -24,6 +24,11 @@ use crate::jsp;
 /// Not inside a git work tree, or git could not run.
 pub const NOT_A_REPO: &str = "Error: --changed reads the changed files from git, and this directory is not inside a git work tree. Pass the files or directories to scan instead.\n";
 
+/// `--changed=` with nothing after the `=` (an unset `$BASE_REF`). Bare
+/// `--changed` would scan only the work tree, which on a clean CI checkout
+/// is nothing, so an empty ref is an error rather than that.
+pub const EMPTY_REF: &str = "Error: --changed= needs a ref after the =, e.g. --changed=origin/main. Use --changed with no = to scan only uncommitted changes.\n";
+
 /// The exit status for [`NOT_A_REPO`]: an operational failure, like a target that cannot be read. Exit 2 stays reserved for findings.
 pub const NOT_A_REPO_EXIT: i32 = 1;
 
@@ -176,8 +181,9 @@ pub fn changed_ui_files_since(
         return Err(ChangedError::NoMergeBase { base: base.to_string() });
     }
     // `diff.relative=false` keeps names repo-root-relative, like porcelain,
-    // even when the repo sets diff.relative. `--diff-filter=ACMR` drops
-    // deletions; a rename's name-only entry is the new path.
+    // even when the repo sets diff.relative. `--diff-filter=ACMRT` drops
+    // deletions and keeps type changes (a symlink replaced by a regular
+    // file); a rename's name-only entry is the new path.
     let diff = git(
         cwd,
         &[
@@ -186,7 +192,7 @@ pub fn changed_ui_files_since(
             "diff",
             "--name-only",
             "-z",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             &mb,
             "--",
             ".",

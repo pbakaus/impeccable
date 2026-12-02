@@ -412,3 +412,44 @@ fn changed_ref_conflicts_like_bare_changed() {
     assert!(!dir.join(".impeccable/wiring").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A branch that replaces a tracked symlink with a regular file is a type
+/// change (`T`), not a modification. It is still a changed UI file.
+#[cfg(unix)]
+#[test]
+fn symlink_replaced_by_a_file_since_base_is_scanned() {
+    let dir = branch_repo("typechange");
+    git(&dir, &["checkout", "-q", "main"]);
+    std::os::unix::fs::symlink("base.css", dir.join("src/linked.css")).unwrap();
+    git(&dir, &["add", "src/linked.css"]);
+    git(&dir, &["commit", "-qm", "link"]);
+    git(&dir, &["checkout", "-q", "feature"]);
+    git(&dir, &["merge", "-q", "--no-edit", "main"]);
+    std::fs::remove_file(dir.join("src/linked.css")).unwrap();
+    write(&dir, "src/linked.css", FLAGGED);
+    git(&dir, &["add", "src/linked.css"]);
+    git(&dir, &["commit", "-qm", "unlink"]);
+    let got = scanned(&dir, &["--json", "--changed=main"]);
+    assert!(got.contains("src/linked.css"), "{got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--changed="$BASE_REF"` with the variable unset must not fall back to
+/// bare `--changed`, which scans nothing on a clean checkout and passes.
+#[test]
+fn an_empty_ref_exits_1_and_scans_nothing() {
+    let dir = branch_repo("emptyref");
+    let want = "Error: --changed= needs a ref after the =, e.g. --changed=origin/main. Use --changed with no = to scan only uncommitted changes.\n";
+    for flags in [
+        vec!["--json", "--changed="],
+        vec!["--changed="],
+        vec!["--json", "--changed", ""],
+        vec!["--github", "--changed="],
+    ] {
+        let (code, out, err) = run(&dir, &flags);
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "", want), "{flags:?}");
+    }
+    // Bare `--changed` keeps its meaning: a clean tree is a clean scan.
+    assert_eq!(run(&dir, &["--json", "--changed"]), (0, "[]\n".into(), String::new()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
