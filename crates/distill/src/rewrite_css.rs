@@ -34,7 +34,7 @@ use impeccable_html::dom::{StaticDocument, StaticElement};
 use impeccable_html::quality::pf0;
 use once_cell::sync::Lazy;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[allow(dead_code)]
 static BEZIER_RE: Lazy<Regex> = Lazy::new(|| {
@@ -352,6 +352,7 @@ pub fn rewrite_css_rules(
     // state/variant series (e.g. `.uniq-pct`, `.uniq-pct.warn`, `.uniq-pct.mid`, `.uniq-pct.ok`):
     // if any sibling state rule kept its shadow, revert the whole family's `dark-glow` edits.
     revert_partial_dark_glow_state_series(rules, ctx, edits, skipped);
+    annotate_dark_glow_pair_details(rules, edits);
 
     // Dead-code cleanup passes across the stylesheet:
     // 1. Remove zero `box-shadow: 0 0 0 0 ...` left on the base of a hover transition (#20).
@@ -550,6 +551,93 @@ fn revert_partial_dark_glow_state_series(
         }
         true
     });
+}
+
+/// Annotate each CSS `dark-glow` edit's detail with whether a paired base /
+/// `:hover` (or `:focus`/`:active`) shadow rule exists and whether it was also
+/// removed (R9 Diff #2 / #3 reviewer clarity).
+fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]) {
+    if edits.is_empty() {
+        return;
+    }
+    let edited_rule_indices: HashSet<usize> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            edits.iter().any(|e| {
+                e.rule == "dark-glow"
+                    && ((e.start <= r.rule_start && e.end >= r.rule_end)
+                        || (e.start >= r.rule_start && e.end <= r.rule_end))
+            })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if edited_rule_indices.is_empty() {
+        return;
+    }
+    let mut notes: HashMap<usize, String> = HashMap::new();
+    for &idx in &edited_rule_indices {
+        let r = &rules[idx];
+        let sel = r.selector.trim();
+        let base = without_state_pseudos(sel);
+        let is_state = base != sel;
+        let mut removed_pairs: Vec<String> = Vec::new();
+        let mut kept_pairs: Vec<String> = Vec::new();
+        for (other_idx, other) in rules.iter().enumerate() {
+            if other_idx == idx {
+                continue;
+            }
+            let has_shadow = other.decls.iter().any(|d| {
+                matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow")
+                    && !d.value_raw.eq_ignore_ascii_case("none")
+                    && !is_all_zero_box_shadow(&d.value_raw)
+            });
+            if !has_shadow {
+                continue;
+            }
+            let o_sel = other.selector.trim();
+            let o_base = without_state_pseudos(o_sel);
+            let is_pair = if is_state {
+                o_sel == base
+            } else {
+                o_base == base && o_sel != base
+            };
+            if !is_pair {
+                continue;
+            }
+            if edited_rule_indices.contains(&other_idx) {
+                if !removed_pairs.contains(&o_sel.to_string()) {
+                    removed_pairs.push(o_sel.to_string());
+                }
+            } else if !kept_pairs.contains(&o_sel.to_string()) {
+                kept_pairs.push(o_sel.to_string());
+            }
+        }
+        let note = if !removed_pairs.is_empty() {
+            format!(" [paired {} glow also removed]", removed_pairs.join(", "))
+        } else if !kept_pairs.is_empty() {
+            format!(" [paired {} kept non-glow shadow]", kept_pairs.join(", "))
+        } else {
+            " [no paired base/:hover shadow rule]".to_string()
+        };
+        notes.insert(idx, note);
+    }
+    for e in edits.iter_mut() {
+        if e.rule != "dark-glow" {
+            continue;
+        }
+        for (&idx, note) in &notes {
+            let r = &rules[idx];
+            if (e.start <= r.rule_start && e.end >= r.rule_end)
+                || (e.start >= r.rule_start && e.end <= r.rule_end)
+            {
+                if !e.detail.contains("[paired ") && !e.detail.contains("[no paired ") {
+                    e.detail.push_str(note);
+                }
+                break;
+            }
+        }
+    }
 }
 
 /// Remove modifier rules targeting a `::before`/`::after` pseudo-element whose
@@ -2306,11 +2394,33 @@ pub fn parent_heading_has_proven_readable_ink(
     element_explicit_text_color(&parent, rules).is_some_and(|c| contrast_ratio(&c, bg) >= min_cr)
 }
 
+/// HSL lightness in `0.0..=1.0` for `c`.
+pub fn color_hsl_lightness(c: &Rgba) -> f64 {
+    let r = (c.r / 255.0).clamp(0.0, 1.0);
+    let g = (c.g / 255.0).clamp(0.0, 1.0);
+    let b = (c.b / 255.0).clamp(0.0, 1.0);
+    0.5 * (r.max(g).max(b) + r.min(g).min(b))
+}
+
+/// Format an optional `"checked against #rrggbb"` note whenever `chosen` sits
+/// at extreme lightness (HSL `> 85%` / `< 15%` or perceptual relative luminance
+/// `>= 0.85` / `<= 0.03`, e.g. `#fff3b0` at luminance `0.89`), so reviewers see
+/// the exact resolved surface contrast was verified against (R9 #38).
+pub fn extreme_lightness_bg_note(chosen: &Rgba, bg: &Rgba) -> Option<String> {
+    let l = color_hsl_lightness(chosen);
+    let lum = relative_luminance(chosen);
+    if l > 0.85 || l < 0.15 || lum >= 0.85 || lum <= 0.03 {
+        Some(format!("checked against {}", format_color_hex(bg)))
+    } else {
+        None
+    }
+}
+
 fn decide_css_gradient_fallback_color(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
-) -> Result<Option<Rgba>, ()> {
+) -> Result<Option<(Rgba, Rgba)>, ()> {
     let has_solid_color_decl = rule
         .decls
         .iter()
@@ -2356,6 +2466,7 @@ fn decide_css_gradient_fallback_color(
         .copied()
         .filter_map(|stop| {
             let mut min_seen = f64::INFINITY;
+            let mut worst_bg = resolved_bgs[0].0;
             for (ebg, mcr) in &resolved_bgs {
                 let cr = contrast_ratio(&stop, ebg);
                 if cr < *mcr {
@@ -2363,14 +2474,15 @@ fn decide_css_gradient_fallback_color(
                 }
                 if cr < min_seen {
                     min_seen = cr;
+                    worst_bg = *ebg;
                 }
             }
-            Some((stop, min_seen))
+            Some((stop, worst_bg, min_seen))
         })
-        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(c, _)| c);
-    if let Some(best) = best_stop {
-        return Ok(Some(best));
+        .max_by(|(_, _, a), (_, _, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(c, bg, _)| (c, bg));
+    if let Some((best, bg)) = best_stop {
+        return Ok(Some((best, bg)));
     }
 
     // Fall back to inheritance only when an explicit ancestor text color is proven
@@ -2583,7 +2695,12 @@ fn check_rule_gradient_text(
             return;
         }
     };
-    let explicit_hex = explicit_color.as_ref().map(format_color_hex);
+    let explicit_hex = explicit_color.as_ref().map(|(c, _)| format_color_hex(c));
+    let explicit_bg_note = explicit_color
+        .as_ref()
+        .and_then(|(c, bg)| extreme_lightness_bg_note(c, bg))
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
     let has_transparent_color_decl = rule
         .decls
         .iter()
@@ -2621,7 +2738,7 @@ fn check_rule_gradient_text(
                             line: line_of_offset(ctx.file_source, d.full_start),
                             action: "set-readable-fallback-color".to_string(),
                             detail: format!(
-                                "replace `-webkit-text-fill-color: {}` with contrast-checked `color: {hex}` on {}",
+                                "replace `-webkit-text-fill-color: {}` with contrast-checked `color: {hex}`{explicit_bg_note} on {}",
                                 d.value_raw, rule.selector
                             ),
                         });
@@ -2648,7 +2765,7 @@ fn check_rule_gradient_text(
                             "gradient-text",
                             "set-readable-fallback-color",
                             format!(
-                                "replace `color: {}` with contrast-checked `color: {hex}` on {}",
+                                "replace `color: {}` with contrast-checked `color: {hex}`{explicit_bg_note} on {}",
                                 d.value_raw, rule.selector
                             ),
                             edits,
@@ -3573,9 +3690,18 @@ pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
     if alpha < 0.12 {
         return None;
     }
-    // Require real blur/spread glow radius (not a 1-2px shadow-xs).
+    // Require real blur/spread glow radius (not a 1-2px shadow-xs) AND a minimum
+    // blur-to-offset ratio so small tinted elevation drop shadows (e.g.
+    // `0px 4px 12px rgba(102, 126, 234, 0.3)` with blur/offset = 3.0) stay intact (R9 Diff #3),
+    // while large high-alpha neon blooms (`0 14px 40px rgba(..., 0.7)`) still qualify.
+    let ox = lengths.first().copied().unwrap_or(0.0).abs();
+    let oy = lengths.get(1).copied().unwrap_or(0.0).abs();
+    let max_offset = ox.max(oy);
     let blur = lengths.get(2).copied().unwrap_or(0.0).abs();
     let spread = lengths.get(3).copied().unwrap_or(0.0);
+    if max_offset > 1.0 && blur < max_offset * 4.0 && (blur < 24.0 || alpha < 0.5) {
+        return None;
+    }
     // Reject giant, very faint ambient elevation halos (`0 0 150px 20px rgba(..., 0.15)`).
     if blur >= 60.0 && alpha < 0.22 {
         return None;
@@ -3592,16 +3718,14 @@ pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
 }
 
 /// Returns `true` when a companion layer inside a multi-layer `box-shadow` that
-/// already has a bright chromatic glow layer is an outer zero-offset chromatic
-/// ambient halo (e.g. `rgba(139, 92, 246, 0.08) 0px 0px 60px` paired with
-/// `rgba(139, 92, 246, 0.25) 0px 0px 20px`, #32).
+/// already has a bright chromatic glow layer is a zero-offset chromatic ambient
+/// halo — including blurred `inset` glows like `oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset`
+/// (R7 #32, R9 Diff #20) while preserving crisp inset rings/highlights (`blur < 16px`, `spread < 8px`).
 fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
     let mut lengths: Vec<f64> = Vec::new();
     let mut found_color: Option<Rgba> = None;
-    let mut is_inset = false;
     for tok in split_shadow_tokens(layer) {
         if tok.eq_ignore_ascii_case("inset") {
-            is_inset = true;
             continue;
         }
         if tok == "0" {
@@ -3613,9 +3737,6 @@ fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
                 found_color = Some(c);
             }
         }
-    }
-    if is_inset {
-        return false;
     }
     let Some(c) = found_color else {
         return false;

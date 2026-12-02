@@ -11,10 +11,11 @@ use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpa
 use crate::rewrite_css::{
     chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes, contrast_ratio,
     control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
-    infer_dark_page_from_css, is_decorative_radial_orb_element, min_text_contrast_for_element,
-    parent_heading_has_proven_readable_ink, parse_tailwind_color_spec, resolve_bg_for_text,
-    resolve_inherited_text_color, rewrite_css_rules, rewrite_inline_css_rule,
-    shadow_is_sole_visible_edge_against_parent, strip_script_blocks, CssRewriteCtx,
+    extreme_lightness_bg_note, infer_dark_page_from_css, is_decorative_radial_orb_element,
+    min_text_contrast_for_element, parent_heading_has_proven_readable_ink,
+    parse_tailwind_color_spec, resolve_bg_for_text, resolve_inherited_text_color,
+    rewrite_css_rules, rewrite_inline_css_rule, shadow_is_sole_visible_edge_against_parent,
+    strip_script_blocks, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -1821,7 +1822,7 @@ fn decide_tailwind_gradient_fallback(
     class_val: &str,
     _dark_page: bool,
     stylesheet_rules: &[CssRuleSpan],
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<(String, Option<String>)>, &'static str> {
     let tokens: Vec<&str> = class_val.split_whitespace().collect();
     let has_clip = tokens.iter().any(|&t| t == "bg-clip-text");
     let has_grad = tokens
@@ -1858,7 +1859,7 @@ fn decide_tailwind_gradient_fallback(
             }
         }
     }
-    if let Some((cls, _)) = stops
+    if let Some((cls, chosen)) = stops
         .iter()
         .filter(|(_, c)| contrast_ratio(c, &bg) >= min_cr)
         .max_by(|(_, a), (_, b)| {
@@ -1867,7 +1868,7 @@ fn decide_tailwind_gradient_fallback(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     {
-        return Ok(Some(cls.clone()));
+        return Ok(Some((cls.clone(), extreme_lightness_bg_note(chosen, &bg))));
     }
     let inherited_readable = resolve_inherited_text_color(el, stylesheet_rules)
         .is_some_and(|c| contrast_ratio(&c, &bg) >= min_cr);
@@ -1899,7 +1900,7 @@ pub fn rewrite_tailwind_class_attr(
     ignore_dark_glow: bool,
     ignore_pulsing_dot: bool,
     dark_page: bool,
-    gradient_fallback_color: Result<Option<String>, &'static str>,
+    gradient_fallback_color: Result<Option<(String, Option<String>)>, &'static str>,
     source: &str,
     rules_filter: Option<&HashSet<String>>,
     css_ctx: Option<&CssRewriteCtx<'_>>,
@@ -1966,14 +1967,15 @@ pub fn rewrite_tailwind_class_attr(
                         remove_indices.insert(i);
                     }
                 }
-                if let Ok(Some(fallback_cls)) = gradient_fallback_color {
+                if let Ok(Some((fallback_cls, bg_note))) = gradient_fallback_color {
                     if !tokens.iter().enumerate().any(|(i, &t)| !remove_indices.contains(&i) && t == fallback_cls) {
                         added_tokens.push(fallback_cls.clone());
                     }
+                    let note_suffix = bg_note.map(|n| format!(" ({n})")).unwrap_or_default();
                     reasons.push((
                         "gradient-text",
                         format!(
-                            "strip Tailwind gradient-text utilities on <{tag_lower}> (set contrast-checked `{fallback_cls}`)"
+                            "strip Tailwind gradient-text utilities on <{tag_lower}> (set contrast-checked `{fallback_cls}`{note_suffix})"
                         ),
                     ));
                 } else {

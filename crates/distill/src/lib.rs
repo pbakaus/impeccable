@@ -2938,5 +2938,51 @@ body { background: #0d1117; color: #f8fafc; }
         assert!(out4.contains(".hp-btn-kept { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }"), "base glow whose :hover keeps its glow must stay untouched: {out4}");
         assert!(!out4.contains("box-shadow: 0 0 28px rgba(57,211,83,0.65)"), "removable :hover glow must be removed alongside base: {out4}");
         assert!(!out4.contains("box-shadow: 0 0 24px rgba(57,211,83,0.55)"), "base glow with neutral :hover elevation must still be removed: {out4}");
+        assert!(
+            res4.edits.iter().any(|e| e.detail.contains("[paired .hp-btn-both:hover glow also removed]")),
+            "paired :hover removal should be noted in detail: {:?}",
+            res4.edits
+        );
+        assert!(
+            res4.edits.iter().any(|e| e.detail.contains("[paired .neutral-hover-card:hover kept non-glow shadow]")),
+            "paired neutral :hover should be noted in detail: {:?}",
+            res4.edits
+        );
+
+        // R9 follow-up fixes:
+        // (a) Extreme-lightness gradient-text stop prints the checked background hex.
+        let extreme_html = r##"<!doctype html><html><head><style>
+.text-gold-gradient { background-image: linear-gradient(rgb(255, 243, 176), rgb(255, 215, 0) 45%, rgb(224, 154, 0)); background-clip: text; color: transparent; }
+</style></head><body><section class="bg-[#2B0A0A]"><h1 class="text-gold-gradient">Title</h1></section></body></html>"##;
+        let (out5, res5) = process_source(extreme_html, "extreme.html", "html", Some(&grad_only));
+        assert!(res5.changed && out5.contains("color: #fff3b0"));
+        assert!(
+            res5.edits.iter().any(|e| e.detail.contains("checked against #2b0a0a")),
+            "extreme lightness stop (>85%) must print checked background hex: {:?}",
+            res5.edits
+        );
+
+        // (b) Diff 20 (.neon-border): inset chromatic glow stripped alongside outer glow,
+        // while crisp thin inset highlight (0px 2px 1px inset) stays preserved.
+        let neon_inset_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.neon-border { border: 1px solid oklch(0.7 0.21 302 / 0.45); box-shadow: oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset, oklch(0.7 0.21 302 / 0.18) 0px 0px 22px; }
+</style></head><body><div class="neon-border">Panel</div></body></html>"#;
+        let (out6, res6) = process_source(neon_inset_html, "neon-inset.html", "html", Some(&glow_only));
+        assert!(res6.changed, "neon-border glow should be removed");
+        assert!(!out6.contains("box-shadow:"), "both outer and inset chromatic glows must be stripped: {out6}");
+        assert!(
+            res6.edits.iter().any(|e| e.detail.contains("[no paired base/:hover shadow rule]")),
+            "unpaired dark-glow edit should state no paired base/:hover rule: {:?}",
+            res6.edits
+        );
+
+        // (c) Diff 3 (.cta-primary): small tinted drop shadow (`0px 4px 12px`, blur/offset = 3.0 < 4.0) is preserved.
+        let cta_elev_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.cta-primary { background: linear-gradient(135deg, #667eea, #764ba2); border: none; border-radius: 8px; padding: 14px 32px; color: #fff; box-shadow: rgba(102, 126, 234, 0.3) 0px 4px 12px; }
+</style></head><body><button class="cta-primary">Launch</button></body></html>"#;
+        let (out7, res7) = process_source(cta_elev_html, "cta-elev.html", "html", Some(&glow_only));
+        assert!(!res7.changed, "small tinted drop shadow (blur/offset < 4x) must not be removed as glow: {out7}");
     }
 }
