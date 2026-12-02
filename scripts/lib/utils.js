@@ -87,6 +87,30 @@ export function findBatchFilesWithBareLf(dirs) {
   return bad;
 }
 
+/**
+ * Every file under a provider payload dir, recursively, with `name` relative
+ * to the payload root. Missing or unreadable dirs are not this function's
+ * business; callers check existence first.
+ */
+function readPayloadFiles(dir, baseDir = dir) {
+  const files = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...readPayloadFiles(entryPath, baseDir));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    files.push({
+      name: path.relative(baseDir, entryPath).split(path.sep).join('/'),
+      content: fs.readFileSync(entryPath, 'utf-8'),
+    });
+  }
+  return files;
+}
+
 function readSkillScripts(scriptsDir) {
   const scripts = [];
 
@@ -283,15 +307,14 @@ export function readSourceFiles(rootDir) {
   }
 
   // Provider payloads beside the skill: the dirs provider configs declare
-  // as pluginPayload.source (skill/hermes-plugin/), emitted verbatim.
+  // as pluginPayload.source (skill/hermes-plugin/, skill/dsh-plugin/), emitted
+  // verbatim. Payload dirs may nest (the DSH bundle carries locale/ and an
+  // icon), so `name` is the path relative to the payload root.
   const payloads = {};
   for (const source of new Set(Object.values(PROVIDERS).map(c => c.pluginPayload?.source).filter(Boolean))) {
     const dir = path.join(skillDir, source);
     if (!fs.existsSync(dir)) continue;
-    payloads[source] = fs.readdirSync(dir, { withFileTypes: true })
-      .filter(f => f.isFile())
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(f => ({ name: f.name, content: fs.readFileSync(path.join(dir, f.name), 'utf-8') }));
+    payloads[source] = readPayloadFiles(dir);
   }
 
   const agents = [];

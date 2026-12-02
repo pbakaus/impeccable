@@ -144,6 +144,11 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
         let home = crate::hermes::hermes_global_home(env, cwd, &crate::util::homedir(env));
         return if crate::hermes::plugin_enabled(&home) { "stop" } else { "none" };
     }
+    // DeepSeek Harness does the same from a bundle the profile loads (#1663).
+    if provider.id == "dsh" {
+        let home = crate::dsh::dsh_home(env, cwd, &crate::util::homedir(env));
+        return if crate::dsh::plugin_enabled(&home) { "stop" } else { "none" };
+    }
     // Gemini's manifest carries only the session and build-completion hooks,
     // no detector pass, so it never counts as automatic coverage.
     if provider.id == "gemini" {
@@ -2050,6 +2055,35 @@ mod user_scope_hook_tests {
         fixture.put("home/custom/plugins/impeccable-design-hook/__init__.py", "");
         fixture.put("home/custom/config.yaml", HERMES_ENABLED);
         assert_eq!(fixture.mode(), "stop", "HERMES_HOME under home");
+    }
+
+    const DSH_BUNDLE: &str = "home/.dsh/profiles/web/package.json";
+    const DSH_ENABLED: &str = r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#;
+
+    #[test]
+    fn dsh_profile_bundle_supplies_stop_coverage() {
+        // The bundle ships inside the skill, so the profile's bundle list is what
+        // says the hook is on; without it the manual detector stays in charge.
+        let fixture = UserHookFixture::new("dsh");
+        assert_eq!(fixture.mode(), "none", "no profile entry");
+        fixture.put(DSH_BUNDLE, DSH_ENABLED);
+        assert_eq!(fixture.mode(), "stop", "bundle is listed in a profile");
+        let patched = UserHookFixture::new("dsh");
+        patched.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- insert:\n    - id: impeccable-design-hook\n      name: impeccable-design-hook\n",
+        );
+        assert_eq!(patched.mode(), "stop", "patch layer insert");
+        let turned_off = UserHookFixture::new("dsh");
+        turned_off.put(DSH_BUNDLE, DSH_ENABLED);
+        turned_off.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- id: impeccable-design-hook\n  disabled: true\n- id: other-plugin\n  disabled: false\n",
+        );
+        assert_eq!(turned_off.mode(), "none", "the patch layer switched it off");
+        let wrong = UserHookFixture::new("dsh");
+        wrong.put(DSH_BUNDLE, r#"{"dsh":{"profile":{"bundles":["some-other-plugin"]}}}"#);
+        assert_eq!(wrong.mode(), "none", "a different bundle is not coverage");
     }
 
     #[test]

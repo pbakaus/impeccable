@@ -75,7 +75,11 @@ Apply sends staged copy edits only to the chat agent running live mode; it never
 
 ## Three ways to run the detector
 
+<<<<<<< HEAD
 **In your agent.** The design hook scans every UI file your agent edits and hands the findings back before the agent calls the work done. This is where most slop gets caught: without the hook, the detector only runs when someone remembers to run it. It's available on Claude Code, Grok Build, Codex, GitHub Copilot, and Hermes Agent, and the installer sets it up. Say yes. [Automatic design checks](https://impeccable.style/docs/hooks).
+=======
+**In your agent.** The design hook scans every UI file your agent edits and hands the findings back before the agent calls the work done. This is where most slop gets caught: without the hook, the detector only runs when someone remembers to run it. It's available on Claude Code, Cursor, Codex, GitHub Copilot, Grok Build, Hermes Agent, and DeepSeek Harness. The installer wires the manifest-based harnesses; on Hermes Agent and DeepSeek Harness the hook is a plugin you enable once. Say yes. [Automatic design checks](https://impeccable.style/docs/hooks).
+>>>>>>> 5e64bf3ed (Add DeepSeek Harness design hook as a plugin bundle in the skill payload)
 
 **In CI or your terminal.** The CLI needs no agent:
 
@@ -120,7 +124,11 @@ npx impeccable install
 
 The installer detects your coding tools, asks whether to install for this project or globally, and offers the design hook where your tool supports one. Accept the hook. Reload your tool afterward. `npx impeccable update` refreshes an existing install. For scripts, pass `--providers=claude,codex,cursor` and `--scope=project|global`.
 
+<<<<<<< HEAD
 Three tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Grok Build TUI, run `/hooks-trust` or launch with `--trust`. In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
+=======
+A few tools need one more step before the hook runs. In Codex, open `/hooks` and approve the project hook (again after an update that changes it). In Grok Build, run `/hooks-trust` or launch with `--trust`. In Hermes Agent, the hook is a plugin: run `hermes plugins enable impeccable-design-hook` once. In DeepSeek Harness, the hook is a bundle shipped inside the skill: add `~/.dsh/skills/impeccable/dsh-plugin` (or the project's `.dsh` copy) once from Plugins → Add plugin. [Allow the hook in your harness](https://impeccable.style/docs/hooks#allow-the-hook-in-your-harness).
+>>>>>>> 5e64bf3ed (Add DeepSeek Harness design hook as a plugin bundle in the skill payload)
 
 Node is only needed for `npx`. The skill itself runs a self-contained engine binary that ships next to it or downloads once into `~/.impeccable/bin/`.
 
