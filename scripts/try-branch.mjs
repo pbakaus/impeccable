@@ -127,6 +127,8 @@ function writeEnvFile(dir, bin, home) {
     `export IMPECCABLE_STALENESS_CACHE=${shellQuote(path.join(home, 'staleness-check.json'))}`,
     // `impeccable ...` typed in this shell runs the branch, not the npm shim.
     'impeccable() { "$IMPECCABLE_BIN" "$@"; }',
+    // Until the engine reads config.json from IMPECCABLE_HOME, say so where it matters.
+    'echo "try-branch: settings changed here (telemetry, --channel) still write your real ~/.impeccable/config.json" >&2',
     '',
   ];
   fs.writeFileSync(file, lines.join('\n'));
@@ -241,6 +243,7 @@ function tryBranch(branch, project, { providers, replace }) {
   console.log('  (or codex, or `impeccable <verb>` in that shell, which runs the branch engine)');
   console.log('\nNotes:');
   console.log('  · Sign-ins made there land in the scratch home with the file store, never your keychain.');
+  console.log('  · Settings changed there (telemetry, --channel) still write your real ~/.impeccable/config.json.');
   console.log('  · A user-level impeccable skill (~/.claude/skills, ~/.agents/skills) still loads beside the project copy.');
   console.log('  · Pick up new commits on the branch by running the same command again.');
   console.log(`\nUndo: node scripts/try-branch.mjs --undo ${branch}`);
