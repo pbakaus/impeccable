@@ -176,6 +176,43 @@ function face(person, size, mood = 'neutral', cls = '') {
     person?.face ? null : el('span', { class: 'face-letter', text: (person?.name?.trim()[0] ?? '').toUpperCase() }));
 }
 
+/**
+ * A journey an AI agent runs as a persona (REN-2685, Paul's pick over REN-2450's robot; Loop answer 01a235b8): the
+ * persona's own face, with a small robot at its bottom-right corner whose eyes say the agent's state. The web's
+ * AgentFace and Robot (frontend/src/lib/ui), drawn the same: the badge 42% of the face (14px at least), a 2px ring.
+ * Its eyes: round while it looks, flat once it is sure, a smile when it is done; their color is its mood. The person's
+ * own agent sends no mood, so its eyes follow what it is doing: round while it waits for the person's Allow, flat while
+ * it drives the page.
+ */
+const SURE = new Set(['matched', 'opening', 'confident']);
+const FOUND = new Set(['done', 'relieved', 'delighted']);
+// Kinpaku's own: patina while it looks around, gold when it goes well, deep gold when it's unsure, vermilion when it's stuck.
+const EYE = { curious: 'oklch(70% .12 188)', confident: 'var(--gold)', delighted: 'var(--gold)', confused: 'var(--gold-deep)', frustrated: 'var(--vermilion)' };
+function robot(state, size, tone = state) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 84 84');
+  const add = (tag, attrs) => { const n = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); svg.append(n); return n; };
+  add('rect', { width: 84, height: 84, fill: 'oklch(30% 0 0)' });
+  add('rect', { x: 24, y: 68, width: 36, height: 20, rx: 9, fill: 'oklch(66% 0 0)' });
+  add('line', { x1: 42, y1: 13, x2: 42, y2: 23, stroke: 'oklch(84% 0 0)', 'stroke-width': 2.5 });
+  add('circle', { cx: 42, cy: 11, r: 3.6, fill: 'var(--eye)' });
+  add('rect', { x: 12.5, y: 37, width: 6, height: 13, rx: 2.5, fill: 'oklch(66% 0 0)' });
+  add('rect', { x: 65.5, y: 37, width: 6, height: 13, rx: 2.5, fill: 'oklch(66% 0 0)' });
+  add('rect', { x: 17, y: 22, width: 50, height: 42, rx: 13, fill: 'oklch(84% 0 0)' });
+  add('rect', { x: 23, y: 30, width: 38, height: 22, rx: 9, fill: 'oklch(20% 0 0)' });
+  const eyes = FOUND.has(state) ? 'found' : SURE.has(state) ? 'sure' : 'looking';
+  if (eyes === 'found') add('path', { d: 'M29.8 42q4.2-5.9 8.4 0M44.8 42q4.2-5.9 8.4 0', stroke: 'var(--eye)', 'stroke-width': 2.6, 'stroke-linecap': 'round', fill: 'none' });
+  else if (eyes === 'sure') { add('rect', { x: 29.8, y: 39.5, width: 8.4, height: 3.4, rx: 1.7, fill: 'var(--eye)' }); add('rect', { x: 44.8, y: 39.5, width: 8.4, height: 3.4, rx: 1.7, fill: 'var(--eye)' }); }
+  else { add('circle', { cx: 34, cy: 41, r: 4.2, fill: 'var(--eye)' }); add('circle', { cx: 50.2, cy: 41, r: 4.2, fill: 'var(--eye)' }); }
+  add('rect', { x: 36, y: 56.5, width: 12, height: 2.6, rx: 1.3, fill: 'oklch(66% 0 0)' });
+  return el('span', { class: 'robot', 'aria-hidden': true, 'data-eyes': eyes, style: `width:${size}px;height:${size}px;--eye:${EYE[tone] ?? 'var(--mute-deep)'}` }, svg);
+}
+function agentFace(person, size) {
+  const waits = view.state === 'waiting' || Boolean(view.ask);
+  return el('span', { class: 'agent-face', style: `width:${size}px;height:${size}px` }, face(person, size),
+    robot(waits ? 'looking' : 'opening', Math.max(14, Math.round(size * 0.42)), waits ? 'curious' : 'confident'));
+}
+
 const hostOf = (url) => { try { return /^https?:/.test(url) ? new URL(url).host : ''; } catch { return ''; } };
 const siteOf = (url) => { try { return /^https?:/.test(url) ? new URL(url).origin : ''; } catch { return ''; } };
 const name = () => view.who?.name || walker?.name || '';
@@ -1068,7 +1105,7 @@ function walkingScreen() {
   const steps = [...view.steps].reverse();
   return [
     top(view.site ?? hereUrl),
-    el('div', { class: 'walk-head' }, view.agent ? null : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
+    el('div', { class: 'walk-head' }, view.agent ? agentFace(walking(), 112) : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
     question(),
     held(),
     steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },

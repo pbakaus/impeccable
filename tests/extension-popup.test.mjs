@@ -452,6 +452,24 @@ test('the side panel wears the face the server sends for a walk started elsewher
   assert.deepEqual(await shown({ name: 'Talia', role: 'Employee', face: 'https://elsewhere.example/t.jpg' }), [false, 1], 'only a data: picture');
 });
 
+// REN-2685 (Paul's pick, Loop answer 01a235b8): the person's own agent walking wears a face too, with the robot at its
+// corner whose eyes follow the step: the agent has no picture, so its initial in the face's circle.
+test('the side panel wears a face with the robot badge while the person’s own agent walks, its eyes on what the agent is doing', async () => {
+  const h = await sidePanel({ view: STUBS['agent-walking'], status: signedIn });
+  const head = h.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face');
+  assert.ok(head, 'a face, not an empty head');
+  const [face, robot] = head.children;
+  assert.deepEqual([face.className.split(' ')[0], face.children[0].textContent, robot.className, String(robot.attributes.style).includes('width:47px')], ['face', 'C', 'robot', true], '42% of the 112px face');
+  assert.equal(robot.attributes['data-eyes'], 'sure', 'flat while it drives the page');
+  const eyes = async (stub) => {
+    const shown = await sidePanel({ view: STUBS[stub], status: signedIn });
+    return shown.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face').children[1].attributes['data-eyes'];
+  };
+  assert.deepEqual([await eyes('agent-asking'), await eyes('agent-asking-more')], ['looking', 'looking'], 'round while it waits for the person’s Allow');
+  const persona = await sidePanel({ view: STUBS.walking, status: signedIn });
+  assert.equal(persona.app.querySelector('.walk-head').children.find((node) => node.className === 'agent-face'), undefined, 'a persona walking keeps its face alone');
+});
+
 // The list keeps its rows, so they can slide to their new places rather than being drawn again.
 test('the side panel’s steps list keeps its rows as a step comes, and the current step is the newest', async () => {
   const { reduce } = await import('../extension/walks/view.js');

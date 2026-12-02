@@ -20,6 +20,11 @@ b { font-weight: 500; }
 .cast .face-letter { font-size: 1.5rem; }
 .plan-head .face-letter { font-size: 1.6rem; }
 .hero .face, .walk-head .face, .mid .face, .end .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); }
+.agent-face { position: relative; display: inline-block; flex: 0 0 auto; }
+.robot { position: absolute; right: -8%; bottom: -8%; display: block; overflow: hidden; border-radius: 50%; border: 1px solid var(--rule); box-shadow: 0 0 0 2px var(--paper-raised); }
+.robot svg { display: block; width: 100%; height: 100%; }
+.robot svg :is(circle, rect, path) { transition: fill .3s, stroke .3s; }
+@media (prefers-reduced-motion: reduce) { .robot svg :is(circle, rect, path) { transition: none; } }
 .face.is-thinking { animation: ring 1.6s var(--ease) infinite; }
 
 /* ---------- controls ---------- */
