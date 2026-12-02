@@ -3575,6 +3575,13 @@ mod tests {
             ),
             vec!["with-custom-prop".to_string()]
         );
+        // 7. Leading CSS comments containing colons or semicolons do not hide `transform`.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes with-comment { from { transform: translateX(0%); } to { /* loop: repeat; dir: ltr */ transform: translateX(-100%); } }"
+            ),
+            vec!["with-comment".to_string()]
+        );
     }
 
     #[test]

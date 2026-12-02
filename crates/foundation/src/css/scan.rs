@@ -488,18 +488,25 @@ fn scan_decl_translates(decl: &str) -> (Option<f64>, Option<f64>) {
     (has_x.then_some(sum_x), has_y.then_some(sum_y))
 }
 
-fn strip_leading_ws_and_comments(mut s: &str) -> &str {
-    loop {
-        s = s.trim_start();
-        if let Some(rest) = s.strip_prefix("/*") {
-            match rest.find("*/") {
-                Some(end) => s = &rest[end + 2..],
-                None => return "",
+/// Strip `/* ... */` CSS block comments from a keyframe step so colons,
+/// semicolons, or commented-out transforms inside comments cannot interfere
+/// with declaration splitting or property matching.
+fn strip_step_comments(step: &str) -> String {
+    let mut out = String::with_capacity(step.len());
+    let mut rest = step;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                rest = "";
+                break;
             }
-        } else {
-            return s;
         }
     }
+    out.push_str(rest);
+    out
 }
 
 /// If `decl` is a `transform` (or vendor-prefixed `*-transform`) declaration,
@@ -507,11 +514,7 @@ fn strip_leading_ws_and_comments(mut s: &str) -> &str {
 /// return `None` so they cannot contribute to or overwrite the step's transform.
 fn transform_decl_value(decl: &str) -> Option<&str> {
     let (raw_prop, value) = decl.split_once(':')?;
-    let mut prop = strip_leading_ws_and_comments(raw_prop);
-    if let Some(c) = prop.find("/*") {
-        prop = &prop[..c];
-    }
-    let prop = prop.trim();
+    let prop = raw_prop.trim();
     if prop.eq_ignore_ascii_case("transform")
         || prop.eq_ignore_ascii_case("-webkit-transform")
         || prop.eq_ignore_ascii_case("-moz-transform")
@@ -528,8 +531,15 @@ fn transform_decl_value(decl: &str) -> Option<&str> {
 /// block: chained `translate*()` functions inside one `transform` declaration
 /// sum together, while a later `transform` declaration (e.g. `transform` after
 /// `-webkit-transform`) overrides an earlier one. Unrelated properties (such as
-/// `--child-transform`) are ignored.
+/// `--child-transform`) and CSS comments are ignored.
 fn collect_step_translates(step: &str, x_pct: &mut Vec<f64>, y_pct: &mut Vec<f64>) {
+    let cleaned;
+    let step = if step.contains("/*") {
+        cleaned = strip_step_comments(step);
+        cleaned.as_str()
+    } else {
+        step
+    };
     let mut step_x: Option<f64> = None;
     let mut step_y: Option<f64> = None;
     for decl in step.split(';') {
