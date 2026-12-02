@@ -267,14 +267,21 @@ fn explicit_command(args: &[String]) -> Option<&str> {
 fn command_needs_autonomy_check(command: Option<&str>) -> bool {
     match command {
         None => true,
-        Some(c) => matches!(c, "init" | "teach" | "shape" | "new-work" | "craft" | "routing" | "live" | "generate"),
+        Some(c) => matches!(c, "init" | "teach" | "shape" | "new-work" | "craft" | "document" | "routing" | "live" | "generate"),
     }
 }
 
 fn command_needs_subagent_auth(command: Option<&str>) -> bool {
     match command {
         None => true,
-        Some(c) => matches!(c, "critique" | "new-work" | "craft" | "animate" | "document" | "visualize"),
+        Some(c) => matches!(c, "critique" | "new-work" | "craft" | "animate" | "document" | "visualize" | "live" | "generate"),
+    }
+}
+
+fn command_needs_image_gen(command: Option<&str>) -> bool {
+    match command {
+        None => true,
+        Some(c) => matches!(c, "init" | "teach" | "shape" | "new-work" | "craft" | "visualize" | "overdrive" | "delight"),
     }
 }
 
@@ -337,16 +344,13 @@ fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &E
     }
 }
 
-fn append_image_gen_directive(parts: &mut Parts, ctx: &Ctx, build_path: Option<&str>, env: &Env, provider: &Provider) {
-    if !env.get("OPENAI_API_KEY").map(|v| !v.is_empty()).unwrap_or(false) {
+fn append_image_gen_directive(parts: &mut Parts, command: Option<&str>, env: &Env, provider: &Provider) {
+    if !command_needs_image_gen(command) || !env.get("OPENAI_API_KEY").map(|v| !v.is_empty()).unwrap_or(false) {
         return;
     }
-    // Only needed at boot when init may ask comp-first vs code-first (no PRODUCT.md
-    // or no recorded buildPath); direction and surface rolls receive IMAGE_GEN_AVAILABLE
-    // in concept-seed's PRESENTATION block.
-    if ctx.has_product && build_path.is_some() {
-        return;
-    }
+    // Keep a compact boot signal whenever OPENAI_API_KEY is set (unless --command names
+    // a non-image verb) so paths that skip concept-seed (such as a fully pinned direction)
+    // still see the fallback availability alongside concept-seed's PRESENTATION line.
     parts.push(format!(
         "IMAGE_GEN_AVAILABLE: prefer a harness-native image tool; OpenAI fallback is `{} --prompt \"...\" --out <file>` ({}, billed to the user's key; say so before the first render).",
         provider.verb_cmd("generate-image"),
@@ -1070,7 +1074,7 @@ pub fn run_with_hook_repair(
         append_surface_brief_context(&mut parts, &ctx, &provider);
         append_resolved_context(&mut parts, &ctx, &options, target_exists, build_path.as_deref());
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
-        append_image_gen_directive(&mut parts, &ctx, build_path.as_deref(), &env, &provider);
+        append_image_gen_directive(&mut parts, command, &env, &provider);
         append_instruments_directive(&mut parts, &ctx, &cwd, &env);
         append_autonomy_counter_directive(&mut parts, command);
         append_subagent_authorization_directive(&mut parts, command);
@@ -1097,7 +1101,7 @@ pub fn run_with_hook_repair(
     append_surface_brief_context(&mut parts, &ctx, &provider);
     append_resolved_context(&mut parts, &ctx, &options, target_exists, build_path.as_deref());
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
-    append_image_gen_directive(&mut parts, &ctx, build_path.as_deref(), &env, &provider);
+    append_image_gen_directive(&mut parts, command, &env, &provider);
     append_instruments_directive(&mut parts, &ctx, &cwd, &env);
     append_autonomy_counter_directive(&mut parts, command);
     append_subagent_authorization_directive(&mut parts, command);
@@ -2402,16 +2406,15 @@ mod boot_directive_budget_tests {
         let out = f.run(&[], &[("OPENAI_API_KEY", "sk-test")]);
         assert!(!out.contains("IMAGE_TOOLS:"), "IMAGE_TOOLS should not be probed at boot: {out}");
         assert!(!out.contains("BUILD_PATH_DEFAULT:"), "BUILD_PATH_DEFAULT prose belongs in concept-seed: {out}");
-        assert!(!out.contains("IMAGE_GEN_AVAILABLE:"), "IMAGE_GEN_AVAILABLE should be omitted once product + buildPath exist: {out}");
+        assert!(out.contains("IMAGE_GEN_AVAILABLE: prefer a harness-native image tool;"), "compact IMAGE_GEN_AVAILABLE stays visible on default boot for pinned directions: {out}");
         assert!(out.contains("RESOLVED_CONTEXT: {"), "RESOLVED_CONTEXT should be compact single-line JSON: {out}");
         assert!(out.contains("\"buildPath\":\"comp\""), "recorded buildPath should appear in RESOLVED_CONTEXT: {out}");
         assert!(!out.contains("\"targetPath\":null"), "null defaults should be omitted from RESOLVED_CONTEXT: {out}");
         assert!(!out.contains("\"surfaceBriefCandidates\""), "surfaceBriefCandidates should not duplicate in RESOLVED_CONTEXT: {out}");
 
-        // Without a recorded buildPath, init may still ask comp-first vs code-first, so the 1-line stub fires.
-        std::fs::remove_file(f.project.join(".impeccable/config.json")).unwrap();
-        let unset = f.run(&[], &[("OPENAI_API_KEY", "sk-test")]);
-        assert!(unset.contains("IMAGE_GEN_AVAILABLE: prefer a harness-native image tool;"), "{unset}");
+        // Non-image --command omits IMAGE_GEN_AVAILABLE at boot.
+        let polish_key = f.run(&["--command", "polish"], &[("OPENAI_API_KEY", "sk-test")]);
+        assert!(!polish_key.contains("IMAGE_GEN_AVAILABLE:"), "{polish_key}");
     }
 
     #[test]
@@ -2430,6 +2433,14 @@ mod boot_directive_budget_tests {
         let critique = f.run(&["--command", "critique"], &[]);
         assert!(!critique.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{critique}");
         assert!(critique.contains("SUBAGENT_AUTHORIZATION:"), "{critique}");
+
+        let document = f.run(&["--command", "document"], &[]);
+        assert!(document.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{document}");
+        assert!(document.contains("SUBAGENT_AUTHORIZATION:"), "{document}");
+
+        let live = f.run(&["--command", "live"], &[]);
+        assert!(live.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{live}");
+        assert!(live.contains("SUBAGENT_AUTHORIZATION:"), "{live}");
 
         let init = f.run(&["--command", "init"], &[]);
         assert!(init.contains("AUTONOMY_DIRECTIVE_CHECK:"), "{init}");

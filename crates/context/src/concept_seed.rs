@@ -104,7 +104,7 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     let when = if scope == "direction" && single_card { t::WAIT_NOW } else if code_led { t::WAIT_AFTER_SKETCHES } else { t::WAIT_AFTER_COMPS };
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
     let mut out = [t::PRESENTATION_HEADER, &present, comps, &wait, &build, t::PRESENT_FALLBACK].join("\n") + "\n";
-    if !single_card && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
+    if !(scope == "direction" && single_card) && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
         let gen = provider.verb_cmd("generate-image");
         out.push_str(&fill(t::PRESENT_IMAGE_GEN, &[("GEN", &gen), ("MODEL", crate::generate_image::DEFAULT_MODEL)]));
         out.push('\n');
@@ -1693,5 +1693,9 @@ mod tests {
         // Single-card degraded direction rounds declare no comp, so no image-gen line.
         let degraded = super::presentation_block(&env, ".", "direction", 0, true, None, Some("persuade"), None);
         assert!(!degraded.contains("IMAGE_GEN_AVAILABLE:"), "{degraded}");
+
+        // Degraded surface rounds still declare comps, so they keep the image-gen fallback line.
+        let degraded_surface = super::presentation_block(&env, ".", "surface", 0, true, None, Some("persuade"), None);
+        assert!(degraded_surface.contains("- IMAGE_GEN_AVAILABLE: prefer a harness-native image tool;"), "{degraded_surface}");
     }
 }
