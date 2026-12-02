@@ -189,13 +189,15 @@ fn take_value_flag(args: &mut Vec<String>, name: &str) -> Option<Option<String>>
 /// base was given. The flag and its ref are removed so a ref is never a
 /// target. A following argument is a ref only when it does not start with
 /// `--` and resolves to a commit, so `--changed src` still treats `src` as
-/// a target. The last occurrence wins.
+/// a target. An empty ref (`--changed=` or `--changed ""`, an unset
+/// `$BASE_REF`) is kept as `Some(Some(""))` so the caller can reject it
+/// instead of quietly scanning only the work tree. The last occurrence wins.
 fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>> {
     let mut found: Option<Option<String>> = None;
     let mut i = 0;
     while i < args.len() {
         if let Some(v) = args[i].strip_prefix("--changed=") {
-            found = Some((!v.is_empty()).then(|| v.to_string()));
+            found = Some(Some(v.to_string()));
             args.remove(i);
             continue;
         }
@@ -205,7 +207,10 @@ fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>
         }
         args.remove(i);
         match args.get(i).map(String::as_str) {
-            Some(v) if !v.starts_with("--") && crate::changed::resolves_to_commit(cwd, v) => {
+            Some(v)
+                if v.is_empty()
+                    || (!v.starts_with("--") && crate::changed::resolves_to_commit(cwd, v)) =>
+            {
                 found = Some(Some(args.remove(i)));
             }
             _ => found = Some(None),
@@ -985,6 +990,10 @@ fn detect_cli(
     // Resolved before the scan so stdin is never read under --changed.
     let changed: Option<Vec<String>> = if let Some(base) = changed_flag {
         let listed = match base {
+            Some(base) if base.is_empty() => {
+                io.err(crate::changed::EMPTY_REF);
+                return Err(Exit(1));
+            }
             Some(base) => crate::changed::changed_ui_files_since(&cwd, &base, &detection_config.extensions),
             None => crate::changed::changed_ui_files(&cwd, &detection_config.extensions)
                 .ok_or(crate::changed::ChangedError::NotARepo),
