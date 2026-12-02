@@ -414,7 +414,7 @@ fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_
     assert!(std::fs::read_to_string(&claude_md).unwrap().starts_with("# mine\n\n<!-- impeccable start -->\n"));
     // A line turned on here (as loop connect does) is sent, not undone.
     let t = std::fs::read_to_string(&claude_md).unwrap();
-    let loop_line = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+    let loop_line = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
     std::fs::write(&claude_md, t.replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"))).unwrap();
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 1);
@@ -550,7 +550,7 @@ fn unchanged_switches_refresh_old_wording_without_posting() {
         if line.starts_with("Before UI work: taste.get") {
             "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."
         } else if line.starts_with("Ask the person through Loop") {
-            "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."
+            "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."
         } else { line }
     }).collect::<Vec<_>>().join("\n") + "\n";
     assert_ne!(old, canonical);

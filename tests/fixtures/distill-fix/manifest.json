@@ -1,0 +1,642 @@
+[
+  {
+    "id": "tune-01-hero-eyebrow-html",
+    "split": "tune",
+    "file": "tune/01-hero-eyebrow.html",
+    "renderCheck": true,
+    "rules": [
+      "hero-eyebrow-chip"
+    ],
+    "shouldClear": {
+      "hero-eyebrow-chip": 2
+    },
+    "mustNotTouch": [
+      "Python library · MIT licensed",
+      "Free and open source",
+      "v2.4 Release",
+      "Explore Docs",
+      "Ship reliable telemetry pipelines",
+      "Brinepool",
+      "Zero-copy parser"
+    ]
+  },
+  {
+    "id": "tune-02-kicker-html",
+    "split": "tune",
+    "file": "tune/02-kicker-above-heading.html",
+    "renderCheck": true,
+    "rules": [
+      "kicker-above-heading"
+    ],
+    "shouldClear": {
+      "kicker-above-heading": 3
+    },
+    "mustNotTouch": [
+      "The kitchen",
+      "Where the house actually happens",
+      "CLI &amp; MCP",
+      "Use any agent you want",
+      "Most Popular",
+      "Pro Plan",
+      "Getting here",
+      "Via della Costa 17",
+      "Fourteen rooms, fourteen names"
+    ]
+  },
+  {
+    "id": "tune-03-gradient-text-html",
+    "split": "tune",
+    "file": "tune/03-gradient-text.html",
+    "renderCheck": true,
+    "rules": [
+      "gradient-text"
+    ],
+    "shouldClear": {
+      "gradient-text": 2
+    },
+    "mustNotTouch": [
+      "brand-wordmark",
+      "ACME STUDIO",
+      "data-impeccable-ignore",
+      "Ignored Gradient",
+      "Deploy twice as fast",
+      "99.98%"
+    ]
+  },
+  {
+    "id": "tune-04-gradient-text-css",
+    "split": "tune",
+    "file": "tune/04-gradient-text.css",
+    "renderCheck": false,
+    "rules": [
+      "gradient-text"
+    ],
+    "shouldClear": {
+      "gradient-text": 2
+    },
+    "mustNotTouch": [
+      ".site-logo",
+      ".navbar-brand",
+      "linear-gradient(90deg, #f97316, #ec4899)"
+    ]
+  },
+  {
+    "id": "tune-05-side-tab-html",
+    "split": "tune",
+    "file": "tune/05-side-tab.html",
+    "renderCheck": true,
+    "rules": [
+      "side-tab",
+      "border-accent-on-rounded"
+    ],
+    "shouldClear": {
+      "side-tab": 3,
+      "border-accent-on-rounded": 1
+    },
+    "mustNotTouch": [
+      "blockquote",
+      "Good design is as little design as possible",
+      "alert-critical",
+      "Database failover active",
+      "nav-item active",
+      "Overview",
+      "spinner-ring"
+    ]
+  },
+  {
+    "id": "tune-06-side-tab-css",
+    "split": "tune",
+    "file": "tune/06-side-tab.css",
+    "renderCheck": false,
+    "rules": [
+      "side-tab",
+      "border-accent-on-rounded"
+    ],
+    "shouldClear": {
+      "side-tab": 2,
+      "border-accent-on-rounded": 1
+    },
+    "mustNotTouch": [
+      ".callout-warning",
+      "tr.row-critical",
+      ".tab-trigger.is-selected",
+      "blockquote"
+    ]
+  },
+  {
+    "id": "tune-07-dark-glow-html",
+    "split": "tune",
+    "file": "tune/07-dark-glow.html",
+    "renderCheck": true,
+    "rules": [
+      "dark-glow"
+    ],
+    "shouldClear": {
+      "dark-glow": 3
+    },
+    "mustNotTouch": [
+      "focus-visible",
+      "0 0 0 3px rgba(59, 130, 246, 0.5)",
+      "0 4px 12px rgba(0, 0, 0, 0.4)",
+      "brand-tile",
+      "status-led"
+    ]
+  },
+  {
+    "id": "tune-08-radial-glows-html",
+    "split": "tune",
+    "file": "tune/08-radial-glows.html",
+    "renderCheck": true,
+    "rules": [
+      "radial-halo",
+      "radial-spotlight-glow"
+    ],
+    "shouldClear": {
+      "radial-halo": 1,
+      "radial-spotlight-glow": 2
+    },
+    "mustNotTouch": [
+      "masked-texture",
+      "mask-image",
+      "avatar-swatch",
+      "hero-title",
+      "#0b0d13"
+    ]
+  },
+  {
+    "id": "tune-09-em-dash-html",
+    "split": "tune",
+    "file": "tune/09-em-dash-overuse.html",
+    "renderCheck": true,
+    "rules": [
+      "em-dash-overuse"
+    ],
+    "shouldClear": {
+      "em-dash-overuse": 1
+    },
+    "mustNotTouch": [
+      "<code>a — b — c</code>",
+      "<blockquote>Simplicity is prerequisite for reliability — Edsger Dijkstra</blockquote>",
+      "— Jane Doe, Principal Engineer"
+    ]
+  },
+  {
+    "id": "tune-10-em-dash-below-threshold",
+    "split": "tune",
+    "file": "tune/10-em-dash-below-threshold.html",
+    "renderCheck": true,
+    "rules": [
+      "em-dash-overuse"
+    ],
+    "shouldClear": {},
+    "mustNotTouch": [
+      "fast — and reliable",
+      "simple — never simplistic",
+      "长白山——中国"
+    ]
+  },
+  {
+    "id": "tune-11-motion-html",
+    "split": "tune",
+    "file": "tune/11-motion-slop.html",
+    "renderCheck": true,
+    "rules": [
+      "bounce-easing",
+      "pulsing-dot",
+      "blinking-cursor"
+    ],
+    "shouldClear": {
+      "bounce-easing": 1,
+      "pulsing-dot": 1,
+      "blinking-cursor": 1
+    },
+    "mustNotTouch": [
+      "live-presence-dot",
+      "terminal-cursor",
+      "spinner-loader",
+      "Role: live"
+    ]
+  },
+  {
+    "id": "tune-12-surfaces-and-tracking-html",
+    "split": "tune",
+    "file": "tune/12-surfaces-and-tracking.html",
+    "renderCheck": true,
+    "rules": [
+      "repeating-stripes-gradient",
+      "codex-grid-background",
+      "extreme-negative-tracking"
+    ],
+    "shouldClear": {
+      "repeating-stripes-gradient": 1,
+      "codex-grid-background": 1,
+      "extreme-negative-tracking": 1
+    },
+    "mustNotTouch": [
+      "blueprint-canvas",
+      "upload-progress-bar",
+      "brand-wordmark"
+    ]
+  },
+  {
+    "id": "tune-13-tailwind-tsx",
+    "split": "tune",
+    "file": "tune/13-tailwind-hero.tsx",
+    "renderCheck": false,
+    "rules": [
+      "gradient-text",
+      "dark-glow",
+      "side-tab",
+      "hero-eyebrow-chip"
+    ],
+    "shouldClear": {
+      "gradient-text": 1,
+      "dark-glow": 1,
+      "side-tab": 1
+    },
+    "mustNotTouch": [
+      "brand-logo",
+      "focus-visible:shadow",
+      "Python 3.12 · Apache-2.0",
+      "role=\"alert\""
+    ]
+  },
+  {
+    "id": "tune-14-stripe-child-jsx",
+    "split": "tune",
+    "file": "tune/14-stripe-child.jsx",
+    "renderCheck": false,
+    "rules": [
+      "gradient-text",
+      "em-dash-overuse"
+    ],
+    "shouldClear": {
+      "gradient-text": 1,
+      "em-dash-overuse": 1
+    },
+    "mustNotTouch": [
+      "<code>foo — bar</code>",
+      "className=\"logo"
+    ]
+  },
+  {
+    "id": "tune-15-vue-sfc",
+    "split": "tune",
+    "file": "tune/15-component.vue",
+    "renderCheck": false,
+    "rules": [
+      "side-tab",
+      "dark-glow",
+      "bounce-easing",
+      "kicker-above-heading"
+    ],
+    "shouldClear": {
+      "side-tab": 1,
+      "dark-glow": 1,
+      "bounce-easing": 1
+    },
+    "mustNotTouch": [
+      "{{ dynamicKicker }}",
+      ".alert-banner",
+      ":focus-visible"
+    ]
+  },
+  {
+    "id": "tune-16-svelte-sfc",
+    "split": "tune",
+    "file": "tune/16-component.svelte",
+    "renderCheck": false,
+    "rules": [
+      "side-tab",
+      "gradient-text",
+      "radial-halo"
+    ],
+    "shouldClear": {
+      "side-tab": 1,
+      "gradient-text": 1,
+      "radial-halo": 1
+    },
+    "mustNotTouch": [
+      ".status-error",
+      ".brand-mark",
+      "{dynamicLabel}"
+    ]
+  },
+  {
+    "id": "tune-17-css-glow-and-surfaces",
+    "split": "tune",
+    "file": "tune/17-glow-and-surfaces.css",
+    "renderCheck": false,
+    "rules": [
+      "dark-glow",
+      "radial-halo",
+      "repeating-stripes-gradient",
+      "codex-grid-background",
+      "bounce-easing"
+    ],
+    "shouldClear": {
+      "dark-glow": 1,
+      "radial-halo": 1,
+      "repeating-stripes-gradient": 1,
+      "codex-grid-background": 1,
+      "bounce-easing": 1
+    },
+    "mustNotTouch": [
+      ".editor-canvas",
+      ".progress-stripe",
+      "button:focus-visible"
+    ]
+  },
+  {
+    "id": "tune-18-full-page-saas-dark",
+    "split": "tune",
+    "file": "tune/18-full-page-saas-dark.html",
+    "renderCheck": true,
+    "rules": [
+      "hero-eyebrow-chip",
+      "kicker-above-heading",
+      "gradient-text",
+      "side-tab",
+      "border-accent-on-rounded",
+      "dark-glow",
+      "radial-spotlight-glow",
+      "bounce-easing",
+      "codex-grid-background"
+    ],
+    "shouldClear": {
+      "hero-eyebrow-chip": 1,
+      "kicker-above-heading": 2,
+      "gradient-text": 1,
+      "side-tab": 2,
+      "border-accent-on-rounded": 1,
+      "dark-glow": 2,
+      "radial-spotlight-glow": 1,
+      "bounce-easing": 1,
+      "codex-grid-background": 1
+    },
+    "mustNotTouch": [
+      "brand-logo",
+      "NORTHERLY",
+      "blockquote",
+      "role=\"alert\"",
+      "focus-visible"
+    ]
+  },
+  {
+    "id": "tune-19-full-page-light-editorial",
+    "split": "tune",
+    "file": "tune/19-full-page-light-editorial.html",
+    "renderCheck": true,
+    "rules": [
+      "kicker-above-heading",
+      "side-tab",
+      "em-dash-overuse",
+      "pulsing-dot"
+    ],
+    "shouldClear": {
+      "kicker-above-heading": 2,
+      "side-tab": 1,
+      "em-dash-overuse": 1,
+      "pulsing-dot": 1
+    },
+    "mustNotTouch": [
+      "The kitchen",
+      "Where the house actually happens",
+      "Zurich · Est. 1892",
+      "blockquote",
+      "footer"
+    ]
+  },
+  {
+    "id": "tune-20-clean-control-page",
+    "split": "tune",
+    "file": "tune/20-clean-control.html",
+    "renderCheck": true,
+    "rules": [],
+    "shouldClear": {},
+    "mustNotTouch": [
+      "Clean Reference Page",
+      "border: 1px solid #d4d4d8",
+      "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12)",
+      "01. Connect repository"
+    ]
+  },
+  {
+    "id": "held-01-eyebrow-and-kicker-html",
+    "split": "held-out",
+    "file": "held-out/01-eyebrow-kicker.html",
+    "renderCheck": true,
+    "rules": [
+      "hero-eyebrow-chip",
+      "kicker-above-heading"
+    ],
+    "shouldClear": {
+      "hero-eyebrow-chip": 1,
+      "kicker-above-heading": 2
+    },
+    "mustNotTouch": [
+      "Rust crate · Dual MIT/Apache",
+      "Berlin · 14 Nov 2026",
+      "Hardware specs",
+      "Built inside a milled aluminum shell",
+      "Enterprise Tier"
+    ]
+  },
+  {
+    "id": "held-02-gradient-text-html",
+    "split": "held-out",
+    "file": "held-out/02-gradient-text.html",
+    "renderCheck": true,
+    "rules": [
+      "gradient-text"
+    ],
+    "shouldClear": {
+      "gradient-text": 2
+    },
+    "mustNotTouch": [
+      "site-brand",
+      "AURORA LABS",
+      "Sub-millisecond indexing",
+      "4.2M"
+    ]
+  },
+  {
+    "id": "held-03-side-tab-html",
+    "split": "held-out",
+    "file": "held-out/03-side-tab.html",
+    "renderCheck": true,
+    "rules": [
+      "side-tab",
+      "border-accent-on-rounded"
+    ],
+    "shouldClear": {
+      "side-tab": 2,
+      "border-accent-on-rounded": 1
+    },
+    "mustNotTouch": [
+      "blockquote",
+      "callout-tip",
+      "sidebar-link active",
+      "warning-toast",
+      "loading-orbit"
+    ]
+  },
+  {
+    "id": "held-04-glows-html",
+    "split": "held-out",
+    "file": "held-out/04-glows.html",
+    "renderCheck": true,
+    "rules": [
+      "dark-glow",
+      "radial-halo",
+      "radial-spotlight-glow"
+    ],
+    "shouldClear": {
+      "dark-glow": 2,
+      "radial-halo": 1,
+      "radial-spotlight-glow": 1
+    },
+    "mustNotTouch": [
+      "focus-visible",
+      "0 6px 16px rgba(0, 0, 0, 0.45)",
+      "mask-image",
+      "logo-emblem"
+    ]
+  },
+  {
+    "id": "held-05-em-dash-html",
+    "split": "held-out",
+    "file": "held-out/05-em-dash.html",
+    "renderCheck": true,
+    "rules": [
+      "em-dash-overuse"
+    ],
+    "shouldClear": {
+      "em-dash-overuse": 1
+    },
+    "mustNotTouch": [
+      "<pre>cmd --flag — literal</pre>",
+      "<blockquote>Make each program do one thing well — Doug McIlroy</blockquote>",
+      "— Clara Chen"
+    ]
+  },
+  {
+    "id": "held-06-motion-and-surfaces-html",
+    "split": "held-out",
+    "file": "held-out/06-motion-surfaces.html",
+    "renderCheck": true,
+    "rules": [
+      "bounce-easing",
+      "pulsing-dot",
+      "codex-grid-background",
+      "repeating-stripes-gradient",
+      "extreme-negative-tracking"
+    ],
+    "shouldClear": {
+      "bounce-easing": 1,
+      "pulsing-dot": 1,
+      "codex-grid-background": 1,
+      "repeating-stripes-gradient": 1,
+      "extreme-negative-tracking": 1
+    },
+    "mustNotTouch": [
+      "cad-viewport",
+      "sync-progress",
+      "online-indicator"
+    ]
+  },
+  {
+    "id": "held-07-tailwind-tsx",
+    "split": "held-out",
+    "file": "held-out/07-dashboard-card.tsx",
+    "renderCheck": false,
+    "rules": [
+      "gradient-text",
+      "dark-glow",
+      "side-tab"
+    ],
+    "shouldClear": {
+      "gradient-text": 1,
+      "dark-glow": 1,
+      "side-tab": 1
+    },
+    "mustNotTouch": [
+      "navbar-brand",
+      "role=\"alert\"",
+      "focus-visible:shadow"
+    ]
+  },
+  {
+    "id": "held-08-standalone-css",
+    "split": "held-out",
+    "file": "held-out/08-styles.css",
+    "renderCheck": false,
+    "rules": [
+      "gradient-text",
+      "side-tab",
+      "dark-glow",
+      "bounce-easing"
+    ],
+    "shouldClear": {
+      "gradient-text": 1,
+      "side-tab": 1,
+      "dark-glow": 1,
+      "bounce-easing": 1
+    },
+    "mustNotTouch": [
+      ".brand-wordmark",
+      ".alert-danger",
+      "input:focus-visible"
+    ]
+  },
+  {
+    "id": "held-09-full-page-landing",
+    "split": "held-out",
+    "file": "held-out/09-full-page-landing.html",
+    "renderCheck": true,
+    "rules": [
+      "hero-eyebrow-chip",
+      "kicker-above-heading",
+      "gradient-text",
+      "side-tab",
+      "border-accent-on-rounded",
+      "dark-glow",
+      "radial-spotlight-glow",
+      "em-dash-overuse"
+    ],
+    "shouldClear": {
+      "hero-eyebrow-chip": 1,
+      "kicker-above-heading": 1,
+      "gradient-text": 1,
+      "side-tab": 1,
+      "border-accent-on-rounded": 1,
+      "dark-glow": 1,
+      "radial-spotlight-glow": 1,
+      "em-dash-overuse": 1
+    },
+    "mustNotTouch": [
+      "brand-logo",
+      "MERIDIAN",
+      "blockquote",
+      "role=\"alert\"",
+      "Compliance details",
+      "Zero data leaves your region"
+    ]
+  },
+  {
+    "id": "held-10-clean-control-protected",
+    "split": "held-out",
+    "file": "held-out/10-all-protected-control.html",
+    "renderCheck": true,
+    "rules": [],
+    "shouldClear": {},
+    "mustNotTouch": [
+      "Open-source CLI · v3.1",
+      "brand-logo",
+      "blockquote",
+      "role=\"alert\"",
+      "focus-visible",
+      "blueprint-map"
+    ]
+  }
+]

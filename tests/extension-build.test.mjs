@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, align } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -23,6 +23,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const chrome = {
     runtime: {
+      id: 'test',
       onMessage: event('message'),
       getURL: (file) => `moz-extension://test/${file}`,
       async getContexts(filter) {
@@ -45,6 +46,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         tabMessages.push({ tabId, ...message });
         if (failScanDelivery && message.action === 'scan') throw new Error('Receiving end does not exist');
         if (deliverScan && message.action === 'scan') return deliverScan(message);
+        if (align && message.action === 'align') return align(message);
         if (message.action === 'get-scan-id') return { scanId: recoverScan ? await recoverScan() : null };
       },
     },
@@ -186,6 +188,24 @@ describe('extension packaging', () => {
         assert.equal('devtools_page' in manifest, false, name);
         assert.equal(existsSync(path.join(folder, 'devtools')), false, name);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Live in the builds', () => {
+  it('leaves Live out of the store and Firefox builds', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-live-builds-'));
+    try {
+      const source = path.join(ROOT, 'extension');
+      stageStore(source, path.join(dir, 'store'));
+      stageFirefox(source, path.join(dir, 'firefox'));
+      for (const build of ['store', 'firefox']) {
+        for (const file of ['worker', 'pill', 'capture', 'render']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
+      }
+      assert.doesNotMatch(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import .*account/m);
+      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: false/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -770,5 +790,80 @@ describe('extension findings list on the page', () => {
       { tabId: 7, action: 'reveal', selector: '.hero h1' },
       { tabId: 7, action: 'unhighlight' },
     ]);
+  });
+});
+
+// The align instrument: the panel or popup asks the worker, the tab measures,
+// the offscreen core runs the instrument over the tab's capture.
+describe('extension align instrument', () => {
+  const measurement = { schema: 1, instrument: 'align', findings: [{ check: 'align.left' }] };
+  // Objects made in a vm context have that context's prototypes.
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const ask = (h, msg, sender) => new Promise(resolve => h.listeners.message(msg, sender, resolve)).then(plain);
+
+  it('answers the panel with the tab\'s measurement and refuses a page', async () => {
+    const h = scannerHarness({ existingHost: true, align: () => ({ measurement }) });
+    const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+    assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, panel), { ok: true, measurement });
+    const page = { id: 'test', url: 'https://example.test/', tab: { id: 7 } };
+    assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, page), { ok: false, why: 'origin' });
+    assert.equal(h.tabMessages.filter(m => m.action === 'align').length, 1);
+    assert.equal(h.tabMessages.some(m => m.action === 'scan'), false, 'measuring starts no scan');
+  });
+
+  it('measures one capture with its facts and the page\'s target', async () => {
+    let listener;
+    const sent = [];
+    const cap = { json: '{"v":1}', elements: [null], stats: { elements: 0, bytes: 7, ms: 0 } };
+    const context = vm.createContext({
+      window: {
+        innerWidth: 1280, innerHeight: 800, addEventListener() {},
+        __impeccableSnapshot: {
+          capture(options) {
+            const el = (...names) => ({ classList: { contains: (c) => names.includes(c) } });
+            assert.equal(options.exclude(el('impeccable-overlay')), true, 'our outlines are not the page');
+            assert.equal(options.exclude(el('impeccable-hidden')), false, 'the page body overlay.js marks still is');
+            return cap;
+          },
+          instrumentFacts: (c) => { assert.equal(c, cap); return { dpr: 2, glyphs: [], drawn: [], centred_x: [] }; },
+        },
+        __impeccableCreateOverlay: () => ({}),
+      },
+      document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {} },
+      location: { href: 'https://example.test/docs?q=1#top' },
+      performance, setTimeout() {},
+      chrome: { runtime: {
+        onMessage: { addListener(fn) { listener = fn; } },
+        async sendMessage(msg) { sent.push(msg); return { measurement }; },
+      } },
+    });
+    vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
+    const answer = await new Promise(resolve => listener({ action: 'align' }, {}, resolve));
+    assert.deepEqual(plain(answer), { measurement });
+    assert.deepEqual(plain(sent), [{
+      target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}',
+      facts: { dpr: 2, glyphs: [], drawn: [], centred_x: [] },
+      page: { url: 'https://example.test/docs', viewport: { w: 1280, h: 800 }, document: { w: 1280, h: 3000 } },
+    }]);
+  });
+
+  it('runs in the core over the snapshot it was sent, then clears it', async () => {
+    let listener;
+    const calls = [];
+    const wasm = {
+      snapshot_load: (json) => { calls.push(['load', json]); return 1; },
+      measure_align_json: (facts, target) => { calls.push(['align', JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
+      snapshot_clear: () => calls.push(['clear']),
+    };
+    const context = vm.createContext({
+      performance, __impeccableLoadCore: async () => wasm,
+      chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } } } },
+    });
+    vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
+    const answer = await new Promise(resolve => listener(
+      { target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
+    ));
+    assert.deepEqual(plain(answer), { measurement });
+    assert.deepEqual(calls, [['load', '{"v":1}'], ['align', 2, 'https://example.test/'], ['clear']]);
   });
 });

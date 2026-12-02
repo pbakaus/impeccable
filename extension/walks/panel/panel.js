@@ -11,7 +11,7 @@ import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
-import { isLoopback } from '../guard.js';
+import { isLocalApp, isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -176,6 +176,43 @@ function face(person, size, mood = 'neutral', cls = '') {
     person?.face ? null : el('span', { class: 'face-letter', text: (person?.name?.trim()[0] ?? '').toUpperCase() }));
 }
 
+/**
+ * A journey an AI agent runs as a persona (REN-2685, Paul's pick over REN-2450's robot; Loop answer 01a235b8): the
+ * persona's own face, with a small robot at its bottom-right corner whose eyes say the agent's state. The web's
+ * AgentFace and Robot (frontend/src/lib/ui), drawn the same: the badge 42% of the face (14px at least), a 2px ring.
+ * Its eyes: round while it looks, flat once it is sure, a smile when it is done; their color is its mood. The person's
+ * own agent sends no mood, so its eyes follow what it is doing: round while it waits for the person's Allow, flat while
+ * it drives the page.
+ */
+const SURE = new Set(['matched', 'opening', 'confident']);
+const FOUND = new Set(['done', 'relieved', 'delighted']);
+// Kinpaku's own: patina while it looks around, gold when it goes well, deep gold when it's unsure, vermilion when it's stuck.
+const EYE = { curious: 'oklch(70% .12 188)', confident: 'var(--gold)', delighted: 'var(--gold)', confused: 'var(--gold-deep)', frustrated: 'var(--vermilion)' };
+function robot(state, size, tone = state) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 84 84');
+  const add = (tag, attrs) => { const n = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); svg.append(n); return n; };
+  add('rect', { width: 84, height: 84, fill: 'oklch(30% 0 0)' });
+  add('rect', { x: 24, y: 68, width: 36, height: 20, rx: 9, fill: 'oklch(66% 0 0)' });
+  add('line', { x1: 42, y1: 13, x2: 42, y2: 23, stroke: 'oklch(84% 0 0)', 'stroke-width': 2.5 });
+  add('circle', { cx: 42, cy: 11, r: 3.6, fill: 'var(--eye)' });
+  add('rect', { x: 12.5, y: 37, width: 6, height: 13, rx: 2.5, fill: 'oklch(66% 0 0)' });
+  add('rect', { x: 65.5, y: 37, width: 6, height: 13, rx: 2.5, fill: 'oklch(66% 0 0)' });
+  add('rect', { x: 17, y: 22, width: 50, height: 42, rx: 13, fill: 'oklch(84% 0 0)' });
+  add('rect', { x: 23, y: 30, width: 38, height: 22, rx: 9, fill: 'oklch(20% 0 0)' });
+  const eyes = FOUND.has(state) ? 'found' : SURE.has(state) ? 'sure' : 'looking';
+  if (eyes === 'found') add('path', { d: 'M29.8 42q4.2-5.9 8.4 0M44.8 42q4.2-5.9 8.4 0', stroke: 'var(--eye)', 'stroke-width': 2.6, 'stroke-linecap': 'round', fill: 'none' });
+  else if (eyes === 'sure') { add('rect', { x: 29.8, y: 39.5, width: 8.4, height: 3.4, rx: 1.7, fill: 'var(--eye)' }); add('rect', { x: 44.8, y: 39.5, width: 8.4, height: 3.4, rx: 1.7, fill: 'var(--eye)' }); }
+  else { add('circle', { cx: 34, cy: 41, r: 4.2, fill: 'var(--eye)' }); add('circle', { cx: 50.2, cy: 41, r: 4.2, fill: 'var(--eye)' }); }
+  add('rect', { x: 36, y: 56.5, width: 12, height: 2.6, rx: 1.3, fill: 'oklch(66% 0 0)' });
+  return el('span', { class: 'robot', 'aria-hidden': true, 'data-eyes': eyes, style: `width:${size}px;height:${size}px;--eye:${EYE[tone] ?? 'var(--mute-deep)'}` }, svg);
+}
+function agentFace(person, size) {
+  const waits = view.state === 'waiting' || Boolean(view.ask);
+  return el('span', { class: 'agent-face', style: `width:${size}px;height:${size}px` }, face(person, size),
+    robot(waits ? 'looking' : 'opening', Math.max(14, Math.round(size * 0.42)), waits ? 'curious' : 'confident'));
+}
+
 const hostOf = (url) => { try { return /^https?:/.test(url) ? new URL(url).host : ''; } catch { return ''; } };
 const siteOf = (url) => { try { return /^https?:/.test(url) ? new URL(url).origin : ''; } catch { return ''; } };
 const name = () => view.who?.name || walker?.name || '';
@@ -197,9 +234,35 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
       const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
       if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
     }) : null,
+    // Live (REN-2536): signed in with Pro where the server offers it. Its grant without Live's scope signs in again first.
+    // Only on the person's own app as they develop it: anywhere else the button says where it works.
+    tools && BUILD.account && account?.live ? el('button', { class: 'btn btn-sec sm', type: 'button', 'data-act': 'live', text: COPY.top.live,
+      disabled: !isLocalApp(url), title: isLocalApp(url) ? undefined : COPY.top.liveLocal, onclick: startLive }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
+}
+
+/**
+ * Puts Live's picker on the front tab (account/live/worker.js), after the sign-in that adds Live's scope when it is
+ * missing. A sign-in closed or refused keeps the grant as it was, and the pill says to sign in again.
+ */
+async function startLive() {
+  if (account?.live === 'scope') {
+    const was = account.email;
+    await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
+    // The window may have signed in another account: its Pro and scope are read again before Live starts, and its
+    // personas and History replace the last one's.
+    await knowAccount();
+    if (account?.signedIn === true && account.email !== was) { void loadPersonas(); void loadHistory(); }
+    render();
+    if (!account?.live) return;
+  }
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (tab?.id == null) return;
+  const port = chrome.runtime.connect({ name: 'live' });
+  port.onMessage.addListener(() => port.disconnect());
+  port.postMessage({ start: tab.id });
 }
 
 /** The cog, and the account popover under it while open. */
@@ -256,12 +319,156 @@ const scanTop = ({ withCog = false } = {}) => el('div', { class: 'top' },
 /** The screens that show Scan: its own, and every one before Pro, where it leads as the popup's did. */
 const SCANS = new Set(['scan', 'signed-out', 'not-pro', 'terminal']);
 
-/** Scan, from the home's tools, with the way back. */
+/**
+ * Scan, from the home's tools, with the way back. Signed in, it has three lenses (REN-2750): Design (the detector),
+ * Alignment (the align instrument) and Views (the pixel views of what is on screen). Only this screen has them, so no
+ * screen before sign-in shows either of the last two at all.
+ */
+const LENSES = ['design', 'alignment', 'views'];
+/** Leaving Alignment or Views takes its marks or its view off the page. */
+function leaveLens() {
+  if (aligned || pre.lens === 'alignment') leaveAlign();
+  if (viewed || pre.lens === 'views') leaveViews();
+  pre.lens = 'design';
+}
 function scan() {
+  const back = () => { leaveLens(); pre.screen = pre.back ?? 'home'; render(); };
+  const lens = pre.lens ?? 'design';
   return [
-    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', () => { pre.screen = pre.back ?? 'home'; render(); }), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
-    scanBox(),
+    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', back), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
+    el('div', { class: 'seg lens', role: 'group', 'aria-label': COPY.top.scan }, LENSES.map((to) => el('button', {
+      type: 'button', 'data-act': `lens-${to}`, 'aria-pressed': lens === to ? 'true' : 'false',
+      onclick: () => { if (lens === to) return; leaveLens(); pre.lens = to; render(); if (to === 'alignment') void checkAlign(); if (to === 'views') void drawViews(); },
+    }, COPY.lens[to]))),
+    lens === 'alignment' ? alignBox() : lens === 'views' ? viewsBox() : scanBox(),
   ];
+}
+
+/* ------------------------------ alignment (REN-2750) ------------------------------ */
+
+/**
+ * The Alignment lens: `{ tab, state, measurement, why }`, state `checking`, `found`, `clean` or `failed`. Opening it
+ * checks the front tab at once, as Scan scans; the page then marks only its edges that are off (content/align-overlay.js),
+ * and a row hovered or focused dims the page around that one miss and magnifies it.
+ */
+let aligned = null;
+let alignTurn = 0;
+
+async function checkAlign() {
+  const turn = ++alignTurn;
+  // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (turn !== alignTurn) return;
+  if (tab?.id == null) { aligned = { tab: null, state: 'failed' }; render(); return; }
+  // `page`: the panel's own idea of the page (`hereUrl`, which follows navigations), so another page is noticed.
+  aligned = { tab: tab.id, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
+  render();
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'align', tabId: tab.id })).catch(() => null);
+  if (turn !== alignTurn) return;
+  if (answer?.ok !== true || !answer.measurement) { aligned = { ...aligned, state: 'failed' }; render(); return; }
+  const findings = answer.measurement.findings ?? [];
+  aligned = { ...aligned, state: findings.length ? 'found' : 'clean', measurement: answer.measurement };
+  render();
+  void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-show', tabId: tab.id, measurement: answer.measurement })).catch(() => undefined);
+}
+
+/** Off the page: leaving the lens, the screen, or the tab takes its marks away. */
+function leaveAlign() {
+  alignTurn += 1;
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  aligned = null;
+}
+
+/** A row's miss, alone on the page: asked for a moment after the pointer or focus settles, as a capture is not free. */
+let focusFor = null;
+function focusMiss(index) {
+  clearTimeout(focusFor);
+  focusFor = setTimeout(() => { if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-focus', tabId: aligned.tab, index })).catch(() => undefined); }, 120);
+}
+function blurMiss() {
+  clearTimeout(focusFor);
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-blur', tabId: aligned.tab })).catch(() => undefined);
+}
+
+/** A page, apart from its fragment: a jump within it keeps the check, another page does not. */
+const pageOf = (url) => String(url ?? '').split('#')[0];
+
+function alignBox() {
+  // Another tab came to the front, or this one went to another page: a check of its own (checkAlign clears the
+  // last one's marks first), never the old page's fixes.
+  const moved = aligned && aligned.tab !== null && aligned.state !== 'checking'
+    && ((here !== undefined && aligned.tab !== here) || pageOf(hereUrl) !== aligned.page);
+  if (moved) { aligned = { ...aligned, state: 'checking', measurement: null }; queueMicrotask(() => void checkAlign()); }
+  const state = aligned?.state ?? 'checking';
+  const findings = aligned?.measurement?.findings ?? [];
+  const head = { checking: COPY.align.checking, found: COPY.align.off(findings.length), clean: COPY.align.clean, failed: COPY.align.failed }[state];
+  const copy = button('align-copy', COPY.align.copy, 'gold full', async () => {
+    try { await navigator.clipboard.writeText(COPY.align.forAgent(aligned.url, findings)); } catch { return; }
+    copy.textContent = COPY.align.copied;
+    setTimeout(() => { copy.textContent = COPY.align.copy; }, 1600);
+  });
+  return el('div', { class: 'align', 'data-state': state },
+    el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
+    state === 'found' ? el('ul', { class: 'align-rows' }, findings.map((f, i) => el('li', {
+      tabindex: '0', 'data-miss': String(i),
+      onmouseenter: () => focusMiss(i), onmouseleave: blurMiss, onfocus: () => focusMiss(i), onblur: blurMiss,
+    }, el('span', { class: 'align-name', text: f.subject?.label || f.subject?.selector || '' }),
+    el('span', { class: 'align-sel', text: f.fix?.selector ?? f.subject?.selector ?? '' }),
+    el('span', { class: 'align-fix', text: `${f.fix?.px ?? f.measure?.value}px ${COPY.align.arrow[f.fix?.direction] ?? ''}` })))) : null,
+    state === 'found' ? copy : null,
+    state === 'checking' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('align-again', COPY.align.again, 'quiet', () => { void checkAlign(); })),
+  );
+}
+
+/* ------------------------------ views (REN-2750) ------------------------------ */
+
+/**
+ * The Views lens: `{ tab, page, state, views }`, state `drawing`, `drawn` or `failed`. Opening it draws the five pixel
+ * views of what the front tab shows (the core draws them, as the CLI's shot does); hovering or focusing one lays it over
+ * the page (content/views-overlay.js), and leaving it takes it off.
+ */
+let viewed = null;
+let viewsTurn = 0;
+
+async function drawViews() {
+  const turn = ++viewsTurn;
+  if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (turn !== viewsTurn) return;
+  if (tab?.id == null) { viewed = { tab: null, state: 'failed' }; render(); return; }
+  viewed = { tab: tab.id, page: pageOf(hereUrl), state: 'drawing' };
+  render();
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'views', tabId: tab.id })).catch(() => null);
+  if (turn !== viewsTurn) return;
+  viewed = answer?.ok === true && answer.views?.length ? { ...viewed, state: 'drawn', views: answer.views } : { ...viewed, state: 'failed' };
+  render();
+}
+
+function leaveViews() {
+  viewsTurn += 1;
+  if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
+  viewed = null;
+}
+
+const overPage = (view) => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-show', tabId: viewed.tab, dataUrl: view.dataUrl })).catch(() => undefined); };
+const offPage = () => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-hide', tabId: viewed.tab })).catch(() => undefined); };
+
+function viewsBox() {
+  // Another tab or another page: its own views, never the old page's.
+  const moved = viewed && viewed.tab !== null && viewed.state !== 'drawing'
+    && ((here !== undefined && viewed.tab !== here) || pageOf(hereUrl) !== viewed.page);
+  if (moved) { viewed = { ...viewed, state: 'drawing', views: null }; queueMicrotask(() => void drawViews()); }
+  const state = viewed?.state ?? 'drawing';
+  return el('div', { class: 'views', 'data-state': state },
+    el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
+    state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.map((view) => {
+      const [name, line] = COPY.views.kinds[view.kind] ?? [view.kind, ''];
+      return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view), onmouseleave: offPage, onfocus: () => overPage(view), onblur: offPage },
+        el('img', { src: view.dataUrl, alt: '' }), el('b', { text: name }), el('small', { text: line }));
+    })) : null,
+    state === 'drawing' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('views-again', COPY.views.again, 'quiet', () => { void drawViews(); })),
+  );
 }
 
 function button(action, text, kind = 'sec', onclick = () => act(action)) {
@@ -955,7 +1162,7 @@ function walkingScreen() {
   const steps = [...view.steps].reverse();
   return [
     top(view.site ?? hereUrl),
-    el('div', { class: 'walk-head' }, view.agent ? null : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
+    el('div', { class: 'walk-head' }, view.agent ? agentFace(walking(), 112) : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
     question(),
     held(),
     steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },
@@ -1290,16 +1497,8 @@ const notPro = () => [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p',
   button('get-pro', COPY.notPro.getPro, 'gold full', () => { awaitPro(); void chrome.runtime.sendMessage({ account: 'get-pro' }).catch(() => undefined); }),
   button('another-account', COPY.notPro.other, 'sec full', () => { void signOut(); }))];
 
-/** How to start a walk with no account: the command, and one press to copy it. */
-function terminal() {
-  const copy = el('button', { class: 'btn btn-sec', type: 'button', 'data-act': 'copy', text: COPY.copy.action });
-  copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(COPY.command); } catch { return; }
-    copy.textContent = COPY.copy.done;
-    setTimeout(() => { copy.textContent = COPY.copy.action; }, 1600);
-  });
-  return [scanTop(), scanBox(), el('div', { class: 'foot' }, el('p', { class: 'task', text: COPY.idle.how }), el('code', { class: 'command-line', text: COPY.command }), copy)];
-}
+/** No account here (the store build, or a server not yet offering sign-in): the detector alone. */
+const terminal = () => [scanTop(), scanBox()];
 
 /* ------------------------------ first run ------------------------------ */
 
@@ -1351,6 +1550,8 @@ const SCREENS = { loading, walking: walkingScreen, end, terminal, 'signed-out': 
 function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
+  // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
+  if (shown !== 'scan' && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
   // The account popover belongs to the home, and signed out to that screen: another screen closes it.
   if (shown !== 'home' && shown !== 'loading' && shown !== 'signed-out') pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -1367,7 +1568,8 @@ function render() {
   body.dataset.reason = view.state === 'failed' ? view.failure?.reason ?? '' : '';
   app.className = `screen screen-${shown}`;
   // Scan's box lives in the page, not in a screen: put it back in the body before the screens are swapped, or it goes with them.
-  if (!SCANS.has(shown)) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
+  // The Alignment lens draws in its place, so it goes back too.
+  if (!SCANS.has(shown) || (shown === 'scan' && (pre.lens ?? 'design') !== 'design')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
   // A step list the person scrolled away from its top (the current step) stays where they put it as new steps come.
   const list = app.querySelector('.sofar');
   const kept = list && list.scrollTop > 4 ? { top: list.scrollTop, height: list.scrollHeight } : null;
@@ -1478,7 +1680,10 @@ async function start() {
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && site)) && !isLive(view)) render(); } });
+    // A page that loaded again (a reload keeps its address) took the views' overlay with it, and its thumbnails are of
+    // the page before: the Views lens draws it again once it has loaded.
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
@@ -1492,6 +1697,8 @@ async function start() {
 }
 
 // The panel closing ends the mic: the recognition and the stream the bars read.
+// The panel closing ends the Alignment lens too: its marks, spotlight and the detector's hidden outlines leave the page.
 addEventListener('pagehide', () => hush());
+addEventListener('pagehide', () => { if (aligned || viewed || (pre.lens ?? 'design') !== 'design') leaveLens(); });
 
 void start();

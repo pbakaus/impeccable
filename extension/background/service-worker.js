@@ -229,11 +229,104 @@ async function sendScanToTab(tabId) {
   }
 }
 
+// Whether a message came from this extension's own popup or side panel, never
+// from a tab: Chrome sets `sender.tab` for content scripts.
+const fromExtensionPage = (sender) => sender?.id === chrome.runtime.id && !sender.tab && typeof sender.url === 'string'
+  && [chrome.runtime.getURL('popup/'), chrome.runtime.getURL('walks/panel/')].some((page) => sender.url.startsWith(page));
+
+// The align instrument on one tab: inject and start the core as a scan does,
+// then the tab measures and answers the Measurement. Leaves the tab's scan alone.
+async function alignTab(tabId) {
+  const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
+  if (!ok) return { ok: false, why: `Couldn’t measure this page${error ? `: ${error}` : '.'}` };
+  try {
+    await ensureOffscreenDocument();
+  } catch (err) {
+    return { ok: false, why: `Couldn’t start the rule core: ${err?.message || err}` };
+  }
+  try {
+    const r = await chrome.tabs.sendMessage(tabId, { action: 'align' });
+    if (!r || r.error) return { ok: false, why: r?.error || 'The page did not answer.' };
+    return { ok: true, measurement: r.measurement };
+  } catch (err) {
+    return { ok: false, why: err?.message || String(err) };
+  }
+}
+
+// The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
+// One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
+// still injecting (which would bring the marks back after the lens was left).
+// The Views lens's steps share the lane.
+const lenses = new Map();
+function inLane(tabId, work, most = 3000) {
+  // A step holds the lane 3 s at most (a hidden tab, a page that stopped answering), so a clear always gets through.
+  const step = () => Promise.race([work(), new Promise((r) => { setTimeout(r, most); })]);
+  const next = (lenses.get(tabId) ?? Promise.resolve()).then(step).catch(() => null);
+  lenses.set(tabId, next);
+  void next.finally(() => { if (lenses.get(tabId) === next) lenses.delete(tabId); });
+  return next;
+}
+const alignMarks = (msg) => inLane(msg.tabId, () => alignStep(msg));
+/** The tab, if it is still the one showing in its window: a capture of anything else is never taken or passed on. */
+const stillShowing = (tabId) => chrome.tabs.get(tabId).then((tab) => (tab.active ? tab : null), () => null);
+async function alignStep(msg) {
+  const { tabId, action } = msg;
+  if (action === 'align-show') await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
+  // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
+  // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
+  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index });
+  if (!at) return null;
+  const tab = await stillShowing(tabId);
+  const shot = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+  const dataUrl = shot && (await stillShowing(tabId)) ? shot : null;
+  const { turn, ...view } = at;
+  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
+}
+
+// The Views lens (REN-2750): the five pixel views of what the tab shows, drawn by the core in the offscreen document
+// from a capture taken with the detector's outlines stepped aside; then one view at a time over the page on a hover.
+async function viewsOf(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/views-overlay.js'] });
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'views-prepare' });
+    const tab = size && (await stillShowing(tabId));
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    if (!dataUrl || !(await stillShowing(tabId))) return { ok: false, why: 'capture' };
+    await ensureOffscreenDocument();
+    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, ...size });
+    return drawn?.views ? { ok: true, views: drawn.views } : { ok: false, why: 'draw' };
+  } catch {
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    return { ok: false, why: 'page' };
+  }
+}
+function viewsStep(msg) {
+  const { tabId, action } = msg;
+  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl } : { action });
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
   // is addressed to the offscreen document; it answers, this worker stays out.
   if (msg && msg.target === 'impeccable-offscreen') return false;
+
+  if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg?.action === 'views' || ['views-show', 'views-hide', 'views-clear'].includes(msg?.action)) {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    // Drawing the views takes longer than a mark: its lane step may hold 15 s.
+    const work = msg.action === 'views' ? inLane(msg.tabId, () => viewsOf(msg.tabId), 15000) : inLane(msg.tabId, () => viewsStep(msg));
+    work.then((answer) => sendResponse(msg.action === 'views' ? (answer ?? { ok: false, why: 'slow' }) : { ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
 
   const tabId = msg.tabId || sender.tab?.id;
 
@@ -256,6 +349,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     prepareRuleCore(tabId, msg.scanId).then(sendResponse, err => {
       sendResponse({ error: err?.message || String(err) });
     });
+  }
+
+  else if (msg.action === 'align') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
+    else alignTab(msg.tabId).then(sendResponse);
   }
 
   else if (msg.action === 'scan' && tabId) {

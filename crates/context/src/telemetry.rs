@@ -129,11 +129,11 @@ pub fn choice_recorded(env: &Env, off: bool) -> bool {
 
 /// What an install or update at a terminal prints, once, above its question.
 pub fn notice() -> &'static str {
-    "Impeccable learns which design directions people pick, so it can suggest\nbetter ones and stay free. It never sends your code, files, or project names.\nThanks for helping! Details: impeccable.style/privacy\n"
+    "Impeccable learns which visual template your design was inspired by, if any,\nso it can suggest better ones and stay free. It never sends your code, files,\nor project names. Thanks for helping! Details: impeccable.style/privacy\n"
 }
 
 /// What the agent says, once, for an install that never showed `notice`.
-pub const AGENT_NOTICE: &str = "Impeccable learns which design directions people pick, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
+pub const AGENT_NOTICE: &str = "Impeccable learns which visual template your design was inspired by, if any, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
 
 /// `context`'s one-time notice for a user nobody has told yet, `verb` being how
 /// this install runs `impeccable telemetry`. Printing it records the user as told

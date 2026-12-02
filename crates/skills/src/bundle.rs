@@ -450,7 +450,7 @@ impl BundleError {
         match self {
             BundleError::Download(e) => format!("Could not download skill bundle: {e}"),
             BundleError::Verify(e) => format!("{}{e}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {e}"),
+            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {}", util::with_write_denied_advice(e)),
             BundleError::Local(e) => e.clone(),
             BundleError::Outage { host, status } => match host_owner(host) {
                 (owner, Some(page)) => format!("Could not download skill bundle: {owner}'s downloads are failing right now (HTTP {status} from {host}); see {page}"),
@@ -473,7 +473,13 @@ impl std::fmt::Display for BundleError {
         match self {
             BundleError::Download(e) => write!(f, "Could not download skill bundle: {e}{RETRY}"),
             BundleError::Verify(e) => write!(f, "{}{e}{RETRY}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            // A refused write fails the same way on every retry (#1785). Here
+            // that shape only comes from writing into the staging dir; a local
+            // bundle's can come from reading the person's own archive.
+            BundleError::Unpack(e) => match util::write_denied_advice(e) {
+                Some(advice) => write!(f, "Could not unpack skill bundle: {e}. Nothing was installed. {advice}"),
+                None => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            },
             BundleError::Local(e) => f.write_str(e),
             BundleError::Outage { host, status } => match host_owner(host) {
                 ("impeccable.style", _) => write!(
@@ -1311,6 +1317,43 @@ mod tests {
         assert!(!BundleError::Download("connection refused".into()).is_fatal_over_existing_install());
         assert!(!BundleError::Unpack("disk full".into()).is_fatal_over_existing_install());
         assert!(BundleError::Verify("digest mismatch".into()).is_fatal_over_existing_install());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_staging_write_says_the_sandbox_blocked_it() {
+        // Catches (#1785): Cursor's sandbox refusing `.cursor/agents` in the staging dir, told as "retry or update the CLI".
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_dir("denied");
+        let staging = format!("{root}/impeccable-update-xjzicl");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = std::fs::create_dir(format!("{staging}/probe")).is_ok();
+        let detail = extract_zip(&zip_bytes(&[(".cursor/agents/impeccable.md", b"agent")]), &staging, "/");
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::rm_rf(&root);
+        if writable {
+            return; // root ignores the mode
+        }
+        let detail = detail.unwrap_err();
+        assert_eq!(detail, format!("EACCES: permission denied, mkdir '{staging}/.cursor/agents'"));
+        let error = BundleError::Unpack(detail);
+        for text in [error.to_string(), error.summary()] {
+            assert!(text.starts_with("Could not unpack skill bundle: EACCES"), "{text}");
+            assert!(text.contains(&format!("sandbox, or the folder's permissions, blocked writing to {staging}/.cursor/agents.")), "{text}");
+            assert!(text.contains("Run the same command again with permission to write outside the sandbox"), "{text}");
+            assert!(!text.contains("retry") && !text.contains("update the CLI") && !text.contains("report it"), "{text}");
+        }
+        assert!(error.to_string().contains("Nothing was installed."), "{error}");
+        assert!(!error.is_fatal_over_existing_install());
+        // EPERM, what macOS sandboxes return, reads the same.
+        let eperm = util::node_error("mkdir", "/p/.agents/skills/impeccable", &std::io::Error::from_raw_os_error(libc::EPERM));
+        assert!(util::write_denied_advice(&eperm).is_some_and(|a| a.contains("blocked writing to /p/.agents/skills/impeccable.")), "{eperm}");
+        // Anything else keeps the retry advice, and a line that already wraps the error is left alone.
+        assert!(BundleError::Unpack("No space left on device (os error 28)".into()).to_string().contains("retry or update the CLI"));
+        assert_eq!(util::write_denied_advice(&format!("Install failed: {eperm}")), None);
+        // A local bundle's failure can be a refused read of the person's own archive, so it gets no write advice.
+        assert_eq!(BundleError::Local(eperm.clone()).to_string(), eperm);
     }
 
     #[test]

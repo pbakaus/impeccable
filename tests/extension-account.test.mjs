@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 import { CLIENT_ID, PRODUCTION, authorizeUrl, challengeFor, issuerAllowed, readCallback, readMetadata } from '../extension/account/flow.js';
-import { createSession, idbStore } from '../extension/account/session.js';
+import { OFFER_DEADLINE_MS, createSession, idbStore } from '../extension/account/session.js';
 
 const ISSUER = PRODUCTION;
 const REDIRECT = 'https://ext.chromiumapp.org/callback';
@@ -13,6 +13,8 @@ const META = {
   authorization_endpoint: 'https://app.impeccable.style/app/oauth/authorize',
   token_endpoint: `${ISSUER}/oauth/token`,
   revocation_endpoint: `${ISSUER}/oauth/revoke`,
+  // A server that offers sign-in, as staging does; the off and missing cases are tested on their own.
+  impeccable_sign_in_offered: true,
 };
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
 
@@ -85,7 +87,9 @@ describe('account sign-in flow', () => {
 // `use` is the one in use, which a test may change mid-way.
 const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
-function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated = true } = {}) {
+// `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
+// never answers.
+function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false, scopes } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
   const gates = [];
@@ -93,23 +97,33 @@ function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated =
   // while), and those it was told to end.
   const live = new Set(grant ? [grant.refresh] : []);
   const ended = [];
+  // How the revocation door answers, which a test may change.
+  const revoking = { status: 200 };
   let issued = 0;
+  // Live's door answers its first request as stale, as the server does for a token that expired on the way.
+  let liveAsked = 0;
   const server = {};
   for (const at of issuers) {
-    const meta = metaOf(at);
+    const { impeccable_sign_in_offered: _, ...rest } = metaOf(at);
+    const meta = { ...(offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered }), ...(scopes ? { scopes_supported: scopes } : {}) };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
-      [`${at}/.well-known/oauth-authorization-server`]: () => json(200, meta),
+      [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
       [meta.token_endpoint]: (init) => {
         const body = new URLSearchParams(String(init.body));
         if (body.get('grant_type') === 'refresh_token' && !live.has(body.get('refresh_token'))) return json(400, { error: 'invalid_grant' });
+        if (codeRefused && body.get('grant_type') === 'authorization_code') return json(400, { error: 'invalid_grant' });
         return gated ? new Promise((resolve) => gates.push(() => resolve(issue()))) : issue();
       },
-      [meta.revocation_endpoint]: (init) => { const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {}); },
+      [meta.revocation_endpoint]: (init) => {
+        if (revoking.status !== 200) return json(revoking.status, revoking.body ?? {});
+        const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {});
+      },
       [`${at}/extension/v1/me`]: (init) => (init.headers?.authorization ? json(200, { email: 'mira@example.com', name: 'Mira', pro: true }) : json(401, {})),
       // The availability probe, marked so the server's logs tell its 401 from a real one.
       [`${at}/extension/v1/me?probe=1`]: () => json(me, {}),
       [`${at}/extension/v1/personas?can=hears`]: () => json(200, { personas: [] }),
+      [`${at}/extension/v1/live/variants`]: () => json(liveAsked++ === 0 ? 401 : 200, {}),
     });
   }
   const state = { use: issuers[0], now: 0 };
@@ -120,7 +134,7 @@ function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated =
   const boot = ({ dies = () => false } = {}) => {
     const never = new Promise(() => {});
     const fetch = async (url, init = {}) => {
-      sent.push({ url, body: init.body ? String(init.body) : '', auth: init.headers?.authorization ?? '', redirect: init.redirect, at: disk.has(state.use) ? 'kept' : 'none' });
+      sent.push({ url, body: init.body ? String(init.body) : '', auth: init.headers?.authorization ?? '', key: init.headers?.['idempotency-key'] ?? '', redirect: init.redirect, at: disk.has(state.use) ? 'kept' : 'none' });
       if (!server[url]) throw new TypeError('network');
       const answered = server[url](init);
       return dies(url) ? never : answered;
@@ -128,7 +142,7 @@ function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated =
     return createSession({ fetch, store, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now, launch: (url) => (dies('launch') ? never : answer(url)) });
   };
   const open = () => { for (const go of gates.splice(0)) go(); };
-  return { session: boot(), boot, sent, disk, open, state, live, ended };
+  return { session: boot(), boot, sent, disk, open, state, live, ended, revoking };
 }
 const kept = (at = ISSUER, refresh = 'refresh-0') => ({ state: 'signed-in', issuer: at, resource: `${at}/extension/v1`, client: CLIENT_ID, refresh, retire: [] });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -150,13 +164,34 @@ const fakeIndexedDB = (records, disk = {}) => {
 };
 
 describe('account session', () => {
-  for (const [label, answer, available] of [['404', 404, false], ['401', 401, true], ['no answer', null, false]]) {
-    it(`takes a ${label} from the door asked with no token as sign-in ${available ? 'on offer' : 'off'}`, async () => {
-      const { session, sent } = harness({ me: answer ?? 404 });
+  // Sign-in is offered only when the door takes sign-ins (a 401 with no token) and the server says it is offering it:
+  // before launch, a missing field or any error reads as off, so nothing published invites anyone to sign in.
+  for (const [label, answer, offered, available] of [
+    ['a 401 and the offer on', 401, true, true],
+    ['a 401 with the offer off', 401, false, false],
+    ['a 401 and no word on the offer', 401, 'missing', false],
+    ['a 404 with the offer on', 404, true, false],
+    ['no answer', null, true, false],
+  ]) {
+    it(`takes ${label} as sign-in ${available ? 'on offer' : 'off'}`, async () => {
+      const { session, sent } = harness({ me: answer ?? 404, offered });
       if (answer === null) sent.push = () => { throw new TypeError('offline'); };
       assert.equal(await session.available(), available);
     });
   }
+
+  // A server that never says whether it offers sign-in reads as no once the deadline passes, so the panel leaves
+  // loading for Scan rather than waiting on it.
+  it('takes metadata that never answers as sign-in off, at the deadline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session } = harness({ stalls: true });
+    let answer;
+    const asked = session.available().then((value) => { answer = value; });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    t.mock.timers.tick(OFFER_DEADLINE_MS);
+    await asked;
+    assert.equal(answer, false);
+  });
 
   // Catches a write said saved before its transaction committed: a rotated refresh token, or a sign-out, lost to an abort.
   it('says an account record is saved only once the disk committed it', async () => {
@@ -176,6 +211,22 @@ describe('account session', () => {
     } finally {
       globalThis.indexedDB = was;
     }
+  });
+
+  it('sends each Live request with a key of its own, the same on its retry after a stale token', async () => {
+    const { session, sent, open } = harness({ grant: kept() });
+    const ask = async () => {
+      const answer = session.live('/live/variants', { action: 'bolder' });
+      for (let i = 0; i < 4; i++) { await settle(); open(); }
+      return answer;
+    };
+    assert.equal((await ask())?.status, 200);
+    assert.equal((await ask())?.status, 200);
+    const keys = sent.filter((r) => r.url === `${ISSUER}/extension/v1/live/variants`).map((r) => r.key);
+    assert.equal(keys.length, 3);
+    assert.match(keys[0], /^[\w-]{8,128}$/);
+    assert.equal(keys[1], keys[0], 'the retry after the stale token kept its key');
+    assert.notEqual(keys[2], keys[0], 'a second request reused the first one\'s key');
   });
 
   it('refreshes once for callers that ask at the same time', async () => {
@@ -273,6 +324,75 @@ describe('account session', () => {
     assert.deepEqual(await second, { ok: true });
   });
 
+  // Signing in again while signed in adds a scope (Live's `live:generate`): the kept grant stays until a new one
+  // replaces it, and the replaced one is ended at the server.
+  const backWith = (query) => async (url) => `${REDIRECT}?${new URLSearchParams({ state: new URL(url).searchParams.get('state'), iss: ISSUER, ...query })}`;
+  for (const [label, launched, after, codeRefused = false] of [
+    ['comes back: the new grant replaces the kept one, which the server is told to end', undefined, { ok: true, ended: ['refresh-0'] }],
+    ['is closed: the kept grant stays', async () => { throw new Error('The user did not approve access.'); }, { ok: false, why: 'cancelled', refresh: 'refresh-0', ended: [] }],
+    ['is refused: the kept grant stays', backWith({ error: 'access_denied' }), { ok: false, why: 'denied', refresh: 'refresh-0', ended: [] }],
+    ['fails at the token trade: the kept grant stays, and nothing is ended', undefined, { ok: false, why: 'token', refresh: 'refresh-0', ended: [] }, true],
+  ]) {
+    it(`signs in over a kept grant that ${label}`, async () => {
+      const h = harness({ grant: kept(), gated: false, launched, codeRefused });
+      const answer = await h.session.signIn();
+      await settle();
+      assert.deepEqual(answer, after.ok ? { ok: true } : { ok: false, why: after.why });
+      assert.equal(await h.session.signedIn(), true);
+      const record = h.disk.get(ISSUER);
+      assert.equal('pending' in record, false);
+      if (after.refresh) assert.equal(record.refresh, after.refresh);
+      else assert.notEqual(record.refresh, 'refresh-0');
+      assert.deepEqual(h.ended, after.ended);
+    });
+  }
+
+  it('holds the scopes it asked for when the token answer says nothing of scope', async () => {
+    const h = harness({ gated: false, scopes: ['account:read', 'personas:read', 'live:generate'] });
+    assert.deepEqual(await h.session.signIn(), { ok: true });
+    assert.equal(await h.session.holds('live:generate'), true);
+  });
+
+  it('keeps a token to end until the server says it ended: asked again later after a 429, and dropped on a final refusal', async () => {
+    const h = harness({ grant: kept(), gated: false });
+    h.revoking.status = 429;
+    await h.session.signOut();
+    await settle();
+    assert.deepEqual(h.disk.get(ISSUER)?.retire, ['refresh-0'], 'a 429 keeps it');
+    h.revoking.status = 200;
+    h.session.retry();
+    await settle();
+    assert.deepEqual(h.ended, [], 'not asked again before its wait');
+    h.state.now += 30_000;
+    h.session.retry();
+    await settle();
+    assert.deepEqual([h.ended, h.disk.has(ISSUER)], [['refresh-0'], false]);
+    const refused = harness({ grant: kept(), gated: false });
+    Object.assign(refused.revoking, { status: 400, body: { error: 'unsupported_token_type' } });
+    await refused.session.signOut();
+    await settle();
+    assert.equal(refused.disk.has(ISSUER), false, 'a final refusal ends it');
+  });
+
+  it('keeps the grant and the sign-in waiting beside it when a refresh lands while the window is open', async () => {
+    let answer;
+    const h = harness({ grant: kept(), gated: false, launched: (url) => new Promise((resolve) => {
+      answer = () => resolve(`${REDIRECT}?code=code-0123456789&state=${new URL(url).searchParams.get('state')}&iss=${encodeURIComponent(ISSUER)}`);
+    }) });
+    const signingIn = h.session.signIn();
+    await settle();
+    assert.equal((await h.session.me())?.email, 'mira@example.com', 'a refresh while the window is open');
+    const during = h.disk.get(ISSUER);
+    assert.equal(typeof during.pending?.state, 'string');
+    assert.notEqual(during.refresh, 'refresh-0');
+    assert.equal(await h.session.signedIn(), true);
+    answer();
+    assert.deepEqual(await signingIn, { ok: true });
+    await settle();
+    assert.equal('pending' in h.disk.get(ISSUER), false);
+    assert.deepEqual(h.ended, [during.refresh], 'the grant the refresh made is the one replaced and ended');
+  });
+
   it('keeps nothing from a sign-in that comes back with the wrong state', async () => {
     const { session, sent, disk } = harness({ launched: async () => `${REDIRECT}?code=code-0123456789&state=other&iss=${encodeURIComponent(ISSUER)}` });
     assert.deepEqual(await session.signIn(), { ok: false, why: 'state' });
@@ -308,6 +428,7 @@ describe('account worker', () => {
     storage: { local: area(local), session: area(session), sync: { async get(defaults) { return defaults; } } },
     tabs: { onCreated: none, onUpdated: none, onRemoved: none, onReplaced: none, async create(tab) { opened.push(tab); }, async get(id) { return { id, index: 0, windowId: 1, url: id === 9 ? 'chrome://settings/' : 'https://news.example.com/' }; } },
     debugger: { onEvent: none, onDetach: none },
+    webNavigation: { onCommitted: none },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {}, async setPopup({ popup }) { toolbar.push({ popup }); } },
     sidePanel: { async open(where) { panels.push(where); }, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); }, async setOptions({ enabled }) { offered.push(enabled); } },
     identity: { getRedirectURL: (path) => `https://ext.chromiumapp.org/${path}`, async launchWebAuthFlow() { return ''; } },

@@ -559,7 +559,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         }
     }
     if connected > 0 {
-        out.push_str("To check it works, ask your agent to post a test question to Needs you.\n");
+        out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
     }
     Ok((out, connected, failed, rows))
 }
@@ -703,10 +703,11 @@ fn signed_in(io: &Io) -> bool {
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
 fn sign_in(io: &Io) -> Option<String> {
     let account = target().account;
+    let login = impeccable_account::login_command(&io.env);
     (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
-        "run impeccable login.".into()
+        format!("run `{login}`.")
     } else {
-        format!("run {ACCOUNT_VAR}={account} impeccable login.")
+        format!("run `{ACCOUNT_VAR}={account} {login}`.")
     })
 }
 

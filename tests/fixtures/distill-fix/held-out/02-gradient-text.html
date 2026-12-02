@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Held-out Gradient Text</title>
+  <style>
+    body { margin: 0; padding: 36px; font-family: Georgia, serif; background: #0c1222; color: #f1f5f9; }
+    .site-brand {
+      font-size: 20px; font-weight: 800; text-decoration: none;
+      background: linear-gradient(90deg, #34d399, #38bdf8);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .headline-grad {
+      font-size: 50px; margin: 24px 0 12px;
+      background: linear-gradient(90deg, #818cf8, #f472b6);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .kpi-grad {
+      font-size: 40px; font-weight: 700;
+      background-image: linear-gradient(90deg, #38bdf8, #a78bfa);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <header><a href="/" class="site-brand">AURORA LABS</a></header>
+  <main>
+    <h1 class="headline-grad">Sub-millisecond indexing</h1>
+    <p>Events processed per minute: <span class="kpi-grad">4.2M</span></p>
+  </main>
+</body>
+</html>

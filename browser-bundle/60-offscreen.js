@@ -23,6 +23,14 @@
 //   { action: 'scan-continue', session, answer }   (the answer to the last ask/stage)
 //   { action: 'analyze-candidate', session, snapshot, candidate, groups, collapsed }
 //       -> asks as above, then { result, el, finding, serialized } (el 0 = no addition)
+//   { action: 'align', snapshot, facts, page }
+//       -> { measurement }   the align instrument's Measurement (document px);
+//                             `page` is its Target ({ url, viewport, document })
+//       -> { error: message }
+//   { action: 'views', dataUrl, width, height }
+//       -> { views: [{ kind, dataUrl }] }   the five pixel views of a capture of the visible tab, drawn by the core
+//                                           at `width` x `height` CSS px (what the CLI's shot draws), as WebP
+//       -> { error: message }
 //   { action: 'antipatterns' }        -> the registry slice for the overlay labels
 //   { action: 'ping' }                -> { ok: true, ready }
 //
@@ -203,6 +211,46 @@
     finish(session, out);
   }
 
+  // The align instrument over one capture: no asks, so no session. It runs
+  // on the scans' chain because the core holds one snapshot at a time.
+  async function runAlign(msg) {
+    const wasm = await coreReady();
+    if (wasm.snapshot_load(msg.snapshot) === 0xFFFFFFFF) throw new Error('snapshot did not parse');
+    try {
+      const out = JSON.parse(wasm.measure_align_json(JSON.stringify(msg.facts || {}), JSON.stringify(msg.page || {})));
+      if (out.error) throw new Error(out.error);
+      return { measurement: out };
+    } finally {
+      wasm.snapshot_clear();
+    }
+  }
+
+  // The pixel views of one capture (REN-2750's Views lens), at CSS size: a 2x capture would cost four times the work
+  // for detail the panel's thumbnails and the page's own size never show.
+  const VIEWS = ['squint', 'gray', 'notan', 'weight', 'mirror'];
+  async function runViews(msg) {
+    const wasm = await coreReady();
+    const width = Math.round(msg.width);
+    const height = Math.round(msg.height);
+    if (!(width > 0 && height > 0)) throw new Error('no size to draw at');
+    const shot = await createImageBitmap(await (await fetch(msg.dataUrl)).blob());
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(shot, 0, 0, width, height);
+    shot.close();
+    const rgba = ctx.getImageData(0, 0, width, height).data;
+    const views = [];
+    for (const kind of VIEWS) {
+      const drawn = wasm.pixel_view(kind, width, height, rgba);
+      if (drawn.length !== rgba.length) throw new Error(`the ${kind} view did not draw`);
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(drawn.buffer, drawn.byteOffset, drawn.length), width, height), 0, 0);
+      const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.86 });
+      const dataUrl = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = fail; r.readAsDataURL(blob); });
+      views.push({ kind, dataUrl });
+    }
+    return { views };
+  }
+
   function cancelSession(session) {
     if (!session) return;
     session.superseded = true;
@@ -222,6 +270,14 @@
     }
     if (msg.action === 'antipatterns') {
       coreReady().then((wasm) => sendResponse({ antipatterns: JSON.parse(wasm.antipatterns_json()) }), (err) => sendResponse({ error: err?.message || String(err) }));
+      return true;
+    }
+    if (msg.action === 'align') {
+      serialized(() => runAlign(msg)).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
+      return true;
+    }
+    if (msg.action === 'views') {
+      runViews(msg).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
       return true;
     }
     if (msg.action === 'scan-cancel' || msg.action === 'scan-cancel-tab') {

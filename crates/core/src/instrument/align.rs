@@ -131,6 +131,7 @@ pub struct TextGeom {
     pub lines: usize,
     pub font_size: f64,
     pub baseline: f64,
+    pub last_baseline: f64,
     pub cap_height: f64,
     pub x_height: f64,
     /// The first glyph, then the first letter when punctuation leads.
@@ -532,11 +533,14 @@ impl Walk<'_> {
                             let all_caps = tt.eq_ignore_ascii_case("uppercase") || (has_upper && !has_lower);
                             let trimmed_raw = raw_text.trim();
                             let single_symbol = trimmed_raw.chars().count() == 1 && !trimmed_raw.chars().next().unwrap().is_alphanumeric();
+                            let baseline = g.baseline + self.sy;
+                            let last_baseline = lines.last().map(|l| l.t + (baseline - lines[0].t)).unwrap_or(baseline);
                             let text = TextGeom {
                                 align: text_align,
                                 lines: lines.len(),
                                 font_size: g.font_size,
-                                baseline: g.baseline + self.sy,
+                                baseline,
+                                last_baseline,
                                 cap_height: g.cap_height,
                                 x_height: g.x_height,
                                 starts,
@@ -669,6 +673,8 @@ fn how_static(h: &str) -> &'static str {
     match h {
         "opaque pixels" => "opaque pixels",
         "drawn bbox" => "drawn bbox",
+        "chart frame" => "chart frame",
+        "marker box" => "marker box",
         "object-fit box" => "object-fit box",
         "glyph ink" => "glyph ink",
         _ => "content box",
@@ -898,6 +904,11 @@ enum Relation {
 /// How two atoms are related, if they are: stacked in one column or side by
 /// side in one row, inside the same visual container, near each other.
 fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
+    if (a.kind == Kind::Media && (a.how == "marker box" || a.how == "chart frame"))
+        || (b.kind == Kind::Media && (b.how == "marker box" || b.how == "chart frame"))
+    {
+        return None;
+    }
     let same_el_icon_label = a.el == b.el
         && ((a.kind == Kind::Media && a.how == "glyph ink" && b.kind == Kind::Text)
             || (b.kind == Kind::Media && b.how == "glyph ink" && a.kind == Kind::Text));
@@ -1233,15 +1244,27 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
             let Some((edge, x, y, _, optical_bearing)) = best else { continue };
             let sup_a = support(atoms, group, edge, x, pair_rect, &[i, j]);
             let sup_b = support(atoms, group, edge, y, pair_rect, &[i, j]);
-            if !optical_bearing && sup_a >= 1 && sup_b >= 1 {
+            // A horizontal legend/status row of repeated `icon + label` items
+            // (e.g. `■ CRIT  ■ WARN  ■ OK`) inside one container puts every icon
+            // on one `cy` line and every label on another; that is a repeated
+            // centring defect, not two deliberate staggered columns.
+            let icon_label_centrey = edge == Edge::CentreY
+                && ((a.kind == Kind::Media && a.how == "glyph ink" && b.is_text())
+                    || (b.kind == Kind::Media && b.how == "glyph ink" && a.is_text())
+                    || (is_compact_swatch(a) && b.is_text())
+                    || (is_compact_swatch(b) && a.is_text()));
+            if !optical_bearing && !icon_label_centrey && sup_a >= 1 && sup_b >= 1 {
                 counts.patterns_skipped += 1;
                 continue;
             }
             // The one holding fewer others on its line moves; then the
             // smaller; then the later in the document (for an optical
-            // side-bearing miss, the inset glyph moves to meet normal ink).
+            // side-bearing miss, the inset glyph moves to meet normal ink;
+            // for an icon+label legend miss, the icon/swatch moves to meet text).
             let a_moves = if optical_bearing {
                 large_left_bearing(a)
+            } else if icon_label_centrey {
+                !a.is_text()
             } else if sup_a != sup_b {
                 sup_a < sup_b
             } else {
@@ -1299,10 +1322,14 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
             });
         }
     }
-    // One per element and axis: the best-held anchor, then the smallest move.
+    // One per element and axis: same-element icon+label pairing first, then
+    // the best-held anchor, then the smallest move.
     found.sort_by(|p, q| {
+        let p_same = atoms[p.mover].el == atoms[p.anchor].el;
+        let q_same = atoms[q.mover].el == atoms[q.anchor].el;
         (p.mover, p.edge.horizontal())
             .cmp(&(q.mover, q.edge.horizontal()))
+            .then(q_same.cmp(&p_same))
             .then(q.support.cmp(&p.support))
             .then(p.delta().abs().total_cmp(&q.delta().abs()))
             .then(p.anchor.cmp(&q.anchor))
@@ -1310,7 +1337,9 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
     found.dedup_by(|q, p| p.mover == q.mover && p.edge.horizontal() == q.edge.horizontal());
     grid_pass(atoms, &groups, &mut found);
     grid_right_pass(atoms, &groups, &mut found);
+    chart_and_row_right_pass(atoms, &groups, container_name, &mut found);
     column_top_pass(atoms, rows, container_name, &mut found);
+    marker_heading_pass(atoms, container_name, &mut found);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
@@ -1350,7 +1379,7 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         .filter(|(i, a)| {
             !a.abs_x
                 && !is_micro_surface(a)
-                && !(a.kind == Kind::Media && a.how == "glyph ink")
+                && !(a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 && !(!a.is_cell && has_row_predecessor(atoms, &groups[&a.container], *i))
         })
         .filter_map(|(i, a)| {
@@ -1547,7 +1576,7 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
             if a.abs_x
                 || is_micro_surface(a)
                 || is_svg_drawn_icon(a)
-                || (a.kind == Kind::Media && a.how == "glyph ink")
+                || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 || (!a.is_cell && has_row_successor(atoms, &groups[&a.container], i))
             {
                 return None;
@@ -1669,13 +1698,199 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
     }
 }
 
+/// Card/panel right-edge alignment against internal content frames:
+/// 1. A `chart frame` SVG whose structural gridlines/axes end `MIN_SOLO_DELTA`
+///    to `MAX_CLUSTER_DELTA` short of a right-anchored header readout directly
+///    above it in the same container (e.g. a chart with excess `PAD_R` under
+///    `p50 51.0ms` or `252 err/s`).
+/// 2. A right-anchored header hint sitting directly above 3+ stacked rows inside
+///    the same container whose trailing elements (including trailing small SVG
+///    icons such as `94% ↗`) share one right edge `MIN_SOLO_DELTA` to
+///    `MAX_CLUSTER_DELTA` short of the header.
+fn chart_and_row_right_pass(
+    atoms: &[Atom],
+    groups: &BTreeMap<ElId, Vec<usize>>,
+    container_name: &dyn Fn(ElId) -> String,
+    found: &mut Vec<Miss>,
+) {
+    for (&container, group) in groups {
+        let cname = container_name(container);
+        let inside = if cname.is_empty() {
+            "in the same container".to_string()
+        } else {
+            format!("inside {cname}")
+        };
+        let is_right_header = |idx: usize| -> bool {
+            let h = &atoms[idx];
+            if !h.is_text()
+                || h.abs_x
+                || h.rect.h() > 32.0
+                || has_row_successor(atoms, group, idx)
+            {
+                return false;
+            }
+            let explicit_right = h
+                .text
+                .as_ref()
+                .map(|t| matches!(t.align.as_str(), "right" | "end" | "-webkit-right"))
+                .unwrap_or(false);
+            explicit_right || (h.shrink_wrapped() && has_row_sibling_left(atoms, group, idx))
+        };
+
+        // 1. Chart frame right edge vs right-anchored card header directly above.
+        for &ci in group {
+            let chart = &atoms[ci];
+            if chart.kind != Kind::Media || chart.how != "chart frame" {
+                continue;
+            }
+            if found.iter().any(|f| f.mover == ci && f.edge.horizontal()) {
+                continue;
+            }
+            let mut best_head: Option<(usize, f64, f64)> = None;
+            for &hi in group {
+                if hi == ci || !is_right_header(hi) {
+                    continue;
+                }
+                let h = &atoms[hi];
+                let vgap = chart.rect.t - h.rect.b;
+                if vgap < -2.0 || vgap > 14.0 {
+                    continue;
+                }
+                let hoverlap = h.rect.r.min(chart.rect.r) - h.rect.l.max(chart.rect.l);
+                if hoverlap <= 0.0 {
+                    continue;
+                }
+                // Skip if another atom sits vertically between the header and the chart.
+                let blocked = group.iter().copied().any(|oi| {
+                    if oi == hi || oi == ci {
+                        return false;
+                    }
+                    let o = &atoms[oi];
+                    o.rect.t >= h.rect.b - 1.0
+                        && o.rect.b <= chart.rect.t + 1.0
+                        && o.rect.r.min(chart.rect.r) - o.rect.l.max(chart.rect.l) > 0.0
+                });
+                if blocked {
+                    continue;
+                }
+                // Only flag when the right-anchored header overhangs past the
+                // recessed chart frame (`h.rect.r > chart.rect.r`), never when
+                // a left-justified inline subtitle simply ends left of the chart.
+                // Require >= 8px so normal 4-6px SVG right padding (used to keep
+                // stroke caps and data-point circles from clipping on viewBox)
+                // stays silent, while clearly recessed chart frames fire.
+                let d = h.rect.r - chart.rect.r;
+                if d < 8.0 || d > MAX_CLUSTER_DELTA {
+                    continue;
+                }
+                if best_head.map(|b| vgap < b.1).unwrap_or(true) {
+                    best_head = Some((hi, vgap.max(0.0), d));
+                }
+            }
+            if let Some((hi, vgap, _)) = best_head {
+                let h = &atoms[hi];
+                found.push(Miss {
+                    edge: Edge::Right,
+                    grid: false,
+                    mover: ci,
+                    anchor: hi,
+                    mover_at: (chart.rect.r, chart.how),
+                    anchor_at: (h.rect.r, "glyph end"),
+                    support: 1,
+                    why: format!("chart frame below header, {}px apart, {inside}", r1(vgap)),
+                });
+            }
+        }
+
+        // 2. Right-anchored header hint vs 3+ stacked trailing-icon rows in the
+        //    same container (compact inline icons <= 14x14 where viewBox margin
+        //    is <= ~2px, requiring >= 5px offset so real row padding inset fires
+        //    without viewBox-padding false positives).
+        let trailing_icons: Vec<(usize, f64)> = group
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let a = &atoms[i];
+                is_svg_drawn_icon(a)
+                    && a.rect.w() <= 14.0
+                    && a.rect.h() <= 14.0
+                    && !a.abs_x
+                    && has_row_sibling_left(atoms, group, i)
+                    && !has_row_successor(atoms, group, i)
+            })
+            .map(|i| (i, atoms[i].rect.r))
+            .collect();
+        if trailing_icons.len() < 3 {
+            continue;
+        }
+        let mut sorted = trailing_icons;
+        sorted.sort_by(|p, q| p.1.total_cmp(&q.1).then(p.0.cmp(&q.0)));
+        let mut icon_lines: Vec<(f64, Vec<usize>)> = Vec::new();
+        for (i, v) in sorted {
+            match icon_lines.last_mut() {
+                Some((lv, members)) if (v - *lv).abs() <= SAME_LINE => members.push(i),
+                _ => icon_lines.push((v, vec![i])),
+            }
+        }
+        let dom_icon_lines: Vec<&(f64, Vec<usize>)> = icon_lines
+            .iter()
+            .filter(|(_, m)| unnested(atoms, m) >= 3)
+            .collect();
+        if dom_icon_lines.is_empty() {
+            continue;
+        }
+        for &hi in group {
+            if !is_right_header(hi) || found.iter().any(|f| f.mover == hi && f.edge.horizontal()) {
+                continue;
+            }
+            let h = &atoms[hi];
+            let mut best: Option<(usize, f64, f64, usize)> = None;
+            for (v, members) in &dom_icon_lines {
+                let d = h.rect.r - *v;
+                if d < 5.0 || d > MAX_CLUSTER_DELTA {
+                    continue;
+                }
+                // Pick the topmost stacked row icon directly below the header.
+                let nearest = members
+                    .iter()
+                    .copied()
+                    .filter(|&k| {
+                        let o = atoms[k].rect;
+                        let vgap = o.t - h.rect.b;
+                        vgap >= -1.0 && vgap <= 48.0 && o.r.min(h.rect.r) - o.l.max(h.rect.l) > 0.0
+                    })
+                    .min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t));
+                if let Some(k) = nearest {
+                    let count = unnested(atoms, members);
+                    if best.map(|b| d < b.1).unwrap_or(true) {
+                        best = Some((k, d, *v, count));
+                    }
+                }
+            }
+            if let Some((k, _, line, count)) = best {
+                let vgap = (atoms[k].rect.t - h.rect.b).max(0.0);
+                found.push(Miss {
+                    edge: Edge::Right,
+                    grid: false,
+                    mover: hi,
+                    anchor: k,
+                    mover_at: (h.rect.r, "glyph end"),
+                    anchor_at: (line, atoms[k].how),
+                    support: count,
+                    why: format!("header above {} stacked rows, {}px apart, {inside}", count, r1(vgap)),
+                });
+            }
+        }
+    }
+}
+
 /// Topmost visual atom inside a grid/flex column `col_el`. Prefers a `Surface`
 /// sitting flush at the top of the column so a bordered/filled card represents
 /// itself rather than padded content inside it.
 fn topmost_in_column(atoms: &[Atom], col_el: ElId) -> Option<usize> {
     let mut best: Option<(usize, f64, bool)> = None;
     for (i, a) in atoms.iter().enumerate() {
-        if a.abs_x || (a.kind == Kind::Media && a.how == "glyph ink") {
+        if a.abs_x || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "marker box")) {
             continue;
         }
         if a.el != col_el && !a.ancestors.contains(&col_el) {
@@ -1714,6 +1929,26 @@ fn is_pure_media_plate(atoms: &[Atom], atom: &Atom) -> bool {
     has_media && !has_text
 }
 
+/// Returns the sole `Kind::Text` atom inside `col_el` when that column holds
+/// exactly one text block (e.g. a heading, a short intro paragraph, or a
+/// painted badge containing one text run), and `None` for multi-block columns.
+fn single_text_in_column(atoms: &[Atom], col_el: ElId) -> Option<usize> {
+    let mut hit: Option<usize> = None;
+    for (i, a) in atoms.iter().enumerate() {
+        if a.kind != Kind::Text || a.abs_x {
+            continue;
+        }
+        if a.el != col_el && !a.ancestors.contains(&col_el) {
+            continue;
+        }
+        if hit.is_some() {
+            return None;
+        }
+        hit = Some(i);
+    }
+    hit
+}
+
 /// Cross-column top alignment inside horizontal CSS Grid / Flex rows: compares
 /// the topmost visual atom of adjacent direct child columns (e.g. a label
 /// column beside a prose column with a stray `margin-top`, a padded kicker
@@ -1724,13 +1959,14 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
     for row in rows {
         let mut cols = row.cols.clone();
         cols.sort_by(|p, q| p.1.l.total_cmp(&q.1.l).then(p.1.t.total_cmp(&q.1.t)));
+        let max_row_hgap = if cols.len() == 2 { 260.0 } else { 120.0 };
         for a_idx in 0..cols.len() {
             let (c1, rect1) = cols[a_idx];
             // Pick the nearest horizontally adjacent column on the same row.
             let mut next: Option<(ElId, R, f64)> = None;
             for &(c2, rect2) in &cols[a_idx + 1..] {
                 let hgap = rect2.l - rect1.r;
-                if hgap < -1.0 || hgap > 120.0 {
+                if hgap < -1.0 || hgap > max_row_hgap {
                     continue;
                 }
                 let voverlap = rect1.b.min(rect2.b) - rect1.t.max(rect2.t);
@@ -1763,6 +1999,66 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
             } else {
                 format!("adjacent columns in one row, {}px apart, inside {row_name}", r1(hgap))
             };
+            // Bottom-aligned mixed-size split header row (e.g. `align-items:
+            // flex-end` on a display heading beside a 2-line intro paragraph,
+            // or a heading with stray `margin-bottom` beside a wrapped 2-line
+            // badge): measure the selected visible atoms (`a`, `b`) using cap
+            // top for text and box top for painted surfaces so unpainted column
+            // wrappers with unequal top padding never skew the fix.
+            let vis_top = |at: &Atom| -> (f64, &'static str) {
+                match &at.text {
+                    Some(t) => (t.baseline - t.cap_height, "cap top"),
+                    None => (at.rect.t, at.how),
+                }
+            };
+            let (vt1, vh1) = vis_top(a);
+            let (vt2, vh2) = vis_top(b);
+            let vis_top_diff = (vt1 - vt2).abs();
+            let vis_min_h = a.rect.h().min(b.rect.h());
+            let vis_max_h = a.rect.h().max(b.rect.h());
+            if cols.len() == 2
+                && vis_min_h >= 24.0
+                && vis_max_h <= 120.0
+                && vis_max_h / vis_min_h.max(1.0) <= 1.75
+                && ((rect1.b - rect2.b).abs() <= 2.5 || (a.rect.b - b.rect.b).abs() <= 2.5)
+                && (4.0..=20.0).contains(&vis_top_diff)
+                && (rect1.cy() - rect2.cy()).abs() >= 2.0
+            {
+                if let (Some(ti1), Some(ti2)) = (single_text_in_column(atoms, c1), single_text_in_column(atoms, c2)) {
+                    if let (Some(t1), Some(t2)) = (&atoms[ti1].text, &atoms[ti2].text) {
+                        let fs_ratio = t1.font_size.max(t2.font_size) / t1.font_size.min(t2.font_size).max(1.0);
+                        let cap_d = ((t1.baseline - t1.cap_height) - (t2.baseline - t2.cap_height)).abs();
+                        let base0_d = (t1.baseline - t2.baseline).abs();
+                        let base_last_d = (t1.last_baseline - t2.last_baseline).abs();
+                        if (t1.lines >= 2 || t2.lines >= 2)
+                            && fs_ratio >= 1.35
+                            && cap_d >= 4.0
+                            && base0_d >= 1.5
+                            && base_last_d >= 1.5
+                        {
+                            let (mover, anchor, mv, av) = if vt1 > vt2 {
+                                (i, j, (vt1, vh1), (vt2, vh2))
+                            } else {
+                                (j, i, (vt2, vh2), (vt1, vh1))
+                            };
+                            found.push(Miss {
+                                edge: Edge::Top,
+                                grid: false,
+                                mover,
+                                anchor,
+                                mover_at: mv,
+                                anchor_at: av,
+                                support: 1,
+                                why,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+            if hgap > 120.0 {
+                continue;
+            }
             match (&a.text, &b.text) {
                 (Some(ta), Some(tb)) => {
                     if hgap > 80.0 {
@@ -1834,6 +2130,14 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     });
                 }
                 (Some(_), None) | (None, Some(_)) => {
+                    // Skip intentional vertical centring (`align-items: center`)
+                    // of a text column beside a different-height media/card column,
+                    // matching the `(Some, Some)` and `(None, None)` branches.
+                    if (rect1.h() - rect2.h()).abs() >= 2.0
+                        && (rect1.cy() - rect2.cy()).abs() < MIN_CENTRE_DELTA
+                    {
+                        continue;
+                    }
                     let (ti, bi) = if a.is_text() { (i, j) } else { (j, i) };
                     let (t_atom, b_atom) = (&atoms[ti], &atoms[bi]);
                     let Some(tt) = &t_atom.text else { continue };
@@ -1913,6 +2217,73 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                 }
             }
         }
+    }
+}
+
+/// Vertical centring of an in-flow painted `::before` marker/step box (e.g. a
+/// numbered step square `1`, `2`, `3`) against the single-line heading sitting
+/// immediately to its right inside the same grid/flex row.
+fn marker_heading_pass(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String, found: &mut Vec<Miss>) {
+    for (mi, m) in atoms.iter().enumerate() {
+        if m.kind != Kind::Media || m.how != "marker box" {
+            continue;
+        }
+        if found.iter().any(|f| !f.edge.horizontal() && f.mover == mi) {
+            continue;
+        }
+        // Pick the topmost single-line text block inside `m.el` sitting
+        // immediately to the right of the marker box.
+        let mut best: Option<(usize, f64, f64)> = None;
+        for (ti, t) in atoms.iter().enumerate() {
+            if ti == mi || !t.is_text() || t.abs_x || !t.ancestors.contains(&m.el) {
+                continue;
+            }
+            let Some(tt) = &t.text else { continue };
+            if tt.lines != 1 {
+                continue;
+            }
+            let hgap = t.rect.l - m.rect.r;
+            if !(-1.0..=48.0).contains(&hgap) {
+                continue;
+            }
+            let voverlap = m.rect.b.min(t.rect.b) - m.rect.t.max(t.rect.t);
+            if voverlap <= 0.0 || (t.rect.t - m.rect.t).abs() > 24.0 {
+                continue;
+            }
+            if best.map(|b| t.rect.t < b.1).unwrap_or(true) {
+                best = Some((ti, t.rect.t, hgap.max(0.0)));
+            }
+        }
+        let Some((ti, _, hgap)) = best else { continue };
+        if found.iter().any(|f| !f.edge.horizontal() && f.mover == ti) {
+            continue;
+        }
+        let t = &atoms[ti];
+        let Some(tt) = &t.text else { continue };
+        let cap_mid = tt.baseline - tt.cap_height / 2.0;
+        let line_mid = t.rect.cy();
+        let m_cy = m.rect.cy();
+        let d_cap = (cap_mid - m_cy).abs();
+        let d_line = (line_mid - m_cy).abs();
+        if d_cap < 2.0 || d_line < 2.0 || d_cap > 12.0 {
+            continue;
+        }
+        let cname = container_name(m.container);
+        let inside = if cname.is_empty() {
+            "on the page".to_string()
+        } else {
+            format!("inside {cname}")
+        };
+        found.push(Miss {
+            edge: Edge::CentreY,
+            grid: false,
+            mover: ti,
+            anchor: mi,
+            mover_at: (cap_mid, "cap-height middle"),
+            anchor_at: (m_cy, "marker box"),
+            support: 1,
+            why: format!("heading beside marker box, {}px apart, {inside}", r1(hgap)),
+        });
     }
 }
 
@@ -3024,5 +3395,351 @@ mod tests {
         bar(&mut d2, row2, 260.0, 100.0, 200.0, 120.0);
         bar(&mut d2, row2, 480.0, 100.0, 200.0, 120.0);
         assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
+
+        // 3. Vertically centered photo beside taller copy column (`(Some, None)`):
+        // centers match at y=300, tops are 12px apart -> must NOT fire.
+        let (mut d3, body3) = page();
+        let spread = d3.add(Some(body3), "div");
+        d3.set_rect(spread, 40.0, 100.0, 960.0, 400.0);
+        d3.set_style(spread, "display", "grid");
+        let media_col = d3.add(Some(spread), "figure");
+        d3.set_rect(media_col, 40.0, 112.0, 500.0, 376.0);
+        let img = d3.add(Some(media_col), "img");
+        d3.set_rect(img, 40.0, 112.0, 500.0, 376.0);
+        let copy_col = d3.add(Some(spread), "div");
+        d3.set_rect(copy_col, 600.0, 100.0, 400.0, 400.0);
+        let h3 = d3.add(Some(copy_col), "h3");
+        d3.set_rect(h3, 600.0, 100.0, 360.0, 44.0);
+        d3.el_mut(h3).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(600.0, 100.0, 360.0, 44.0)],
+            first: Some(GlyphStart { ch: "M".into(), origin: 600.0, ink_left: 600.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 132.0,
+            cap_height: 28.0,
+            x_height: 20.0,
+            font_size: 38.0,
+        });
+        assert!(run(&d3).findings.is_empty(), "{:#?}", run(&d3).findings);
+    }
+
+    #[test]
+    fn compact_legend_row_icon_glyphs_are_not_skipped_as_two_line_pattern() {
+        let (mut d, body) = page();
+        let header = bar(&mut d, body, 40.0, 40.0, 600.0, 28.0);
+        for (idx, label) in ["CRIT", "WARN", "OK"].iter().enumerate() {
+            let x = 360.0 + idx as f64 * 48.0;
+            let item = d.add(Some(header), "span");
+            d.set_rect(item, x, 47.0, 38.0, 14.0);
+            d.add_text(item, &format!("■ {label}"));
+            d.el_mut(item).drawn_bounds = Some(DrawnBounds {
+                rect: Rect::from_xywh(x, 51.6, 6.0, 6.0), // cy = 54.6
+                how: "glyph ink".into(),
+            });
+            d.el_mut(item).glyph_edges = Some(GlyphEdges {
+                lines: vec![Rect::from_xywh(x + 10.0, 47.0, 28.0, 14.0)],
+                first: Some(GlyphStart { ch: label.chars().next().unwrap().to_string(), origin: x + 10.0, ink_left: x + 10.3 }),
+                first_letter: None,
+                last: None,
+                baseline: 57.5,
+                cap_height: 8.0, // cap middle = 53.5 (1.1px above icon cy 54.6)
+                x_height: 5.5,
+                font_size: 10.0,
+            });
+        }
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 3, "{:#?}", m.findings);
+        for f in &m.findings {
+            assert_eq!(f.check, "align.centre-y");
+            assert_eq!(f.fix.as_ref().unwrap().direction, "up");
+            assert!((f.fix.as_ref().unwrap().px - 1.1).abs() <= 0.15);
+            assert_eq!(f.subject.selector, f.anchor.as_ref().unwrap().selector);
+        }
+    }
+
+    #[test]
+    fn chart_frame_and_stacked_trailing_icon_rows_catch_header_right_edge_overhang() {
+        let (mut d, body) = page();
+        // 1. Card with right-anchored header readout 9.5px past chart frame right edge.
+        let card1 = bar(&mut d, body, 40.0, 40.0, 400.0, 200.0);
+        let title1 = d.add(Some(card1), "span");
+        d.set_rect(title1, 48.0, 48.0, 120.0, 14.0);
+        d.el_mut(title1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(48.0, 48.0, 120.0, 14.0)],
+            first: Some(GlyphStart { ch: "L".into(), origin: 48.0, ink_left: 48.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 59.0,
+            cap_height: 9.0,
+            x_height: 6.0,
+            font_size: 11.0,
+        });
+        let val1 = d.add(Some(card1), "span");
+        d.set_rect(val1, 360.0, 48.0, 72.0, 14.0); // right = 432
+        d.el_mut(val1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(360.0, 48.0, 72.0, 14.0)],
+            first: Some(GlyphStart { ch: "5".into(), origin: 360.0, ink_left: 360.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 59.0,
+            cap_height: 9.0,
+            x_height: 6.0,
+            font_size: 11.0,
+        });
+        let svg1 = d.add(Some(card1), "svg");
+        d.set_rect(svg1, 48.0, 66.0, 384.0, 150.0);
+        d.el_mut(svg1).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(48.0, 66.0, 374.5, 150.0), // right = 422.5 (9.5px short)
+            how: "chart frame".into(),
+        });
+
+        // 2. Card with 4 stacked rows ending in compact 10x10 trailing SVG icons 7.5px short of header hint.
+        let card2 = bar(&mut d, body, 480.0, 40.0, 400.0, 200.0);
+        let title2 = d.add(Some(card2), "span");
+        d.set_rect(title2, 488.0, 48.0, 120.0, 14.0);
+        d.el_mut(title2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(488.0, 48.0, 120.0, 14.0)],
+            first: Some(GlyphStart { ch: "S".into(), origin: 488.0, ink_left: 488.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 59.0,
+            cap_height: 9.0,
+            x_height: 6.0,
+            font_size: 11.0,
+        });
+        let hint2 = d.add(Some(card2), "span");
+        d.set_rect(hint2, 772.0, 48.0, 100.0, 14.0); // right = 872
+        d.el_mut(hint2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(772.0, 48.0, 100.0, 14.0)],
+            first: Some(GlyphStart { ch: "c".into(), origin: 772.0, ink_left: 772.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 59.0,
+            cap_height: 9.0,
+            x_height: 6.0,
+            font_size: 10.0,
+        });
+        for row in 0..4 {
+            let y = 74.0 + row as f64 * 36.0;
+            let lbl = d.add(Some(card2), "span");
+            d.set_rect(lbl, 488.0, y, 110.0, 14.0);
+            d.el_mut(lbl).glyph_edges = Some(GlyphEdges {
+                lines: vec![Rect::from_xywh(488.0, y, 110.0, 14.0)],
+                first: Some(GlyphStart { ch: "d".into(), origin: 488.0, ink_left: 488.3 }),
+                first_letter: None,
+                last: None,
+                baseline: y + 11.0,
+                cap_height: 9.0,
+                x_height: 6.0,
+                font_size: 10.0,
+            });
+            let icon = d.add(Some(card2), "svg");
+            d.set_rect(icon, 856.5, y + 2.0, 8.0, 8.0); // right = 864.5 (7.5px short)
+            d.el_mut(icon).drawn_bounds = Some(DrawnBounds {
+                rect: Rect::from_xywh(856.5, y + 2.0, 8.0, 8.0),
+                how: "drawn bbox".into(),
+            });
+        }
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 2, "{:#?}", m.findings);
+        assert!(m.findings.iter().any(|f| f.check == "align.right" && f.fix.as_ref().unwrap().direction == "right" && (f.fix.as_ref().unwrap().px - 9.5).abs() <= 0.1));
+        assert!(m.findings.iter().any(|f| f.check == "align.right" && f.fix.as_ref().unwrap().direction == "left" && (f.fix.as_ref().unwrap().px - 7.5).abs() <= 0.1));
+    }
+
+    #[test]
+    fn grid_pass_skips_chart_frame_left_edge() {
+        let (mut d, body) = page();
+        // Establish a dominant x=40 left grid line with 3 cards, then place a
+        // chart frame whose internal plot area starts 8px right at x=48.
+        bar(&mut d, body, 40.0, 40.0, 400.0, 40.0);
+        bar(&mut d, body, 40.0, 96.0, 400.0, 40.0);
+        bar(&mut d, body, 40.0, 152.0, 400.0, 40.0);
+        let svg = d.add(Some(body), "svg");
+        d.set_rect(svg, 40.0, 208.0, 400.0, 160.0);
+        d.el_mut(svg).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(48.0, 208.0, 384.0, 160.0),
+            how: "chart frame".into(),
+        });
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn marker_box_centres_against_adjacent_heading() {
+        let (mut d, body) = page();
+        // 1. Misaligned step row: 36x36 marker box (cy = 58) beside heading
+        // whose cap-height middle (54.5) and line-box middle (54.5) sit 3.5px above.
+        let li1 = d.add(Some(body), "li");
+        d.set_rect(li1, 40.0, 40.0, 600.0, 80.0);
+        d.set_style(li1, "display", "grid");
+        d.el_mut(li1).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(40.0, 40.0, 36.0, 36.0), // cy = 58.0
+            how: "marker box".into(),
+        });
+        let body1 = d.add(Some(li1), "div");
+        d.set_rect(body1, 92.0, 40.0, 540.0, 80.0);
+        let h1 = d.add(Some(body1), "h3");
+        d.set_rect(h1, 92.0, 43.0, 300.0, 23.0); // line_mid = 54.5
+        d.el_mut(h1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(92.0, 43.0, 300.0, 23.0)],
+            first: Some(GlyphStart { ch: "P".into(), origin: 92.0, ink_left: 92.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 61.5,
+            cap_height: 14.0, // cap_mid = 54.5 (3.5px above 58.0)
+            x_height: 10.0,
+            font_size: 20.0,
+        });
+
+        // 2. Properly centred step row: marker cy = 178, heading cap_mid = 177.5 -> silent.
+        let li2 = d.add(Some(body), "li");
+        d.set_rect(li2, 40.0, 160.0, 600.0, 80.0);
+        d.set_style(li2, "display", "grid");
+        d.el_mut(li2).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(40.0, 160.0, 36.0, 36.0), // cy = 178.0
+            how: "marker box".into(),
+        });
+        let body2 = d.add(Some(li2), "div");
+        d.set_rect(body2, 92.0, 160.0, 540.0, 80.0);
+        let h2 = d.add(Some(body2), "h3");
+        d.set_rect(h2, 92.0, 166.0, 300.0, 23.0); // line_mid = 177.5
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(92.0, 166.0, 300.0, 23.0)],
+            first: Some(GlyphStart { ch: "A".into(), origin: 92.0, ink_left: 92.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 184.5,
+            cap_height: 14.0, // cap_mid = 177.5 (0.5px from 178.0)
+            x_height: 10.0,
+            font_size: 20.0,
+        });
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.centre-y");
+        let fix = m.findings[0].fix.as_ref().unwrap();
+        assert_eq!(fix.direction, "down");
+        assert!((fix.px - 3.5).abs() <= 0.15, "got {}", fix.px);
+    }
+
+    #[test]
+    fn bottom_aligned_split_header_flags_mismatched_top_and_skips_baseline_aligned() {
+        // 1. Flex-end split header: 43px 1-line heading beside 17px 2-line intro
+        // (166px gap), bottom boxes aligned at y=158 while tops miss by 9.4px
+        // and last-line baselines miss by 2.5px -> MUST flag align.top.
+        let (mut d, body) = page();
+        let row = d.add(Some(body), "div");
+        d.set_rect(row, 40.0, 100.0, 1156.0, 58.0);
+        d.set_style(row, "display", "flex");
+        let h2 = d.add(Some(row), "h2");
+        d.set_rect(h2, 40.0, 109.4, 572.0, 48.6); // bottom = 158.0
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 109.4, 572.0, 48.6)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 30.0, // cap_top = 113.5
+            x_height: 20.0,
+            font_size: 43.2,
+        });
+        let intro = d.add(Some(row), "p");
+        d.set_rect(intro, 778.0, 100.0, 418.0, 58.0); // bottom = 158.0, hgap = 166
+        d.el_mut(intro).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0, // last_baseline = 129 + 17 = 146.0 (2.5px below 143.5)
+            cap_height: 12.0, // cap_top = 105.0 (8.5px above 113.5)
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.top");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
+        assert!((m.findings[0].fix.as_ref().unwrap().px - 8.5).abs() <= 0.2);
+
+        // 2. Same geometry, except last-line baselines align (`143.5 == 143.5`)
+        // -> intentionally baseline-aligned, MUST pass.
+        let (mut d2, body2) = page();
+        let row2 = d2.add(Some(body2), "div");
+        d2.set_rect(row2, 40.0, 100.0, 1156.0, 58.0);
+        d2.set_style(row2, "display", "flex");
+        let h2b = d2.add(Some(row2), "h2");
+        d2.set_rect(h2b, 40.0, 109.4, 572.0, 48.6);
+        d2.el_mut(h2b).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 109.4, 572.0, 48.6)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 30.0,
+            x_height: 20.0,
+            font_size: 43.2,
+        });
+        let intro2 = d2.add(Some(row2), "p");
+        d2.set_rect(intro2, 778.0, 100.0, 418.0, 58.0);
+        d2.el_mut(intro2).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 114.5, // last_baseline = 129 + 14.5 = 143.5 (matches h2b!)
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
+
+        // 3. Unpainted column wrapper with 8px top padding around the heading:
+        // wrapper top is 108.0 while visible h2 sits at 116.0 (16.0px below intro at 100.0).
+        // The reported fix must measure the visible h2 top (16px), not the wrapper (8px).
+        let (mut d3, body3) = page();
+        let row3 = d3.add(Some(body3), "div");
+        d3.set_rect(row3, 40.0, 100.0, 1156.0, 58.0);
+        d3.set_style(row3, "display", "flex");
+        let wrap3 = d3.add(Some(row3), "div");
+        d3.set_rect(wrap3, 40.0, 108.0, 572.0, 50.0); // bottom = 158.0, top padding = 8px
+        let h2c = d3.add(Some(wrap3), "h2");
+        d3.set_rect(h2c, 40.0, 116.0, 572.0, 42.0); // bottom = 158.0, visible top = 116.0
+        d3.el_mut(h2c).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 116.0, 572.0, 42.0)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 26.0,
+            x_height: 18.0,
+            font_size: 38.0,
+        });
+        let intro3 = d3.add(Some(row3), "p");
+        d3.set_rect(intro3, 778.0, 100.0, 418.0, 58.0); // bottom = 158.0, top = 100.0
+        d3.el_mut(intro3).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0, // last_baseline = 146.0 (2.5px below 143.5)
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let m3 = run(&d3);
+        assert_eq!(m3.findings.len(), 1, "{:#?}", m3.findings);
+        assert_eq!(m3.findings[0].check, "align.top");
+        // Visible cap-top diff is (143.5 - 26.0) - (117.0 - 12.0) = 117.5 - 105.0 = 12.5px,
+        // reflecting the inner h2 rather than the 8px unpainted wrapper offset.
+        assert!((m3.findings[0].fix.as_ref().unwrap().px - 12.5).abs() <= 0.2, "got {}", m3.findings[0].fix.as_ref().unwrap().px);
     }
 }

@@ -4,9 +4,9 @@
 
 /** This extension's name at the account server. */
 export const CLIENT_ID = 'impeccable-extension';
-/** What it asks for: who is signed in, and their personas; and to start walks and create personas, where the server offers each. */
+/** What it asks for: who is signed in, and their personas; and to start walks, create personas and draw Live's variants, where the server offers each. */
 export const SCOPES = 'account:read personas:read';
-const OFFERED = ['outings:start', 'personas:create'];
+const OFFERED = ['outings:start', 'personas:create', 'live:generate'];
 /** The account server every build signs in to unless told otherwise. */
 export const PRODUCTION = 'https://api.impeccable.style';
 /** The other servers a build loaded unpacked may sign in to: staging, and this machine's stand-in on any port. */
@@ -109,11 +109,11 @@ export const refreshBody = ({ refresh, issuer }) => new URLSearchParams({
 /** The body that ends the grant. */
 export const revokeBody = ({ refresh }) => new URLSearchParams({ token: refresh, token_type_hint: 'refresh_token', client_id: CLIENT_ID });
 
-/** Reads the token server's answer: `{ access, refresh, expiresIn }`, or null for anything else. */
+/** Reads the token server's answer: `{ access, refresh, expiresIn, scope? }`, or null for anything else. `scope`: what the grant holds, when said. */
 export function readTokens(json) {
   if (json === null || typeof json !== 'object') return null;
   if (String(json.token_type).toLowerCase() !== 'bearer') return null;
   if (typeof json.access_token !== 'string' || json.access_token === '' || typeof json.refresh_token !== 'string' || json.refresh_token === '') return null;
   const expiresIn = Number.isFinite(json.expires_in) && json.expires_in > 0 ? json.expires_in : 900;
-  return { access: json.access_token, refresh: json.refresh_token, expiresIn };
+  return { access: json.access_token, refresh: json.refresh_token, expiresIn, ...(typeof json.scope === 'string' ? { scope: json.scope } : {}) };
 }

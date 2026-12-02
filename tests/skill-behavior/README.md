@@ -570,6 +570,20 @@ case passed 5 of 5 alone, and failed once with a `--target` retry in one full
 scenario 19 run. That run's planning case failed on the older `polish.md` gap
 (#744). These are small samples on one model.
 
+## Release baseline (2026-12-02, 4.13.1)
+
+The full run on the release commit (engine 0.1.35): gpt-5.6-terra 35/35,
+claude-sonnet-5 35/35, gemini-3.7-flash 32/35. Gemini's three misses each ran
+twice more on the same commit and passed both times:
+
+| Scenario | Model | First run | Reruns |
+|---|---|---|---|
+| 9 (update available) | gemini-3.7-flash | failed | 2 of 2 |
+| 19 (denied launcher), two cases | gemini-3.7-flash | failed | 2 of 2 each |
+
+No regression. These are the flakes the 4.13.0 baseline names (gemini 19) plus
+one gemini 9, which also passed on rerun.
+
 ## Release baseline (2026-12-01, 4.13.0)
 
 The full run on the release commit (engine 0.1.34): gpt-5.6-terra 35/35,

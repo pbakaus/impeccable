@@ -81,6 +81,7 @@ export const SUITES = {
           'tests/check-loop-release.test.mjs',
           'tests/launcher-download.test.mjs',
           'tests/publish-platform-packages.test.mjs',
+          'tests/try-branch.test.mjs',
           'tests/github-sheriff.test.mjs',
           'tests/hook-build.test.mjs',
           'tests/hook-build-windows.test.mjs',
@@ -131,7 +132,7 @@ export const SUITES = {
       /^extension\/(account|background|content|detector|fonts|offscreen|popup|shared|walks|manifest\.json)/,
       /^scripts\/build-extension\.js$/,
       /^scripts\/lib\/extension-manifests\.js$/,
-      /^tests\/extension-(account|build|report|popup|walks)\.test\.mjs$/,
+      /^tests\/extension-(account|build|report|popup|walks|live)\.test\.mjs$/,
       /^browser-bundle\//,
       // Everything `cargo xtask bundle` reads: the rules and the registry
       // rows (core, foundation), the wasm module (wasm), the assembly and the
@@ -146,7 +147,7 @@ export const SUITES = {
     commands: [
       {
         runner: 'node',
-        files: ['tests/extension-build.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs', 'tests/extension-agent.test.mjs'],
+        files: ['tests/extension-build.test.mjs', 'tests/extension-report.test.mjs', 'tests/extension-popup.test.mjs', 'tests/extension-walks.test.mjs', 'tests/extension-account.test.mjs', 'tests/extension-agent.test.mjs', 'tests/extension-live.test.mjs'],
       },
     ],
   },

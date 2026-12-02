@@ -254,6 +254,65 @@ fn append_build_path_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str) {
     }
 }
 
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn read_polish_align_at(root: &str) -> Option<bool> {
+    let mut found: Option<bool> = None;
+    for name in ["config.json", "config.local.json"] {
+        if let Some(raw) = read_json(&jsp::join(&[root, ".impeccable", name])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                found = Some(v);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
+/// within a root `config.local.json` overrides `config.json`.
+fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
+    if let Some(raw) = env.get("IMPECCABLE_POLISH_ALIGN") {
+        if let Some(flag) = parse_bool_flag(raw) {
+            return flag;
+        }
+    }
+    let mut roots: Vec<String> = Vec::new();
+    for r in [if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &ctx.repo_root] {
+        if r.is_empty() {
+            continue;
+        }
+        let a = jsp::resolve(r, &[]);
+        if !roots.contains(&a) {
+            roots.push(a);
+        }
+    }
+    if let Some(v) = roots.iter().find_map(|root| read_polish_align_at(root)) {
+        return v;
+    }
+    let home = crate::util::homedir(env);
+    if !home.is_empty() {
+        if let Some(raw) = read_json(&jsp::join(&[&home, ".impeccable", "config.json"])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                return v;
+            }
+        }
+    }
+    false
+}
+
+fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
+    if !is_native(ctx.platform.as_deref()) && polish_align_enabled(ctx, cwd, env) {
+        parts.push("INSTRUMENTS: measure align available; polish runs it.".to_string());
+    }
+}
+
 fn append_image_gen_directive(parts: &mut Parts, env: &Env, provider: &Provider) {
     if !env.get("OPENAI_API_KEY").map(|v| !v.is_empty()).unwrap_or(false) {
         return;
@@ -982,6 +1041,7 @@ pub fn run_with_hook_repair(
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
+        append_instruments_directive(&mut parts, &ctx, &cwd, &env);
         append_autonomy_counter_directive(&mut parts);
         append_subagent_authorization_directive(&mut parts);
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -1010,6 +1070,7 @@ pub fn run_with_hook_repair(
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
+    append_instruments_directive(&mut parts, &ctx, &cwd, &env);
     append_autonomy_counter_directive(&mut parts);
     append_subagent_authorization_directive(&mut parts);
     if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -2155,6 +2216,94 @@ mod update_check_tests {
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod instruments_flag_tests {
+    use super::*;
+
+    #[test]
+    fn polish_align_flag_prints_instruments_directive_for_env_and_config_on_web_only() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-polish-align-flag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        let project = repo.join("apps/web");
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(project.join(".impeccable")).unwrap();
+        std::fs::write(repo.join("package.json"), r#"{"workspaces":["apps/*"]}"#).unwrap();
+        std::fs::write(project.join("package.json"), r#"{"name":"web"}"#).unwrap();
+        let boot = |extra: &[(&str, &str)]| -> String {
+            let h = home.to_string_lossy().into_owned();
+            let mut env = Env::from([
+                ("HOME".to_string(), h.clone()),
+                ("USERPROFILE".to_string(), h),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            for (k, v) in extra {
+                env.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = impeccable_common::Io::captured("", repo.clone(), env);
+            assert_eq!(super::run(&["--target".to_string(), "apps/web".to_string()], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let has_line = |s: &str| s.contains("INSTRUMENTS: measure align available; polish runs it.");
+
+        // 1. Default off across separate home, repo, and child project dirs.
+        let base = boot(&[]);
+        assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
+        assert!(!base.contains("INSTRUMENTS:"));
+
+        // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let out = boot(&[("IMPECCABLE_POLISH_ALIGN", truthy)]);
+            assert!(has_line(&out), "expected INSTRUMENTS for env={truthy:?}: {out}");
+        }
+
+        // 3. Separate user config (~/.impeccable/config.json) enables it when repo & project are unset.
+        let home_cfg = home.join(".impeccable/config.json");
+        let repo_cfg = repo.join(".impeccable/config.json");
+        let proj_cfg = project.join(".impeccable/config.json");
+        let proj_local = project.join(".impeccable/config.local.json");
+        std::fs::write(&home_cfg, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "user-only config should enable INSTRUMENTS");
+
+        // 4. Repo config overrides user config; child project config overrides both.
+        std::fs::write(&repo_cfg, r#"{"polishAlign": false}"#).unwrap();
+        let out = boot(&[]);
+        assert!(!out.contains("INSTRUMENTS:"), "repo false should override user true: {out}");
+        std::fs::write(&repo_cfg, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "repo true should enable INSTRUMENTS");
+        std::fs::write(&proj_cfg, r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"), "project false should override repo/user true");
+
+        // 5. Project config.local.json overrides project config.json.
+        std::fs::write(&proj_local, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "project config.local.json true should override project config.json false");
+
+        // 6. Env falsy spellings override config; unrecognized env falls back to config.
+        for falsy in ["0", "false", "FALSE", "no", "off"] {
+            assert!(
+                !boot(&[("IMPECCABLE_POLISH_ALIGN", falsy)]).contains("INSTRUMENTS:"),
+                "env={falsy:?} should override config true"
+            );
+        }
+        assert!(
+            has_line(&boot(&[("IMPECCABLE_POLISH_ALIGN", "maybe")])),
+            "unrecognized env spelling should fall back to config"
+        );
+        std::fs::remove_file(&proj_local).unwrap();
+
+        // 7. Native platform stays silent even with flag on.
+        std::fs::write(project.join("PRODUCT.md"), "# Native App\n\n## Platform\n\nios\n").unwrap();
+        assert!(!boot(&[("IMPECCABLE_POLISH_ALIGN", "1")]).contains("INSTRUMENTS:"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -29,6 +29,17 @@ pub fn with_dom<R>(f: impl FnOnce(&dyn Dom) -> R) -> R {
     })
 }
 
+/// Run `f` on the loaded snapshot, mutably (`None` when nothing is loaded).
+pub(crate) fn with_snapshot_mut<R>(f: impl FnOnce(Option<&mut SnapshotDom>) -> R) -> R {
+    SNAPSHOT.with(|s| {
+        let mut slot = s.borrow_mut();
+        if let Some(d) = slot.as_mut() {
+            d.reset_memo();
+        }
+        f(slot.as_mut())
+    })
+}
+
 /// Load a page snapshot (JSON from `15-snapshot.js`) as the probe for every
 /// following export call. Returns the element count, or `u32::MAX` when the
 /// JSON did not parse (the previous snapshot, if any, is dropped either way).
