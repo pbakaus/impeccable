@@ -306,3 +306,19 @@ fn a_relay_replacing_a_crashed_ones_file_is_news() {
     live.end();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Catches (review, Greptile) a browser call waiting on the extension (a site approval, say) holding up the session:
+// a call to the account service sent after it is answered first.
+#[test]
+fn a_waiting_browser_call_holds_up_nothing_else() {
+    let dir = short_dir("waiting");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    // The extension reads the call and never answers it.
+    std::thread::spawn(move || while let Ok(Some(_)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {});
+    let mut live = Live::start(&socket);
+    live.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } }));
+    live.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }));
+    assert_eq!(live.read()["id"], 2);
+    let _ = std::fs::remove_dir_all(dir);
+}

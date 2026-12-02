@@ -3,7 +3,7 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, NO_BROWSER};
+use impeccable_mcp::{serve, service, Upstream, NO_BROWSER};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
@@ -125,4 +125,23 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
         serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), seen.clone());
         assert_eq!(seen.by_id(2)["params"]["arguments"]["from"].as_str(), from);
     }
+}
+
+// Catches (review, Greptile) a slow start serving the previous person's tools and instructions: what a session keeps
+// belongs to the sign-in that fetched it, gone once that sign-in ends and never shown to the next one.
+#[test]
+fn kept_answers_belong_to_the_sign_in_that_fetched_them() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-kept");
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": "loop.post" }] } }).to_string());
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let up = std::sync::Arc::new(service(env.clone(), false, Box::new(|_: &str| false)));
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    serve(format!("{list}\n").as_bytes(), &mut Vec::new(), &mut Vec::new(), up.clone());
+    assert_eq!(up.kept("tools/list").unwrap()["tools"][0]["name"], "loop.post");
+
+    impeccable_account::logout(&env).unwrap();
+    assert!(up.kept("tools/list").is_none(), "signed out");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    assert!(up.kept("tools/list").is_none(), "a later sign-in");
 }

@@ -179,7 +179,7 @@ fn tool_call(id: u64, name: &str) -> Value {
 fn a_hung_service_never_holds_up_the_start() {
     let kept = json!({ "tools": [{ "name": "loop.post" }] });
     let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
-    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400) };
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
     let started = Instant::now();
     let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
     let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
@@ -203,10 +203,92 @@ fn a_stuck_call_never_holds_up_another() {
 #[test]
 fn a_call_past_its_deadline_says_so() {
     let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
-    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(300) };
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(300), ..Limits::default() };
     let started = Instant::now();
     let (frames, _) = talk_with(&[tool_call(1, "stuck")], up, limits);
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert_eq!(frames[0]["result"]["isError"], true);
     assert_eq!(frames[0]["result"]["content"][0]["text"], TIMED_OUT);
+}
+
+/// Input that stays open for `then` after its lines, as an agent's does.
+struct OpenFor(std::io::Cursor<Vec<u8>>, Duration);
+impl std::io::Read for OpenFor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n == 0 {
+            std::thread::sleep(self.1);
+        }
+        Ok(n)
+    }
+}
+
+/// Signed out, but slow to say so (a refresh the service then refuses).
+struct SlowlySignedOut;
+impl Upstream for SlowlySignedOut {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
+        std::thread::sleep(Duration::from_millis(500));
+        Err(Failure::Auth)
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-out found after the start's wait leaving the agent with no tools at all: it hears
+// its tools changed, and its next list has the sign-in tool.
+#[test]
+fn a_late_sign_out_still_offers_the_sign_in() {
+    let lines = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let input = std::io::BufReader::new(OpenFor(std::io::Cursor::new(lines.into_bytes()), Duration::from_millis(1500)));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut), None, None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(frames[0]["id"], 2);
+    assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+}
+
+/// An upload held for a sign-in: the first call is refused, then the reservation names somewhere to send the bytes,
+/// which takes `upload`.
+struct HeldUpload {
+    refused: Mutex<bool>,
+    upload: Duration,
+}
+impl Upstream for HeldUpload {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        let mut refused = self.refused.lock().unwrap();
+        if !*refused {
+            *refused = true;
+            return Err(Failure::Auth);
+        }
+        let text = json!({ "key": "k1", "upload": { "url": "https://api.example/put", "expiresAt": "t" } }).to_string();
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": text }] } }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), String> {
+        std::thread::sleep(self.upload);
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-in hold cutting an upload's time to a plain call's: after the person signs in, the
+// upload keeps its own allowance.
+#[test]
+fn a_held_upload_keeps_its_own_time() {
+    let dir = std::env::temp_dir().join(format!("impeccable-held-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hero.webp"), vec![7u8; 64]).unwrap();
+    let ask = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": asset::NAME, "arguments": { "path": "hero.webp" } } });
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { call: Duration::from_millis(100), hold: Duration::from_millis(100), upload: Duration::from_secs(3), ..Limits::default() };
+    let env = HashMap::new();
+    let up = Arc::new(HeldUpload { refused: Mutex::new(false), upload: Duration::from_millis(600) });
+    serve_limited(format!("{ask}\n").as_bytes(), &mut out, &mut err, up, None, Some((&env, &dir)), limits);
+    let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+    assert_ne!(reply["result"]["content"][0]["text"], TIMED_OUT, "{reply}");
+    assert_eq!(reply["result"]["isError"], Value::Null, "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
