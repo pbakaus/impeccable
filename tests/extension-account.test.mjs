@@ -299,6 +299,28 @@ describe('account session', () => {
     assert.deepEqual(await second, { ok: true });
   });
 
+  // Signing in again while signed in adds a scope (Live's `live:generate`): the kept grant stays until a new one
+  // replaces it, and the replaced one is ended at the server.
+  const backWith = (query) => async (url) => `${REDIRECT}?${new URLSearchParams({ state: new URL(url).searchParams.get('state'), iss: ISSUER, ...query })}`;
+  for (const [label, launched, after] of [
+    ['comes back: the new grant replaces the kept one, which the server is told to end', undefined, { ok: true, ended: ['refresh-0'] }],
+    ['is closed: the kept grant stays', async () => { throw new Error('The user did not approve access.'); }, { ok: false, why: 'cancelled', refresh: 'refresh-0', ended: [] }],
+    ['is refused: the kept grant stays', backWith({ error: 'access_denied' }), { ok: false, why: 'denied', refresh: 'refresh-0', ended: [] }],
+  ]) {
+    it(`signs in over a kept grant that ${label}`, async () => {
+      const h = harness({ grant: kept(), gated: false, launched });
+      const answer = await h.session.signIn();
+      await settle();
+      assert.deepEqual(answer, after.ok ? { ok: true } : { ok: false, why: after.why });
+      assert.equal(await h.session.signedIn(), true);
+      const record = h.disk.get(ISSUER);
+      assert.equal('pending' in record, false);
+      if (after.refresh) assert.equal(record.refresh, after.refresh);
+      else assert.notEqual(record.refresh, 'refresh-0');
+      assert.deepEqual(h.ended, after.ended);
+    });
+  }
+
   it('keeps nothing from a sign-in that comes back with the wrong state', async () => {
     const { session, sent, disk } = harness({ launched: async () => `${REDIRECT}?code=code-0123456789&state=other&iss=${encodeURIComponent(ISSUER)}` });
     assert.deepEqual(await session.signIn(), { ok: false, why: 'state' });

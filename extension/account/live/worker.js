@@ -3,6 +3,8 @@
 // `live` port and asks for variants; only the worker holds the account's token, so every request to the server goes
 // from here and the pill hears only what the server drew. Live is there when the browser is signed in with Pro, the
 // server offers Live, and the grant holds `live:generate`.
+import { isLocalApp } from '../../walks/guard.js';
+
 const FILES = ['sanitize', 'edits', 'capture', 'render', 'checks', 'pill'].map((f) => `account/live/${f}.js`);
 const SCOPE = 'live:generate';
 /** How a stream may end, as the server says it; anything else (or no end at all) is a failed draw. */
@@ -89,18 +91,12 @@ export async function* redrawVariant({ pick, variant, receipt, reasons, previous
 }
 
 /**
- * The kept variant, sent on for the person's coding agent. The route is not settled yet (REN-2536): this is its one
- * place. `{ ok }`.
+ * Puts Live into the tab `tabId`, once: a second start only shows the pill again, so a shown variant is never stranded.
+ * Only on the person's own app as they develop it (guard.js `isLocalApp`).
  */
-async function sendKept({ pick, variant, receipt }, request) {
-  const answer = await request('/live/keep', { pick, variant, receipt }).catch(() => null);
-  return { ok: Boolean(answer?.ok) };
-}
-
-/** Puts Live into the tab `tabId`, once: a second start only shows the pill again, so a shown variant is never stranded. */
 async function inject(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!/^https?:\/\//.test(tab?.url ?? '')) return false;
+  if (!isLocalApp(tab?.url ?? '')) return false;
   const target = { tabId };
   const [{ result: there } = {}] = await chrome.scripting.executeScript({ target, func: () => Boolean(globalThis.ImpeccableLive?.pill) });
   if (there) await chrome.scripting.executeScript({ target, func: () => globalThis.ImpeccableLive.pill.start() });
@@ -119,12 +115,13 @@ export function serveLive({ session, chosen, panel }) {
     },
   };
   const request = (path, body, signal) => session.live(path, body, signal);
-  const ready = async () => { await chosen; return (await liveState(session)) === 'ready'; };
+  const state = async () => { await chosen; return liveState(session); };
 
   function fromPanel(port) {
     port.onMessage.addListener(async (message) => {
       const tabId = message?.start;
-      const ok = Number.isInteger(tabId) && (await ready()) && (await inject(tabId).catch(() => false));
+      // A grant without Live's scope still opens the pill, which says to sign in again when asked to draw.
+      const ok = Number.isInteger(tabId) && Boolean(await state()) && (await inject(tabId).catch(() => false));
       if (ok) await tabs.add(tabId);
       try { port.postMessage({ started: ok }); } catch { /* the panel closed */ }
     });
@@ -160,10 +157,11 @@ export function serveLive({ session, chosen, panel }) {
 
     port.onMessage.addListener(async (message) => {
       if (message?.stop) { stop(); return; }
-      const refused = !(await tabs.has(tabId)) ? 'failed' : !(await ready()) ? 'not-pro' : null;
+      const now = (await tabs.has(tabId)) ? await state() : 'gone';
+      const refused = now === 'ready' ? null : now === 'scope' ? 'scope' : now === 'gone' ? 'failed' : 'not-pro';
       if (refused) {
         const tag = message?.redraw ? { redraw: message.redraw.variant, draw: message.redraw.id } : { draw: message?.draw?.id };
-        post(message?.snap ? { snap: null } : message?.keep ? { kept: false } : { ...tag, failed: refused });
+        post(message?.snap ? { snap: null } : { ...tag, failed: refused });
         return;
       }
       // The tab as it looks before any variant shows, for Compare: only for a tab Live was put into.
@@ -183,9 +181,6 @@ export function serveLive({ session, chosen, panel }) {
         if (!pick || noMore || redrawn.has(variant) || !receipts.has(variant)) { post({ redraw: variant, draw: id, failed: 'too-many' }); return; }
         redrawn.add(variant);
         await run((signal) => redrawVariant({ pick, variant, receipt: receipts.get(variant), reasons, previous }, { request, signal }), { redraw: variant, draw: id });
-      } else if (message?.keep) {
-        const { variant } = message.keep;
-        post({ kept: pick && receipts.has(variant) ? (await sendKept({ pick, variant, receipt: receipts.get(variant) }, request)).ok : false });
       }
     });
     port.onDisconnect.addListener(stop);

@@ -1,7 +1,7 @@
 // Live (REN-2536): the picker and the pill, as Paul picked them (docs/picks/REN-2536-live-controls in pristine). The
 // person points at an element of their own page and clicks it; one dark pill under it asks what to change, says it is
-// working while a gold light travels the element's outline, flips the variants that pass the check, and sends the one
-// kept to their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow tree),
+// working while a gold light travels the element's outline, flips the variants that pass the check, and copies the one
+// kept for their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow tree),
 // so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
 // A classic script for the content world, loaded after sanitize, edits, capture, render and checks; adds `pill`.
 (() => {
@@ -17,7 +17,7 @@
     budget: 'Live is resting until tomorrow.',
     'too-many': 'That’s today’s Live. Back tomorrow.',
     failed: 'Couldn’t draw variants. Try again.',
-    keep: 'Couldn’t send it. Try again.',
+    copy: 'Couldn’t copy. Try again.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
   const ICON = {
@@ -112,7 +112,7 @@
   let host = null, $ = null, port = null, loop = 0;
   /**
    * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels),
-   * ready (the versions), sending and kept (the line after Keep, while the next pick may start).
+   * ready (the versions), and kept (the line after Keep, while the next pick may start).
    */
   const S = { mode: 'off', hover: null, el: null, pick: null, counts: null, action: null, versions: [], cur: 0, cmp: false,
     cx: 0.5, streaming: false, pending: 0, line: '', snap: null, fresh: 0, draw: 0 };
@@ -138,7 +138,7 @@
       port.onMessage.addListener(heard);
       port.onDisconnect.addListener(() => {
         port = null;
-        if (S.mode === 'working' || S.mode === 'sending' || S.streaming) { S.streaming = false; S.pending = 0; fail('failed'); }
+        if (S.mode === 'working' || S.streaming) { S.streaming = false; S.pending = 0; fail('failed'); }
       });
     }
     port.postMessage(message);
@@ -147,15 +147,6 @@
   let snapped = null;
   function heard(message) {
     if ('snap' in message) { snapped?.(message.snap); return; }
-    if ('kept' in message) {
-      if (S.mode !== 'sending') return;
-      if (message.kept) { S.versions = []; S.cur = 0; set('kept'); return; }
-      // Not sent: the versions are still there to keep.
-      S.line = LINES.keep;
-      showCurrent();
-      set('ready');
-      return;
-    }
     // Events of a draw since stopped or replaced are not this one's.
     if (message.draw !== S.draw) return;
     if (message.redraw !== undefined) {
@@ -181,7 +172,7 @@
   /** Draws a variant, counts its boxes against the original's and shows what was on view again, all in one task: nothing paints between. */
   function check(raw, redrawn) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
-    const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html };
+    const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
     let reasons = [];
     try {
       const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
@@ -278,16 +269,58 @@
     draw();
   }
 
-  function keep() {
+  /** What the person's coding agent needs to make the kept version real in the source. */
+  function instruction(v) {
+    const { selector, label } = S.pick;
+    const { html, css, edits } = v.raw;
+    return [
+      `Page: ${location.pathname}`,
+      `Element: ${selector} (${label})`,
+      ...(S.action ? [`Action: ${S.action}`] : []),
+      ...(S.ask ? [`Ask: ${S.ask}`] : []),
+      '',
+      ...(edits ? ['Edits:', JSON.stringify(edits, null, 2)] : ['HTML:', html]),
+      ...(css ? ['', 'CSS:', css] : []),
+      '',
+      'Apply this design to the source of this element.',
+    ].join('\n');
+  }
+
+  /**
+   * Copies `text`, started at once inside the press. A page over plain http off this machine (a LAN address, a `.local`
+   * name) has no `navigator.clipboard`, so a selected field in the pill copies there instead. Resolves to whether it did.
+   */
+  function copy(text) {
+    const viaApi = (async () => { await navigator.clipboard.writeText(text); return true; })();
+    return viaApi.catch(() => {
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('style', 'position: fixed; opacity: 0; pointer-events: none;');
+      $.root.append(field);
+      field.select();
+      let done = false;
+      try { done = document.execCommand('copy'); } catch { done = false; }
+      field.remove();
+      return done;
+    });
+  }
+
+  // TODO(REN-2536): hand the kept version to the person's own coding agent over native messaging (walks/agent.js's
+  // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
+  async function keep() {
     const v = S.versions[S.cur - 1];
     if (!v) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
-    send({ keep: { variant: v.index } });
-    S.draw++; S.streaming = false; S.pending = 0; S.line = '';
+    S.draw++; S.streaming = false; S.pending = 0; S.line = ''; S.cmp = false;
+    // Written while the press still counts as the person's: the clipboard takes nothing later.
+    const copied = copy(instruction(v));
     L.render.restore();
-    S.cmp = false;
-    set('sending');
+    if (await copied) { S.versions = []; S.cur = 0; set('kept'); return; }
+    // Not copied: the versions are still there to keep.
+    S.line = LINES.copy;
+    showCurrent();
+    set('ready');
   }
 
   function discard() {
@@ -369,8 +402,8 @@
       h = `<div class="pill" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span><span class="sep"></span>` : ''}<div class="seg" role="group" aria-label="Versions">${seg}</div><span class="sep"></span>
         ${S.snap ? `<button type="button" class="ib" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button><span class="sep"></span>` : ''}
         <button type="button" class="ib q" data-a="discard">Discard</button><button type="button" class="ib keep" data-a="keep" ${S.cur ? '' : 'disabled'}>Keep</button></div>`;
-    } else if (S.mode === 'sending' || S.mode === 'kept') {
-      h = `<div class="pill" role="status">${S.mode === 'kept' ? `<span class="gold">${ICON.check}</span><span class="txt">Sent to your coding agent</span>` : '<span class="txt">Sending to your coding agent</span>'}</div>`;
+    } else if (S.mode === 'kept') {
+      h = `<div class="pill" role="status"><span class="gold">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
     // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
     const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
@@ -408,8 +441,8 @@
     if (r) {
       box(ring, r.left - 6, r.top - 6, r.width + 12, r.height + 12);
       tag.textContent = picking() ? labelOf(anchor) : S.pick?.label ?? '';
-      const top = r.top - 36 < 8 ? r.top + 8 : r.top - 36;
-      box(tag, Math.max(8, Math.min(innerWidth - tag.offsetWidth - 8, r.left - 6)), top);
+      // Inside the outline's top-left corner, so it covers only the element it names.
+      box(tag, Math.max(r.left, 8), Math.min(Math.max(r.top, 8), r.bottom - tag.offsetHeight));
       const w = r.width + 12, h = r.height + 12;
       box(run, r.left - 6, r.top - 6, w, h);
       run.setAttribute('width', w); run.setAttribute('height', h);

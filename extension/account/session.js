@@ -54,7 +54,8 @@ const sealed = { credentials: 'omit', redirect: 'error' };
 /**
  * STATES. Each server's record on disk says where its sign-in is, and is written before each step it names is taken:
  *   - `signing-in`: the sign-in window is open for the `pending` sign-in (its `state` only; the verifier stays in
- *     memory). A worker that starts again finds the window gone with the one before it: signed out.
+ *     memory). A worker that starts again finds the window gone with the one before it: signed out. A sign-in over a
+ *     kept grant (one that adds a scope) stays signed in with `pending` beside it, until the new grant replaces it.
  *   - `signed-in`: `refresh` is the refresh token.
  *   - `refreshing`: `refresh` is being traded. Started again, it is traded again: the server takes a refresh token
  *     just used once more for a while, so a worker ended between the server's answer and the disk keeps its sign-in.
@@ -107,6 +108,8 @@ export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
 /** What the server says it offers in its metadata, each off unless it says so. */
 const OFFERS_OFF = { signIn: false, live: false };
+/** How long one metadata read answers both `available()` and `liveOffered()` after it lands. */
+const OFFERS_SHARED_MS = 2000;
 
 /**
  * A session against the server `issuer()` names. `fetch` and `store` are the network and the disk; `launch` opens
@@ -183,15 +186,21 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
    * is still the one on disk; else they are only kept to be ended. The new refresh token is on disk before anyone
    * uses the access token.
    */
-  async function keep(at, expected, tokens) {
+  async function keep(at, expected, tokens, ours = (was) => was?.state === expected) {
     let current = false;
+    let replaced = [];
     await edit(at, (was) => {
-      current = was?.state === expected;
+      current = ours(was);
       // What the grant holds, as the token server said it; a refresh that says nothing keeps what it held.
       const scope = tokens.scope ?? (expected === 'refreshing' ? was?.scope : undefined);
-      return current ? { state: 'signed-in', retire: was.retire, refresh: tokens.refresh, ...(typeof scope === 'string' ? { scope } : {}) } : { ...(was ?? { state: 'signed-out' }), retire: [...(was?.retire ?? []), tokens.refresh] };
+      // A sign-in over a kept grant replaces it, and the server is told to end the old one. A refresh keeps a sign-in
+      // still waiting beside it.
+      replaced = current && expected === 'signing-in' && SIGNED_IN.includes(was.state) && was.refresh ? [was.refresh] : [];
+      const waiting = expected === 'refreshing' && was?.pending ? { pending: was.pending } : {};
+      return current ? { state: 'signed-in', retire: [...was.retire, ...replaced], refresh: tokens.refresh, ...(typeof scope === 'string' ? { scope } : {}), ...waiting } : { ...(was ?? { state: 'signed-out' }), retire: [...(was?.retire ?? []), tokens.refresh] };
     });
     if (!current) { void retire(at); return false; }
+    if (replaced.length) void retire(at);
     access = { token: tokens.access, until: now() + tokens.expiresIn * 1000 - 30_000, issuer: at };
     return true;
   }
@@ -303,7 +312,17 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
    * What `at` offers by its metadata, in one read with a deadline (its body included): `signIn`
    * (`impeccable_sign_in_offered`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
    */
-  async function offers(at) {
+  let offering = null;
+  function offers(at) {
+    // One read for `available()` and `liveOffered()`: a status asks both within moments.
+    if (offering?.at === at && (offering.until === undefined || offering.until > now())) return offering.read;
+    const read = readOffers(at);
+    const one = { at, read };
+    offering = one;
+    void read.then(() => { one.until = now() + OFFERS_SHARED_MS; });
+    return read;
+  }
+  async function readOffers(at) {
     try {
       const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
       if (!meta.ok) return OFFERS_OFF;
@@ -512,10 +531,20 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const { authorize, scope } = await server(at);
       const verifier = randomText();
       const state = randomText();
-      await edit(at, to('signing-in', { pending: { state } }));
-      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier) }));
-      const ours = (was) => was?.state === 'signing-in' && was.pending?.state === state;
-      const over = (why) => edit(at, (was) => (ours(was) ? to('signed-out')(was) : was)).then(() => ({ ok: false, why }));
+      // Signed in already (a sign-in that adds a scope): the grant stays until the new one replaces it.
+      const signedIn = (was) => SIGNED_IN.includes(was?.state) && typeof was.refresh === 'string';
+      await edit(at, (was) => (signedIn(was) ? { ...was, pending: { state } } : to('signing-in', { pending: { state } })(was)));
+      const ours = (was) => was?.pending?.state === state && (was.state === 'signing-in' || signedIn(was));
+      // Over without a grant: signed out as before, or, over a kept grant, that grant as it was.
+      const over = (why) => edit(at, (was) => {
+        if (!ours(was)) return was;
+        if (was.state === 'signing-in') return to('signed-out')(was);
+        const { pending: _pending, ...kept } = was;
+        return kept;
+      }).then(() => ({ ok: false, why }));
+      // A window the person closed, or one that never opened, rejects.
+      const returned = await launch(authorizeUrl({ endpoint: authorize, issuer: at, redirectUri, state, scope, challenge: await challengeFor(verifier) })).catch(() => null);
+      if (returned === null) return over('cancelled');
       // The server in use changed while the window was open: this sign-in was for another one, and is dropped.
       if (issuer() !== at) return over('server');
       const back = readCallback(returned, { redirectUri, state, issuer: at });
@@ -524,7 +553,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       if (!ours(await record(at))) return { ok: false, why: 'pending' };
       const traded = await trade(at, codeBody({ code: back.code, verifier, redirectUri, issuer: at }));
       if (!traded.tokens) return over('token');
-      return (await keep(at, 'signing-in', traded.tokens)) ? { ok: true } : { ok: false, why: 'pending' };
+      return (await keep(at, 'signing-in', traded.tokens, ours)) ? { ok: true } : { ok: false, why: 'pending' };
     },
 
     /** Signs this browser out of the server in use at once; the server is asked to end the grant after, not waited for. */

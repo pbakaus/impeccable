@@ -6,6 +6,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { isLocalApp } from '../extension/walks/guard.js';
 
 const source = (file) => readFileSync(new URL(`../extension/${file}`, import.meta.url), 'utf8');
 const LIVE = ['sanitize', 'edits', 'capture', 'render', 'checks'].map((f) => source(`account/live/${f}.js`)).join('\n');
@@ -307,7 +308,6 @@ const FAKE_PORT = `
   async function handle(m) {
     if (m.snap) return post({ snap: null });
     if (m.stop) { runs.forEach((c) => c.abort()); return; }
-    if (m.keep) return post({ kept: true });
     const c = new AbortController();
     runs.add(c);
     const tag = m.draw ? { draw: m.draw.id } : { draw: m.redraw.id, redraw: m.redraw.variant };
@@ -320,6 +320,8 @@ const FAKE_PORT = `
       post({ ...tag, ...e });
     }
   }
+  // What Keep copies for the person's coding agent.
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } });
   window.ImpeccableLive = { connect: () => ({
     onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
     postMessage: (m) => setTimeout(() => handle(m)),
@@ -351,6 +353,7 @@ describe('Live pill', () => {
     pillPage.on('request', (r) => {
       const url = new URL(r.url());
       if (url.pathname === '/live-worker.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('account/live/worker.js') });
+      if (url.pathname === '/walks/guard.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('walks/guard.js') });
       if (url.pathname === '/extension/v1/live/variants') { posted.push(['variants', JSON.parse(r.postData())]); return r.respond({ status: 200, contentType: 'application/x-ndjson', body: NDJSON }); }
       if (url.pathname === '/extension/v1/live/redraw') {
         const body = JSON.parse(r.postData());
@@ -419,7 +422,7 @@ describe('Live pill', () => {
     assert.match((await ui()).pill, /Describe a change|Polish/);
   });
 
-  it('keeps on Enter, not while a button has focus, and leaves the page exactly as it was', async () => {
+  it('keeps on Enter, not while a button has focus, copies it for the coding agent, and leaves the page exactly as it was', async () => {
     const before = await pageState();
     await press('[data-go="polish"]');
     await versionsShown(4);
@@ -432,8 +435,17 @@ describe('Live pill', () => {
     await versionsShown(4);
     await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
     await pillPage.keyboard.press('Enter');
-    await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Sent to your coding agent')`);
+    await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copied for your coding agent')`);
     assert.deepEqual(await pageState(), before);
+    const copied = await pill(() => window.copied);
+    assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px \}\n\nApply this design to the source of this element\.$/);
+  });
+
+  it('starts only on a local app', () => {
+    const local = ['http://localhost:5173/', 'https://127.0.0.1:3000/x', 'http://[::1]:8080/', 'http://shop.localhost/', 'http://mac.local/',
+      'http://fernbook.test/', 'http://10.0.0.4/', 'http://172.20.1.1/', 'http://192.168.1.20:3000/'];
+    const remote = ['https://example.com/', 'http://172.32.0.1/', 'http://8.8.8.8/', 'file:///Users/x/index.html', 'http://app.localhost/app/x', 'chrome://newtab/'];
+    assert.deepEqual([local.filter(isLocalApp), remote.filter(isLocalApp)], [local, []]);
   });
 
   it('is left out of the align capture', async () => {
