@@ -1,14 +1,14 @@
 //! `impeccable walkthrough <recording> [--chapter M:SS=Text]... [--ship Label] [--out <dir>]`
 //!
 //! Turns whatever an agent's browser tool recorded (WebM, GIF, MOV, MP4) into
-//! what a Needs you walkthrough card takes: a faststart H.264 MP4 with no
-//! audio, a poster still, and the attachment fields `needs_you.post` asks for
+//! what a Loop walkthrough card takes: a faststart H.264 MP4 with no
+//! audio, a poster still, and the attachment fields `loop.post` asks for
 //! (bytes, and the film's SHA-256 as base64url without padding). The agent
 //! never has to know ffmpeg; the system's ffmpeg does the work, and a missing
 //! one gets the exact install line.
 //!
 //! Output is one JSON object on stdout, success or failure, like the live
-//! verbs: `post` inside it is ready to merge into the `needs_you.post` call.
+//! verbs: `post` inside it is ready to merge into the `loop.post` call.
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use impeccable_common::Io;
@@ -17,9 +17,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const USAGE: &str = "Usage: impeccable walkthrough <recording> [--chapter M:SS=Text]... [--ship Label] [--out <dir>]\n\nConverts a screen recording (webm, gif, mov, mp4) into a Needs you walkthrough:\nan H.264 MP4 with no audio, a poster still, and the fields needs_you.post wants.\nChapters mark the moments that matter, for example --chapter 0:04=\"Adding to the cart\".\n";
+const USAGE: &str = "Usage: impeccable walkthrough <recording> [--chapter M:SS=Text]... [--ship Label] [--out <dir>]\n\nConverts a screen recording (webm, gif, mov, mp4) into a Loop walkthrough:\nan H.264 MP4 with no audio, a poster still, and the fields loop.post wants.\nChapters mark the moments that matter, for example --chapter 0:04=\"Adding to the cart\".\n";
 
-/// The card's limits (the Needs you server enforces the same ones).
+/// The card's limits (the Loop server enforces the same ones).
 const MAX_SECONDS: f64 = 120.0;
 const MAX_CHAPTER_MS: u64 = 120_000;
 /// Container duration rounding must not reject an otherwise valid recording.
@@ -651,7 +651,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         },
         "poster": { "path": poster, "format": "png", "bytes": poster_bytes, "atMs": poster_ms },
         "chapters": chapter_rows,
-        // Ready for needs_you.post: merge these two keys into the call, then upload
+        // Ready for loop.post: merge these two keys into the call, then upload
         // each attachment the way the post's answer says.
         "post": {
             "attachments": [
@@ -667,9 +667,9 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
             },
         },
         "_instructions": if chapters.is_empty() {
-            "Post this with needs_you.post: merge `post` into the call (title, notes, priority, target, question_key and request_id are yours), then upload film.path as attachment `film` and poster.path as `poster`. A walkthrough reads best with a chapter for each moment that matters: run again on the original recording with --chapter M:SS=Text for each."
+            "Post this with loop.post: merge `post` into the call (title, notes, priority, target, question_key and request_id are yours), then upload film.path as attachment `film` and poster.path as `poster`. A walkthrough reads best with a chapter for each moment that matters: run again on the original recording with --chapter M:SS=Text for each."
         } else {
-            "Post this with needs_you.post: merge `post` into the call (title, notes, priority, target, question_key and request_id are yours), then upload film.path as attachment `film` and poster.path as `poster`."
+            "Post this with loop.post: merge `post` into the call (title, notes, priority, target, question_key and request_id are yours), then upload film.path as attachment `film` and poster.path as `poster`."
         },
     });
     io.out(&format!(
