@@ -28,7 +28,7 @@ const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     ),
     (
         "update",
-        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --force                Replace installed skill files\n  -h, --help             Show this help message",
+        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to update\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --force                Replace installed skill files\n  -h, --help             Show this help message",
     ),
     (
         "check",
@@ -757,7 +757,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             let bdir = bundle_dir.clone().unwrap_or_default();
 
             if !update_check_skipped && !copy_targets.is_empty() && !bundle::is_up_to_date(&sys, &install_root, &copy_targets, &bdir, scope_opt, scope_opt)? {
-                sys.migrate_unprefix_impeccable(&install_root, scope_opt);
+                sys.migrate_unprefix_impeccable(&install_root, scope_opt, PROVIDER_DIRS);
                 let refreshed = bundle::refresh_provider_skills(&sys, &bdir, &install_root, &copy_targets, scope_opt)?;
                 updated = refreshed.len();
                 let agents = bundle::copy_provider_agents(&sys, &bdir, &install_root, &copy_targets, scope_opt)?;
@@ -836,7 +836,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             } else {
                 out(io, "Done!\n");
             }
-            name_global_copy(&sys, io, &install_root, scope);
+            name_global_copy(&sys, io, &install_root, scope, &targets);
             Ok(())
         })();
         if let Some(dir) = &bundle_dir {
@@ -878,7 +878,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         }
     };
 
-    sys.migrate_unprefix_impeccable(&install_root, scope_opt);
+    sys.migrate_unprefix_impeccable(&install_root, scope_opt, PROVIDER_DIRS);
 
     let outcome: Result<(bundle::CopySkillsResult, Vec<bundle::AgentResult>, Vec<String>), String> = (|| {
         let copied = bundle::copy_provider_skills(&sys, &bundle_dir, &install_root, &targets, scope_opt)?;
@@ -922,7 +922,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     install_engine_binaries(&sys, io, &copied.written);
     bundle::report_provider_agents(&sys, io, &agent_results);
     report_hook_targets(&sys, io, &hook_targets, if want_hooks { &targets } else { &[] });
-    name_global_copy(&sys, io, &install_root, scope);
+    name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
         Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context."]),
         None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\n"),
@@ -930,22 +930,29 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     Ok(())
 }
 
-/// A project install beside a different global copy: agents load both, and the
-/// older one can answer instead, so name it and the command that updates it.
-fn name_global_copy(sys: &Sys, io: &mut Io, root: &str, scope: Scope) {
-    if let Some(line) = global_copy_line(
-        scope == Scope::Project && !sys.is_home_dir(root),
-        sys.get_skills_version(&sys.home, Some(Scope::User)),
-        sys.get_skills_version(root, Some(Scope::Project)),
-    ) {
-        out(io, &line);
+/// A project install beside a different global copy for the same harness: it
+/// loads both, and the older one can answer instead, so name the harness and
+/// the command that updates its copy. A copy in another harness's folder is
+/// one this harness never reads, so it is not named (#1784).
+fn name_global_copy(sys: &Sys, io: &mut Io, root: &str, scope: Scope, targets: &[&'static str]) {
+    for provider in targets {
+        if let Some(line) = global_copy_line(
+            scope == Scope::Project && !sys.is_home_dir(root),
+            provider,
+            sys.provider_skills_version(&sys.home, provider, Some(Scope::User)),
+            sys.provider_skills_version(root, provider, Some(Scope::Project)),
+        ) {
+            out(io, &line);
+        }
     }
 }
 
-fn global_copy_line(project: bool, global: Option<String>, here: Option<String>) -> Option<String> {
+fn global_copy_line(project: bool, provider: &str, global: Option<String>, here: Option<String>) -> Option<String> {
     let (global, here) = (global?, here?);
     (project && global != here).then(|| format!(
-        "\nYou also have Impeccable {global} installed for all projects, and your agent may use it instead of {here}. Update it with: npx impeccable update --user"
+        "\n{} also has Impeccable {global} installed for all projects and may use it instead of {here}. Update it with: npx impeccable update --user --providers={}",
+        provider_display_name(provider),
+        provider_input_name(provider)
     ))
 }
 
@@ -966,10 +973,21 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         }
     }
 
+    let only = match get_flag_value(flags, "--providers").map(parse_provider_list) {
+        Some((_, invalid)) if !invalid.is_empty() => {
+            err(io, &format!("Unknown provider(s): {}", invalid.join(", ")));
+            return Err(Flow::Exit(1));
+        }
+        only => only.map(|(providers, _)| providers),
+    };
+    // A run scoped away from Codex says nothing about its `.codex/skills` copy:
+    // the `.agents` install that note weighs it against is not in view.
+    let codex_in_scope = only.as_ref().map_or(true, |o| o.contains(&".agents"));
+
     let project_root = sys.find_project_root();
     let home = sys.home.clone();
 
-    let target = sys.resolve_update_target(&project_root, explicit_scope);
+    let target = sys.resolve_update_target(&project_root, explicit_scope, only.as_deref());
     let Some(target) = target else {
         match explicit_scope {
             Some(scope) => {
@@ -983,10 +1001,10 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             None => out(io, "No impeccable skill folders found in this project or at the user level."),
         }
         let home_rooted = sys.is_home_dir(&project_root);
-        if explicit_scope != Some(Scope::User) && !home_rooted {
+        if codex_in_scope && explicit_scope != Some(Scope::User) && !home_rooted {
             note_unmanaged_codex_skill(&sys, io, &project_root, false, false, &[]);
         }
-        if explicit_scope != Some(Scope::Project) {
+        if codex_in_scope && explicit_scope != Some(Scope::Project) {
             note_unmanaged_codex_skill(&sys, io, &home, true, false, &[]);
         }
         out(io, "Run `npx impeccable install` to install first.");
@@ -1077,11 +1095,13 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         util::rm_rf(&tmp_dir);
         return match outcome {
             Ok((hook_targets, want_hooks)) => {
-                let v = sys.get_skills_version(&root, scope);
+                let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
                 out(io, &format!("Skills are up to date{}.", version_suffix(&v)));
                 report_hook_targets(&sys, io, &hook_targets, if want_hooks { &copy_providers } else { &[] });
-                note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
-                if fell_back_to_user {
+                if codex_in_scope {
+                    note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
+                }
+                if codex_in_scope && fell_back_to_user {
                     note_unmanaged_codex_skill(&sys, io, &project_root, false, false, &managed);
                 }
                 out(io, "Nothing else to do.");
@@ -1114,7 +1134,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
     }
 
     let outcome: R<()> = (|| {
-        let migrated = sys.migrate_unprefix_impeccable(&root, scope);
+        let migrated = sys.migrate_unprefix_impeccable(&root, scope, &providers);
         if migrated > 0 {
             out(io, "Migrated a prefixed install back to /impeccable (the i- prefix is no longer used).");
         }
@@ -1132,12 +1152,15 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             Vec::new()
         };
         util::rm_rf(&tmp_dir);
-        let v = sys.get_skills_version(&root, scope);
+        // The updated providers' version, not the first copy in any folder (`--providers`).
+        let v = providers.iter().find_map(|p| sys.provider_skills_version(&root, p, scope));
         out(io, &format!("Updated {} skill(s){}.", refreshed.len(), to_version_suffix(&v)));
         install_engine_binaries(&sys, io, &refreshed);
         report_hook_targets(&sys, io, &hook_targets, if want_hooks { &providers } else { &[] });
-        note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
-        if fell_back_to_user {
+        if codex_in_scope {
+            note_unmanaged_codex_skill(&sys, io, &root, user_root, has_agents, &managed);
+        }
+        if codex_in_scope && fell_back_to_user {
             note_unmanaged_codex_skill(&sys, io, &project_root, false, false, &managed);
         }
         out(io, "Done!");
@@ -1278,13 +1301,13 @@ mod global_copy_tests {
     #[test]
     fn names_a_different_global_copy_after_a_project_install() {
         let v = |s: &str| Some(s.to_string());
-        let line = global_copy_line(true, v("4.8.0"), v("4.9.1")).unwrap();
+        let line = global_copy_line(true, ".agents", v("4.8.0"), v("4.9.1")).unwrap();
         assert!(
-            line.contains("4.8.0") && line.contains("npx impeccable update --user"),
+            line.contains("Codex CLI") && line.contains("4.8.0") && line.contains("npx impeccable update --user --providers=codex"),
             "{line}"
         );
-        assert_eq!(global_copy_line(true, v("4.9.1"), v("4.9.1")), None);
-        assert_eq!(global_copy_line(false, v("4.8.0"), v("4.9.1")), None);
-        assert_eq!(global_copy_line(true, None, v("4.9.1")), None);
+        assert_eq!(global_copy_line(true, ".claude", v("4.9.1"), v("4.9.1")), None);
+        assert_eq!(global_copy_line(false, ".claude", v("4.8.0"), v("4.9.1")), None);
+        assert_eq!(global_copy_line(true, ".claude", None, v("4.9.1")), None);
     }
 }
