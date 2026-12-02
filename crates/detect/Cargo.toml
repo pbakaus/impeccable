@@ -12,3 +12,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 regex = { workspace = true }
 once_cell = { workspace = true }
+
+# `load_baseline` opens a --baseline report without blocking on a named
+# pipe swapped in after its stat. The crate is also built for wasm, so
+# nothing Unix-specific may reach other targets.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

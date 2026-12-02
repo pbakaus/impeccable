@@ -79,12 +79,35 @@ impl Baseline {
 const MAX_BASELINE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Read a `--json` findings array. The error is a full stderr line.
-/// The path must be a regular file of at most [`MAX_BASELINE_BYTES`].
+/// The path must be a regular file of at most [`MAX_BASELINE_BYTES`]; it
+/// is refused before `open`, which a named pipe with no writer would
+/// never return from.
 pub fn load_baseline(path: &str, cwd: &str) -> Result<Baseline, String> {
     let resolved = crate::jsp::resolve(cwd, &[path]);
-    let file = std::fs::File::open(&resolved).map_err(|err| {
-        // Windows refuses to open a directory (EACCES) before a stat could
-        // say it is not a file, so report it the same way on every platform.
+    // A named pipe (FIFO) with no writer never returns from `open`, so the
+    // path is statted and refused before it is opened.
+    if std::fs::metadata(&resolved).is_ok_and(|meta| !meta.is_file()) {
+        return Err(not_regular_error(path));
+    }
+    // A path swapped for a named pipe after that stat would still block in
+    // `open`, so Unix opens nonblocking; the is_file check on the handle
+    // below refuses it before a byte is read. A regular file ignores
+    // O_NONBLOCK, so reading one is unaffected.
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&resolved)
+    };
+    #[cfg(not(unix))]
+    let opened = std::fs::File::open(&resolved);
+    let file = opened.map_err(|err| {
+        // The stat above usually refuses a directory first, but the path can
+        // be swapped for one before the open, and Windows reports that open
+        // as EACCES without saying it is not a file, so report it the same
+        // way on every platform.
         if std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
             not_regular_error(path)
         } else {

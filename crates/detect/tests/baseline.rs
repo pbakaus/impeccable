@@ -549,6 +549,51 @@ fn baseline_bad_file_exits_1_and_scans_nothing() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A named pipe with no writer never returns from `open`, so a `--baseline`
+/// pointing at one must be refused by the stat before it instead of hanging.
+#[cfg(unix)]
+#[test]
+fn baseline_named_pipe_without_a_writer_is_refused_instead_of_hanging() {
+    // Catches: `--baseline` blocking forever in `open` of a FIFO no one writes.
+    let dir = temp("fifo");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(dir.join("baseline.json"))
+        .status()
+        .unwrap()
+        .success());
+    // The scan runs on a thread so a regression blocks there and fails the
+    // deadline instead of hanging the test binary.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let scan_dir = dir.clone();
+    std::thread::spawn(move || {
+        let html = CannedHtml(vec![finding("side-tab", "", "new", 1.0)]);
+        let engines = Engines {
+            html: &html,
+            url: None,
+        };
+        let (mut io, cap) = Io::captured("", scan_dir, std::collections::HashMap::new());
+        let argv: Vec<String> = ["--no-config", "--baseline", "baseline.json", "card.html"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let code = run_detect(&argv, &mut io, &engines);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+        let _ = tx.send((code, out, err));
+    });
+    let (code, out, err) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("detect hung on the named-pipe baseline");
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.is_empty(), "{out}");
+    assert_eq!(
+        err,
+        "Error: --baseline cannot read baseline.json: not a regular file\n"
+    );
+    assert!(!err.contains("side-tab"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn baseline_conflicts_and_missing_value_exit_1() {
     let dir = temp("conflict");
