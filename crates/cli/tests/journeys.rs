@@ -214,6 +214,12 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
     assert!(said.contains("Mira, Returning shopper") && said.contains("Dana, First-time buyer"), "{said}");
     // A persona whose card has no role is still listed, by name.
     assert!(said.contains("Sam") && !said.contains("Sam,"), "{said}");
+    // A cast that couldn't be read is never shown as no personas.
+    answer(&fake, "GET", "/cli/v1/personas", 503, json!({ "error": "not-started" }));
+    let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront"]).output().unwrap();
+    let said_503 = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(said_503.contains("still reading main's personas. Try again in a minute."), "{said_503}");
+    assert_eq!(out.status.code(), Some(2));
     answer(&fake, "GET", "/cli/v1/workflows", 200, json!({ "errands": [] }));
     let out = impeccable(&env, &["journeys", "saved", "--repo", "acme/storefront"]).output().unwrap();
     let listed = String::from_utf8_lossy(&out.stdout).to_string();

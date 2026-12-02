@@ -145,6 +145,8 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{}/<key>).",
             repo.split('/').nth(1).unwrap_or("")
         ),
+        // The cast couldn't be read just now (503): never an empty list.
+        "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
         "no-persona" => format!("{app} has no persona called {}. Leave out --as, or pick one of its personas.", or(&c.persona)),
         "no-errand" => format!("{app} has no saved journey called {}. Run `impeccable journeys saved` to see them.", or(&c.workflow)),
