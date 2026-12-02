@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Motion Slop Cases</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #ffffff; color: #111827; }
+    /* SHOULD REWRITE: overshoot cubic-bezier */
+    .feature-card {
+      padding: 20px;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    /* SHOULD REWRITE: decorative pulsing dot in static badge */
+    .badge-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #10b981;
+      animation: dot-pulse 2s infinite;
+    }
+    /* MUST NOT TOUCH: live presence dot */
+    .live-presence-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #22c55e;
+      animation: dot-pulse 2s infinite;
+    }
+    /* SHOULD REWRITE: decorative blinking cursor in hero heading */
+    .hero-caret {
+      display: inline-block;
+      animation: caret-blink 1s step-end infinite;
+    }
+    /* MUST NOT TOUCH: terminal cursor inside code/terminal */
+    .terminal-box .terminal-cursor {
+      display: inline-block;
+      animation: caret-blink 1s step-end infinite;
+    }
+    /* MUST NOT TOUCH: spinner loader */
+    .spinner-loader {
+      width: 16px;
+      height: 16px;
+      animation: sk-bounce 1.2s infinite;
+    }
+    @keyframes dot-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.25); }
+    }
+    @keyframes caret-blink {
+      0%, 50% { opacity: 1; }
+      51%, 100% { opacity: 0; }
+    }
+    @keyframes sk-bounce {
+      0%, 100% { transform: scale(0.8); }
+      50% { transform: scale(1.1); }
+    }
+  </style>
+</head>
+<body>
+  <section class="hero">
+    <h1>Build faster<span class="hero-caret">|</span></h1>
+    <div class="badge"><span class="badge-dot"></span> New in 2026</div>
+  </section>
+  <div class="feature-card">
+    <h2>Deterministic builds</h2>
+    <p>Same inputs produce the same hash every time.</p>
+  </div>
+  <div role="status" aria-live="polite">
+    <span class="live-presence-dot"></span> Role: live collaboration active
+  </div>
+  <pre class="terminal-box"><code>$ deploy --prod<span class="terminal-cursor">_</span></code></pre>
+  <div class="spinner-loader" aria-label="Loading"></div>
+</body>
+</html>

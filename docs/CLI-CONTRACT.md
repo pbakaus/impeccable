@@ -146,6 +146,9 @@ resolution; those frozen vectors are not regenerated.
 | `--target <s>` / `--target=<s>` | With `--cdp`: picks the page (below). Spliced out with its value. Missing or blank value → `stderr> Error: --target requires a substring of the page's URL or title, e.g. --target localhost:5173\n`, `exit 1`. Without `--cdp` → `stderr> Error: --target picks a page of the app --cdp attaches to; pass --cdp <port> with it\n`, `exit 1`. |
 | `--before` | Rust engine only. Record each positional target's wiring inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0, or 1 when any target could not be recorded |
 | `--kept` | Rust engine only. Compare each positional target with its `--before` inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0 kept, 1 a wiring item is missing, 2 a target could not be compared |
+| `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `extreme-negative-tracking`, `radial-halo`, `radial-spotlight-glow`. Experimental rules (`dark-glow`, `gradient-text`) stay OFF by default and run only when explicitly named via `--rule <id>`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
+| `--write` | With `--fix`: apply rewrites to disk in place (`dryRun: false`). Without `--fix` (checked after `--help`) → `stderr> Error: --write requires --fix\n`, `exit 1`. |
+| `--rule <id>` / `--rule=<id>` | With `--fix`: restrict fixes to one or more rule ids (repeatable or comma-separated; required to opt into experimental rules `dark-glow`, `gradient-text`). Missing/blank value → `stderr> Error: --rule requires a rule id\n`, `exit 1`. Without `--fix` (checked after `--help`) → `stderr> Error: --rule requires --fix\n`, `exit 1`. |
 | positional | `targets = args.filter(a => !a.startsWith('--'))` (so a bare `-x` single-dash arg is a *target*, except `-json`/`-fast` which were rewritten) |
 
 **Usage text** (`printUsage`, stdout, verbatim):
@@ -199,6 +202,12 @@ Options:
   --kept              Compare each local .html file with its --before
                       inventory: exit 1 when wiring went missing, 2 when
                       a file has no inventory. New items are listed
+  --fix               Show a unified diff of deterministic fixes for reported
+                      findings without modifying files (local paths only)
+  --write             With --fix: apply the fixes to disk in place
+  --rule <id>         With --fix: restrict fixes to one or more rule ids
+                      (repeatable or comma-separated; required for experimental
+                      rules: dark-glow, gradient-text)
   --help              Show this help message
 
 Advisory findings:
@@ -213,6 +222,8 @@ Output streams:
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
   --list-rules writes the catalog to stdout (no scan).
+  --fix writes unified diffs (or JSON with --json) to stdout and the fix
+  summary to stderr.
 
 Exit status:
   0  Scan completed with no primary findings (advisories may still be listed)
@@ -223,6 +234,14 @@ Exit status:
   --kept: 0 wiring kept, 1 a wiring item is missing, 2 a file could not be
   compared (no --before inventory); 2 takes precedence. --before: 0 saved,
   1 a file could not be recorded.
+  --fix: 0 completed, 1 invalid arguments or target could not be read/written.
+
+Fix mode:
+  --fix rewrites only findings detect itself reports, on the same paths and
+  with the same config, scope, and inline ignores. Default rules:
+  codex-grid-background, extreme-negative-tracking, radial-halo,
+  radial-spotlight-glow. Experimental rules (opt in with --rule): dark-glow,
+  gradient-text.
 
 Project config:
   Respects .impeccable/config.json and .impeccable/config.local.json detector
@@ -263,6 +282,9 @@ Examples:
   impeccable detect --no-config src/
   impeccable detect --before index.html
   impeccable detect --kept index.html
+  impeccable detect --fix src/
+  impeccable detect --fix --write src/
+  impeccable detect --fix --rule codex-grid-background src/
 ```
 
 **Config**: `readDetectionConfig(process.cwd())` (see "Config file" below). Note config is resolved from **cwd**, not from the target.
@@ -2568,7 +2590,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   and adds `account` and `signedIn` to its object.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
-  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed
+  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
@@ -2796,7 +2818,7 @@ binary, including for npx and PATH installs without an adjacent skill directory.
 
 `impeccable walkthrough <recording> [--chapter M:SS=Text]... [--ship Label] [--out <dir>]`
 turns a screen recording (anything the system's ffmpeg reads: WebM, GIF, MOV,
-MP4) into what a Needs you walkthrough card takes. It always prints one JSON
+MP4) into what a Loop walkthrough card takes. It always prints one JSON
 object on stdout and exits 0 on success, 1 otherwise.
 
 - **Tools.** `ffmpeg` and `ffprobe` are found in `IMPECCABLE_FFMPEG_DIR` when
@@ -2835,7 +2857,7 @@ object on stdout and exits 0 on success, 1 otherwise.
   width, height}, poster:{path, format:"png", bytes, atMs}, chapters:[{at,
   text}], post:{attachments, interaction}, _instructions}`. `sha256` is
   base64url without padding. Chapters are sorted, in milliseconds. `post` is
-  ready to merge into a `needs_you.post` call: attachment ids `film` and
+  ready to merge into a `loop.post` call: attachment ids `film` and
   `poster`, and `interaction: {kind:"walkthrough", film, shot, ship:{label}, chapters}`.
 ## World seed
 
@@ -3593,7 +3615,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   without `DISPLAY`/`WAYLAND_DISPLAY`): no wait, and the tool error result is the one
   line ``Sign in again: run `npx impeccable login` ``.
 - **Each agent its own asker.** Every agent on the machine shares the CLI's
-  one sign-in, so a `needs_you.*` call whose arguments carry no `from` is sent
+  one sign-in, so a `loop.*` call (or `needs_you.*`, its old name, until REN-2759) whose arguments carry no `from` is sent
   with `from` set to the `clientInfo.name` the agent gave at `initialize`
   (its ASCII letters, digits and `-_.@/+ `, first 40; none added when nothing
   is left). A call that names its own `from` is left as it is, so an agent

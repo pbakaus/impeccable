@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Gradient Text Cases</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #0f172a; color: #f8fafc; }
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 48px; }
+    /* MUST NOT TOUCH: brand wordmark / logo */
+    .brand-wordmark {
+      font-size: 22px;
+      font-weight: 800;
+      text-decoration: none;
+      background: linear-gradient(90deg, #38bdf8, #a78bfa);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    /* SHOULD REWRITE #1: gradient heading */
+    .hero-grad-title {
+      font-size: 48px;
+      line-height: 1.1;
+      margin: 0 0 16px;
+      background: linear-gradient(135deg, #60a5fa, #c084fc);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    /* SHOULD REWRITE #2: gradient metric number */
+    .stat-num {
+      font-size: 44px;
+      font-weight: 700;
+      display: inline-block;
+      background-image: linear-gradient(90deg, #34d399, #22d3ee);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    /* MUST NOT TOUCH: explicitly waived */
+    .waived-grad {
+      font-size: 28px;
+      background: linear-gradient(90deg, #f472b6, #fb923c);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/" class="brand-wordmark">ACME STUDIO</a>
+  </header>
+  <main>
+    <h1 class="hero-grad-title">Deploy twice as fast</h1>
+    <p>Uptime across all regions: <span class="stat-num">99.98%</span></p>
+    <h2 class="waived-grad" data-impeccable-ignore="gradient-text">Ignored Gradient</h2>
+  </main>
+</body>
+</html>

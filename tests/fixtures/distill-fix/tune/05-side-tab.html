@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Side Tab & Border Accent Cases</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #f8fafc; color: #0f172a; }
+    .stack { display: flex; flex-direction: column; gap: 20px; max-width: 680px; }
+    /* SHOULD REWRITE #1: rounded feature card with decorative border-left override over full border */
+    .feature-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-left: 4px solid #4f46e5;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    /* SHOULD REWRITE #2: rounded card with decorative border-top accent */
+    .metric-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-top: 4px solid #0ea5e9;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    /* SHOULD REWRITE #3: rounded card with decorative ::before stripe */
+    .pseudo-card {
+      position: relative;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 20px 20px 20px 24px;
+      overflow: hidden;
+    }
+    .pseudo-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: #6366f1;
+    }
+    /* SHOULD REWRITE #4: rounded card with empty stripe child div */
+    .child-card {
+      position: relative;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 20px 20px 20px 24px;
+      overflow: hidden;
+    }
+    .stripe-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background-color: #8b5cf6;
+    }
+    /* MUST NOT TOUCH #1: semantic blockquote */
+    blockquote {
+      margin: 0;
+      padding: 16px 20px;
+      background: #ffffff;
+      border-left: 4px solid #475569;
+      border-radius: 8px;
+    }
+    /* MUST NOT TOUCH #2: semantic critical alert */
+    .alert-critical {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-left: 4px solid #dc2626;
+      border-radius: 8px;
+      padding: 16px;
+    }
+    /* MUST NOT TOUCH #3: active navigation indicator */
+    .nav-item.active {
+      background: #eef2ff;
+      border-left: 3px solid #4f46e5;
+      border-radius: 6px;
+      padding: 10px 14px;
+    }
+    /* MUST NOT TOUCH #4: circular spinner ring */
+    .spinner-ring {
+      width: 28px;
+      height: 28px;
+      border: 2px solid #e2e8f0;
+      border-top: 2px solid #4f46e5;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body>
+  <div class="stack">
+    <div class="feature-card">
+      <h3>Automated Rollbacks</h3>
+      <p>Revert unhealthy releases in under ten seconds.</p>
+    </div>
+    <div class="metric-card">
+      <h3>Latency p95</h3>
+      <p>18ms across edge nodes.</p>
+    </div>
+    <div class="pseudo-card">
+      <h3>Structured Logs</h3>
+      <p>Query JSON fields directly without pre-indexing.</p>
+    </div>
+    <div class="child-card">
+      <div class="stripe-bar"></div>
+      <h3>Edge Caching</h3>
+      <p>Invalidate keys globally in 200ms.</p>
+    </div>
+    <blockquote>
+      <p>Good design is as little design as possible.</p>
+    </blockquote>
+    <div class="alert-critical" role="alert">
+      <strong>Incident:</strong> Database failover active in us-east-1.
+    </div>
+    <nav>
+      <a href="#overview" class="nav-item active" aria-current="page">Overview</a>
+    </nav>
+    <div class="spinner-ring" aria-label="Loading"></div>
+  </div>
+</body>
+</html>

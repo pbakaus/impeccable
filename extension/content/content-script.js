@@ -310,7 +310,7 @@
   // the scan's outlines and spotlight backdrop (overlay.js), and the root of
   // the align marks. Not every `impeccable-*` class: overlay.js marks the
   // page's own <body> `impeccable-hidden`.
-  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-live'];
+  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-live'];
   const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
 
   // The align instrument: one capture and its geometry facts, read in one

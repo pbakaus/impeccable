@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Kicker Above Heading Cases</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #ffffff; color: #18181b; }
+    section { margin-bottom: 40px; max-width: 720px; }
+    h2 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; }
+    h3 { font-size: 24px; line-height: 1.25; margin: 0 0 8px; }
+    p.body { font-size: 16px; line-height: 1.6; color: #3f3f46; margin: 0; }
+    .kicker {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      color: #52525b;
+      margin: 0 0 8px;
+    }
+    .pricing-card {
+      border: 1px solid #d4d4d8;
+      border-radius: 10px;
+      padding: 20px;
+      margin-top: 24px;
+    }
+  </style>
+</head>
+<body>
+  <!-- SHOULD REWRITE #1: generic boilerplate section kicker -->
+  <section id="sec-features">
+    <p class="kicker">Features</p>
+    <h2>Built for distributed teams</h2>
+    <p class="body">Share workspaces, audit logs, and live deployments without extra setup.</p>
+  </section>
+
+  <!-- SHOULD REWRITE #2: generic boilerplate section kicker -->
+  <section id="sec-how">
+    <span class="kicker">How it works</span>
+    <h2>Three commands from commit to production</h2>
+    <p class="body">Push a tag, inspect the diff, and promote when checks turn green.</p>
+  </section>
+
+  <!-- SHOULD REWRITE #3: redundant kicker whose content word is already in h2 -->
+  <section id="sec-rooms">
+    <p class="kicker">The rooms</p>
+    <h2>Fourteen rooms, fourteen names</h2>
+    <p class="body">Each room overlooks the eastern ridge and opens onto stone terraces.</p>
+  </section>
+
+  <!-- MUST NOT TOUCH #1: informative kicker supplying topic absent from poetic heading -->
+  <section id="sec-kitchen">
+    <p class="kicker">The kitchen</p>
+    <h2>Where the house actually happens</h2>
+    <p class="body">Breakfast starts at seven with wood-fired bread and local olive oil.</p>
+  </section>
+
+  <!-- MUST NOT TOUCH #2: informative kicker supplying directions context -->
+  <section id="sec-directions">
+    <p class="kicker">Getting here</p>
+    <h2>Via della Costa 17</h2>
+    <p class="body">Twenty minutes north of the station along the coastal road.</p>
+  </section>
+
+  <!-- MUST NOT TOUCH #3: technical channel name not in heading -->
+  <section id="sec-channel">
+    <p class="kicker">CLI &amp; MCP</p>
+    <h2>Use any agent you want</h2>
+    <p class="body">Connect standard tooling over stdio or JSON-RPC.</p>
+  </section>
+
+  <!-- MUST NOT TOUCH #4: informational pricing badge inside a card -->
+  <article class="pricing-card">
+    <span class="kicker">Most Popular</span>
+    <h3>Pro Plan</h3>
+    <p class="body">Unlimited seats and priority build runners.</p>
+  </article>
+</body>
+</html>
