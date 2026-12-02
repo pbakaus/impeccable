@@ -2002,14 +2002,26 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
             // Bottom-aligned mixed-size split header row (e.g. `align-items:
             // flex-end` on a display heading beside a 2-line intro paragraph,
             // or a heading with stray `margin-bottom` beside a wrapped 2-line
-            // badge): invisible bottom border-boxes align while top edges,
-            // vertical centres, and both first- and last-line baselines miss.
+            // badge): measure the selected visible atoms (`a`, `b`) using cap
+            // top for text and box top for painted surfaces so unpainted column
+            // wrappers with unequal top padding never skew the fix.
+            let vis_top = |at: &Atom| -> (f64, &'static str) {
+                match &at.text {
+                    Some(t) => (t.baseline - t.cap_height, "cap top"),
+                    None => (at.rect.t, at.how),
+                }
+            };
+            let (vt1, vh1) = vis_top(a);
+            let (vt2, vh2) = vis_top(b);
+            let vis_top_diff = (vt1 - vt2).abs();
+            let vis_min_h = a.rect.h().min(b.rect.h());
+            let vis_max_h = a.rect.h().max(b.rect.h());
             if cols.len() == 2
-                && min_col_h >= 32.0
-                && max_col_h <= 120.0
-                && max_col_h / min_col_h.max(1.0) <= 1.6
-                && (rect1.b - rect2.b).abs() <= 2.5
-                && (4.0..=18.0).contains(&col_top_diff)
+                && vis_min_h >= 24.0
+                && vis_max_h <= 120.0
+                && vis_max_h / vis_min_h.max(1.0) <= 1.75
+                && ((rect1.b - rect2.b).abs() <= 2.5 || (a.rect.b - b.rect.b).abs() <= 2.5)
+                && (4.0..=20.0).contains(&vis_top_diff)
                 && (rect1.cy() - rect2.cy()).abs() >= 2.0
             {
                 if let (Some(ti1), Some(ti2)) = (single_text_in_column(atoms, c1), single_text_in_column(atoms, c2)) {
@@ -2024,18 +2036,18 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                             && base0_d >= 1.5
                             && base_last_d >= 1.5
                         {
-                            let (mover, anchor, mt, at) = if rect1.t > rect2.t {
-                                (i, j, rect1.t, rect2.t)
+                            let (mover, anchor, mv, av) = if vt1 > vt2 {
+                                (i, j, (vt1, vh1), (vt2, vh2))
                             } else {
-                                (j, i, rect2.t, rect1.t)
+                                (j, i, (vt2, vh2), (vt1, vh1))
                             };
                             found.push(Miss {
                                 edge: Edge::Top,
                                 grid: false,
                                 mover,
                                 anchor,
-                                mover_at: (mt, atoms[mover].how),
-                                anchor_at: (at, atoms[anchor].how),
+                                mover_at: mv,
+                                anchor_at: av,
                                 support: 1,
                                 why,
                             });
@@ -3650,7 +3662,7 @@ mod tests {
         assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
         assert_eq!(m.findings[0].check, "align.top");
         assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
-        assert!((m.findings[0].fix.as_ref().unwrap().px - 9.4).abs() <= 0.2);
+        assert!((m.findings[0].fix.as_ref().unwrap().px - 8.5).abs() <= 0.2);
 
         // 2. Same geometry, except last-line baselines align (`143.5 == 143.5`)
         // -> intentionally baseline-aligned, MUST pass.
@@ -3686,5 +3698,48 @@ mod tests {
             font_size: 17.0,
         });
         assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
+
+        // 3. Unpainted column wrapper with 8px top padding around the heading:
+        // wrapper top is 108.0 while visible h2 sits at 116.0 (16.0px below intro at 100.0).
+        // The reported fix must measure the visible h2 top (16px), not the wrapper (8px).
+        let (mut d3, body3) = page();
+        let row3 = d3.add(Some(body3), "div");
+        d3.set_rect(row3, 40.0, 100.0, 1156.0, 58.0);
+        d3.set_style(row3, "display", "flex");
+        let wrap3 = d3.add(Some(row3), "div");
+        d3.set_rect(wrap3, 40.0, 108.0, 572.0, 50.0); // bottom = 158.0, top padding = 8px
+        let h2c = d3.add(Some(wrap3), "h2");
+        d3.set_rect(h2c, 40.0, 116.0, 572.0, 42.0); // bottom = 158.0, visible top = 116.0
+        d3.el_mut(h2c).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 116.0, 572.0, 42.0)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 26.0,
+            x_height: 18.0,
+            font_size: 38.0,
+        });
+        let intro3 = d3.add(Some(row3), "p");
+        d3.set_rect(intro3, 778.0, 100.0, 418.0, 58.0); // bottom = 158.0, top = 100.0
+        d3.el_mut(intro3).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0, // last_baseline = 146.0 (2.5px below 143.5)
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let m3 = run(&d3);
+        assert_eq!(m3.findings.len(), 1, "{:#?}", m3.findings);
+        assert_eq!(m3.findings[0].check, "align.top");
+        // Visible cap-top diff is (143.5 - 26.0) - (117.0 - 12.0) = 117.5 - 105.0 = 12.5px,
+        // reflecting the inner h2 rather than the 8px unpainted wrapper offset.
+        assert!((m3.findings[0].fix.as_ref().unwrap().px - 12.5).abs() <= 0.2, "got {}", m3.findings[0].fix.as_ref().unwrap().px);
     }
 }

@@ -237,6 +237,23 @@ fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
         <polyline fill="none" stroke="#58a6ff" stroke-width="1.5" points="36,80 180,60 353,55" />
       </svg>
     </div>
+
+    <!-- 3. Invisible chart frame (`stroke-opacity: 0` / `<g opacity="0">`) -> MUST pass -->
+    <div class="card" id="invisible-chart">
+      <div class="head">
+        <span>HIDDEN GRID</span>
+        <span>p99 42.0ms</span>
+      </div>
+      <svg class="chart" viewBox="0 0 364 140" preserveAspectRatio="none">
+        <g opacity="0">
+          <line x1="36" y1="16" x2="353" y2="16" stroke="#2a3545" stroke-width="1" />
+          <line x1="36" y1="68" x2="353" y2="68" stroke="#2a3545" stroke-width="1" />
+          <line x1="36" y1="120" x2="353" y2="120" stroke="#2a3545" stroke-width="1" />
+          <text x="353" y="136" text-anchor="end" fill="#8896a8" font-size="9">14:22</text>
+        </g>
+        <line x1="353" y1="16" x2="353" y2="120" stroke="#2a3545" stroke-opacity="0" stroke-width="1" />
+      </svg>
+    </div>
   </div>
 
   <!-- 3. Compact legend row with repeated misaligned icon glyphs -> MUST flag all 3 -->
@@ -296,6 +313,11 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
     content: counter(step); width: 36px; height: 36px; display: grid; place-items: center;
     border: 1.5px solid #111; font: 700 18px/1 sans-serif;
   }
+  .steps > li.content-box-good { grid-template-columns: 44px minmax(0, 1fr); }
+  .steps > li.content-box-good::before {
+    box-sizing: content-box; width: 32px; height: 32px; border: 4px solid #111;
+  }
+  .steps > li.content-box-good h3 { padding-top: 8px; }
   .steps > li.good { align-items: center; }
   .steps h3 { margin: 0; font: 700 20px/1.2 sans-serif; }
   .steps > li.bad h3 { padding-top: 2px; }
@@ -308,6 +330,7 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
   <ol class="steps">
     <li class="bad" id="bad-step"><div><h3>Point it at your collector</h3></div></li>
     <li class="good" id="good-step"><div><h3>Ask for the critical path</h3></div></li>
+    <li class="content-box-good" id="content-box-step"><div><h3>Bordered content-box step</h3></div></li>
   </ol>
 
   <section class="reveal" id="below-fold">

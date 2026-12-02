@@ -272,6 +272,21 @@
     const w = c.right - c.left, h = c.bottom - c.top;
     if (w < 160 || h < 85) return null;
     try {
+      const effectiveOpacity = (node) => {
+        let op = 1;
+        for (let cur = node; cur && cur !== svg.parentElement; cur = cur.parentElement) {
+          const ncs = getComputedStyle(cur);
+          if (ncs.display === 'none' || ncs.visibility === 'hidden') return 0;
+          const o = parseFloat(ncs.opacity);
+          if (!Number.isNaN(o)) op *= o;
+          if (op <= 0.02) return 0;
+        }
+        return op;
+      };
+      const paintAlpha = (color, paintOp, effOp) => {
+        const po = parseFloat(paintOp);
+        return colorAlpha(color) * (Number.isNaN(po) ? 1 : po) * effOp;
+      };
       const horiz = [];
       const pushSeg = (l, r, y) => {
         const x0 = Math.min(l, r), x1 = Math.max(l, r);
@@ -280,9 +295,11 @@
         }
       };
       for (const el of svg.querySelectorAll('line, path')) {
+        const effOp = effectiveOpacity(el);
+        if (effOp <= 0.02) continue;
         const scs = getComputedStyle(el);
-        if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity) === 0) continue;
         if (!scs.stroke || scs.stroke === 'none' || (parseFloat(scs.strokeWidth) || 0) <= 0) continue;
+        if (paintAlpha(scs.stroke, scs.strokeOpacity, effOp) <= 0.04) continue;
         if (el.tagName.toLowerCase() === 'line') {
           const m = el.getScreenCTM();
           if (!m) continue;
@@ -330,8 +347,12 @@
       // form a crisp alignment edge for a human eye.
       let hasLeftText = false, maxRightText = best.r, hasRightAnchor = false;
       for (const t of svg.querySelectorAll('text')) {
+        const effOp = effectiveOpacity(t);
+        if (effOp <= 0.02) continue;
         const tcs = getComputedStyle(t);
-        if (tcs.display === 'none' || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) === 0) continue;
+        const textVisible = (tcs.fill && tcs.fill !== 'none' && paintAlpha(tcs.fill, tcs.fillOpacity, effOp) > 0.04)
+          || (tcs.stroke && tcs.stroke !== 'none' && (parseFloat(tcs.strokeWidth) || 0) > 0 && paintAlpha(tcs.stroke, tcs.strokeOpacity, effOp) > 0.04);
+        if (!textVisible) continue;
         if (!(t.textContent || '').trim()) continue;
         const tr = t.getBoundingClientRect();
         if (tr.width < 0.5 || tr.height < 0.5) continue;
@@ -341,16 +362,17 @@
       }
       if (!hasRightAnchor) {
         for (const el of svg.querySelectorAll('line, rect')) {
+          const effOp = effectiveOpacity(el);
+          if (effOp <= 0.02) continue;
           const scs = getComputedStyle(el);
-          if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity) === 0) continue;
           const br = el.getBoundingClientRect();
-          const hasStroke = scs.stroke && scs.stroke !== 'none' && (parseFloat(scs.strokeWidth) || 0) > 0 && colorAlpha(scs.stroke) > 0.15;
+          const hasStroke = scs.stroke && scs.stroke !== 'none' && (parseFloat(scs.strokeWidth) || 0) > 0 && paintAlpha(scs.stroke, scs.strokeOpacity, effOp) > 0.15;
           if (el.tagName.toLowerCase() === 'line') {
             if (hasStroke && br.width <= 3.0 && br.height >= 0.3 * h && Math.abs(br.right - best.r) <= 2.0) {
               hasRightAnchor = true; break;
             }
           } else {
-            const hasFill = scs.fill && scs.fill !== 'none' && colorAlpha(scs.fill) > 0.15;
+            const hasFill = scs.fill && scs.fill !== 'none' && paintAlpha(scs.fill, scs.fillOpacity, effOp) > 0.15;
             // Either a stroked plot-frame border rect or a painted right-edge bar flush with frameRight
             // (never an invisible hover hit-target or unstroked full-plot background rect).
             const isFrameRect = hasStroke && br.width >= 0.45 * w && br.height >= 0.3 * h;
@@ -446,8 +468,24 @@
         bcs.position !== 'absolute' &&
         bcs.position !== 'fixed'
       ) {
-        const bw = parseFloat(bcs.width) || 0;
-        const bh = parseFloat(bcs.height) || 0;
+        const rawW = parseFloat(bcs.width) || 0;
+        const rawH = parseFloat(bcs.height) || 0;
+        const extraW =
+          bcs.boxSizing === 'border-box'
+            ? 0
+            : (parseFloat(bcs.paddingLeft) || 0) +
+              (parseFloat(bcs.paddingRight) || 0) +
+              (parseFloat(bcs.borderLeftWidth) || 0) +
+              (parseFloat(bcs.borderRightWidth) || 0);
+        const extraH =
+          bcs.boxSizing === 'border-box'
+            ? 0
+            : (parseFloat(bcs.paddingTop) || 0) +
+              (parseFloat(bcs.paddingBottom) || 0) +
+              (parseFloat(bcs.borderTopWidth) || 0) +
+              (parseFloat(bcs.borderBottomWidth) || 0);
+        const bw = rawW + extraW;
+        const bh = rawH + extraH;
         const hasBg = colorAlpha(bcs.backgroundColor) > 0.04;
         const hasBdr = ['Top', 'Right', 'Bottom', 'Left'].some(
           (side) =>
