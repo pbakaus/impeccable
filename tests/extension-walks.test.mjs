@@ -606,8 +606,9 @@ describe('walk worker', () => {
   });
 
   // Catches a walk that failed on the server's side ending as done: its tab let go, then its socket closed with no word
-  // on how it went. One the server told how it went before it left stays done.
-  for (const [label, told, state, reason] of [['failed on the server', [], 'failed', 'ended'], ['went well', [{ type: 'finish', outcome: { finished: true, issues: [] } }], 'done', null]]) {
+  // on how it went. One the server told how it went stays done, even when its word lands after the close.
+  const finish = { type: 'finish', outcome: { finished: true, issues: [] } };
+  for (const [label, told, late, state, reason] of [['failed on the server', [], [], 'failed', 'ended'], ['went well', [finish], [], 'done', null], ['went well and said so after the close', [], [finish], 'done', null]]) {
     it(`ends a walk that ${label} as ${state} once its socket closes`, async () => {
       await loaded;
       const { current, dispatch } = await import('../extension/walks/store.js');
@@ -617,6 +618,7 @@ describe('walk worker', () => {
       for (const action of [{ type: 'opened', name: 'Mira', tab: 9 }, { type: 'closed' }, ...told]) dispatch(action);
       sockets.at(-1).onclose({ reason: 'outing over' });
       await new Promise((resolve) => setImmediate(resolve));
+      for (const action of late) dispatch(action);
       assert.deepEqual([current().state, current().failure?.reason ?? null], [state, reason]);
     });
   }

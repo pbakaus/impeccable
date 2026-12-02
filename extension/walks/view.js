@@ -127,14 +127,16 @@ function step(view, action) {
     case 'takeover': return view.state === 'walking' || view.state === 'paused' ? { ...view, state: 'takeover' } : view;
     case 'handback': return view.state === 'takeover' ? { ...view, state: 'walking', held: null } : view;
     case 'stop': return live ? { ...view, state: 'stopped' } : view;
-    // The server's word on how it went. It may come before or after the tab is let go.
+    // The server's word on how it went. It may come before or after the tab is let go, and overrules a failure guessed
+    // only from the socket closing first (`unsaid`).
     case 'finish': {
-      if (!live && view.state !== 'done') return view;
+      if (!live && view.state !== 'done' && !(view.state === 'failed' && view.failure?.reason === 'ended')) return view;
       const outcome = action.outcome ?? {};
       const doneWhen = Array.isArray(outcome.doneWhen) ? outcome.doneWhen.slice(0, 6).map((check) => ({ text: text(check.text, 300), met: check.met === true })) : null;
       return {
         ...view,
         state: 'done',
+        failure: null,
         workflow: view.workflow && doneWhen ? { ...view.workflow, doneWhen } : view.workflow,
         outcome: {
           finished: outcome.finished === true,
