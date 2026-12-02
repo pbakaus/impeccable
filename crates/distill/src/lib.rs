@@ -8,13 +8,11 @@
 //!
 //! Enabled by default:
 //! - `codex-grid-background`
+//! - `dark-glow`
 //! - `extreme-negative-tracking`
+//! - `gradient-text`
 //! - `radial-halo`
 //! - `radial-spotlight-glow`
-//!
-//! Experimental (off by default; opt in via `--rule <id>`):
-//! - `dark-glow`
-//! - `gradient-text`
 //!
 //! Defaults to dry-run (prints unified diffs to stdout and a summary to stderr;
 //! never mutates files unless `--write` is explicitly passed).
@@ -642,34 +640,31 @@ fn build_linked_css_index(
     map
 }
 
-/// Proven-clean deterministic mechanical slop rules enabled by default in `distill-fix`.
+/// Proven-clean deterministic mechanical slop rules enabled by default in `detect --fix`.
 pub const DEFAULT_RULES: &[&str] = &[
     "codex-grid-background",
+    "dark-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
     "radial-halo",
     "radial-spotlight-glow",
-    "extreme-negative-tracking",
 ];
 
-/// Experimental rules shipped in `distill-fix` that stay OFF by default and are
-/// reachable only when explicitly requested via `--rule <id>`.
-pub const EXPERIMENTAL_RULES: &[&str] = &[
-    "dark-glow",
-    "gradient-text",
-];
+/// Experimental rules that stay OFF by default and require explicit `--rule <id>`.
+pub const EXPERIMENTAL_RULES: &[&str] = &[];
 
-/// Full allowlist of rules accepted by `distill-fix` (`DEFAULT_RULES` by default,
-/// plus `EXPERIMENTAL_RULES` when explicitly named via `--rule <id>`).
+/// Full allowlist of rules accepted by `detect --fix`.
 /// Every other slop rule (hero-eyebrow-chip, pulsing-dot, repeating-stripes-gradient,
 /// side-tab, border-accent-on-rounded, em-dash-overuse, bounce-easing,
 /// kicker-above-heading, blinking-cursor, plus creative/style rules) is intentionally
 /// left to the model.
 pub const ALLOWED_RULES: &[&str] = &[
     "codex-grid-background",
+    "dark-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
     "radial-halo",
     "radial-spotlight-glow",
-    "extreme-negative-tracking",
-    "dark-glow",
-    "gradient-text",
 ];
 
 fn filter_effective_rules(
@@ -1781,17 +1776,18 @@ mod tests {
     }
 
     #[test]
-    fn experimental_rules_off_by_default_and_enabled_via_explicit_rule_flag() {
+    fn dark_glow_and_gradient_text_enabled_by_default_and_scoped_by_rule_flag() {
         let html = r#"<!doctype html><html><head><style>
 body { background: #0f172a; color: #f8fafc; }
 .card { background: #1e293b; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.55); }
 .title { background: linear-gradient(90deg, #6366f1, #ec4899); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 </style></head><body><div class="card"><h1 class="title">Hello</h1></div></body></html>"#;
 
-        // Default (`rules: None`): dark-glow and gradient-text are experimental and OFF.
+        // Default (`rules: None`): both dark-glow and gradient-text are now enabled by default.
         let (default_out, default_res) = process_source(html, "exp.html", "html", None);
-        assert!(!default_res.changed, "experimental rules must be off by default: {:?}", default_res.edits);
-        assert_eq!(default_out, html);
+        assert!(default_res.changed, "dark-glow and gradient-text should run by default: {:?}", default_res.skipped);
+        assert!(!default_out.contains("box-shadow:"), "dark-glow removed by default: {default_out}");
+        assert!(!default_out.contains("background-clip: text;"), "gradient-text removed by default: {default_out}");
 
         // Explicit `--rule dark-glow`: removes only dark-glow.
         let only_glow: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();

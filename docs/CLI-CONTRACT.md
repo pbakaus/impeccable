@@ -146,9 +146,9 @@ resolution; those frozen vectors are not regenerated.
 | `--target <s>` / `--target=<s>` | With `--cdp`: picks the page (below). Spliced out with its value. Missing or blank value → `stderr> Error: --target requires a substring of the page's URL or title, e.g. --target localhost:5173\n`, `exit 1`. Without `--cdp` → `stderr> Error: --target picks a page of the app --cdp attaches to; pass --cdp <port> with it\n`, `exit 1`. |
 | `--before` | Rust engine only. Record each positional target's wiring inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0, or 1 when any target could not be recorded |
 | `--kept` | Rust engine only. Compare each positional target with its `--before` inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0 kept, 1 a wiring item is missing, 2 a target could not be compared |
-| `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `extreme-negative-tracking`, `radial-halo`, `radial-spotlight-glow`. Experimental rules (`dark-glow`, `gradient-text`) stay OFF by default and run only when explicitly named via `--rule <id>`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
+| `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `dark-glow`, `extreme-negative-tracking`, `gradient-text`, `radial-halo`, `radial-spotlight-glow`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
 | `--write` | With `--fix`: apply rewrites to disk in place (`dryRun: false`). Without `--fix` (checked after `--help`) → `stderr> Error: --write requires --fix\n`, `exit 1`. |
-| `--rule <id>` / `--rule=<id>` | With `--fix`: restrict fixes to one or more rule ids (repeatable or comma-separated; required to opt into experimental rules `dark-glow`, `gradient-text`). Missing/blank value → `stderr> Error: --rule requires a rule id\n`, `exit 1`. Without `--fix` (checked after `--help`) → `stderr> Error: --rule requires --fix\n`, `exit 1`. |
+| `--rule <id>` / `--rule=<id>` | With `--fix`: restrict fixes to one or more rule ids (repeatable or comma-separated). Missing/blank value → `stderr> Error: --rule requires a rule id\n`, `exit 1`. Without `--fix` (checked after `--help`) → `stderr> Error: --rule requires --fix\n`, `exit 1`. |
 | positional | `targets = args.filter(a => !a.startsWith('--'))` (so a bare `-x` single-dash arg is a *target*, except `-json`/`-fast` which were rewritten) |
 
 **Usage text** (`printUsage`, stdout, verbatim):
@@ -206,8 +206,7 @@ Options:
                       findings without modifying files (local paths only)
   --write             With --fix: apply the fixes to disk in place
   --rule <id>         With --fix: restrict fixes to one or more rule ids
-                      (repeatable or comma-separated; required for experimental
-                      rules: dark-glow, gradient-text)
+                      (repeatable or comma-separated)
   --help              Show this help message
 
 Advisory findings:
@@ -239,9 +238,8 @@ Exit status:
 Fix mode:
   --fix rewrites only findings detect itself reports, on the same paths and
   with the same config, scope, and inline ignores. Default rules:
-  codex-grid-background, extreme-negative-tracking, radial-halo,
-  radial-spotlight-glow. Experimental rules (opt in with --rule): dark-glow,
-  gradient-text.
+  codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
+  radial-halo, radial-spotlight-glow.
 
 Project config:
   Respects .impeccable/config.json and .impeccable/config.local.json detector
