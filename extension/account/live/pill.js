@@ -1,20 +1,27 @@
-// Live (REN-2536, REN-2866): the picker and the bar. The skill's Live bar (skill/scripts/live-browser.js) gave the
-// controls people know: the outline, a bar under the element, arrows to step through variants, a way out. The pill gave
-// the simplifications: one field with the actions as plain keys under it, plain working words with Stop, Compare, Keep.
-// The look is the app's and Loop's (pristine brand.css and design-system/DESIGN.md: paper, ink, one gold key, mono
-// legends), light or dark as the person's system is, as Loop follows it.
-// The person points at an element of their own page and clicks it; the bar under it asks what to change, says it is
-// working while a light travels the element's outline, steps through the variants that pass the check, and copies the
-// one kept for their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow
-// tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
+// Live (REN-2536, REN-2866): the picker and the bar, as Paul picked it (docs/picks/ren-2866-live-bar/b-field-palette.html,
+// "Field and palette", Loop 01a238e9). The person points at an element of their own page and clicks it; a card under it
+// holds a field and the actions as one recessed palette of icon-over-label keys; while it works a light travels the
+// element's outline; then a pill holds the numbered versions, Compare, the gold Keep and a way out; Keep copies the
+// version for their coding agent. The look is the app's and Loop's (pristine brand.css, design-system/DESIGN.md), light
+// or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
+// its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
 // A classic script for the content world, loaded after sanitize, edits, capture, render and checks; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
-  /** The actions Live draws, in the skill bar's order (crates/live/src/vocabulary.rs). */
-  const ACTIONS = [['bolder', 'Bolder'], ['quieter', 'Quieter'], ['distill', 'Distill'], ['polish', 'Polish'], ['typeset', 'Typeset'],
-    ['colorize', 'Colorize'], ['layout', 'Layout'], ['delight', 'Delight'], ['overdrive', 'Overdrive']];
+  /** The actions Live draws, in the skill bar's order, with its icons (crates/live/src/vocabulary.rs). */
+  const ACTIONS = [
+    ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
+    ['quieter', 'Quieter', '<rect x="6" y="5" width="4" height="14" rx="0.5"/><rect x="14" y="12" width="4" height="7" rx="0.5"/>'],
+    ['distill', 'Distill', '<path d="M4 5h16l-6 8v7l-4-2v-5z"/>'],
+    ['polish', 'Polish', '<path d="M15 3l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/><path d="M7 13l.6 1.8 1.8.6-1.8.6-.6 1.8-.6-1.8-1.8-.6 1.8-.6z"/>'],
+    ['typeset', 'Typeset', '<path d="M5 6h14"/><path d="M5 12h9"/><path d="M5 18h5"/>'],
+    ['colorize', 'Colorize', '<circle cx="9" cy="10" r="5"/><circle cx="15" cy="10" r="5"/><circle cx="12" cy="15" r="5"/>'],
+    ['layout', 'Layout', '<rect x="3" y="4" width="8" height="16" rx="0.5"/><rect x="13" y="4" width="8" height="7" rx="0.5"/><rect x="13" y="13" width="8" height="7" rx="0.5"/>'],
+    ['delight', 'Delight', '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],
+    ['overdrive', 'Overdrive', '<path d="M13 3L5 13h5l-1 8 9-12h-6z"/>'],
+  ];
   /** The check's reasons (checks.js `verdict`) as the redraw's words. */
   const REASONS = [[/box inside another box/, 'nested-box'], [/border or container/, 'border']];
   const LINES = {
@@ -27,28 +34,26 @@
     insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
-  // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes), drawn at 16px.
+  // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes).
   const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   const ICON = {
     go: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
     check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
     x: svg('<path d="M7 7l10 10M17 7 7 17"/>'),
-    prev: svg('<path d="m14.5 6-6 6 6 6"/>'),
-    next: svg('<path d="m9.5 6 6 6-6 6"/>'),
     cmp: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 3v18"/>'),
     grip: svg('<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>'),
   };
 
-  // Tokens from pristine brand.css (light :81, dark :822 and :995), roles from design-system/DESIGN.md. The page can't
+  // Tokens from pristine brand.css (light :81, dark :822 and :995) and design-system/tokens.css (rules). The page can't
   // load the brand faces into this root, so Albert Sans and JetBrains Mono fall to their own stated stacks.
-  const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --field: oklch(100% 0 0); --inset: oklch(95% 0 0);
-      --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0); --rule: oklch(90% 0 0); --edge: oklch(82% 0 0);
-      --control: oklch(56% 0 0); --hover: oklch(94% 0 0); --current: oklch(89% 0 0); --action: oklch(20% 0 0);
+  const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --raised-surface: oklch(100% 0 0); --field: oklch(100% 0 0);
+      --inset: oklch(95% 0 0); --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0);
+      --rule-strong: oklch(13% 0 0 / .14); --control: oklch(56% 0 0); --hover: oklch(94% 0 0); --action: oklch(20% 0 0);
       --action-hover: oklch(30% 0 0); --on-action: oklch(100% 0 0); --focus: oklch(57% 0 0); --pick: oklch(85% .055 188);
       --pick-text: oklch(23% .025 188); --shade: oklch(13% 0 0 / .14); --cap-light: oklch(100% 0 0 / .85);`;
-  const DARK = `--paper: oklch(17% 0 0); --float: oklch(32% 0 0); --field: oklch(20% 0 0); --inset: oklch(13% 0 0);
-      --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0); --rule: oklch(30% 0 0); --edge: oklch(38% 0 0);
-      --control: oklch(66% 0 0); --hover: oklch(30% 0 0); --current: oklch(30% 0 0); --action: oklch(95% 0 0);
+  const DARK = `--paper: oklch(17% 0 0); --float: oklch(26.5% 0 0); --raised-surface: oklch(32% 0 0); --field: oklch(20% 0 0);
+      --inset: oklch(13% 0 0); --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0);
+      --rule-strong: oklch(100% 0 0 / .14); --control: oklch(66% 0 0); --hover: oklch(30% 0 0); --action: oklch(95% 0 0);
       --action-hover: oklch(88% 0 0); --on-action: oklch(13% 0 0); --focus: oklch(64% 0 0); --pick: oklch(38% .055 188);
       --pick-text: oklch(97% .01 188); --shade: oklch(0% 0 0 / .48); --cap-light: oklch(100% 0 0 / .12);`;
   const CSS = `
@@ -58,7 +63,7 @@
     .ui { ${LIGHT}
       --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0);
       --overlay: 0 3px 8px var(--shade), 0 18px 48px var(--shade); --raised: 0 1px 3px var(--shade), 0 5px 12px var(--shade);
-      --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade);
+      --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade); --well: inset 0 1px 3px var(--shade);
       --sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font: 400 13px/20px var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
@@ -78,35 +83,45 @@
       box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
       max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
     .pa { position: fixed; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
-    .bar { display: flex; align-items: center; gap: 4px; padding: 4px; background: var(--float); border: 1px solid var(--rule);
-      border-radius: 8px; box-shadow: var(--overlay); white-space: nowrap; }
-    .bar.ask { display: block; width: min(600px, calc(100vw - 16px)); padding: 8px; }
-    .row { display: flex; gap: 8px; align-items: center; }
-    .line { padding: 0 4px 8px; color: var(--text); white-space: normal; }
-    .inp { flex: 1; min-width: 0; height: 32px; padding: 0 11px; margin: 0; background: var(--field); color: var(--text);
-      border: 1px solid var(--control); border-radius: 4px; box-shadow: inset 0 1px 2px var(--shade); font: inherit; font-size: 14px;
-      outline: none; caret-color: var(--text); }
+    /* The card (asking) and the pill (working, versions, kept): one float, its radius concentric with what it holds. */
+    .card { background: var(--float); border: 1px solid var(--rule-strong); border-radius: 14px; box-shadow: var(--overlay); padding: 6px;
+      width: min(600px, calc(100vw - 16px)); }
+    .pill { display: flex; align-items: center; gap: 8px; background: var(--float); border: 1px solid var(--rule-strong); border-radius: 999px;
+      box-shadow: var(--overlay); padding: 6px; white-space: nowrap; }
+    .line { padding: 4px 6px 8px; color: var(--text); white-space: normal; }
+    .top { display: flex; gap: 8px; align-items: center; }
+    .inp { flex: 1; min-width: 0; height: 40px; padding: 0 12px; margin: 0; background: var(--field); color: var(--text);
+      border: 1px solid var(--control); border-radius: 8px; box-shadow: var(--well); font: 400 14px/20px var(--sans); outline: none;
+      caret-color: var(--text); }
     .inp::placeholder { color: var(--muted); opacity: 1; }
     .inp:focus { border-color: var(--text); }
-    .acts { display: flex; flex-wrap: wrap; gap: 2px; padding-top: 8px; }
-    .k { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 500 13px/20px var(--sans); height: 32px;
-      padding: 0 8px; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-    .k:hover { background: var(--hover); color: var(--text); }
+    .k { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 500 13px/20px var(--sans); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0; }
     .k:focus-visible { outline: 1.5px solid var(--focus); outline-offset: 2px; }
-    .k.i { width: 32px; padding: 0; }
-    .k[aria-pressed="true"] { background: var(--current); color: var(--text); }
-    .k.ink { background: var(--action); color: var(--on-action); box-shadow: var(--cap); padding: 0 12px; }
-    .k.ink.i { padding: 0; }
-    .k.ink:hover { background: var(--action-hover); color: var(--on-action); }
+    .go { width: 40px; height: 40px; flex: none; border-radius: 8px; background: var(--action); color: var(--on-action); box-shadow: var(--cap); }
+    .go:hover { background: var(--action-hover); }
+    .palette { display: grid; grid-template-columns: repeat(9, 1fr); gap: 2px; margin-top: 6px; padding: 3px; border-radius: 8px;
+      background: var(--inset); box-shadow: var(--well); }
+    .tile { flex-direction: column; gap: 4px; height: 52px; border-radius: 5px; font: 500 11px/12px var(--sans); }
+    .tile svg { width: 18px; height: 18px; }
+    .tile:hover, .tile:focus-visible { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+    .strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); }
+    .strip .k { height: 28px; min-width: 32px; padding: 0 12px; border-radius: 999px; font: 500 11px/16px var(--mono); letter-spacing: .04em;
+      text-transform: uppercase; font-variant-numeric: tabular-nums; }
+    .strip .k:hover { color: var(--text); }
+    .strip .k[aria-pressed="true"] { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+    .key { height: 34px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--raised-surface); color: var(--text);
+      border: 1px solid var(--rule-strong); box-shadow: var(--cap); }
+    .key[aria-pressed="true"] { background: var(--inset); box-shadow: var(--well); }
     /* The one gold key: the action we want taken here. Gold never wears an outline. */
-    .k.gold { background: var(--gold); color: var(--on-gold); padding: 0 12px 0 10px; }
-    .k.gold:hover { background: var(--gold); color: var(--on-gold); filter: brightness(1.05); }
-    .k.gold[disabled] { background: var(--inset); color: var(--muted); cursor: default; filter: none; }
-    .txt { padding: 0 8px; color: var(--text); }
-    .count { min-width: 56px; text-align: center; font: 500 11px/16px var(--mono); letter-spacing: .02em; color: var(--text-2);
-      font-variant-numeric: tabular-nums; text-transform: uppercase; }
-    .sep { width: 1px; align-self: stretch; background: var(--rule); margin: 4px 4px; flex: none; }
-    .bar .mark { display: inline-flex; padding-left: 6px; color: var(--text); }
+    .keep { height: 34px; padding: 0 16px 0 12px; border-radius: 999px; background: var(--gold); color: var(--on-gold); font-weight: 600; }
+    .keep:hover { filter: brightness(1.05); }
+    .keep[disabled] { background: var(--inset); color: var(--muted); cursor: default; filter: none; }
+    .quiet { height: 34px; min-width: 34px; border-radius: 999px; color: var(--muted); }
+    .quiet:hover { background: var(--hover); color: var(--text); }
+    .quiet.word { padding: 0 14px; color: var(--text-2); }
+    .txt { padding: 0 6px 0 10px; color: var(--text); }
+    .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
     .was { position: fixed; background-repeat: no-repeat; }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
     .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
@@ -114,8 +129,12 @@
     .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
     .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 50%;
       background: var(--float); color: var(--text); display: grid; place-items: center; box-shadow: var(--overlay); z-index: 1; }
-    @media (max-width: 480px) { .bar .label { display: none; } }
-    @media (pointer: coarse) { .k, .k.i, .inp { min-width: 44px; height: 44px; } }
+    @media (max-width: 480px) {
+      .palette { grid-template-columns: repeat(5, 1fr); }
+      .pill .label { display: none; }
+      .key { padding: 0 10px; }
+    }
+    @media (pointer: coarse) { .k, .go { min-width: 44px; min-height: 44px; } .inp { height: 44px; } }
     @media (prefers-reduced-motion: reduce) { .run .l { animation: none; stroke-dasharray: none; opacity: .85; } }`;
 
   let host = null, $ = null, port = null, loop = 0;
@@ -392,25 +411,24 @@
     const busy = S.streaming || S.pending > 0;
     let h = '';
     if (S.mode === 'asking') {
-      // One way to choose: every action is a plain key under the field, and a press draws at once with what is typed.
-      h = `<form class="bar ask">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="row">
+      // The field and Go, then every action as a key in one recessed palette: a press draws at once with what is typed.
+      h = `<form class="card">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="top">
         <input class="inp" placeholder="Describe a change" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask ?? '')}">
-        <button class="k ink i" data-a="go" aria-label="Go">${ICON.go}</button></div>
-        <div class="acts" role="group" aria-label="Actions">${ACTIONS.map(([a, label]) => `<button type="button" class="k" data-go="${esc(a)}">${esc(label)}</button>`).join('')}</div></form>`;
+        <button class="k go" data-a="go" aria-label="Go">${ICON.go}</button></div>
+        <div class="palette" role="group" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
+          `<button type="button" class="k tile" data-go="${esc(a)}">${svg(icon)}<span>${esc(label)}</span></button>`).join('')}</div></form>`;
     } else if (S.mode === 'working') {
-      h = `<div class="bar"><span class="txt" role="status">${esc(S.action ? `Making it ${S.action}` : 'Making your change')}</span><span class="sep"></span><button type="button" class="k" data-a="stop">Stop</button></div>`;
+      h = `<div class="pill"><span class="txt" role="status">${esc(S.action ? `Making it ${S.action}` : 'Making your change')}</span><button type="button" class="k quiet word" data-a="stop">Stop</button></div>`;
     } else if (S.mode === 'ready') {
-      // The skill bar's stepper, with the element itself one step before the first version.
-      const n = S.versions.length;
-      h = `<div class="bar" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span><span class="sep"></span>` : ''}
-        <button type="button" class="k i" data-a="prev" aria-label="Previous">${ICON.prev}</button>
-        <span class="count" role="status" aria-label="Versions">${esc(S.cur ? `${S.cur}/${n}` : 'Original')}</span>
-        <button type="button" class="k i" data-a="next" aria-label="Next">${ICON.next}</button>
-        ${S.snap ? `<span class="sep"></span><button type="button" class="k" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
-        <span class="sep"></span><button type="button" class="k gold" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
-        <button type="button" class="k i" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
+      const strip = ['Original', ...S.versions.map((_, i) => String(i + 1))].map((label, i) => `<button type="button" class="k" data-v="${i}"
+        aria-pressed="${S.cur === i}" aria-label="${esc(i ? `Version ${i}` : 'Original')}">${esc(label)}</button>`).join('');
+      h = `<div class="pill" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span>` : ''}
+        <div class="strip" role="group" aria-label="Versions">${strip}</div>
+        ${S.snap ? `<button type="button" class="k key" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
+        <button type="button" class="k keep" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
+        <button type="button" class="k quiet" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
     } else if (S.mode === 'kept') {
-      h = `<div class="bar" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
+      h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
     // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
     const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
@@ -465,22 +483,24 @@
     if (r) {
       // Just above the outline's top-left corner, so it covers nothing; inside the corner when the window's top or the
       // bar is in the way.
-      const left = Math.max(r.left - 2, 4), th = tag.offsetHeight, tw = tag.offsetWidth, above = r.top - 4 - th;
+      const left = Math.max(r.left - 2, 4), th = tag.offsetHeight, tw = tag.offsetWidth, above = r.top - 6 - th;
       const bar = pa.hidden ? null : pa.getBoundingClientRect();
       const blocked = bar && bar.bottom > above && bar.top < above + th && bar.right > left && bar.left < left + tw;
       box(tag, left, above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
     }
-    // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill.
+    // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill. The picture
+    // stays inside the version's box: a version shorter or narrower than the original never has it hanging past its edge.
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
     was.hidden = cmpH.hidden = cmpO.hidden = cmpL.hidden = !comparing;
     if (comparing) {
       const s = S.snap;
       const x = r.left + S.cx * r.width;
-      box(was, r.left + s.dx, r.top + s.dy, s.w, s.h);
+      const ww = Math.max(0, Math.min(s.w, r.width - s.dx)), wh = Math.max(0, Math.min(s.h, r.height - s.dy));
+      box(was, r.left + s.dx, r.top + s.dy, ww, wh);
       was.style.backgroundImage = `url("${s.url}")`;
       was.style.backgroundSize = `${s.vw}px ${s.vh}px`;
       was.style.backgroundPosition = `${-s.x}px ${-s.y}px`;
-      was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + s.w - x)}px 0 0)`;
+      was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + ww - x)}px 0 0)`;
       const pillTop = pa.hidden ? Infinity : pa.getBoundingClientRect().top;
       const bottom = Math.min(r.bottom, innerHeight, pillTop > r.top ? pillTop - 8 : Infinity);
       const top = Math.max(r.top, 0);
@@ -517,8 +537,7 @@
       const t = e.target.closest('button');
       if (!t) return;
       if (t.dataset.go) { e.preventDefault(); void go(t.dataset.go); }
-      else if (t.dataset.a === 'prev') flip(-1);
-      else if (t.dataset.a === 'next') flip(1);
+      else if (t.dataset.v) { S.cur = Number(t.dataset.v); if (!S.cur) S.cmp = false; S.fresh = 0; showCurrent(); draw(); }
       else if (t.dataset.a === 'stop') discard();
       else if (t.dataset.a === 'discard') discard();
       else if (t.dataset.a === 'keep') keep();
