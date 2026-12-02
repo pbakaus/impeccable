@@ -154,15 +154,24 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
     // label text (e.g. `■ CRITICAL`, `▲ WARN`): measure the icon's drawn ink
     // separately so `align.centre-y` checks it against the label's cap middle.
     let outLines = lines;
+    let outBaseline = baseline;
+    let outCapH = mH.actualBoundingBoxAscent;
+    let outXH = mx.actualBoundingBoxAscent;
+    let outFontSize = parseFloat(fcs.fontSize) || 16;
     if (first && lines.length === 1 && ICON_GLYPH.test(first.ch) && trimmed.length > first.ch.length + 1 && /^\s/.test(trimmed.slice(first.ch.length))) {
+      const fA1 = first.m.fontBoundingBoxAscent || 0, fD1 = first.m.fontBoundingBoxDescent || 0;
+      const firstH = first.q.bottom - first.q.top;
+      const firstBase = first.q.top + (fA1 + fD1 > 0 ? firstH * fA1 / (fA1 + fD1) : firstH * 0.8);
       const l = first.q.left - first.m.actualBoundingBoxLeft;
       const r = first.q.left + first.m.actualBoundingBoxRight;
-      const t = baseline - first.m.actualBoundingBoxAscent;
-      const b = baseline + first.m.actualBoundingBoxDescent;
+      const t = firstBase - first.m.actualBoundingBoxAscent;
+      const b = firstBase + first.m.actualBoundingBoxDescent;
       if (r - l >= 1 && b - t >= 1) {
         // Find the first non-whitespace character after the leading icon so
         // the label rect starts on the word itself, disjoint from the icon.
         let labelLeft = first.q.right;
+        let labelRect = null;
+        let labelNode = null;
         let seenIcon = false;
         for (const n of nodes) {
           const s = n.data;
@@ -176,13 +185,26 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
             if (/\s/.test(ch)) continue;
             if (!seenIcon) { seenIcon = true; continue; }
             const q = charRect(n, start, len);
-            if (q) { labelLeft = q.left; break; }
+            if (q) { labelLeft = q.left; labelRect = q; labelNode = n; break; }
           }
-          if (seenIcon && labelLeft > first.q.right) break;
+          if (seenIcon && labelRect) break;
         }
         if (labelLeft > r && L0.right - labelLeft >= 2) {
           drawn.push([idOf.get(blk), { rect: rect(l, t, r, b), how: 'glyph ink' }]);
-          outLines = [{ left: labelLeft, right: L0.right, top: L0.top, bottom: L0.bottom }];
+          const lTop = labelRect ? labelRect.top : L0.top;
+          const lBot = labelRect ? labelRect.bottom : L0.bottom;
+          outLines = [{ left: labelLeft, right: L0.right, top: lTop, bottom: lBot }];
+          if (labelNode && labelNode.parentElement) {
+            const lcs = getComputedStyle(labelNode.parentElement);
+            ctx.font = font(lcs);
+            const lmH = ctx.measureText('H'), lmx = ctx.measureText('x');
+            const lfA = lmH.fontBoundingBoxAscent || 0, lfD = lmH.fontBoundingBoxDescent || 0;
+            const lh = lBot - lTop;
+            outBaseline = lTop + (lfA + lfD > 0 ? lh * lfA / (lfA + lfD) : lh * 0.8);
+            outCapH = lmH.actualBoundingBoxAscent;
+            outXH = lmx.actualBoundingBoxAscent;
+            outFontSize = parseFloat(lcs.fontSize) || 16;
+          }
         }
       }
     }
@@ -211,10 +233,10 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
       first: strip(first),
       first_letter: strip(firstLetter),
       last,
-      baseline,
-      cap_height: mH.actualBoundingBoxAscent,
-      x_height: mx.actualBoundingBoxAscent,
-      font_size: parseFloat(fcs.fontSize) || 16,
+      baseline: outBaseline,
+      cap_height: outCapH,
+      x_height: outXH,
+      font_size: outFontSize,
     }]);
   }
 
@@ -265,6 +287,135 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
       }
       if (x1 < 0) return null;
       return { left: c.left + x0 / 4, top: c.top + y0 / 4, right: c.left + (x1 + 1) / 4, bottom: c.top + (y1 + 1) / 4 };
+    } catch (_) { return null; }
+  }
+  // Structural frame/axes of a large chart SVG (>160x85): finds repeated
+  // horizontal gridlines or axis rules (ignoring data marks like polylines,
+  // bars, and scatter dots) so chart-edge misalignment against card headers
+  // is measurable without data-driven noise.
+  function svgChartFrame(svg, c) {
+    const w = c.right - c.left, h = c.bottom - c.top;
+    if (w < 160 || h < 85) return null;
+    try {
+      const effectiveOpacity = (node) => {
+        const selfCs = getComputedStyle(node);
+        if (selfCs.visibility === 'hidden' || selfCs.visibility === 'collapse') return 0;
+        let op = 1;
+        for (let cur = node; cur && cur !== svg.parentElement; cur = cur.parentElement) {
+          const ncs = cur === node ? selfCs : getComputedStyle(cur);
+          if (ncs.display === 'none') return 0;
+          const o = parseFloat(ncs.opacity);
+          if (!Number.isNaN(o)) op *= o;
+          if (op <= 0.02) return 0;
+        }
+        return op;
+      };
+      const paintAlpha = (color, paintOp, effOp) => {
+        const po = parseFloat(paintOp);
+        return colorAlpha(color) * (Number.isNaN(po) ? 1 : po) * effOp;
+      };
+      const horiz = [];
+      const pushSeg = (l, r, y) => {
+        const x0 = Math.min(l, r), x1 = Math.max(l, r);
+        if (x1 - x0 >= 0.45 * w && x0 >= c.left - 2 && x1 <= c.right + 2 && y >= c.top - 2 && y <= c.bottom + 2) {
+          horiz.push({ l: x0, r: x1, y });
+        }
+      };
+      for (const el of svg.querySelectorAll('line, path')) {
+        const effOp = effectiveOpacity(el);
+        if (effOp <= 0.02) continue;
+        const scs = getComputedStyle(el);
+        if (!scs.stroke || scs.stroke === 'none' || (parseFloat(scs.strokeWidth) || 0) <= 0) continue;
+        if (paintAlpha(scs.stroke, scs.strokeOpacity, effOp) <= 0.04) continue;
+        if (el.tagName.toLowerCase() === 'line') {
+          const m = el.getScreenCTM();
+          if (!m) continue;
+          const x1 = el.x1.baseVal.value, y1 = el.y1.baseVal.value;
+          const x2 = el.x2.baseVal.value, y2 = el.y2.baseVal.value;
+          const sx1 = m.a * x1 + m.c * y1 + m.e, sy1 = m.b * x1 + m.d * y1 + m.f;
+          const sx2 = m.a * x2 + m.c * y2 + m.e, sy2 = m.b * x2 + m.d * y2 + m.f;
+          if (Math.abs(sy1 - sy2) <= 1.0) pushSeg(sx1, sx2, (sy1 + sy2) / 2);
+        } else {
+          // Single straight horizontal segment path (e.g. Recharts/D3 gridline `M x1,y L x2,y` or `M x1,y H x2`).
+          const d = (el.getAttribute('d') || '').trim();
+          if (!/^M\s*-?[\d.]+[\s,]+-?[\d.]+\s*(?:H\s*-?[\d.]+|L\s*-?[\d.]+[\s,]+-?[\d.]+)\s*$/i.test(d)) continue;
+          const br = el.getBoundingClientRect();
+          if (br.height <= 3.0 && br.width >= 0.45 * w) pushSeg(br.left, br.right, (br.top + br.bottom) / 2);
+        }
+      }
+      if (horiz.length < 2) return null;
+      // Cluster horizontal gridlines sharing the same (left, right) frame within 1.5px.
+      const clusters = [];
+      for (const seg of horiz) {
+        const hit = clusters.find((cl) => Math.abs(cl.l - seg.l) <= 1.5 && Math.abs(cl.r - seg.r) <= 1.5);
+        if (hit) {
+          hit.ys.push(seg.y);
+          hit.l = (hit.l * (hit.ys.length - 1) + seg.l) / hit.ys.length;
+          hit.r = (hit.r * (hit.ys.length - 1) + seg.r) / hit.ys.length;
+        } else {
+          clusters.push({ l: seg.l, r: seg.r, ys: [seg.y] });
+        }
+      }
+      let best = null;
+      for (const cl of clusters) {
+        if (cl.ys.length < 2) continue;
+        const ySpan = Math.max(...cl.ys) - Math.min(...cl.ys);
+        if (ySpan < 0.2 * h) continue;
+        if (!best || cl.ys.length > best.ys.length || (cl.ys.length === best.ys.length && (cl.r - cl.l) > (best.r - best.l))) {
+          best = cl;
+        }
+      }
+      if (!best) return null;
+      // Respect axis <text> labels in left/right margins so Y-axis tick widths
+      // never manufacture false edge offsets. Also check whether the chart's
+      // right edge is visually anchored (by a right-edge axis tick label, a
+      // vertical plot border/axis line, or a stroked plot frame rect): faint
+      // open horizontal hairlines alone fade into the background and do not
+      // form a crisp alignment edge for a human eye.
+      let hasLeftText = false, maxRightText = best.r, hasRightAnchor = false;
+      for (const t of svg.querySelectorAll('text')) {
+        const effOp = effectiveOpacity(t);
+        if (effOp <= 0.02) continue;
+        const tcs = getComputedStyle(t);
+        const textVisible = (tcs.fill && tcs.fill !== 'none' && paintAlpha(tcs.fill, tcs.fillOpacity, effOp) > 0.04)
+          || (tcs.stroke && tcs.stroke !== 'none' && (parseFloat(tcs.strokeWidth) || 0) > 0 && paintAlpha(tcs.stroke, tcs.strokeOpacity, effOp) > 0.04);
+        if (!textVisible) continue;
+        if (!(t.textContent || '').trim()) continue;
+        const tr = t.getBoundingClientRect();
+        if (tr.width < 0.5 || tr.height < 0.5) continue;
+        if (tr.left < best.l - 1.0) hasLeftText = true;
+        if (tr.right > maxRightText) maxRightText = tr.right;
+        if (tcs.textAnchor === 'end' && Math.abs(tr.right - best.r) <= 2.5) hasRightAnchor = true;
+      }
+      if (!hasRightAnchor) {
+        for (const el of svg.querySelectorAll('line, rect')) {
+          const effOp = effectiveOpacity(el);
+          if (effOp <= 0.02) continue;
+          const scs = getComputedStyle(el);
+          const br = el.getBoundingClientRect();
+          const hasStroke = scs.stroke && scs.stroke !== 'none' && (parseFloat(scs.strokeWidth) || 0) > 0 && paintAlpha(scs.stroke, scs.strokeOpacity, effOp) > 0.15;
+          if (el.tagName.toLowerCase() === 'line') {
+            if (hasStroke && br.width <= 3.0 && br.height >= 0.3 * h && Math.abs(br.right - best.r) <= 2.0) {
+              hasRightAnchor = true; break;
+            }
+          } else {
+            const hasFill = scs.fill && scs.fill !== 'none' && paintAlpha(scs.fill, scs.fillOpacity, effOp) > 0.15;
+            // Either a stroked plot-frame border rect or a painted right-edge bar flush with frameRight
+            // (never an invisible hover hit-target or unstroked full-plot background rect).
+            const isFrameRect = hasStroke && br.width >= 0.45 * w && br.height >= 0.3 * h;
+            const isBarRect = hasFill && br.width >= 2.0 && br.width <= 0.25 * w && br.height >= 0.15 * h;
+            if ((isFrameRect || isBarRect) && Math.abs(br.right - best.r) <= 2.0) {
+              hasRightAnchor = true; break;
+            }
+          }
+        }
+      }
+      if (!hasRightAnchor) return null;
+      const left = hasLeftText ? c.left : Math.max(c.left, Math.min(best.l, c.right));
+      const right = Math.min(c.right, Math.max(best.r, maxRightText));
+      if (right - left < 40) return null;
+      if (c.right - right < 1.5 && left - c.left < 1.5) return null;
+      return { left, top: c.top, right, bottom: c.bottom };
     } catch (_) { return null; }
   }
   function svgDrawn(svg, c) {
@@ -323,6 +474,117 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
       }
     }
     if (cx) centred_x.push(i);
+    // Painted in-flow `::before` marker/step boxes inside horizontal grid/flex
+    // rows (e.g. `.steps > li::before { content: counter(step); width: 2.2rem;
+    // height: 2.2rem; border: ... }`): capture their rendered box so
+    // `measure align` can check their vertical centring against the adjacent
+    // heading.
+    if (
+      (cs.display === 'grid' || cs.display === 'inline-grid' || cs.display === 'flex' || cs.display === 'inline-flex') &&
+      cs.flexDirection !== 'column' &&
+      cs.flexDirection !== 'column-reverse' &&
+      el.children.length >= 1 &&
+      !drawn.some((d) => d[0] === i)
+    ) {
+      const bcs = getComputedStyle(el, '::before');
+      if (
+        bcs &&
+        bcs.content !== 'none' &&
+        bcs.content !== 'normal' &&
+        bcs.display !== 'none' &&
+        bcs.visibility !== 'hidden' &&
+        bcs.visibility !== 'collapse' &&
+        (parseFloat(bcs.opacity) || 0) > 0.02 &&
+        bcs.position !== 'absolute' &&
+        bcs.position !== 'fixed' &&
+        bcs.position !== 'sticky' &&
+        (!bcs.transform || bcs.transform === 'none') &&
+        (!bcs.translate || bcs.translate === 'none')
+      ) {
+        const rawW = parseFloat(bcs.width) || 0;
+        const rawH = parseFloat(bcs.height) || 0;
+        const extraW =
+          bcs.boxSizing === 'border-box'
+            ? 0
+            : (parseFloat(bcs.paddingLeft) || 0) +
+              (parseFloat(bcs.paddingRight) || 0) +
+              (parseFloat(bcs.borderLeftWidth) || 0) +
+              (parseFloat(bcs.borderRightWidth) || 0);
+        const extraH =
+          bcs.boxSizing === 'border-box'
+            ? 0
+            : (parseFloat(bcs.paddingTop) || 0) +
+              (parseFloat(bcs.paddingBottom) || 0) +
+              (parseFloat(bcs.borderTopWidth) || 0) +
+              (parseFloat(bcs.borderBottomWidth) || 0);
+        const bw = rawW + extraW;
+        const bh = rawH + extraH;
+        const hasBg = colorAlpha(bcs.backgroundColor) > 0.04;
+        const hasBdr = ['Top', 'Right', 'Bottom', 'Left'].some(
+          (side) =>
+            (parseFloat(bcs['border' + side + 'Width']) || 0) > 0 &&
+            bcs['border' + side + 'Style'] !== 'none' &&
+            bcs['border' + side + 'Style'] !== 'hidden' &&
+            colorAlpha(bcs['border' + side + 'Color']) > 0.04
+        );
+        if (bw >= 18 && bw <= 64 && bh >= 18 && bh <= 64 && (hasBg || hasBdr)) {
+          const er = el.getBoundingClientRect();
+          const bdrL = parseFloat(cs.borderLeftWidth) || 0;
+          const bdrT = parseFloat(cs.borderTopWidth) || 0;
+          const bdrB = parseFloat(cs.borderBottomWidth) || 0;
+          const padL = parseFloat(cs.paddingLeft) || 0;
+          const padT = parseFloat(cs.paddingTop) || 0;
+          const padB = parseFloat(cs.paddingBottom) || 0;
+          const baseLeft = er.left + bdrL + padL + (parseFloat(bcs.marginLeft) || 0);
+          const firstChild = [...el.children].find((c) => {
+            const cr = c.getBoundingClientRect();
+            return cr.width > 1 && cr.height > 1;
+          });
+          if (firstChild && firstChild.getBoundingClientRect().left >= baseLeft + bw - 2) {
+            const align = bcs.alignSelf && bcs.alignSelf !== 'auto' && bcs.alignSelf !== 'normal' ? bcs.alignSelf : cs.alignItems;
+            const contentH = Math.max(0, er.height - bdrT - bdrB - padT - padB);
+            let bTop = null;
+            if (align === 'center') {
+              bTop = er.top + bdrT + padT + Math.max(0, (contentH - bh) / 2);
+            } else if (align === 'normal' || align === 'start' || align === 'flex-start' || align === 'stretch') {
+              bTop = er.top + bdrT + padT + (parseFloat(bcs.marginTop) || 0);
+            }
+            let bLeft = baseLeft;
+            if (bTop !== null && bcs.position === 'relative') {
+              const pxOff = (v) => {
+                if (!v || v === 'auto') return 0;
+                if (v.endsWith('px')) {
+                  const n = parseFloat(v);
+                  return Number.isFinite(n) ? n : null;
+                }
+                return null;
+              };
+              const dx =
+                bcs.left && bcs.left !== 'auto'
+                  ? pxOff(bcs.left)
+                  : bcs.right && bcs.right !== 'auto'
+                    ? (pxOff(bcs.right) === null ? null : -pxOff(bcs.right))
+                    : 0;
+              const dy =
+                bcs.top && bcs.top !== 'auto'
+                  ? pxOff(bcs.top)
+                  : bcs.bottom && bcs.bottom !== 'auto'
+                    ? (pxOff(bcs.bottom) === null ? null : -pxOff(bcs.bottom))
+                    : 0;
+              if (dx === null || dy === null) {
+                bTop = null;
+              } else {
+                bLeft += dx;
+                bTop += dy;
+              }
+            }
+            if (bTop !== null) {
+              drawn.push([i, { rect: rect(bLeft, bTop, bLeft + bw, bTop + bh), how: 'marker box' }]);
+            }
+          }
+        }
+      }
+    }
     if (!['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED'].includes(tag)) continue;
     if (tag === 'SVG' && el.parentElement && el.parentElement.closest('svg')) continue;
     let c = contentBox(el, cs), how = 'content box';
@@ -332,8 +594,12 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
       const needsFit = cs.objectFit === 'contain' || cs.objectFit === 'scale-down';
       if (tag === 'IMG' && (!needsFit || f)) { const o = opaque(el, c); if (o) { c = o; how = 'opaque pixels'; } }
     } else if (tag === 'SVG') {
-      const s = svgDrawn(el, c);
-      if (s) { c = s; how = 'drawn bbox'; }
+      const cf = svgChartFrame(el, c);
+      if (cf) { c = cf; how = 'chart frame'; }
+      else {
+        const s = svgDrawn(el, c);
+        if (s) { c = s; how = 'drawn bbox'; }
+      }
     }
     if (c.right - c.left < 0.5 || c.bottom - c.top < 0.5) continue;
     drawn.push([i, { rect: rect(c.left, c.top, c.right, c.bottom), how }]);

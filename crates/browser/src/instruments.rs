@@ -22,8 +22,20 @@ use crate::snapshot_engine::{capture_snapshot, ensure_snapshot_js};
 const INSTRUMENT_FACTS_JS: &str = "window.__impeccableSnapshot.instrumentFacts(window.__impCap)";
 
 /// Snapshot the page at the top of the document and attach the instrument
-/// facts measured over the same elements.
+/// facts measured over the same elements. Runs a reveal sweep first on
+/// scrollable pages so below-the-fold `IntersectionObserver` scroll-reveal
+/// sections reach their settled opacity before measurement.
 pub fn capture_instrument_dom(page: &mut Page<'_>) -> Result<SnapshotDom, String> {
+    let scrollable = page
+        .evaluate_value(
+            "Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0) > window.innerHeight + 1",
+        )
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if scrollable {
+        let _ = crate::reveal_sweep(page);
+    }
     let _ = page.evaluate("window.scrollTo({ left: 0, top: 0, behavior: 'instant' })");
     ensure_snapshot_js(page).map_err(|e| e.message)?;
     let mut dom = capture_snapshot(page).map_err(|e| e.message)?;

@@ -180,3 +180,220 @@ fn emoji_text_and_pixel_object_position_measure_cleanly() {
     assert_eq!(fix.direction, "left");
     assert!((fix.px - 6.0).abs() <= 0.25, "expected ~6px left fix, got {}", fix.px);
 }
+
+#[test]
+fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut browser = match launch(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skip: no installed browser found ({e})");
+            return;
+        }
+    };
+    let html = r##"<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 24px; font: 11px/1.4 monospace; background: #0c0f14; color: #e2e8f0; }
+  .grid { display: grid; grid-template-columns: 380px 380px; gap: 24px; }
+  .card { background: #121720; border: 1px solid #263244; padding: 8px; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+  svg.chart { width: 100%; height: 140px; display: block; }
+  .legend { display: flex; gap: 10px; align-items: center; margin-top: 20px; background: #121720; border: 1px solid #263244; padding: 6px 10px; width: 380px; }
+  .legend > span { display: block; }
+  .swatch { font-size: 13px; vertical-align: -3px; }
+</style></head><body>
+  <div class="grid">
+    <!-- 1. Anchored chart frame recessed ~11px inside viewBox right edge -> MUST flag align.right -->
+    <div class="card" id="recessed-chart">
+      <div class="head">
+        <span>LATENCY</span>
+        <span>p50 51.0ms</span>
+      </div>
+      <svg class="chart" viewBox="0 0 364 140" preserveAspectRatio="none">
+        <line x1="36" y1="16" x2="353" y2="16" stroke="#2a3545" stroke-width="1" />
+        <line x1="36" y1="68" x2="353" y2="68" stroke="#2a3545" stroke-width="1" />
+        <line x1="36" y1="120" x2="353" y2="120" stroke="#2a3545" stroke-width="1" />
+        <text x="32" y="20" text-anchor="end" fill="#8896a8" font-size="9">850</text>
+        <text x="32" y="124" text-anchor="end" fill="#8896a8" font-size="9">0</text>
+        <text x="353" y="136" text-anchor="end" fill="#8896a8" font-size="9">14:22</text>
+        <polyline fill="none" stroke="#f85149" stroke-width="1.5" points="36,100 180,40 353,70" />
+      </svg>
+    </div>
+
+    <!-- 2. Open hairline chart with transparent hover rect and no right tick/border -> MUST pass -->
+    <div class="card" id="open-chart">
+      <div class="head">
+        <span>TRAFFIC</span>
+        <span>4.6k req/s</span>
+      </div>
+      <svg class="chart" viewBox="0 0 364 140" preserveAspectRatio="none">
+        <rect x="36" y="16" width="317" height="104" fill="transparent" stroke="none" />
+        <line x1="36" y1="16" x2="353" y2="16" stroke="#1a2c40" stroke-width="1" />
+        <line x1="36" y1="68" x2="353" y2="68" stroke="#1a2c40" stroke-width="1" />
+        <line x1="36" y1="120" x2="353" y2="120" stroke="#1a2c40" stroke-width="1" />
+        <text x="32" y="20" text-anchor="end" fill="#8896a8" font-size="9">8k</text>
+        <text x="200" y="136" text-anchor="middle" fill="#8896a8" font-size="9">14:15</text>
+        <polyline fill="none" stroke="#58a6ff" stroke-width="1.5" points="36,80 180,60 353,55" />
+      </svg>
+    </div>
+
+    <!-- 3. Invisible chart frame (`stroke-opacity: 0` / `<g opacity="0">`) -> MUST pass -->
+    <div class="card" id="invisible-chart">
+      <div class="head">
+        <span>HIDDEN GRID</span>
+        <span>p99 42.0ms</span>
+      </div>
+      <svg class="chart" viewBox="0 0 364 140" preserveAspectRatio="none">
+        <g opacity="0">
+          <line x1="36" y1="16" x2="353" y2="16" stroke="#2a3545" stroke-width="1" />
+          <line x1="36" y1="68" x2="353" y2="68" stroke="#2a3545" stroke-width="1" />
+          <line x1="36" y1="120" x2="353" y2="120" stroke="#2a3545" stroke-width="1" />
+          <text x="353" y="136" text-anchor="end" fill="#8896a8" font-size="9">14:22</text>
+        </g>
+        <line x1="353" y1="16" x2="353" y2="120" stroke="#2a3545" stroke-opacity="0" stroke-width="1" />
+      </svg>
+    </div>
+  </div>
+
+  <!-- 3. Compact legend row with repeated misaligned icon glyphs -> MUST flag all 3 -->
+  <div class="legend" id="legend-row">
+    <span><span class="swatch">■</span> CRIT</span>
+    <span><span class="swatch">■</span> WARN</span>
+    <span><span class="swatch">■</span> OK</span>
+  </div>
+</body></html>"##;
+    let tmp = std::env::temp_dir().join(format!(
+        "impeccable-measure-align-chart-legend-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, html).expect("write temp fixture");
+    let url = file_url(&tmp.canonicalize().expect("canonicalize"));
+
+    let mut page = browser.new_page().expect("page");
+    page.set_viewport(Viewport { width: 900, height: 400 }).expect("viewport");
+    page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
+    settle(&mut page);
+    let m = instruments::measure(&mut page, &url, "align", &Options::default()).expect("measure");
+    page.close();
+    browser.close();
+    let _ = std::fs::remove_file(&tmp);
+
+    let chart_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.right").collect();
+    assert_eq!(chart_hits.len(), 1, "expected only #recessed-chart align.right: {:#?}", m.findings);
+    assert!(chart_hits[0].subject.selector.contains("recessed-chart"), "unexpected chart hit: {:#?}", chart_hits[0]);
+    let fix = chart_hits[0].fix.as_ref().expect("fix");
+    assert_eq!(fix.direction, "right");
+    assert!((fix.px - 11.0).abs() <= 1.0, "expected ~11px right fix, got {}", fix.px);
+
+    let legend_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.centre-y").collect();
+    assert_eq!(legend_hits.len(), 3, "expected 3 legend align.centre-y hits: {:#?}", m.findings);
+    for f in legend_hits {
+        assert!(f.subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", f);
+    }
+}
+
+#[test]
+fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut browser = match launch(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skip: no installed browser found ({e})");
+            return;
+        }
+    };
+    let html = r##"<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 40px; font: 16px/1.5 sans-serif; background: #fff; color: #111; }
+  .steps { list-style: none; margin: 0 0 600px 0; padding: 0; display: grid; gap: 24px; counter-reset: step; }
+  .steps > li { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 0 16px; counter-increment: step; }
+  .steps > li::before {
+    content: counter(step); width: 36px; height: 36px; display: grid; place-items: center;
+    border: 1.5px solid #111; font: 700 18px/1 sans-serif;
+  }
+  .steps > li.content-box-good { grid-template-columns: 44px minmax(0, 1fr); }
+  .steps > li.content-box-good::before {
+    box-sizing: content-box; width: 32px; height: 32px; border: 4px solid #111;
+  }
+  .steps > li.content-box-good h3 { padding-top: 8px; }
+  .steps > li.hidden-marker::before { opacity: 0; }
+  .steps > li.hidden-marker h3 { padding-top: 2px; }
+  .steps > li.rel-marker::before { position: relative; top: -5px; }
+  .steps > li.rel-marker h3 { padding-top: 2px; }
+  .steps > li.good { align-items: center; }
+  .steps h3 { margin: 0; font: 700 20px/1.2 sans-serif; }
+  .steps > li.bad h3 { padding-top: 2px; }
+  .reveal { opacity: 0; transition: none; margin-top: 40px; }
+  .reveal.is-visible { opacity: 1; }
+  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 560px; }
+  .rooms-head h2 { margin: 0; font: 400 36px/1.2 serif; white-space: nowrap; }
+  .rooms-head p { margin: 0; min-width: 240px; font: 400 16px/1.05 serif; white-space: nowrap; }
+</style></head><body>
+  <ol class="steps">
+    <li class="bad" id="bad-step"><div><h3>Point it at your collector</h3></div></li>
+    <li class="good" id="good-step"><div><h3>Ask for the critical path</h3></div></li>
+    <li class="content-box-good" id="content-box-step"><div><h3>Bordered content-box step</h3></div></li>
+    <li class="hidden-marker" id="hidden-marker-step"><div><h3>Invisible marker stays silent</h3></div></li>
+    <li class="rel-marker" id="rel-marker-step"><div><h3>Relative-offset marker aligns</h3></div></li>
+  </ol>
+
+  <section class="reveal" id="below-fold">
+    <div class="rooms-head" id="split-head">
+      <h2>Rooms here</h2>
+      <p>Line one here.<br>Line two here.<br>Line three here.</p>
+    </div>
+  </section>
+
+  <script>
+    const el = document.getElementById('below-fold');
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) el.classList.add('is-visible');
+    });
+    io.observe(el);
+  </script>
+</body></html>"##;
+    let tmp = std::env::temp_dir().join(format!(
+        "impeccable-measure-align-marker-reveal-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, html).expect("write temp fixture");
+    let url = file_url(&tmp.canonicalize().expect("canonicalize"));
+
+    let mut page = browser.new_page().expect("page");
+    page.set_viewport(Viewport { width: 1280, height: 600 }).expect("viewport");
+    page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
+    settle(&mut page);
+    let m = instruments::measure(&mut page, &url, "align", &Options::default()).expect("measure");
+    let diag = page
+        .evaluate_value(
+            r#"(() => {
+              const s = document.getElementById('below-fold');
+              const h2 = document.querySelector('#split-head h2');
+              const p = document.querySelector('#split-head p');
+              return {
+                opacity: getComputedStyle(s).opacity,
+                h2: h2.getBoundingClientRect().toJSON(),
+                p: p.getBoundingClientRect().toJSON(),
+              };
+            })()"#,
+        )
+        .unwrap_or_default();
+    page.close();
+    browser.close();
+    let _ = std::fs::remove_file(&tmp);
+
+    // 1. `#bad-step` `::before` marker box vs heading MUST flag `align.centre-y`;
+    //    `#good-step` (`align-items: center`) MUST stay silent.
+    let marker_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.centre-y").collect();
+    assert_eq!(marker_hits.len(), 1, "expected only #bad-step align.centre-y: {:#?}", m.findings);
+    assert!(marker_hits[0].subject.selector.contains("bad-step"), "unexpected marker hit: {:#?}", marker_hits[0]);
+
+    // 2. `#below-fold` scroll-reveal section MUST be revealed by `reveal_sweep`
+    //    and `#split-head` flex-end split header MUST flag `align.top`.
+    assert_eq!(diag.get("opacity").and_then(|v| v.as_str()), Some("1"), "expected #below-fold revealed: {diag}");
+    let split_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.top").collect();
+    assert_eq!(split_hits.len(), 1, "expected #split-head align.top after reveal_sweep (diag={diag}): {:#?}", m.findings);
+    assert!(split_hits[0].subject.selector.contains("split-head"), "unexpected split hit: {:#?}", split_hits[0]);
+}
