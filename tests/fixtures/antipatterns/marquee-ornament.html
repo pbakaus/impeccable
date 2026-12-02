@@ -33,10 +33,14 @@
     .banner { position: relative; width: 640px; height: 40px; line-height: 40px; padding: 0 16px; overflow: hidden; background: #eef2ff; }
     .pass-sheen::before { content: ""; position: absolute; top: 0; left: 0; width: 200px; height: 40px; background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.7) 50%, rgba(255, 255, 255, 0) 100%); animation: fixture-flow 4s linear infinite; }
     .flag-ticker::before { content: "Sale \2022  New arrivals \2022  Free returns \2022 "; display: inline-block; white-space: nowrap; animation: fixture-flow 20s linear infinite; }
+    .painting { position: relative; width: 640px; height: 140px; overflow: hidden; background: #dbeafe; }
+    .pass-gulls { position: absolute; left: 0; top: 0; width: 120px; height: 40px; animation: fixture-gull-drift 28s linear infinite; }
+    .pass-gulls i { display: inline-block; width: 24px; height: 12px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 12'%3E%3Cpath d='M0 8 Q6 2 12 8 Q18 2 24 8' fill='none' stroke='%231e293b' stroke-width='2'/%3E%3C/svg%3E"); background-size: contain; background-repeat: no-repeat; }
     @keyframes fixture-flow { 0% { transform: translateX(-48%); } 100% { transform: translateX(48%); } }
     @keyframes fixture-crawl { from { transform: translateX(0); } to { transform: translateX(-50%); } }
     @keyframes fixture-wave { 0% { transform: translate(0); } 100% { transform: translate(-50%); } }
     @keyframes fixture-sweep { 0% { transform: translate(-120%); } 100% { transform: translate(220%); } }
+    @keyframes fixture-gull-drift { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }
   </style>
 </head>
 <body>
@@ -64,5 +68,8 @@
 
   <h2>Pass: a highlight sweeping across a pill</h2>
   <span class="pill">Human curation<span class="pass-sweep" aria-hidden="true"></span></span>
+
+  <h2>Pass: a diagonal ambient drift across a painting</h2>
+  <div class="painting"><div class="pass-gulls" aria-hidden="true"><i></i><i></i><i></i></div></div>
 </body>
 </html>

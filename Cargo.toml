@@ -28,6 +28,7 @@ impeccable-context = { path = "crates/context" }
 impeccable-hook = { path = "crates/hook" }
 impeccable-comp = { path = "crates/comp" }
 impeccable-comp-verbs = { path = "crates/comp-verbs" }
+impeccable-shot = { path = "crates/shot" }
 impeccable-agents = { path = "crates/agents" }
 impeccable-bundle = { path = "crates/bundle" }
 impeccable-account = { path = "crates/account" }
