@@ -149,7 +149,7 @@ Output the full report in chat FIRST, before persistence. Never compose it only 
 
 ### Since Last Run
 
-Only if an earlier non-closed (`closed: true` excluded) `.impeccable/critique/*.md` matches `target_identity`: open it ONLY after delivering the report (never alters scores/findings). Check each earlier `All Findings` row (or Priority Issues for legacy snapshots) against current code or rendered state; list each ID as `fixed`, `partly fixed`, `still open`, or `unchecked`.
+Select the newest `.impeccable/critique/*.md` matching `target_identity`; skip this comparison if none exists or it says `closed: true`. Open it ONLY after delivering the report (never alters scores/findings). Check each earlier `All Findings` row (or Priority Issues for legacy snapshots) against current code or rendered state; list each ID as `fixed`, `partly fixed`, `still open`, or `unchecked`.
 
 ### Persist the Snapshot
 
