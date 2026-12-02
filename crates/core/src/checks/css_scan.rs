@@ -3568,6 +3568,13 @@ mod tests {
             "@keyframes prefixed-nudge { from { -webkit-transform: translateX(0); transform: translateX(0); } to { -webkit-transform: translateX(-12%); transform: translateX(-12%); } }"
         )
         .is_empty());
+        // 6. Unrelated custom properties after/before `transform` do not overwrite its reading.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes with-custom-prop { from { transform: translateX(0%); --child-transform: translateY(0%); } to { transform: translateX(-100%); --child-transform: translateY(-80%); } }"
+            ),
+            vec!["with-custom-prop".to_string()]
+        );
     }
 
     #[test]

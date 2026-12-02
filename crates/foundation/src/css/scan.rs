@@ -488,15 +488,55 @@ fn scan_decl_translates(decl: &str) -> (Option<f64>, Option<f64>) {
     (has_x.then_some(sum_x), has_y.then_some(sum_y))
 }
 
+fn strip_leading_ws_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("/*") {
+            match rest.find("*/") {
+                Some(end) => s = &rest[end + 2..],
+                None => return "",
+            }
+        } else {
+            return s;
+        }
+    }
+}
+
+/// If `decl` is a `transform` (or vendor-prefixed `*-transform`) declaration,
+/// return its value slice; unrelated properties (including `--custom` vars)
+/// return `None` so they cannot contribute to or overwrite the step's transform.
+fn transform_decl_value(decl: &str) -> Option<&str> {
+    let (raw_prop, value) = decl.split_once(':')?;
+    let mut prop = strip_leading_ws_and_comments(raw_prop);
+    if let Some(c) = prop.find("/*") {
+        prop = &prop[..c];
+    }
+    let prop = prop.trim();
+    if prop.eq_ignore_ascii_case("transform")
+        || prop.eq_ignore_ascii_case("-webkit-transform")
+        || prop.eq_ignore_ascii_case("-moz-transform")
+        || prop.eq_ignore_ascii_case("-ms-transform")
+        || prop.eq_ignore_ascii_case("-o-transform")
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
+
 /// Read the effective `(x, y)` percentage translation of one keyframe step
-/// block: chained `translate*()` functions inside one declaration sum together,
-/// while a later declaration (e.g. `transform` after `-webkit-transform`)
-/// overrides an earlier one.
+/// block: chained `translate*()` functions inside one `transform` declaration
+/// sum together, while a later `transform` declaration (e.g. `transform` after
+/// `-webkit-transform`) overrides an earlier one. Unrelated properties (such as
+/// `--child-transform`) are ignored.
 fn collect_step_translates(step: &str, x_pct: &mut Vec<f64>, y_pct: &mut Vec<f64>) {
     let mut step_x: Option<f64> = None;
     let mut step_y: Option<f64> = None;
     for decl in step.split(';') {
-        let (dx, dy) = scan_decl_translates(decl);
+        let Some(value) = transform_decl_value(decl) else {
+            continue;
+        };
+        let (dx, dy) = scan_decl_translates(value);
         if dx.is_some() || dy.is_some() {
             step_x = dx;
             step_y = dy;
