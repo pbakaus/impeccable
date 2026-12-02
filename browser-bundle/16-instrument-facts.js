@@ -154,15 +154,24 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
     // label text (e.g. `■ CRITICAL`, `▲ WARN`): measure the icon's drawn ink
     // separately so `align.centre-y` checks it against the label's cap middle.
     let outLines = lines;
+    let outBaseline = baseline;
+    let outCapH = mH.actualBoundingBoxAscent;
+    let outXH = mx.actualBoundingBoxAscent;
+    let outFontSize = parseFloat(fcs.fontSize) || 16;
     if (first && lines.length === 1 && ICON_GLYPH.test(first.ch) && trimmed.length > first.ch.length + 1 && /^\s/.test(trimmed.slice(first.ch.length))) {
+      const fA1 = first.m.fontBoundingBoxAscent || 0, fD1 = first.m.fontBoundingBoxDescent || 0;
+      const firstH = first.q.bottom - first.q.top;
+      const firstBase = first.q.top + (fA1 + fD1 > 0 ? firstH * fA1 / (fA1 + fD1) : firstH * 0.8);
       const l = first.q.left - first.m.actualBoundingBoxLeft;
       const r = first.q.left + first.m.actualBoundingBoxRight;
-      const t = baseline - first.m.actualBoundingBoxAscent;
-      const b = baseline + first.m.actualBoundingBoxDescent;
+      const t = firstBase - first.m.actualBoundingBoxAscent;
+      const b = firstBase + first.m.actualBoundingBoxDescent;
       if (r - l >= 1 && b - t >= 1) {
         // Find the first non-whitespace character after the leading icon so
         // the label rect starts on the word itself, disjoint from the icon.
         let labelLeft = first.q.right;
+        let labelRect = null;
+        let labelNode = null;
         let seenIcon = false;
         for (const n of nodes) {
           const s = n.data;
@@ -176,13 +185,26 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
             if (/\s/.test(ch)) continue;
             if (!seenIcon) { seenIcon = true; continue; }
             const q = charRect(n, start, len);
-            if (q) { labelLeft = q.left; break; }
+            if (q) { labelLeft = q.left; labelRect = q; labelNode = n; break; }
           }
-          if (seenIcon && labelLeft > first.q.right) break;
+          if (seenIcon && labelRect) break;
         }
         if (labelLeft > r && L0.right - labelLeft >= 2) {
           drawn.push([idOf.get(blk), { rect: rect(l, t, r, b), how: 'glyph ink' }]);
-          outLines = [{ left: labelLeft, right: L0.right, top: L0.top, bottom: L0.bottom }];
+          const lTop = labelRect ? labelRect.top : L0.top;
+          const lBot = labelRect ? labelRect.bottom : L0.bottom;
+          outLines = [{ left: labelLeft, right: L0.right, top: lTop, bottom: lBot }];
+          if (labelNode && labelNode.parentElement) {
+            const lcs = getComputedStyle(labelNode.parentElement);
+            ctx.font = font(lcs);
+            const lmH = ctx.measureText('H'), lmx = ctx.measureText('x');
+            const lfA = lmH.fontBoundingBoxAscent || 0, lfD = lmH.fontBoundingBoxDescent || 0;
+            const lh = lBot - lTop;
+            outBaseline = lTop + (lfA + lfD > 0 ? lh * lfA / (lfA + lfD) : lh * 0.8);
+            outCapH = lmH.actualBoundingBoxAscent;
+            outXH = lmx.actualBoundingBoxAscent;
+            outFontSize = parseFloat(lcs.fontSize) || 16;
+          }
         }
       }
     }
@@ -211,10 +233,10 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
       first: strip(first),
       first_letter: strip(firstLetter),
       last,
-      baseline,
-      cap_height: mH.actualBoundingBoxAscent,
-      x_height: mx.actualBoundingBoxAscent,
-      font_size: parseFloat(fcs.fontSize) || 16,
+      baseline: outBaseline,
+      cap_height: outCapH,
+      x_height: outXH,
+      font_size: outFontSize,
     }]);
   }
 

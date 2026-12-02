@@ -201,7 +201,7 @@ fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
   svg.chart { width: 100%; height: 140px; display: block; }
   .legend { display: flex; gap: 10px; align-items: center; margin-top: 20px; background: #121720; border: 1px solid #263244; padding: 6px 10px; width: 380px; }
   .legend > span { display: block; }
-  .swatch { font-size: 13px; vertical-align: -2px; }
+  .swatch { font-size: 13px; vertical-align: -3px; }
 </style></head><body>
   <div class="grid">
     <!-- 1. Anchored chart frame recessed ~11px inside viewBox right edge -> MUST flag align.right -->
@@ -327,9 +327,9 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
   .steps > li.bad h3 { padding-top: 2px; }
   .reveal { opacity: 0; transition: none; margin-top: 40px; }
   .reveal.is-visible { opacity: 1; }
-  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 920px; }
+  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 560px; }
   .rooms-head h2 { margin: 0; font: 400 50px/1.25 serif; white-space: nowrap; }
-  .rooms-head p { margin: 0; width: 440px; font: 400 18px/1.35 serif; }
+  .rooms-head p { margin: 0; min-width: 240px; font: 400 18px/1.35 serif; white-space: nowrap; }
 </style></head><body>
   <ol class="steps">
     <li class="bad" id="bad-step"><div><h3>Point it at your collector</h3></div></li>
@@ -341,8 +341,8 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
 
   <section class="reveal" id="below-fold">
     <div class="rooms-head" id="split-head">
-      <h2>Rooms with names</h2>
-      <p>Fourteen rooms across four levels.<br>No two share the same light or floor.<br>Each looks out onto the quiet gulf.</p>
+      <h2>Rooms</h2>
+      <p>Line one here.<br>Line two here.<br>Line three here.</p>
     </div>
   </section>
 
@@ -366,6 +366,20 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
     page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
     settle(&mut page);
     let m = instruments::measure(&mut page, &url, "align", &Options::default()).expect("measure");
+    let diag = page
+        .evaluate_value(
+            r#"(() => {
+              const s = document.getElementById('below-fold');
+              const h2 = document.querySelector('#split-head h2');
+              const p = document.querySelector('#split-head p');
+              return {
+                opacity: getComputedStyle(s).opacity,
+                h2: h2.getBoundingClientRect().toJSON(),
+                p: p.getBoundingClientRect().toJSON(),
+              };
+            })()"#,
+        )
+        .unwrap_or_default();
     page.close();
     browser.close();
     let _ = std::fs::remove_file(&tmp);
@@ -378,7 +392,8 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
 
     // 2. `#below-fold` scroll-reveal section MUST be revealed by `reveal_sweep`
     //    and `#split-head` flex-end split header MUST flag `align.top`.
+    assert_eq!(diag.get("opacity").and_then(|v| v.as_str()), Some("1"), "expected #below-fold revealed: {diag}");
     let split_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.top").collect();
-    assert_eq!(split_hits.len(), 1, "expected #split-head align.top after reveal_sweep: {:#?}", m.findings);
+    assert_eq!(split_hits.len(), 1, "expected #split-head align.top after reveal_sweep (diag={diag}): {:#?}", m.findings);
     assert!(split_hits[0].subject.selector.contains("split-head"), "unexpected split hit: {:#?}", split_hits[0]);
 }
