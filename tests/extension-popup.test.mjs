@@ -390,10 +390,11 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   const switchTo = async (id, next = at) => { front = id; at = next; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // The tab in front commits another address.
   const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
+  const reload = async () => { for (const listener of updated) listener(front, { status: 'complete' }); await tick(); };
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, moveFront, close };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -1052,6 +1053,17 @@ test('Scan’s Views lens draws the five views of the front tab, lays one over t
     { action: 'views-clear', tabId: 1, dataUrl: undefined },
   ]);
   assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+// Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
+test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
+  const drawn = [{ kind: 'gray', dataUrl: 'data:image/webp;base64,gray' }];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
+  await h.press('scan');
+  await h.press('lens-views');
+  await h.reload();
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.sent.filter((m) => m.action === 'views').length, 2);
 });
 
 test('Scan’s Views lens says so when the page could not be drawn', async () => {

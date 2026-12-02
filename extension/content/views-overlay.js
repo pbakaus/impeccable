@@ -55,17 +55,22 @@
     capturing = null;
   }
 
+  // The frame a show waits for, so a hide that comes first keeps it hidden.
+  let showing = 0;
   function show(dataUrl) {
     mount();
     cover.src = dataUrl;
-    requestAnimationFrame(() => cover?.classList.add('on'));
+    cancelAnimationFrame(showing);
+    showing = requestAnimationFrame(() => cover?.classList.add('on'));
   }
 
   function hide() {
+    cancelAnimationFrame(showing);
     cover?.classList.remove('on');
   }
 
   function clear() {
+    cancelAnimationFrame(showing);
     host?.remove();
     quiet?.remove();
     capturing?.remove();
