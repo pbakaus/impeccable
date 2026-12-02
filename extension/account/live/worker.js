@@ -225,8 +225,9 @@ export function serveLive({ session, chosen, panel }) {
         await run((signal) => drawVariants({ context, pick: picked }, { request, signal }), { draw: id });
       } else if (message?.redraw) {
         const { variant, reasons, previous, id } = message.redraw;
-        // One redraw a variant at most, and none after the server said no more.
-        if (!pick || noMore || redrawn.has(variant) || !receipts.has(variant) || !directions.has(variant)) { post({ redraw: variant, draw: id, failed: 'too-many' }); return; }
+        // One redraw a variant at most, and none after the server said no more; a variant the stream never named fails.
+        if (!pick || !receipts.has(variant) || !directions.has(variant)) { post({ redraw: variant, draw: id, failed: 'failed' }); return; }
+        if (noMore || redrawn.has(variant)) { post({ redraw: variant, draw: id, failed: 'too-many' }); return; }
         redrawn.add(variant);
         const direction = directions.get(variant);
         await run((signal) => redrawVariant({ pick, variant, receipt: receipts.get(variant), reasons, previous, direction, context }, { request, signal }), { redraw: variant, draw: id });
