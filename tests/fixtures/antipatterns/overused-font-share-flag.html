@@ -5,26 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Overused font share: should flag (browser-only)</title>
   <!--
-    The same page with thirty word labels in Inter instead of step numbers.
-    Inter is still the most used face by element and now sets about one
+    The same page with thirty word labels in Montserrat instead of step numbers.
+    Montserrat is still the most used face by element and now sets about one
     character in nine of the visible text, so the finding stands, with the
-    element share in its snippet as before. The page loads its Inter
+    element share in its snippet as before. The page loads its Montserrat
     (a 644-byte blank face generated for this fixture, so no host font
     decides anything): a face the browser never loaded is taste call
     r12-t2's stand-down, pinned by overused-font-never-loaded.html.
   -->
   <style>
-    @font-face { font-family: Inter; src: url(data:font/ttf;base64,AAEAAAAKAIAAAwAgT1MvMkT/RC0AAAEoAAAAYGNtYXAADABzAAABkAAAADRnbHlm99FWagAAAcwAAAAaaGVhZC95aigAAACsAAAANmhoZWEFegH3AAAA5AAAACRobXR4A1IAZAAAAYgAAAAIbG9jYQANAA0AAAHEAAAABm1heHAABAAGAAABCAAAACBuYW1lCknrQAAAAegAAABycG9zdAAHAAAAAAJcAAAAJgABAAAAAQAAppC28V8PPPUAAwPoAAAAAOcFk0YAAAAA5wWTRgBkAAAB9AK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYAGQAZAH0AAEAAAAAAAAAAAAAAAAAAAACAAEAAAACAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwGpAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAACAAIAMgAAAAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWABkAPoAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQAIAAAAAQABAABAAAAIP//AAAAIP///+EAAQAAAAAAAAANAA0AAAABAGQAAAH0ArwAAwAAMxEhEWQBkAK8/UQAAAAAAAAEADYAAQAAAAAAAQANAAAAAQAAAAAAAgAHAA0AAwABBAkAAQAaABQAAwABBAkAAgAOAC5GaXh0dXJlIEJsYW5rUmVndWxhcgBGAGkAeAB0AHUAcgBlACAAQgBsAGEAbgBrAFIAZQBnAHUAbABhAHIAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAADAAA=) format("truetype"); }
+    @font-face { font-family: Montserrat; src: url(data:font/ttf;base64,AAEAAAAKAIAAAwAgT1MvMkT/RC0AAAEoAAAAYGNtYXAADABzAAABkAAAADRnbHlm99FWagAAAcwAAAAaaGVhZC95aigAAACsAAAANmhoZWEFegH3AAAA5AAAACRobXR4A1IAZAAAAYgAAAAIbG9jYQANAA0AAAHEAAAABm1heHAABAAGAAABCAAAACBuYW1lCknrQAAAAegAAABycG9zdAAHAAAAAAJcAAAAJgABAAAAAQAAppC28V8PPPUAAwPoAAAAAOcFk0YAAAAA5wWTRgBkAAAB9AK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYAGQAZAH0AAEAAAAAAAAAAAAAAAAAAAACAAEAAAACAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwGpAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAACAAIAMgAAAAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWABkAPoAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQAIAAAAAQABAABAAAAIP//AAAAIP///+EAAQAAAAAAAAANAA0AAAABAGQAAAH0ArwAAwAAMxEhEWQBkAK8/UQAAAAAAAAEADYAAQAAAAAAAQANAAAAAQAAAAAAAgAHAA0AAwABBAkAAQAaABQAAwABBAkAAgAOAC5GaXh0dXJlIEJsYW5rUmVndWxhcgBGAGkAeAB0AHUAcgBlACAAQgBsAGEAbgBrAFIAZQBnAHUAbABhAHIAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAADAAA=) format("truetype"); }
     body { margin: 0; padding: 24px 40px; width: 1000px; color: #1a1a1a; background: #fff; font: 16px/24px Georgia, serif; }
     h1 { font-size: 32px; line-height: 40px; margin: 0 0 16px; }
     .tags { display: flex; flex-wrap: wrap; gap: 8px; width: 720px; margin: 0 0 24px; }
-    .tags span { display: block; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 4px; font: 12px/16px Inter, sans-serif; }
+    .tags span { display: block; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 4px; font: 12px/16px Montserrat, sans-serif; }
     p { width: 640px; margin: 0 0 16px; }
-    .drawer { display: none; width: 640px; font-family: Inter, sans-serif; }
+    .drawer { display: none; width: 640px; font-family: Montserrat, sans-serif; }
   </style>
 </head>
 <body>
-  <h1>Flag: Inter sets thirty labels over Georgia copy</h1>
+  <h1>Flag: Montserrat sets thirty labels over Georgia copy</h1>
   <div class="tags">
     <span>Platform</span>
     <span>Agents</span>
@@ -66,8 +66,8 @@
   <p>Search reads every field, including the notes people leave in the margins, and it returns the record with the matching words marked so a reader can see at a glance why it came up in the first place.</p>
   <p>Support answers in writing within a working day, and every answer is kept with the record it was about, so the next person to ask the same question finds the answer already waiting where they looked.</p>
 
-  <!-- Not rendered: a closed drawer whose copy is set in Inter. It counts as
-       Inter text elements, and its characters are not weighed. -->
+  <!-- Not rendered: a closed drawer whose copy is set in Montserrat. It counts as
+       Montserrat text elements, and its characters are not weighed. -->
   <nav class="drawer">
     <a href="#x">The workspace keeps every draft, review and decision in one place, so a team that picks up a project after a month away can read how it got to where it is without asking anyone who was there at the time.</a>
     <a href="#x">Each record carries its own history. A change shows who made it and what it replaced, and a reviewer can step back through the versions one at a time until the point where the numbers stopped adding up.</a>

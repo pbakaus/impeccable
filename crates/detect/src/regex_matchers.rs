@@ -1723,25 +1723,9 @@ re!(
     )
 );
 static OVERUSED_FONT_RE: Lazy<Regex> = Lazy::new(|| {
-    let names = [
-        "Inter",
-        "Roboto",
-        "Open Sans",
-        "Lato",
-        "Montserrat",
-        "Arial",
-        "Helvetica",
-        "Fraunces",
-        "Geist Sans",
-        "Geist Mono",
-        "Geist",
-        "Mona Sans",
-        "Plus Jakarta Sans",
-        "Space Grotesk",
-        "Recoleta",
-        "Instrument Sans",
-        "Instrument Serif",
-    ];
+    // Longest first, so `geist sans` wins the alternation over `geist`.
+    let mut names = OVERUSED_FONTS.to_vec();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let alts: Vec<String> = names.iter().map(|n| ci(n)).collect();
     Regex::new(&format!(
         "{}{WS}*:{WS}*['\"]?({}){B}",
@@ -3126,6 +3110,15 @@ pub fn analyzer_rule_id(i: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overused_font_regex_reads_the_one_list() {
+        let f = |line: &str| run("overused-font", line);
+        assert_eq!(f("font-family: Newsreader").len(), 1);
+        assert!(f("font-family: Inter, sans-serif").is_empty());
+        assert!(f("font-family: 'Cormorant Garamond'")[0].contains("Cormorant Garamond"));
+        assert!(f("font-family: \"Geist Sans\"")[0].contains("Geist Sans"));
+    }
 
     fn run(id: &str, line: &str) -> Vec<String> {
         let mut out = vec![];

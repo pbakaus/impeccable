@@ -1,5 +1,5 @@
 /* Live rule beside a stale one, a stale next-line, and a live next-line. */
-.brand { font-family: Inter, sans-serif; } /* impeccable-disable-line overused-font, bounce-easing */
+.brand { font-family: Montserrat, sans-serif; } /* impeccable-disable-line overused-font, bounce-easing */
 
 /* The next line eases out. It does not bounce. */
 /* impeccable-disable-next-line bounce-easing */

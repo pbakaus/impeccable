@@ -2,6 +2,6 @@
   "detector": {
     "ignoreRules": ["pulsing-dot"],
     "ignoreFiles": ["src/vendor/**"],
-    "ignoreValues": [{ "rule": "overused-font", "value": "Inter" }]
+    "ignoreValues": [{ "rule": "overused-font", "value": "Montserrat" }]
   }
 }

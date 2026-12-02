@@ -31,6 +31,8 @@
     h1 { margin: 0 0 24px; font-size: 48px; line-height: 1.1; }
     h2 { margin: 0 0 8px; font-size: 22px; line-height: 1.2; }
     p { margin: 0; font-size: 16px; color: #374151; }
+    .face-newsreader { font-family: Newsreader, serif; }
+    .face-instrument-sans { font-family: 'Instrument Sans', sans-serif; }
     .face-inter { font-family: Inter, sans-serif; }
     .face-geist { font-family: Geist, sans-serif; }
     .face-montserrat { font-family: Montserrat, sans-serif; }
@@ -52,8 +54,12 @@
     <section class="col" data-col="flag">
       <p class="col-label">Should flag</p>
       <article>
-        <h2>Overused Inter</h2>
-        <p class="face-inter">Inter is the primary face on this block, so overused-font should name it.</p>
+        <h2>Overused Newsreader</h2>
+        <p class="face-newsreader">Newsreader is the primary face on this block, so overused-font should name it.</p>
+      </article>
+      <article>
+        <h2>Overused Instrument Sans</h2>
+        <p class="face-instrument-sans">Instrument Sans is the primary face on this block, so overused-font should name it.</p>
       </article>
       <article>
         <h2>Overused Geist</h2>
@@ -70,6 +76,10 @@
     </section>
     <section class="col" data-col="pass">
       <p class="col-label">Should pass</p>
+      <article>
+        <h2>Inter is off the list</h2>
+        <p class="face-inter">Inter was removed from the list, so it is a fine primary face and overused-font stays quiet.</p>
+      </article>
       <article>
         <h2>Canonical System Stack</h2>
         <p class="face-system-shorthand">Roboto sits after Apple and Segoe UI faces in this stack, so it is a fallback, not the primary.</p>

@@ -92,21 +92,21 @@ fn overused_font_stands_down_for_a_face_that_sets_next_to_no_text() {
     let Some(engine) = engine() else { return };
     let port = serve();
 
-    // Thirty two-digit numbers in Inter over eight Georgia paragraphs, and a
-    // closed drawer of Inter copy: about 3% of the visible characters.
+    // Thirty two-digit numbers in Montserrat over eight Georgia paragraphs, and a
+    // closed drawer of Montserrat copy: about 3% of the visible characters.
     let pass = findings(&engine, port, "overused-font-share-pass.html", "overused-font");
-    assert_eq!(pass, vec![], "Inter sets next to none of the visible text");
+    assert_eq!(pass, vec![], "Montserrat sets next to none of the visible text");
 
-    // Thirty word labels in Inter: about 11%, and the element share stands.
+    // Thirty word labels in Montserrat: about 11%, and the element share stands.
     let flag = findings(&engine, port, "overused-font-share-flag.html", "overused-font");
     assert_eq!(flag.len(), 1, "{flag:?}");
-    assert_eq!(flag[0].0, "Primary font: inter (79% of text)", "{flag:?}");
+    assert_eq!(flag[0].0, "Primary font: montserrat (79% of text)", "{flag:?}");
 }
 
 /// Taste call r12-t2: the same thirty labels on a page whose only Recoleta
 /// `@font-face` fails to load, and which no test host installs, set their
 /// text in a fallback, so Recoleta is not reported as the page's face. `overused-font-share-flag.html`,
-/// which loads its Inter, is the should-flag twin above.
+/// which loads its Montserrat, is the should-flag twin above.
 #[test]
 fn overused_font_stands_down_for_a_face_the_browser_never_loaded() {
     let Some(engine) = engine() else { return };
