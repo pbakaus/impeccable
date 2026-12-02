@@ -286,7 +286,8 @@ pub fn node_error(syscall: &str, p: &str, err: &std::io::Error) -> String {
 /// EACCES there); `None` for any other message, including a line that
 /// already wraps one. Coding agents' sandboxes refuse these writes (Cursor
 /// any `.cursor` dir, Codex `.agents` and `.codex`), so neither a retry nor
-/// a newer CLI gets past them (#1785).
+/// a newer CLI gets past them (#1785). `node_error` spells a refused read
+/// the same way, so use it only where the failed call was a write.
 pub fn write_denied_advice(message: &str) -> Option<String> {
     let rest = message.strip_prefix("EACCES: permission denied, ")?;
     let path = rest.split_once(" '")?.1.strip_suffix('\'')?;

@@ -451,7 +451,7 @@ impl BundleError {
             BundleError::Download(e) => format!("Could not download skill bundle: {e}"),
             BundleError::Verify(e) => format!("{}{e}", bundle_signature::ERROR_PREFIX),
             BundleError::Unpack(e) => format!("Could not unpack skill bundle: {}", util::with_write_denied_advice(e)),
-            BundleError::Local(e) => util::with_write_denied_advice(e),
+            BundleError::Local(e) => e.clone(),
             BundleError::Outage { host, status } => match host_owner(host) {
                 (owner, Some(page)) => format!("Could not download skill bundle: {owner}'s downloads are failing right now (HTTP {status} from {host}); see {page}"),
                 (owner, None) => format!("Could not download skill bundle: {owner} is failing right now (HTTP {status})"),
@@ -473,15 +473,14 @@ impl std::fmt::Display for BundleError {
         match self {
             BundleError::Download(e) => write!(f, "Could not download skill bundle: {e}{RETRY}"),
             BundleError::Verify(e) => write!(f, "{}{e}{RETRY}", bundle_signature::ERROR_PREFIX),
-            // A refused write fails the same way on every retry (#1785).
+            // A refused write fails the same way on every retry (#1785). Here
+            // that shape only comes from writing into the staging dir; a local
+            // bundle's can come from reading the person's own archive.
             BundleError::Unpack(e) => match util::write_denied_advice(e) {
                 Some(advice) => write!(f, "Could not unpack skill bundle: {e}. Nothing was installed. {advice}"),
                 None => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
             },
-            BundleError::Local(e) => match util::write_denied_advice(e) {
-                Some(advice) => write!(f, "{e}. Nothing was installed. {advice}"),
-                None => f.write_str(e),
-            },
+            BundleError::Local(e) => f.write_str(e),
             BundleError::Outage { host, status } => match host_owner(host) {
                 ("impeccable.style", _) => write!(
                     f,
@@ -1353,6 +1352,8 @@ mod tests {
         // Anything else keeps the retry advice, and a line that already wraps the error is left alone.
         assert!(BundleError::Unpack("No space left on device (os error 28)".into()).to_string().contains("retry or update the CLI"));
         assert_eq!(util::write_denied_advice(&format!("Install failed: {eperm}")), None);
+        // A local bundle's failure can be a refused read of the person's own archive, so it gets no write advice.
+        assert_eq!(BundleError::Local(eperm.clone()).to_string(), eperm);
     }
 
     #[test]
