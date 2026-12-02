@@ -473,14 +473,23 @@ struct Status {
     error: Option<String>,
     device: Option<String>,
     page: Option<String>,
-    /// Who is taking it: name and role, as the service names them.
-    persona: Option<(String, String)>,
+    /// Who is taking it: name, and role when the persona has one.
+    persona: Option<(String, Option<String>)>,
 }
 
-/// A journey answer's persona, `{slug, name, role}`, as name and role.
-fn persona_of(v: &Value) -> Option<(String, String)> {
+/// A journey answer's persona, `{slug, name, role}`: name, and role when it
+/// has one. Null (a preset walk, a cast not read yet) is none.
+fn persona_of(v: &Value) -> Option<(String, Option<String>)> {
     let p = v.get("persona")?;
-    Some((plain(p["name"].as_str()?), plain(p["role"].as_str()?)))
+    Some((plain(p["name"].as_str()?), p["role"].as_str().map(plain)))
+}
+
+/// "Mira (Returning shopper)", or "Mira" with no role.
+fn named(name: &str, role: Option<&str>) -> String {
+    match role {
+        Some(role) => format!("{name} ({role})"),
+        None => name.to_string(),
+    }
 }
 
 fn outcome_shape(v: &Value) -> bool {
@@ -823,8 +832,8 @@ fn journey(
     ctx.page = Some(page.clone());
 
     // The persona the service named, the one it picked included; else the slug asked for.
-    let named = persona_of(&started).map(|(name, role)| format!("{name} ({role})"));
-    let who = match &named {
+    let picked = persona_of(&started).map(|(name, role)| named(&name, role.as_deref()));
+    let who = match &picked {
         Some(n) => n.as_str(),
         None if persona == ANYONE => "one of the app's personas",
         None => persona,
@@ -1287,7 +1296,7 @@ fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, S
     let answer = door.get(&format!("{PERSONAS}?{query}"))?;
     let list = answer["personas"]
         .as_array()
-        .filter(|list| list.iter().all(|p| p["slug"].is_string() && p["name"].is_string() && p["role"].is_string()))
+        .filter(|list| list.iter().all(|p| p["slug"].is_string() && p["name"].is_string() && (p["role"].is_null() || p["role"].is_string())))
         .ok_or(Stop::Outdated)?;
     if say.json {
         say.out(io, &answer.to_string());
@@ -1302,7 +1311,8 @@ fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, S
     let width = list.iter().map(|p| text(p, "slug").len()).max().unwrap_or(0);
     for p in list {
         let slug = say.bold(&format!("{:width$}", text(p, "slug")));
-        say.out(io, &format!("  {slug}  {}, {}", text(p, "name"), text(p, "role")));
+        let role = p["role"].as_str().map_or(String::new(), |r| format!(", {}", plain(r)));
+        say.out(io, &format!("  {slug}  {}{role}", text(p, "name")));
     }
     say.out(io, &say.dim("Pick one with --as <slug>."));
     Ok(0)

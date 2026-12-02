@@ -3761,10 +3761,12 @@ Requests, all on the account service with the CLI grant:
   pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
   `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
-  device, page, persona}`, where `persona` is `{slug, name, role}`; the
-  status answer carries it too.
+  device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
+  null when the persona has none; `persona` null for a preset walk, when the
+  CLI names the slug it asked for); the status answer carries it too.
 - `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
-  [{slug, name, role, device?}]}`.
+  [{slug, name, role, device?}]}`; `app` is required, and the refusals are
+  those of `/cli/v1/workflows`.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.

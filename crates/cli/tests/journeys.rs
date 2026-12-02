@@ -206,11 +206,14 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
     answer(&fake, "GET", "/cli/v1/personas", 200, json!({ "personas": [
         { "slug": "mira", "name": "Mira", "role": "Returning shopper" },
         { "slug": "dana", "name": "Dana", "role": "First-time buyer", "device": "mobile" },
+        { "slug": "sam", "name": "Sam", "role": null },
     ] }));
     let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(said.contains("Mira, Returning shopper") && said.contains("Dana, First-time buyer"), "{said}");
+    // A persona whose card has no role is still listed, by name.
+    assert!(said.contains("Sam") && !said.contains("Sam,"), "{said}");
     answer(&fake, "GET", "/cli/v1/workflows", 200, json!({ "errands": [] }));
     let out = impeccable(&env, &["journeys", "saved", "--repo", "acme/storefront"]).output().unwrap();
     let listed = String::from_utf8_lossy(&out.stdout).to_string();
