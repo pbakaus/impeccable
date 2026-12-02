@@ -1024,7 +1024,7 @@ fn filter_inline_ignored_edits(
                 &ignores,
             )
         });
-        if !ignored && e.start <= source.len() {
+        if !ignored && e.start <= source.len() && source.is_char_boundary(e.start) {
             if let Some(open_brace) = source[..e.start].rfind('{') {
                 if !source[open_brace..e.start].contains('}') {
                     let rule_line = crate::edit::line_of_offset(source, open_brace);
@@ -2282,5 +2282,13 @@ body { background: #0a0a16; color: #fff; }
             diff_no_nl.contains("\\ No newline at end of file"),
             "unified_diff must mark unterminated EOF lines: {diff_no_nl}"
         );
+
+        // 8. Multi-byte UTF-8 class name ending an edit span must not panic under `impeccable-disable` checks.
+        let unicode_html = r#"<!doctype html><html><body>
+<!-- impeccable-disable-next-line dark-glow -->
+<h1 class="bg-gradient-to-r from-blue-500 to-pink-500 bg-clip-text text-transparent 标题">Hello</h1>
+</body></html>"#;
+        let (out_u, _) = process_source(unicode_html, "unicode-class.html", "html", Some(&all_allowed_rules()));
+        assert!(out_u.contains("标题"), "unicode class edit must not panic and preserve unicode class: {out_u}");
     }
 }

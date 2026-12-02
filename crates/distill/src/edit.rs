@@ -60,7 +60,11 @@ pub struct RunSummary {
 /// Compute 1-based line number for byte `offset` in `source`.
 pub fn line_of_offset(source: &str, offset: usize) -> usize {
     let clamped = offset.min(source.len());
-    source[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
+    source.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
 }
 
 /// Expand a byte range `start..end` to consume its surrounding line when the
