@@ -8,6 +8,7 @@
 //! the corpus can graduate into a rule.
 
 pub mod align;
+pub mod layout;
 
 use crate::browser::dom::Dom;
 use crate::instruments::{Measurement, Target};

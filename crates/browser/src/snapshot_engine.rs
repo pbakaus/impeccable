@@ -36,9 +36,12 @@ use crate::cdp::{CdpError, CdpResult, Page, NATIVES_JS};
 /// `browser-bundle/15-snapshot.js` — the page-measurement producer. It defines
 /// `const __impeccableSnapshot = {...}` plus its helpers; [`ensure_snapshot_js`]
 /// wraps it so it installs `window.__impeccableSnapshot` once per page.
+/// `16-instrument-facts.js` adds `instrumentFacts(capture)`, the instruments'
+/// geometry pass (`crate::instruments`), the same file the extension ships.
 const SNAPSHOT_JS: &str = concat!(
     include_str!("../../../browser-bundle/12-query.js"),
-    include_str!("../../../browser-bundle/15-snapshot.js")
+    include_str!("../../../browser-bundle/15-snapshot.js"),
+    include_str!("../../../browser-bundle/16-instrument-facts.js")
 );
 
 /// Install `window.__impeccableSnapshot` from [`SNAPSHOT_JS`] (idempotent).
