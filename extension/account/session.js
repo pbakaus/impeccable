@@ -241,14 +241,14 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
   /**
    * A request to `at`'s extension door with its access token (a GET, `body` posted as JSON, or `method`): once more
    * after a refresh if the server says it is stale. Resolves to the server's Response, or null when nothing could be
-   * sent. `signal` cancels it, body and all.
+   * sent. `signal` cancels it, body and all; `extra` adds headers, the same on the retry.
    */
-  async function send(at, path, body, method = body ? 'POST' : undefined, signal = undefined) {
+  async function send(at, path, body, method = body ? 'POST' : undefined, signal = undefined, extra = {}) {
     for (let tries = 0; tries < 2; tries++) {
       const bearer = tries === 0 ? await token(at) : await refresh(at);
       // No token, or one that came back after the server in use changed: nothing is sent anywhere.
       if (!bearer || issuer() !== at) return null;
-      const headers = { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
+      const headers = { ...extra, authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
       const answer = await fetch(`${resourceFor(at)}${path}`, { headers, ...(method ? { method } : {}), ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}), ...sealed });
       if (answer.status === 401) { if (access?.token === bearer) access = null; continue; }
       return answer;
@@ -383,11 +383,12 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /**
      * A Live request (`/live/…`, `body` posted as JSON) with the access token: the server's Response, its body a stream
-     * the caller reads, or null when nothing could be sent. `signal` cancels it, so the server stops drawing.
+     * the caller reads, or null when nothing could be sent. `signal` cancels it, so the server stops drawing. Each
+     * request carries its own idempotency key, the same on a retry after a refresh, so the server admits it once.
      */
     async live(path, body, signal) {
       if (!/^\/live\/[a-z]+$/.test(path)) return null;
-      return send(issuer(), path, body, 'POST', signal);
+      return send(issuer(), path, body, 'POST', signal, { 'idempotency-key': crypto.randomUUID() });
     },
 
     /**

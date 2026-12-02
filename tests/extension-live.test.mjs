@@ -289,6 +289,8 @@ const NESTED = '<section class="hero v-root"><div style="border:1px solid #333;p
 const NDJSON = [
   { pick: 'pk_1' },
   { direction: 0, text: 'Scale' },
+  { direction: 1, text: 'Calm' },
+  { direction: 3, text: 'Boxed' },
   { variant: 0, receipt: 'r0', html: '<section class="hero v-root"><h1>Books closed by lunch.</h1></section>', css: '.v-root h1 { font-size: 64px }' },
   { variant: 1, receipt: 'r1', html: NESTED, css: '' },
   { variant: 2, receipt: 'r2', edits: [{ op: 'text', target: 'h1', text: 'Month-end, done.' }], css: '' },
@@ -300,10 +302,10 @@ const REDRAWN = [{ variant: 1, receipt: 'r1b', html: '<section class="hero v-roo
   .map((line) => JSON.stringify(line)).join('\n');
 
 const FAKE_PORT = `
-  const { drawVariants, redrawVariant } = await import('/live-worker.js');
+  const { drawVariants, redrawVariant, contextOf } = await import('/live-worker.js');
   const request = (path, body, signal) => fetch('/extension/v1' + path, { method: 'POST', body: JSON.stringify(body), signal });
-  const heard = [], runs = new Set(), receipts = new Map();
-  let pick = null;
+  const heard = [], runs = new Set(), receipts = new Map(), directions = new Map();
+  let pick = null, context = null;
   const post = (m) => heard.forEach((f) => f(m));
   async function handle(m) {
     if (m.snap) return post({ snap: null });
@@ -311,11 +313,14 @@ const FAKE_PORT = `
     const c = new AbortController();
     runs.add(c);
     const tag = m.draw ? { draw: m.draw.id } : { draw: m.redraw.id, redraw: m.redraw.variant };
-    const stream = m.draw ? drawVariants(m.draw, { request, signal: c.signal })
-      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous }, { request, signal: c.signal });
+    if (m.draw) context = contextOf(m.draw);
+    const stream = m.draw ? drawVariants({ context, pick: m.draw.pick }, { request, signal: c.signal })
+      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous,
+        direction: directions.get(m.redraw.variant), context }, { request, signal: c.signal });
     for await (const e of stream) {
       if (c.signal.aborted) return;
       if (e.pick) pick = e.pick;
+      if (e.direction) directions.set(e.direction.index, e.direction.text);
       if (e.variant) receipts.set(e.variant.index, e.variant.receipt);
       post({ ...tag, ...e });
     }
@@ -399,8 +404,9 @@ describe('Live pill', () => {
     const [, body] = posted[0];
     assert.deepEqual({ action: body.action, label: body.label, url: body.url }, { action: 'bolder', label: 'Hero', url: 'http://app.test/pill' });
     assert.match(body.html, /Close your books/);
-    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons]).sort();
-    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box']], ['pk_1', 3, 'r3', ['nested-box']]]);
+    // A redraw sends what the route's receipt and context checks need: the variant's direction and the pick as asked.
+    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons, r.direction, r.context?.action, r.context?.html === body.html]).sort();
+    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box'], 'Calm', 'bolder', true], ['pk_1', 3, 'r3', ['nested-box'], 'Boxed', 'bolder', true]]);
     // Variant 3 was dropped after its one redraw: three versions, numbered as they came, never "3 of 4".
     assert.deepEqual((await ui()).versions, ['Original', '1*', '2', '3']);
     const heading = () => pill(() => document.querySelector('[data-live-variant] h1')?.textContent ?? document.querySelector('#hero h1').textContent);
