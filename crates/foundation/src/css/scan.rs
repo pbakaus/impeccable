@@ -420,15 +420,98 @@ fn axis_travel_pct(vals: &[f64]) -> f64 {
     mx - mn
 }
 
-/// JS: checks.mjs#collectMarqueeKeyframes (a Set, in insertion order)
-pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
+/// Sum X and Y percentage translations across chained `translate*()` calls in a
+/// single CSS declaration (e.g. `transform: translateY(-50%) translate(-100%, 0%)`).
+fn scan_decl_translates(decl: &str) -> (Option<f64>, Option<f64>) {
     #[derive(Clone, Copy)]
     enum TranslateKind {
         X,
         Y,
         XY,
     }
+    let bytes = decl.as_bytes();
+    let mut sum_x = 0.0;
+    let mut has_x = false;
+    let mut sum_y = 0.0;
+    let mut has_y = false;
+    let mut idx = 0usize;
+    while idx + 10 <= bytes.len() {
+        if (bytes[idx] | 0x20) == b't'
+            && (idx == 0 || !is_word_byte(bytes[idx - 1]))
+            && bytes[idx..idx + 9].eq_ignore_ascii_case(b"translate")
+        {
+            let suffix = &bytes[idx + 9..];
+            let hit = match suffix {
+                [b'(', ..] => Some((TranslateKind::XY, idx + 9)),
+                [b'x' | b'X', b'(', ..] => Some((TranslateKind::X, idx + 10)),
+                [b'y' | b'Y', b'(', ..] => Some((TranslateKind::Y, idx + 10)),
+                [b'3', b'd' | b'D', b'(', ..] => Some((TranslateKind::XY, idx + 11)),
+                _ => None,
+            };
+            if let Some((kind, open)) = hit {
+                let (inner, next_idx) = scan_balanced_parens(decl, open);
+                let args = split_commas_outside_parens(inner);
+                match kind {
+                    TranslateKind::X => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                            sum_x += p;
+                            has_x = true;
+                        }
+                    }
+                    TranslateKind::Y => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_y_pct(a)) {
+                            sum_y += p;
+                            has_y = true;
+                        }
+                    }
+                    TranslateKind::XY => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                            sum_x += p;
+                            has_x = true;
+                        }
+                        if let Some(y_arg) = args.get(1) {
+                            if let Some(p) = extract_translate_y_pct(y_arg) {
+                                sum_y += p;
+                                has_y = true;
+                            }
+                        } else {
+                            has_y = true;
+                        }
+                    }
+                }
+                idx = next_idx;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    (has_x.then_some(sum_x), has_y.then_some(sum_y))
+}
 
+/// Read the effective `(x, y)` percentage translation of one keyframe step
+/// block: chained `translate*()` functions inside one declaration sum together,
+/// while a later declaration (e.g. `transform` after `-webkit-transform`)
+/// overrides an earlier one.
+fn collect_step_translates(step: &str, x_pct: &mut Vec<f64>, y_pct: &mut Vec<f64>) {
+    let mut step_x: Option<f64> = None;
+    let mut step_y: Option<f64> = None;
+    for decl in step.split(';') {
+        let (dx, dy) = scan_decl_translates(decl);
+        if dx.is_some() || dy.is_some() {
+            step_x = dx;
+            step_y = dy;
+        }
+    }
+    if let Some(x) = step_x {
+        x_pct.push(x);
+    }
+    if let Some(y) = step_y {
+        y_pct.push(y);
+    }
+}
+
+/// JS: checks.mjs#collectMarqueeKeyframes (a Set, in insertion order)
+pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut pos = 0usize;
     while let Some(m) = KEYFRAMES_RE.captures_at(content, pos) {
@@ -439,53 +522,18 @@ pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
 
         let mut x_pct: Vec<f64> = Vec::new();
         let mut y_pct: Vec<f64> = Vec::new();
-        let bytes = body.as_bytes();
-        let mut idx = 0usize;
-        while idx + 10 <= bytes.len() {
-            if (bytes[idx] | 0x20) == b't'
-                && (idx == 0 || !is_word_byte(bytes[idx - 1]))
-                && bytes[idx..idx + 9].eq_ignore_ascii_case(b"translate")
-            {
-                let suffix = &bytes[idx + 9..];
-                let hit = match suffix {
-                    [b'(', ..] => Some((TranslateKind::XY, idx + 9)),
-                    [b'x' | b'X', b'(', ..] => Some((TranslateKind::X, idx + 10)),
-                    [b'y' | b'Y', b'(', ..] => Some((TranslateKind::Y, idx + 10)),
-                    [b'3', b'd' | b'D', b'(', ..] => Some((TranslateKind::XY, idx + 11)),
-                    _ => None,
-                };
-                if let Some((kind, open)) = hit {
-                    let (inner, next_idx) = scan_balanced_parens(body, open);
-                    let args = split_commas_outside_parens(inner);
-                    match kind {
-                        TranslateKind::X => {
-                            if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
-                                x_pct.push(p);
-                            }
-                        }
-                        TranslateKind::Y => {
-                            if let Some(p) = args.first().and_then(|a| extract_translate_y_pct(a)) {
-                                y_pct.push(p);
-                            }
-                        }
-                        TranslateKind::XY => {
-                            if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
-                                x_pct.push(p);
-                            }
-                            if let Some(y_arg) = args.get(1) {
-                                if let Some(p) = extract_translate_y_pct(y_arg) {
-                                    y_pct.push(p);
-                                }
-                            } else {
-                                y_pct.push(0.0);
-                            }
-                        }
-                    }
-                    idx = next_idx;
-                    continue;
-                }
-            }
-            idx += 1;
+        let mut step_pos = 0usize;
+        let mut found_step = false;
+        while let Some(rel_open) = body[step_pos..].find('{') {
+            found_step = true;
+            let after_step = step_pos + rel_open + 1;
+            let (end_step, step_closed) = scan_brace_block(body, after_step);
+            let step_body = brace_body(body, after_step, end_step, step_closed);
+            step_pos = end_step;
+            collect_step_translates(step_body, &mut x_pct, &mut y_pct);
+        }
+        if !found_step {
+            collect_step_translates(body, &mut x_pct, &mut y_pct);
         }
 
         if x_pct.is_empty() {

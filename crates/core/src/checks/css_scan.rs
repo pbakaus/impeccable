@@ -3556,6 +3556,18 @@ mod tests {
             ),
             vec!["bob".to_string()]
         );
+        // 4. Chained transforms within a step keeping combined Y constant at -50%.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes chained { from { transform: translateY(-50%) translate(0%, 0%); } to { transform: translateY(-50%) translate(-100%, 0%); } }"
+            ),
+            vec!["chained".to_string()]
+        );
+        // 5. Vendor-prefixed duplicate declaration does not double-count a small nudge.
+        assert!(collect_marquee_keyframes(
+            "@keyframes prefixed-nudge { from { -webkit-transform: translateX(0); transform: translateX(0); } to { -webkit-transform: translateX(-12%); transform: translateX(-12%); } }"
+        )
+        .is_empty());
     }
 
     #[test]
