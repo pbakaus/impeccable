@@ -4442,21 +4442,25 @@ fn stop_leaves_another_sessions_edits_to_that_session() {
 }
 
 #[test]
-fn stop_discovery_keeps_a_shell_write_to_a_file_an_ended_session_edited() {
-    // A session that edited the page and went quiet before this window opened
-    // does not own a later shell write to it.
+fn stop_discovery_keeps_a_shell_write_to_a_file_another_session_edited_earlier() {
+    // The other session edited the page a day ago and is busy with a
+    // different file now. This session's shell write to the page is its own;
+    // the file the other session just edited stays the other session's.
     let t = Tmp::new();
     let cwd = t.path();
     let r = rt(&cwd);
     t.write("package.json", "{}");
+    t.write(".impeccable/config.json", "{}");
+    let other = uuid_v7(now_ms() - 3 * 86_400_000);
     let page = t.write("page.css", ".a { color: #333; }\n");
-    let mut cache = read_cache(&cwd);
-    bump_edit_count(&mut cache, "earlier", &page);
-    ensure_session(&mut cache, "earlier").insert("updatedAt".into(), json!(now_ms() - 3_600_000));
-    persist_cache(&r, &cwd, &cache);
+    set_mtime(&page, now_ms() - 86_400_000);
+    hook::run_hook(&r, &edit_event(&cwd, &page, &other));
+    let card = t.write("card.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &card, &other));
     t.write("page.css", SIDE_TAB_CSS);
     let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
     assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("page.css"), "{} {:?}", deep.stdout, deep.audit);
+    assert!(!deep.stdout.contains("card.css"), "{}", deep.stdout);
 }
 
 #[test]

@@ -22,16 +22,19 @@
 //! in a project root, the rule the per-edit pass keys its cache by. Discovered files
 //! carry no baseline, so their findings keep the attribution-unknown note.
 //!
-//! A file another session's per-edit pass recorded an edit to, while that
-//! session was active in this window, is that session's write, not a shell
-//! write of this one, so discovery leaves it out (#1786).
+//! A file another session edited through its edit tool, unchanged since, is
+//! that session's write, not a shell write of this one, so discovery leaves it
+//! out (#1786). The per-edit pass stamps each edited file with its mtime for
+//! this (`stamp_edit`).
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::hook_lib::{match_configured_extension, sessions, Cache, ExtensionEntry, ALLOWED_EXTS};
+use crate::hook_lib::{
+    ensure_file, match_configured_extension, sessions, Cache, ExtensionEntry, ALLOWED_EXTS,
+};
 use impeccable_common::jsp;
 use impeccable_core::js;
 
@@ -97,21 +100,34 @@ pub fn owning_project(dir: &str, home: &str) -> Option<String> {
     }
 }
 
-/// Files another session in `cache` edited through its edit tool (`editCount`
-/// above 0), when that session was still active at `since_ms` or later. A
-/// session that went quiet before the window opened claims nothing, so a later
-/// shell write to a file it once edited is still found.
-pub fn edited_by_other_sessions(cache: &Cache, session_id: &str, since_ms: u64) -> Vec<String> {
-    let cutoff = since_ms.saturating_sub(SLACK_MS) as f64;
+/// The per-edit pass stamps each file a session edits with the file's mtime
+/// right after that edit.
+const EDIT_STAMP: &str = "mtimeMs";
+
+fn mtime_ms(path: &str) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// Called by the per-edit pass for each file the session edited.
+pub fn stamp_edit(cache: &mut Cache, session_id: &str, file: &str) {
+    if let Some(ms) = mtime_ms(file) {
+        ensure_file(cache, session_id, file).insert(EDIT_STAMP.into(), Value::from(ms));
+    }
+}
+
+/// Files another session in `cache` edited that have not changed since: the
+/// mtime still equals that edit's stamp. Any later write moves the mtime, so a
+/// shell write to a file another session edited earlier is still found.
+pub fn edited_by_other_sessions(cache: &Cache, session_id: &str) -> Vec<String> {
     let Some(all) = sessions(cache) else { return Vec::new() };
     all.iter()
-        .filter(|(id, session)| {
-            id.as_str() != session_id
-                && session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| at >= cutoff)
-        })
+        .filter(|(id, _)| id.as_str() != session_id)
         .filter_map(|(_, session)| session.get("files")?.as_object())
         .flatten()
-        .filter(|(_, file)| file.get("editCount").and_then(Value::as_f64).is_some_and(|n| n > 0.0))
+        .filter(|(path, file)| {
+            file.get(EDIT_STAMP).and_then(Value::as_u64).is_some_and(|stamp| mtime_ms(path) == Some(stamp))
+        })
         .map(|(path, _)| path.clone())
         .collect()
 }

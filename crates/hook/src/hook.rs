@@ -300,6 +300,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 stop_baseline::capture(rt, &event, &mut cache, &session_id, file_path, use_html_engine);
             }
             let edit_count = bump_edit_count(&mut cache, &session_id, file_path);
+            crate::stop_discovery::stamp_edit(&mut cache, &session_id, file_path);
             cache_dirty = true;
             audit.insert("editCount".into(), Value::from(edit_count as u64));
             if edit_count > EDIT_COUNT_THRESHOLD as f64 {
@@ -873,9 +874,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         let cached = touched_files(&root_cache, &session_id);
         let discovered: Vec<String> = match session_start {
             Some(since) if looks_like_project_root(root) => {
-                // Another session's edits in this window are its own (#1786).
+                // A file another session edited, unchanged since, is its own (#1786).
                 let mut skip = cached.clone();
-                skip.extend(crate::stop_discovery::edited_by_other_sessions(&root_cache, &session_id, since));
+                skip.extend(crate::stop_discovery::edited_by_other_sessions(&root_cache, &session_id));
                 let (files, cut) = crate::stop_discovery::changed_since(
                     root,
                     &home,
