@@ -316,10 +316,10 @@ pub fn serve_limited(
                         }
                     }
                     let ticket = inbox.as_ref().filter(|_| is_needs_you_call(&request)).map(|c| c.called());
-                    // A post joins the inbox only if its instance holds the claim as it lands, so it waits (on its own
-                    // thread) for a claim in flight. Other calls check the claim afresh each time.
-                    let posting = request.pointer("/params/name") == Some(&json!("needs_you.post"));
-                    let settle = inbox.clone().zip(ticket).filter(|_| posting);
+                    // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
+                    // deliveries are receipted only under it: both wait (on their own thread) for a claim in flight.
+                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.post" | "needs_you.answer"));
+                    let settle = inbox.clone().zip(ticket).filter(|_| waits);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
                         frame(out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -395,7 +395,7 @@ pub fn serve_limited(
     });
     // The session ended: its inbox is released, with a moment for the server to confirm.
     if let Some(c) = inbox {
-        c.stop(Duration::from_secs(5));
+        c.stop();
     }
 }
 

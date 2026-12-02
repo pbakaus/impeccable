@@ -115,6 +115,9 @@ pub struct Lease {
     phase: Phase,
     /// A claim whose proof stays while claiming it again keeps failing in passing.
     kept: Option<Grant>,
+    /// When a proof kept past its deadline goes: a lease after the lapse was seen, so Loop never wakes on a claim
+    /// long gone.
+    proof_until: Option<Ms>,
     /// The latest time seen, to notice the wall clock stepping back.
     last: Ms,
     seq: u64,
@@ -128,7 +131,7 @@ impl Lease {
     /// Made only when the service's metadata says claims are on. `name` is the inbox's name when one is already
     /// known (the harness's, or the rebind file's); `seed` spreads retries apart.
     pub fn new(name: Option<String>, seed: u64) -> Lease {
-        Lease { name, phase: Phase::Idle, kept: None, last: 0, seq: 0, backoff: 0, retry_at: 0, told: false, rng: seed | 1 }
+        Lease { name, phase: Phase::Idle, kept: None, proof_until: None, last: 0, seq: 0, backoff: 0, retry_at: 0, told: false, rng: seed | 1 }
     }
 
     /// The claim to name in `Impeccable-Instance` calls and receipts: held, and inside its lease at `now`.
@@ -234,6 +237,9 @@ impl Lease {
         }
         let s = |t: &mut Ms| *t = t.saturating_sub(back);
         s(&mut self.retry_at);
+        if let Some(t) = self.proof_until.as_mut() {
+            s(t);
+        }
         match &mut self.phase {
             Phase::Claiming { sent, .. } => s(sent),
             Phase::Held { deadline, next, renewing, .. } => {
@@ -255,14 +261,26 @@ impl Lease {
         if let Phase::Held { grant, deadline, .. } = &self.phase {
             if now >= *deadline {
                 let had = grant.clone();
+                // From when the lapse is seen: awake that's the deadline, and after a sleep it gives the claim a lease.
+                self.proof_until = Some(now + grant.lease);
                 self.backoff = 0;
                 self.claim(now, Some(had), out);
             }
         }
     }
 
-    /// What is due now: a claim, or a renewal.
+    /// What is due now: a kept proof's end, a claim, or a renewal.
     fn step(&mut self, now: Ms, out: &mut Vec<Action>) {
+        if self.proof_until.is_some_and(|t| now >= t) {
+            self.proof_until = None;
+            let had = match &mut self.phase {
+                Phase::Claiming { had, .. } => had.take(),
+                _ => None,
+            };
+            if let Some(g) = had.or(self.kept.take()) {
+                out.push(Action::RemoveProof { claim: g.claim });
+            }
+        }
         match &mut self.phase {
             Phase::Idle if now >= self.retry_at => {
                 let had = self.kept.take();
@@ -299,6 +317,7 @@ impl Lease {
             Phase::Claiming { seq: s, sent, had } if s == seq => match answer {
                 Answer::Granted(grant) => {
                     self.backoff = 0;
+                    self.proof_until = None;
                     let name = self.name.clone().unwrap_or_default();
                     out.push(Action::WriteRebind { name, claim: grant.claim.clone() });
                     out.push(Action::WriteProof(grant.clone()));
@@ -539,7 +558,7 @@ mod tests {
             }
         });
         assert!(!r.held());
-        assert!(!r.done.iter().any(|a| matches!(a, Action::RemoveProof { .. })), "the proof stays while the claim is retried");
+        assert_eq!(r.done.iter().filter(|a| matches!(a, Action::RemoveProof { .. })).count(), 1, "the proof goes a lease into the outage");
         let claims = r.count(claim);
         assert!((3..=12).contains(&claims), "claims backed off, not every second: {claims}");
         r.ticks_for(61_000, |_| {});
@@ -704,6 +723,22 @@ mod tests {
         r.answer(Answer::Granted(grant("7", LEASE)));
         r.ev(Event::Stop);
         assert!(r.done.contains(&Action::RemoveProof { claim: "c1".into() }));
+    }
+
+    #[test]
+    fn a_proof_kept_through_an_outage_goes_a_lease_after_its_deadline() {
+        // Catches (re-review of #1801): Loop waking this session on a proof from long before, after a takeover it
+        // couldn't hear about.
+        let mut r = Run::holding();
+        r.at(T0 + 10 * LEASE);
+        let mut answered = 0;
+        r.ticks_for(LEASE * 3, |r| {
+            if r.sent.len() > answered {
+                answered = r.sent.len();
+                r.answer(Answer::Failed);
+            }
+        });
+        assert_eq!(r.done.iter().filter(|a| matches!(a, Action::RemoveProof { .. })).count(), 1);
     }
 
     #[test]

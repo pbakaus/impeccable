@@ -160,7 +160,7 @@ fn claims_proves_receipts_and_releases() {
     let receipt = door.log.lock().unwrap().iter().find(|b| b["action"] == "receipt").cloned().unwrap();
     assert_eq!(receipt, json!({ "action": "receipt", "claim": "c1aim-1", "generation": "7", "instance": instance, "deliveries": [DELIVERY] }));
 
-    claims.stop(Duration::from_secs(3));
+    claims.stop();
     assert_eq!(actions(&door).last().map(String::as_str), Some("release"));
     assert!(claims.instance().is_none());
     assert!(!place.proof.exists() && !place.rebind.exists());
@@ -175,7 +175,7 @@ fn a_release_leaves_a_rebind_file_another_claim_wrote() {
     let claims = Claims::start(door.clone(), { let p = place.clone(); move || Some(p) }).unwrap();
     assert!(soon(|| read(&place.rebind).is_some()));
     write_private(&place.rebind, json!({ "name": "web", "claim": "c1aim-2" }).to_string().as_bytes());
-    claims.stop(Duration::from_secs(3));
+    claims.stop();
     assert_eq!(actions(&door).last().map(String::as_str), Some("release"));
     assert_eq!(read(&place.rebind), Some(json!({ "name": "web", "claim": "c1aim-2" })));
 }
@@ -190,7 +190,7 @@ fn a_refused_release_leaves_the_new_holders_files() {
     assert!(soon(|| read(&place.proof).is_some()));
     // Another session's claim has taken Loop's proof.
     write_private(&place.proof, json!({ "claimId": "c1aim-2" }).to_string().as_bytes());
-    claims.stop(Duration::from_secs(3));
+    claims.stop();
     assert_eq!(read(&place.proof), Some(json!({ "claimId": "c1aim-2" })));
     assert!(place.rebind.exists());
 }
@@ -205,7 +205,7 @@ fn nothing_is_sent_or_written_while_the_switch_is_off() {
     claims.named("web");
     claims.called();
     std::thread::sleep(Duration::from_millis(200));
-    claims.stop(Duration::from_secs(1));
+    claims.stop();
     assert!(door.log.lock().unwrap().is_empty());
     assert!(!place.proof.exists() && !place.rebind.exists());
 }
@@ -226,5 +226,5 @@ fn a_late_name_claims_and_a_conflict_is_told_once() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(claims.take_note(), None);
     assert!(claims.instance().is_none());
-    claims.stop(Duration::from_secs(1));
+    claims.stop();
 }

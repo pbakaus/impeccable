@@ -171,8 +171,11 @@ impl Claims {
         lock(&self.shared).note.take()
     }
 
-    /// The session ended: release the claim, waiting at most `wait` for the server to confirm.
-    pub fn stop(&self, wait: Duration) {
+    /// The session ended: release the claim, waiting for the server to confirm as long as a claim in flight and its
+    /// release can take.
+    pub fn stop(&self) {
+        let lease = lock(&self.shared).lease.as_ref().map_or(LEASE_FALLBACK, Lease::lease);
+        let wait = door_deadline(lease) * 2 + Duration::from_secs(1);
         self.send(In::Event(Event::Stop));
         if let Some(done) = self.done.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = done.recv_timeout(wait);
@@ -302,8 +305,7 @@ impl Driver {
     }
 
     fn deadline(&self) -> Duration {
-        let lease = lock(&self.shared).lease.as_ref().map_or(LEASE_FALLBACK, Lease::lease);
-        (Duration::from_millis(lease) / 6).clamp(DOOR_MIN, DOOR_MAX)
+        door_deadline(lock(&self.shared).lease.as_ref().map_or(LEASE_FALLBACK, Lease::lease))
     }
 
     fn body(&self, place: &Place, req: &Req) -> Value {
@@ -344,6 +346,10 @@ impl Driver {
             }
         });
     }
+}
+
+fn door_deadline(lease: Ms) -> Duration {
+    (Duration::from_millis(lease) / 6).clamp(DOOR_MIN, DOOR_MAX)
 }
 
 /// A claim's answer as a grant; one the machine can't use is a passing failure.
