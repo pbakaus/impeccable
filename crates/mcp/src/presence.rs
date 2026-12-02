@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 const HARNESSES: &[(&str, &str)] = &[
     ("claude", "claude-code"),
     ("codex", "codex"),
+    ("copilot", "copilot"),
     ("pi", "pi"),
     ("cursor-agent", "cursor"),
     ("antigravity", "antigravity"),

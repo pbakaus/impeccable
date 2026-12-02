@@ -59,7 +59,11 @@ pub struct Place {
     pub project: String,
     pub branch: Option<String>,
     pub folder: Option<String>,
-    pub installation: String,
+    /// The installation handle, or None to make (or read) it in `home` once the switch is on: while claims are off,
+    /// nothing is written.
+    pub installation: Option<String>,
+    /// `<IMPECCABLE_HOME>`.
+    pub home: PathBuf,
     /// Loop's wake proof, and this session's rebind file.
     pub proof: PathBuf,
     pub rebind: PathBuf,
@@ -200,7 +204,7 @@ struct Driver {
 impl Driver {
     fn run(self, find: impl FnOnce() -> Option<Place>) {
         let found = find();
-        let place = match found {
+        let mut place = match found {
             Some(p) => p,
             None => {
                 lock(&self.shared).finding = false;
@@ -227,6 +231,12 @@ impl Driver {
                     }
                 }
             }
+        }
+        if place.installation.is_none() {
+            place.installation = installation(&place.home);
+        }
+        if place.installation.is_none() {
+            return;
         }
         let seed = u64::from_str_radix(&self.instance[..16], 16).unwrap_or(1);
         lock(&self.shared).lease = Some(Lease::new(place.name.clone(), seed));
@@ -271,7 +281,7 @@ impl Driver {
                 let deadline = self.deadline();
                 let (door, tx) = (self.door.clone(), self.tx.clone());
                 std::thread::spawn(move || {
-                    let answer = match door.post(&body, deadline) {
+                    let answer = match within(door, body, deadline) {
                         Ok(v) if matches!(req, Req::Claim { .. }) => granted(&v),
                         Ok(v) => Answer::Done { lease: lease_ms(&v) },
                         Err(a) => a,
@@ -318,7 +328,7 @@ impl Driver {
                 if let Some(f) = &place.folder {
                     context["folder"] = json!(f);
                 }
-                json!({ "action": "claim", "instance": self.instance, "installation": place.installation, "name": name,
+                json!({ "action": "claim", "instance": self.instance, "installation": place.installation.as_deref().unwrap_or_default(), "name": name,
                     "project": place.project, "session": place.session, "context": context })
             }
             Req::Renew { claim, generation } => {
@@ -339,13 +349,23 @@ impl Driver {
             for chunk in ids.chunks(RECEIPT_MAX) {
                 let body = json!({ "action": "receipt", "claim": grant.claim, "generation": grant.generation,
                     "instance": instance, "deliveries": chunk });
-                if let Err(answer @ (Answer::Lapsed | Answer::Conflict | Answer::Missing)) = door.post(&body, deadline) {
+                if let Err(answer @ (Answer::Lapsed | Answer::Conflict | Answer::Missing)) = within(door.clone(), body, deadline) {
                     let _ = tx.send(In::Event(Event::Receipt { claim: grant.claim.clone(), answer }));
                     return;
                 }
             }
         });
     }
+}
+
+/// The door's answer within `deadline`, all of it: a sign-in refresh waiting on the machine's lock counts too. Past it
+/// the request is a passing failure, and its late answer is never heard.
+fn within(door: Arc<dyn Door>, body: Value, deadline: Duration) -> Result<Value, Answer> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(door.post(&body, deadline));
+    });
+    rx.recv_timeout(deadline + Duration::from_millis(250)).unwrap_or(Err(Answer::Failed))
 }
 
 fn door_deadline(lease: Ms) -> Duration {
@@ -607,7 +627,8 @@ pub fn find(env: &HashMap<String, String>, cwd: &Path) -> Option<Place> {
         project: if project.len() == 64 && project.bytes().all(|b| b.is_ascii_hexdigit()) { project } else { String::new() },
         branch,
         folder: cwd.file_name().and_then(|f| f.to_str()).map(str::to_string),
-        installation: installation(&home)?,
+        installation: None,
+        home,
         proof: root.join("claims").join(format!("{hash}.json")),
         rebind,
         name: harness.session_name.clone().or(earlier),

@@ -70,7 +70,8 @@ impl Dir {
             project: "a".repeat(64),
             branch: Some("main".into()),
             folder: Some("web".into()),
-            installation: installation(&self.root.join("impeccable")).unwrap(),
+            installation: Some(installation(&self.root.join("impeccable")).unwrap()),
+            home: self.root.join("impeccable"),
             proof: self.loop_root().join("claims").join(format!("{hash}.json")),
             rebind: self.root.join("impeccable/claims").join(format!("{hash}.json")),
             name: name.map(str::to_string),
@@ -142,7 +143,7 @@ fn claims_proves_receipts_and_releases() {
     let instance = claims.instance().unwrap();
     let claim = door.log.lock().unwrap()[0].clone();
     assert_eq!(claim["instance"], json!(instance));
-    assert_eq!(claim["installation"], json!(place.installation));
+    assert_eq!(claim["installation"], json!(place.installation.as_deref().unwrap()));
     assert_eq!((claim["name"].as_str(), claim["session"].as_str()), (Some("web"), Some(SESSION)));
     assert_eq!(claim["context"], json!({ "harness": "claude", "branch": "main", "folder": "web" }));
     assert!(soon(|| read(&place.proof).is_some()));
@@ -199,7 +200,8 @@ fn a_refused_release_leaves_the_new_holders_files() {
 #[test]
 fn nothing_is_sent_or_written_while_the_switch_is_off() {
     let d = Dir::new("off");
-    let place = d.place(Some("web"));
+    // The installation handle not made yet: an off switch mustn't make it.
+    let place = Place { installation: None, home: d.root.join("fresh-home"), ..d.place(Some("web")) };
     let door = Arc::new(Fake { log: Mutex::default(), answer: Arc::new(grants), switch: Some(false) });
     let claims = Claims::start(door.clone(), { let p = place.clone(); move || Some(p) }).unwrap();
     claims.named("web");
@@ -208,6 +210,27 @@ fn nothing_is_sent_or_written_while_the_switch_is_off() {
     claims.stop();
     assert!(door.log.lock().unwrap().is_empty());
     assert!(!place.proof.exists() && !place.rebind.exists());
+    assert!(!d.root.join("fresh-home").exists(), "no installation handle written");
+}
+
+// Catches GitHub Copilot CLI sessions (a node script named copilot) never found, so never claiming.
+#[test]
+fn finds_copilot_as_a_harness() {
+    let p = crate::presence::Proc { pid: 9, ppid: 1, start: "Wed Dec  2 01:00:00 2026".into(), args: vec!["node".into(), "/opt/homebrew/bin/copilot".into()] };
+    assert_eq!(crate::presence::harness_name(&p).and_then(loop_harness), Some("copilot"));
+}
+
+// Catches a request stuck past its deadline (a sign-in refresh waiting on the machine's lock) holding the lease's
+// retry back: it counts as a passing failure at the deadline.
+#[test]
+fn a_door_that_hangs_fails_at_the_deadline() {
+    let door = fake(|_| {
+        std::thread::sleep(Duration::from_secs(3));
+        Ok(json!({}))
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(within(door, json!({}), Duration::from_millis(200)), Err(Answer::Failed));
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 // Catches a name given before the session was found being lost, and a conflict told more than once or not at all.
