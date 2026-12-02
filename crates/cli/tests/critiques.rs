@@ -6,6 +6,15 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+/// `env` without the loaded-runner knob, for a command that measures the real
+/// two-second upload budget: the knob lifts that budget (and git's deadline) so
+/// ordinary uploads land on a slow runner, which these commands must not see (REN-2190).
+fn real_budget(env: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut env = env.clone();
+    env.remove("IMPECCABLE_TEST_GIT_DEADLINE_MS");
+    env
+}
+
 fn impeccable(env: &HashMap<String, String>, cwd: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_impeccable"));
     cmd.args(args)
@@ -181,7 +190,7 @@ fn gates_and_service_failures_preserve_the_saved_report() {
     }
     let gate = fake.hold("/cli/v1/critiques");
     let start = std::time::Instant::now();
-    let out = write(&env, root);
+    let out = write(&real_budget(&env), root);
     gate.open();
     assert!(out.status.success());
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
@@ -504,7 +513,7 @@ fn expired_tokens_are_renewed_without_abandoning_rotation() {
     let before = fake.hits("/oauth/token");
     let gate = fake.hold("/oauth/token");
     let start = std::time::Instant::now();
-    assert!(write(&env, root).status.success());
+    assert!(write(&real_budget(&env), root).status.success());
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
     let refreshed = fake.hits("/oauth/token") > before;
     gate.open();
@@ -540,7 +549,7 @@ fn quick_renewal_uploads_the_same_report_and_a_busy_lifecycle_lock_skips_it() {
     let held = store.lock_for(std::time::Duration::ZERO).unwrap();
     let before = fake.hits("/oauth/token");
     let start = std::time::Instant::now();
-    assert!(write(&env, root).status.success());
+    assert!(write(&real_budget(&env), root).status.success());
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
     assert_eq!(fake.hits("/oauth/token"), before);

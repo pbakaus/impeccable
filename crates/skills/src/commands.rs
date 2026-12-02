@@ -1031,7 +1031,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             if pick_user {
                 (home.clone(), Some(Scope::User), Some(Scope::User), user_providers, "user level")
             } else {
-                (project_root.clone(), Some(Scope::Project), Some(Scope::Project), project_providers, "this project")
+                (project_root.clone(), Some(Scope::Project), Some(Scope::Project), project_providers, "project")
             }
         }
     };
