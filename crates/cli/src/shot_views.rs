@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use impeccable_comp::raster::{self, Image};
 use impeccable_comp::views;
 use impeccable_core::browser::dom::{tag_lower, Dom, ElId, Rect};
+use impeccable_core::instrument::layout::{
+    border_radius_px, guide_lines, has_ancestor_in, has_ancestor_tag, has_visible_border, has_visible_fill, has_visible_shadow,
+    is_control, is_element_drawn, is_media_tag, rect_in_frame, skip_subtree_tag, walk_elements,
+};
 use impeccable_core::instrument::{align, Options};
 use impeccable_core::instruments::{InstrumentFinding, Target};
 
@@ -165,194 +169,6 @@ pub fn render_view(
     }
 }
 
-// ── shared DOM inspection helpers ──────────────────────────────────────────
-
-fn skip_subtree_tag(tag: &str) -> bool {
-    matches!(tag, "script" | "style" | "noscript" | "template" | "head" | "meta" | "link" | "title")
-}
-
-fn is_media_tag(tag: &str) -> bool {
-    matches!(tag, "img" | "svg" | "canvas" | "video" | "iframe" | "object" | "embed" | "picture")
-}
-
-fn parse_f64_prefix(s: &str) -> f64 {
-    let trimmed = s.trim();
-    let end = trimmed
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
-        .unwrap_or(trimmed.len());
-    trimmed[..end].parse::<f64>().unwrap_or(0.0)
-}
-
-fn parse_alpha(color: &str) -> f64 {
-    let c = color.trim();
-    if c.is_empty() || c.eq_ignore_ascii_case("transparent") || c.eq_ignore_ascii_case("none") {
-        return 0.0;
-    }
-    if let Some(start) = c.find('(') {
-        if let Some(end) = c.rfind(')') {
-            let inner = &c[start + 1..end];
-            if let Some((_, rhs)) = inner.split_once('/') {
-                let tok = rhs.trim();
-                if let Some(pct) = tok.strip_suffix('%') {
-                    return (pct.trim().parse::<f64>().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
-                }
-                return tok.parse::<f64>().unwrap_or(1.0).clamp(0.0, 1.0);
-            }
-            let parts: Vec<&str> = inner.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-            if parts.len() >= 4 {
-                let tok = parts[3];
-                if let Some(pct) = tok.strip_suffix('%') {
-                    return (pct.trim().parse::<f64>().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
-                }
-                return tok.parse::<f64>().unwrap_or(1.0).clamp(0.0, 1.0);
-            }
-        }
-    }
-    1.0
-}
-
-fn is_element_drawn(dom: &dyn Dom, el: ElId) -> bool {
-    if dom.hidden_prop(el) {
-        return false;
-    }
-    let display = dom.style(el, "display");
-    if display == "none" {
-        return false;
-    }
-    let vis = dom.style(el, "visibility");
-    if vis == "hidden" || vis == "collapse" {
-        return false;
-    }
-    let opacity = dom.style(el, "opacity");
-    if !opacity.is_empty() && parse_f64_prefix(&opacity) <= 0.01 {
-        return false;
-    }
-    if dom.check_visibility(el) == Some(false) {
-        return false;
-    }
-    let r = dom.rect(el);
-    r.all_finite() && r.width >= 1.0 && r.height >= 1.0
-}
-
-fn rect_in_frame(r: Rect, max_w: f64, max_h: f64) -> bool {
-    r.all_finite() && r.width >= 1.0 && r.height >= 1.0 && r.right > 0.0 && r.bottom > 0.0 && r.left < max_w && r.top < max_h
-}
-
-fn has_visible_fill(dom: &dyn Dom, el: ElId) -> bool {
-    if parse_alpha(&dom.style(el, "backgroundColor")) > 0.04 {
-        return true;
-    }
-    let bg_img = dom.style(el, "backgroundImage");
-    !bg_img.is_empty() && bg_img != "none"
-}
-
-fn has_visible_border(dom: &dyn Dom, el: ElId) -> bool {
-    for side in ["Top", "Right", "Bottom", "Left"] {
-        let style = dom.style(el, &format!("border{side}Style"));
-        if style.is_empty() || style == "none" || style == "hidden" {
-            continue;
-        }
-        let width = parse_f64_prefix(&dom.style(el, &format!("border{side}Width")));
-        if width < 0.5 {
-            continue;
-        }
-        if parse_alpha(&dom.style(el, &format!("border{side}Color"))) > 0.04 {
-            return true;
-        }
-    }
-    false
-}
-
-fn has_visible_shadow(dom: &dyn Dom, el: ElId) -> bool {
-    let s = dom.style(el, "boxShadow");
-    !s.is_empty() && s != "none"
-}
-
-fn border_radius_px(dom: &dyn Dom, el: ElId, r: Rect) -> f64 {
-    let raw = dom.style(el, "borderRadius");
-    let first = raw.split_whitespace().next().unwrap_or("");
-    if first.is_empty() {
-        return 0.0;
-    }
-    if let Some(pct) = first.strip_suffix('%') {
-        let p = pct.parse::<f64>().unwrap_or(0.0);
-        return (r.width.min(r.height) * p / 100.0).max(0.0);
-    }
-    parse_f64_prefix(first).max(0.0)
-}
-
-fn is_control(dom: &dyn Dom, el: ElId, tag: &str, r: Rect) -> bool {
-    if matches!(tag, "button" | "input" | "select" | "textarea") {
-        return true;
-    }
-    if let Some(role) = dom.attr(el, "role") {
-        if matches!(
-            role.trim().to_ascii_lowercase().as_str(),
-            "button" | "switch" | "tab" | "textbox" | "combobox" | "searchbox"
-        ) {
-            return true;
-        }
-    }
-    // Anchor styled as a button/pill.
-    if tag == "a" && r.height <= 72.0 && r.width <= 460.0 && (has_visible_fill(dom, el) || has_visible_border(dom, el)) {
-        return true;
-    }
-    false
-}
-
-/// Preorder walk of all elements under `body` (skipping `display: none`
-/// subtrees, non-visual tags, and interior descendants of `<svg>`).
-fn walk_elements(dom: &dyn Dom) -> Vec<ElId> {
-    let mut out = Vec::new();
-    let Some(body) = dom.body().or_else(|| dom.document_element()) else {
-        return out;
-    };
-    fn rec(dom: &dyn Dom, el: ElId, out: &mut Vec<ElId>) {
-        let tag = tag_lower(dom, el);
-        if skip_subtree_tag(&tag) {
-            return;
-        }
-        if dom.hidden_prop(el) || dom.style(el, "display") == "none" {
-            return;
-        }
-        out.push(el);
-        if tag == "svg" {
-            // Treat each SVG as an atomic media leaf.
-            return;
-        }
-        for kid in dom.children(el) {
-            rec(dom, kid, out);
-        }
-    }
-    for kid in dom.children(body) {
-        rec(dom, kid, &mut out);
-    }
-    out
-}
-
-fn has_ancestor_tag(dom: &dyn Dom, el: ElId, tags: &[&str]) -> bool {
-    let mut cur = dom.parent(el);
-    while let Some(p) = cur {
-        let t = tag_lower(dom, p);
-        if tags.contains(&t.as_str()) {
-            return true;
-        }
-        cur = dom.parent(p);
-    }
-    false
-}
-
-fn has_ancestor_in(dom: &dyn Dom, el: ElId, set: &BTreeSet<ElId>) -> bool {
-    let mut cur = dom.parent(el);
-    while let Some(p) = cur {
-        if set.contains(&p) {
-            return true;
-        }
-        cur = dom.parent(p);
-    }
-    false
-}
-
 // ── 1. `boxes` (black-box wireframe on pure white) ─────────────────────────
 
 pub fn render_boxes(dom: &dyn Dom, width: usize, height: usize, scale: f64) -> Image {
@@ -495,75 +311,6 @@ pub fn render_boxes(dom: &dyn Dom, width: usize, height: usize, scale: f64) -> I
 }
 
 // ── 2. `guides` (clustered alignment hairlines) ───────────────────────────
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GuideKind {
-    Text,
-    Media,
-    Surface,
-}
-
-struct GuideItem {
-    kind: GuideKind,
-    rect: Rect,
-    left: f64,
-    right: f64,
-    centre_x: Option<f64>,
-    baseline: Option<f64>,
-}
-
-#[derive(Clone)]
-struct EdgeCluster {
-    pos: f64,
-    members: Vec<usize>,
-}
-
-fn cluster_1d(points: &[(f64, usize)], tol: f64) -> Vec<EdgeCluster> {
-    if points.is_empty() {
-        return Vec::new();
-    }
-    let mut sorted = points.to_vec();
-    sorted.sort_by(|a, b| {
-        a.0.partial_cmp(&b.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1.cmp(&b.1))
-    });
-    let mut clusters: Vec<EdgeCluster> = Vec::new();
-    let mut group: Vec<(f64, usize)> = vec![sorted[0]];
-    let flush = |grp: &[(f64, usize)], out: &mut Vec<EdgeCluster>| {
-        if grp.is_empty() {
-            return;
-        }
-        let mid = grp[grp.len() / 2].0;
-        let members: Vec<usize> = grp.iter().map(|g| g.1).collect();
-        out.push(EdgeCluster { pos: mid, members });
-    };
-    for &pt in &sorted[1..] {
-        let anchor = group[0].0;
-        if (pt.0 - anchor).abs() <= tol {
-            group.push(pt);
-        } else {
-            flush(&group, &mut clusters);
-            group.clear();
-            group.push(pt);
-        }
-    }
-    flush(&group, &mut clusters);
-    clusters
-}
-
-fn cap_clusters(mut clusters: Vec<EdgeCluster>, max_count: usize) -> Vec<EdgeCluster> {
-    clusters.retain(|c| c.members.len() >= 2);
-    clusters.sort_by(|a, b| {
-        b.members
-            .len()
-            .cmp(&a.members.len())
-            .then(a.pos.partial_cmp(&b.pos).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    clusters.truncate(max_count);
-    clusters.sort_by(|a, b| a.pos.partial_cmp(&b.pos).unwrap_or(std::cmp::Ordering::Equal));
-    clusters
-}
 
 fn rects_overlap_padded(a: [f64; 4], b: [f64; 4], margin: f64) -> bool {
     a[0] - margin < b[0] + b[2]
@@ -766,156 +513,20 @@ fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highl
     let mut img = views::fade_toward_white(base, 0.24);
     let css_w = base.width as f64 / scale.max(1e-6);
     let css_h = base.height as f64 / scale.max(1e-6);
-    let elements = walk_elements(dom);
-
-    let mut items: Vec<GuideItem> = Vec::new();
-    for &el in &elements {
-        if !is_element_drawn(dom, el) {
-            continue;
-        }
-        let tag = tag_lower(dom, el);
-        let r = dom.rect(el);
-        if !rect_in_frame(r, css_w, css_h) {
-            continue;
-        }
-        // Exclude table cells and code blocks so dense tabular data does not
-        // crowd out page-level alignment axes.
-        let in_data = matches!(tag.as_str(), "table" | "tr" | "td" | "th" | "pre" | "code")
-            || has_ancestor_tag(dom, el, &["table", "pre", "code"]);
-        if in_data {
-            continue;
-        }
-        if let Some(ge) = dom.glyph_edges(el) {
-            if let Some(l0) = ge.lines.first() {
-                let left = ge.first.as_ref().map(|f| f.origin).unwrap_or(l0.left);
-                let right = ge.lines.iter().map(|l| l.right).fold(left, f64::max);
-                let cx = (dom.centred_x(el) == Some(true)).then(|| (left + right) / 2.0);
-                items.push(GuideItem {
-                    kind: GuideKind::Text,
-                    rect: Rect::from_xywh(left, l0.top, (right - left).max(1.0), (ge.lines.last().unwrap().bottom - l0.top).max(1.0)),
-                    left,
-                    right,
-                    centre_x: cx,
-                    baseline: Some(ge.baseline),
-                });
-                continue;
-            }
-        }
-        if is_media_tag(&tag) {
-            let draw_r = dom.drawn_bounds(el).map(|d| d.rect).unwrap_or(r);
-            if rect_in_frame(draw_r, css_w, css_h) {
-                items.push(GuideItem {
-                    kind: GuideKind::Media,
-                    rect: draw_r,
-                    left: draw_r.left,
-                    right: draw_r.right,
-                    centre_x: Some((draw_r.left + draw_r.right) / 2.0),
-                    baseline: None,
-                });
-            }
-            continue;
-        }
-        // Bordered, filled, shadowed containers or interactive controls (skip full-bleed page shells).
-        if r.width < css_w * 0.96
-            && (is_control(dom, el, &tag, r)
-                || has_visible_fill(dom, el)
-                || has_visible_border(dom, el)
-                || has_visible_shadow(dom, el))
-        {
-            items.push(GuideItem {
-                kind: GuideKind::Surface,
-                rect: r,
-                left: r.left,
-                right: r.right,
-                centre_x: Some((r.left + r.right) / 2.0),
-                baseline: None,
-            });
-        }
-    }
-
-    let left_pts: Vec<(f64, usize)> = items.iter().enumerate().map(|(i, it)| (it.left, i)).collect();
-    let right_pts: Vec<(f64, usize)> = items.iter().enumerate().map(|(i, it)| (it.right, i)).collect();
-    let centre_pts: Vec<(f64, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, it)| it.centre_x.map(|cx| (cx, i)))
-        .collect();
-    let base_pts: Vec<(f64, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, it)| it.baseline.map(|b| (b, i)))
-        .collect();
-    let surf_top_pts: Vec<(f64, usize)> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| it.kind == GuideKind::Surface && it.rect.height >= 40.0)
-        .map(|(i, it)| (it.rect.top, i))
-        .collect();
-
-    let has_horiz_pair = |c: &EdgeCluster| -> bool {
-        c.members.len() >= 2
-            && c.members.iter().any(|&i| {
-                c.members.iter().any(|&j| {
-                    i != j
-                        && (items[i].rect.right <= items[j].rect.left + 2.0
-                            || items[j].rect.right <= items[i].rect.left + 2.0)
-                })
-            })
-    };
-
-    let tol = 1.5;
-    // Draw only structural alignment clusters with >= 2 members; no heuristic
-    // near-miss callouts or red markers.
-    let left_clusters = cap_clusters(cluster_1d(&left_pts, tol), 12);
-    let right_clusters = cap_clusters(cluster_1d(&right_pts, tol), 8);
-    let centre_clusters = cap_clusters(cluster_1d(&centre_pts, tol), 4);
-
-    let mut base_clusters = cluster_1d(&base_pts, tol);
-    base_clusters.retain(&has_horiz_pair);
-    let base_clusters = cap_clusters(base_clusters, 12);
-
-    let mut top_clusters = cluster_1d(&surf_top_pts, tol);
-    top_clusters.retain(&has_horiz_pair);
-    let top_clusters = cap_clusters(top_clusters, 6);
-
     let img_w = img.width as f64;
     let img_h = img.height as f64;
-    let blue = [0.0, 130.0, 255.0, 155.0];
-    let indigo = [99.0, 102.0, 241.0, 120.0];
-    let violet = [168.0, 85.0, 247.0, 130.0];
-    let teal = [16.0, 163.0, 127.0, 145.0];
-    let teal_top = [16.0, 163.0, 127.0, 120.0];
-
-    let mut drawn_vx: Vec<f64> = Vec::new();
-    for c in &left_clusters {
-        raster::fill_rect(&mut img, c.pos * scale, 0.0, 1.0, img_h, blue);
-        drawn_vx.push(c.pos);
-    }
-    for c in &right_clusters {
-        if drawn_vx.iter().any(|&x| (x - c.pos).abs() < 3.0) {
-            continue;
+    for l in guide_lines(dom, css_w, css_h) {
+        match (l.vertical, l.kind) {
+            (true, "centre") => views::draw_dashed_vline(&mut img, l.pos * scale, 0.0, img_h, [168.0, 85.0, 247.0, 130.0], 1.0, 6.0, 4.0),
+            (true, kind) => {
+                let c = if kind == "left" { [0.0, 130.0, 255.0, 155.0] } else { [99.0, 102.0, 241.0, 120.0] };
+                raster::fill_rect(&mut img, l.pos * scale, 0.0, 1.0, img_h, c)
+            }
+            (false, kind) => {
+                let c = if kind == "baseline" { [16.0, 163.0, 127.0, 145.0] } else { [16.0, 163.0, 127.0, 120.0] };
+                raster::fill_rect(&mut img, 0.0, l.pos * scale, img_w, 1.0, c)
+            }
         }
-        raster::fill_rect(&mut img, c.pos * scale, 0.0, 1.0, img_h, indigo);
-        drawn_vx.push(c.pos);
-    }
-    for c in &centre_clusters {
-        if drawn_vx.iter().any(|&x| (x - c.pos).abs() < 3.0) {
-            continue;
-        }
-        views::draw_dashed_vline(&mut img, c.pos * scale, 0.0, img_h, violet, 1.0, 6.0, 4.0);
-    }
-
-    let mut drawn_hy: Vec<f64> = Vec::new();
-    for c in &base_clusters {
-        raster::fill_rect(&mut img, 0.0, c.pos * scale, img_w, 1.0, teal);
-        drawn_hy.push(c.pos);
-    }
-    for c in &top_clusters {
-        if drawn_hy.iter().any(|&y| (y - c.pos).abs() < 3.0) {
-            continue;
-        }
-        raster::fill_rect(&mut img, 0.0, c.pos * scale, img_w, 1.0, teal_top);
-        drawn_hy.push(c.pos);
     }
 
     let measurement = if with_align_highlights {
@@ -1334,24 +945,6 @@ mod tests {
         assert!(!ALL_VIEWS.contains(&ViewKind::GuidesHairlines));
         assert!(parse_views("nope").is_err());
         assert!(parse_views("").is_err());
-    }
-
-    #[test]
-    fn cluster_1d_groups_within_tolerance() {
-        let pts = vec![(40.0, 0), (40.5, 1), (44.0, 2)];
-        let cs = cluster_1d(&pts, 1.5);
-        assert_eq!(cs.len(), 2);
-        assert_eq!(cs[0].members, vec![0, 1]);
-        assert_eq!(cs[1].members, vec![2]);
-    }
-
-    #[test]
-    fn parse_alpha_handles_common_css_forms() {
-        assert_eq!(parse_alpha("transparent"), 0.0);
-        assert_eq!(parse_alpha("rgba(0, 0, 0, 0)"), 0.0);
-        assert!((parse_alpha("rgba(255, 0, 0, 0.5)") - 0.5).abs() < 1e-6);
-        assert!((parse_alpha("rgb(255 0 0 / 50%)") - 0.5).abs() < 1e-6);
-        assert_eq!(parse_alpha("rgb(10, 20, 30)"), 1.0);
     }
 
     #[test]
