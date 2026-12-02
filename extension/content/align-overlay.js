@@ -180,5 +180,24 @@
     findings = [];
   }
 
+  /** A capture's own pixel width, for its scale: the worker passes the image alone. */
+  async function sized(capture) {
+    if (!capture?.dataUrl) return null;
+    const img = new Image();
+    img.src = capture.dataUrl;
+    try { await img.decode(); } catch { return null; }
+    return { ...capture, imageWidth: img.naturalWidth };
+  }
+
   globalThis.__impeccableAlign = { show, prepare, focus, blur, clear };
+
+  // The side panel's Alignment lens, through the worker (background/service-worker.js `alignMarks`).
+  globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
+    if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
+    else if (msg?.action === 'align-prepare') { prepare(msg.index).then(reply, () => reply(null)); return true; }
+    else if (msg?.action === 'align-focus') { sized(msg.capture).then((capture) => { focus(msg.index, capture); reply({ ok: true }); }); return true; }
+    else if (msg?.action === 'align-blur') { blur(); reply({ ok: true }); }
+    else if (msg?.action === 'align-clear') { clear(); reply({ ok: true }); }
+    return false;
+  });
 })();

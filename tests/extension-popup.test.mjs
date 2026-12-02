@@ -324,7 +324,7 @@ test('the popup is the detector alone, with no account', async () => {
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
-async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/' } = {}) {
+async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' } } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -364,7 +364,7 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
@@ -985,6 +985,39 @@ test('Scan opens again after going back: its box stays in the page between visit
     assert.ok(h.app.querySelector('.scan-wrap')?.children.some((kid) => kid.attributes.id === 'panel-scan'), `visit ${visit + 1} shows the Scan box`);
     await h.press('back');
     assert.equal(h.body.dataset.screen, 'home');
+  }
+});
+
+// The Alignment lens (REN-2750, Paul's pick A with D on hover): checked on opening, the off edges listed and shown on
+// the page, a row's miss focused on hover, and the marks gone when the lens is left.
+test('Scan’s Alignment lens checks the front tab, lists the edges that are off, focuses one on hover, and clears on Design', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const miss = (label, px) => ({ check: 'align.left', summary: `Move ${label} ${px}px left.`, subject: { label, selector: `p.${label}` }, fix: { selector: `p.${label}`, px, direction: 'left' } });
+  const measurement = { findings: [miss('lead', 3), miss('title', 2)] };
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
+  await h.press('scan');
+  assert.deepEqual(h.sent.filter((m) => String(m.action).startsWith('align')), [], 'Design first: nothing is checked before Alignment is picked');
+  await h.press('lens-alignment');
+  const aligns = () => h.sent.filter((m) => String(m.action).startsWith('align')).map(({ action, tabId, index }) => ({ action, tabId, index }));
+  assert.deepEqual(aligns(), [{ action: 'align', tabId: 1, index: undefined }, { action: 'align-show', tabId: 1, index: undefined }]);
+  assert.equal(h.app.querySelector('.align-hd').textContent, '2 edges are off by a few pixels.');
+  const rows = h.app.querySelectorAll('li');
+  assert.deepEqual(rows.map((row) => row.children.map((kid) => kid.textContent)), [['lead', 'p.lead', '3px ←'], ['title', 'p.title', '2px ←']]);
+  for (const listener of rows[1].listeners.mouseenter) listener({});
+  t.mock.timers.tick(120);
+  for (const listener of rows[1].listeners.mouseleave) listener({});
+  await h.press('lens-design');
+  assert.deepEqual(aligns().slice(2), [{ action: 'align-focus', tabId: 1, index: 1 }, { action: 'align-blur', tabId: 1, index: undefined }, { action: 'align-clear', tabId: 1, index: undefined }]);
+  assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+test('Scan’s Alignment lens says so when every edge lines up, and when the page could not be checked', async () => {
+  for (const [align, said] of [[{ ok: true, measurement: { findings: [] } }, 'Every edge lines up.'], [{ ok: false, why: 'origin' }, 'Couldn’t check this page.']]) {
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align });
+    await h.press('scan');
+    await h.press('lens-alignment');
+    assert.equal(h.app.querySelector('.align-hd').textContent, said);
+    assert.deepEqual(h.acts().filter((act) => act.startsWith('align')), ['align-again'], 'no copy for an agent with nothing to fix');
   }
 });
 

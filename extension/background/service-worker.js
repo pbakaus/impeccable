@@ -253,11 +253,31 @@ async function alignTab(tabId) {
   }
 }
 
+// The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
+async function alignMarks(msg) {
+  const { tabId, action } = msg;
+  if (action === 'align-show') await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
+  // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
+  // two captures a second: past that, the dim alone.
+  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index });
+  if (!at) return null;
+  const { windowId } = await chrome.tabs.get(tabId);
+  const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).catch(() => null);
+  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, capture: dataUrl ? { dataUrl, ...at } : null });
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
   // is addressed to the offscreen document; it answers, this worker stays out.
   if (msg && msg.target === 'impeccable-offscreen') return false;
+
+  if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
 
   const tabId = msg.tabId || sender.tab?.id;
 
