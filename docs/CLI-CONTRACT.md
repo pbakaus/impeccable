@@ -2568,7 +2568,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   and adds `account` and `signedIn` to its object.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
-  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed
+  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
@@ -2796,7 +2796,7 @@ binary, including for npx and PATH installs without an adjacent skill directory.
 
 `impeccable walkthrough <recording> [--chapter M:SS=Text]... [--ship Label] [--out <dir>]`
 turns a screen recording (anything the system's ffmpeg reads: WebM, GIF, MOV,
-MP4) into what a Needs you walkthrough card takes. It always prints one JSON
+MP4) into what a Loop walkthrough card takes. It always prints one JSON
 object on stdout and exits 0 on success, 1 otherwise.
 
 - **Tools.** `ffmpeg` and `ffprobe` are found in `IMPECCABLE_FFMPEG_DIR` when
@@ -2835,7 +2835,7 @@ object on stdout and exits 0 on success, 1 otherwise.
   width, height}, poster:{path, format:"png", bytes, atMs}, chapters:[{at,
   text}], post:{attachments, interaction}, _instructions}`. `sha256` is
   base64url without padding. Chapters are sorted, in milliseconds. `post` is
-  ready to merge into a `needs_you.post` call: attachment ids `film` and
+  ready to merge into a `loop.post` call: attachment ids `film` and
   `poster`, and `interaction: {kind:"walkthrough", film, shot, ship:{label}, chapters}`.
 ## World seed
 
@@ -3593,7 +3593,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   without `DISPLAY`/`WAYLAND_DISPLAY`): no wait, and the tool error result is the one
   line ``Sign in again: run `npx impeccable login` ``.
 - **Each agent its own asker.** Every agent on the machine shares the CLI's
-  one sign-in, so a `needs_you.*` call whose arguments carry no `from` is sent
+  one sign-in, so a `loop.*` call (or `needs_you.*`, its old name, until REN-2759) whose arguments carry no `from` is sent
   with `from` set to the `clientInfo.name` the agent gave at `initialize`
   (its ASCII letters, digits and `-_.@/+ `, first 40; none added when nothing
   is left). A call that names its own `from` is left as it is, so an agent

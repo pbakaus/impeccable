@@ -41,7 +41,7 @@ export const ImpeccableLoop = async ({ client, directory }: any) => {
       }
     },
     "tool.execute.after": async (input: any, output: any) => {
-      const match = /^impeccable_(needs_you_(?:post|answer|withdraw))$/.exec(input.tool ?? "");
+      const match = /^impeccable_((?:needs_you|loop)_(?:post|answer|withdraw))$/.exec(input.tool ?? "");
       if (!match) return;
       await run("register", {
         hook_event_name: "PostToolUse", session_id: sessionUUID(input.sessionID), cwd: directory,

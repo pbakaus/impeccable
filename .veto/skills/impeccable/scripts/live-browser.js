@@ -4412,6 +4412,11 @@
       );
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
+        // A refusal the server words for the person (no chat session) shows as is.
+        if (errBody.error === 'manual_edit_apply_unavailable' && errBody.message) {
+          showToast(errBody.message, 8000);
+          return;
+        }
         throw new Error(errBody.error || ('HTTP ' + res.status));
       }
       const result = await res.json();

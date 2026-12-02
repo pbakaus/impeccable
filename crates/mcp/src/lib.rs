@@ -468,12 +468,17 @@ fn agent_label(name: &str) -> String {
     kept.trim().to_string()
 }
 
-/// Every agent on this machine shares the CLI's one sign-in, so a Needs-you call that doesn't name its session is
+/// Every agent on this machine shares the CLI's one sign-in, so a Loop call that doesn't name its session is
 /// named for the agent that made it (its `clientInfo.name`): Claude Code and Codex keep their own questions.
-/// The `from` a Needs-you call names itself with, if any.
+/// A Loop tool, by its name: `loop.*`, or `needs_you.*`, its old name, callable until REN-2759.
+fn is_loop_tool(name: &str) -> bool {
+    name.starts_with("loop.") || name.starts_with("needs_you.")
+}
+
+/// The `from` a Loop call names itself with, if any.
 fn named_by(request: &Value) -> Option<String> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call")
-        || !request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."))
+        || !request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool)
     {
         return None;
     }
@@ -485,9 +490,9 @@ fn asked_as(request: &mut Value, agent: Option<&str>) {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return;
     }
-    let needs_you = request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."));
+    let loop_tool = request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool);
     let Some(args) = request.pointer_mut("/params/arguments").and_then(Value::as_object_mut) else { return };
-    if needs_you && !args.contains_key("from") {
+    if loop_tool && !args.contains_key("from") {
         args.insert("from".into(), json!(agent));
     }
 }
