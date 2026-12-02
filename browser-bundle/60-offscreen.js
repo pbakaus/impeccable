@@ -28,7 +28,7 @@
 //                             `page` is its Target ({ url, viewport, document })
 //       -> { error: message }
 //   { action: 'views', dataUrl, width, height }
-//       -> { views: [{ kind, dataUrl }] }   the four pixel views of a capture of the visible tab, drawn by the core
+//       -> { views: [{ kind, dataUrl }] }   the three pixel views of a capture of the visible tab, drawn by the core
 //                                           at `width` x `height` CSS px (what the CLI's shot draws), as WebP
 //       -> { error: message }
 //   { action: 'antipatterns' }        -> the registry slice for the overlay labels
@@ -227,8 +227,9 @@
 
   // The pixel views of one capture (REN-2750's Views lens), at CSS size: a 2x capture would cost four times the work
   // for detail the panel's thumbnails and the page's own size never show.
-  // Mirror stays the CLI's alone: blind on 10 pages with known issues it showed none the other four did not (REN-2750).
-  const VIEWS = ['squint', 'gray', 'notan', 'weight'];
+  // Mirror and gray stay the CLI's alone: blind on 10 pages with known issues, neither showed one the others did not
+  // (REN-2750, Paul's call).
+  const VIEWS = ['squint', 'notan', 'weight'];
   async function runViews(msg) {
     const wasm = await coreReady();
     const width = Math.round(msg.width);
