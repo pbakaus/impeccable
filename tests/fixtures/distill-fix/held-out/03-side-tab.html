@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Held-out Side Tabs</title>
+  <style>
+    body { margin: 0; padding: 32px; font-family: Georgia, serif; background: #f8fafc; color: #0f172a; }
+    .list { display: flex; flex-direction: column; gap: 18px; max-width: 680px; }
+    .summary-card {
+      background: #fff; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb;
+      border-radius: 12px; padding: 18px;
+    }
+    .banner-card {
+      background: #fff; border: 1px solid #cbd5e1; border-top: 4px solid #7c3aed;
+      border-radius: 12px; padding: 18px;
+    }
+    .rail-card {
+      position: relative; background: #fff; border: 1px solid #cbd5e1;
+      border-radius: 12px; padding: 18px 18px 18px 24px; overflow: hidden;
+    }
+    .rail-card::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: #0ea5e9;
+    }
+    blockquote { margin: 0; padding: 14px 18px; background: #fff; border-left: 4px solid #475569; border-radius: 8px; }
+    .callout-tip { background: #f0fdf4; border-left: 4px solid #16a34a; border-radius: 8px; padding: 14px; }
+    .sidebar-link.active { background: #eff6ff; border-left: 3px solid #2563eb; border-radius: 6px; padding: 8px 12px; }
+    .warning-toast { background: #fffbeb; border-left: 4px solid #d97706; border-radius: 8px; padding: 14px; }
+    .loading-orbit { width: 24px; height: 24px; border: 2px solid #cbd5e1; border-left: 2px solid #2563eb; border-radius: 9999px; }
+  </style>
+</head>
+<body>
+  <div class="list">
+    <div class="summary-card"><h3>Replica Health</h3><p>All three shards synchronized.</p></div>
+    <div class="banner-card"><h3>Query Cache</h3><p>94% cache hit ratio over 24 hours.</p></div>
+    <div class="rail-card"><h3>Schema Checks</h3><p>Breaking migrations blocked at PR time.</p></div>
+    <blockquote><p>Measure twice, deploy once.</p></blockquote>
+    <div class="callout-tip">Tip: pass --strict to fail on warnings.</div>
+    <nav><a href="#metrics" class="sidebar-link active">Metrics</a></nav>
+    <div class="warning-toast" role="status">Rate limit at 80% capacity.</div>
+    <div class="loading-orbit" aria-label="Syncing"></div>
+  </div>
+</body>
+</html>

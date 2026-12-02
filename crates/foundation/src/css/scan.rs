@@ -337,15 +337,6 @@ fn brace_body(content: &str, from: usize, i: usize, closed: bool) -> &str {
 // The percentage may sit inside a `calc()`, the usual gap-compensated loop
 // (`translateX(calc(-100% - 32px))`); the first percentage is the travel.
 re!(
-    TRANSLATE_X_PCT_RE,
-    format!(
-        r"{B}{translate}(?:[xX]|3[dD])?\({WS}*(?:{calc}\({WS}*)?(-?[0-9.]+)%",
-        translate = ci("translate"),
-        calc = ci("calc")
-    )
-);
-
-re!(
     SCALE_OR_OPACITY_RE,
     format!(
         r"{B}{scale}\(|{B}{opacity}{WS}*:",
@@ -353,6 +344,266 @@ re!(
         opacity = ci("opacity")
     )
 );
+
+/// Scan a balanced parenthesized call body starting at `open_idx` (which must
+/// point at `'('`). Returns `(inner, next_idx)` where `next_idx` is right after
+/// the matching `')'` (or `s.len()` when unclosed).
+fn scan_balanced_parens(s: &str, open_idx: usize) -> (&str, usize) {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (&s[open_idx + 1..i], i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (&s[open_idx + 1..], bytes.len())
+}
+
+/// Extract a leading percentage from a `translate*()` argument, optionally
+/// inside `calc(...)` (e.g. `-50%`, `calc(-100% - 32px)`).
+fn extract_translate_pct(arg: &str) -> Option<f64> {
+    let mut s = js::trim(arg);
+    if s.len() >= 5 && s.as_bytes()[..4].eq_ignore_ascii_case(b"calc") {
+        let rest = js::trim(&s[4..]);
+        if let Some(inner) = rest.strip_prefix('(') {
+            s = js::trim(inner);
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
+        i += 1;
+    }
+    let start_digits = i;
+    let mut has_digit = false;
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+        if bytes[i].is_ascii_digit() {
+            has_digit = true;
+        }
+        i += 1;
+    }
+    if has_digit && i > start_digits && i < bytes.len() && bytes[i] == b'%' {
+        let v = parse_float(&s[..i]);
+        if v.is_finite() {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn extract_translate_y_pct(arg: &str) -> Option<f64> {
+    extract_translate_pct(arg).or_else(|| is_zero_offset(Some(arg)).then_some(0.0))
+}
+
+fn axis_travel_pct(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    if vals.len() == 1 {
+        return vals[0].abs();
+    }
+    let mut mx = f64::NEG_INFINITY;
+    let mut mn = f64::INFINITY;
+    for &p in vals {
+        mx = math_max(mx, p);
+        mn = math_min(mn, p);
+    }
+    mx - mn
+}
+
+/// Sum X and Y percentage translations across chained `translate*()` calls in a
+/// single CSS declaration (e.g. `transform: translateY(-50%) translate(-100%, 0%)`).
+fn scan_decl_translates(decl: &str) -> (Option<f64>, Option<f64>) {
+    #[derive(Clone, Copy)]
+    enum TranslateKind {
+        X,
+        Y,
+        XY,
+    }
+    let bytes = decl.as_bytes();
+    let mut sum_x = 0.0;
+    let mut has_x = false;
+    let mut sum_y = 0.0;
+    let mut has_y = false;
+    let mut idx = 0usize;
+    while idx + 10 <= bytes.len() {
+        if (bytes[idx] | 0x20) == b't'
+            && (idx == 0 || !is_word_byte(bytes[idx - 1]))
+            && bytes[idx..idx + 9].eq_ignore_ascii_case(b"translate")
+        {
+            let suffix = &bytes[idx + 9..];
+            let hit = match suffix {
+                [b'(', ..] => Some((TranslateKind::XY, idx + 9)),
+                [b'x' | b'X', b'(', ..] => Some((TranslateKind::X, idx + 10)),
+                [b'y' | b'Y', b'(', ..] => Some((TranslateKind::Y, idx + 10)),
+                [b'3', b'd' | b'D', b'(', ..] => Some((TranslateKind::XY, idx + 11)),
+                _ => None,
+            };
+            if let Some((kind, open)) = hit {
+                let (inner, next_idx) = scan_balanced_parens(decl, open);
+                let args = split_commas_outside_parens(inner);
+                match kind {
+                    TranslateKind::X => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                            sum_x += p;
+                            has_x = true;
+                        }
+                    }
+                    TranslateKind::Y => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_y_pct(a)) {
+                            sum_y += p;
+                            has_y = true;
+                        }
+                    }
+                    TranslateKind::XY => {
+                        if let Some(p) = args.first().and_then(|a| extract_translate_pct(a)) {
+                            sum_x += p;
+                            has_x = true;
+                        }
+                        if let Some(y_arg) = args.get(1) {
+                            if let Some(p) = extract_translate_y_pct(y_arg) {
+                                sum_y += p;
+                                has_y = true;
+                            }
+                        } else {
+                            has_y = true;
+                        }
+                    }
+                }
+                idx = next_idx;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    (has_x.then_some(sum_x), has_y.then_some(sum_y))
+}
+
+/// Remove `/* ... */` CSS block comments and quoted string literals (`"..."`,
+/// `'...'`, honoring backslash escapes and CSS bad-string newlines) from a
+/// keyframe step so markers (`/*`, `;`, `:`) inside strings or comments cannot
+/// interfere with declaration splitting or property matching.
+fn sanitize_step_for_decls(step: &str) -> String {
+    let bytes = step.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut copy_from = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'\\' => {
+                // Skip backslash-escaped characters outside strings (e.g. `don\'t`)
+                // so an escaped quote or slash cannot open a string or comment.
+                i += 1;
+                if i < len {
+                    i += step[i..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                out.push_str(&step[copy_from..i]);
+                out.push(' ');
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = if i + 1 < len { i + 2 } else { len };
+                copy_from = i;
+            }
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                out.push_str(&step[copy_from..i]);
+                out.push(' ');
+                i += 1;
+                while i < len {
+                    let b = bytes[i];
+                    if b == b'\\' {
+                        // Advance past the backslash and the escaped UTF-8 char (or CRLF).
+                        i += 1;
+                        if i < len {
+                            if bytes[i] == b'\r' && i + 1 < len && bytes[i + 1] == b'\n' {
+                                i += 2;
+                            } else {
+                                i += step[i..].chars().next().map_or(1, char::len_utf8);
+                            }
+                        }
+                    } else if b == quote {
+                        i += 1;
+                        break;
+                    } else if b == b'\n' || b == b'\r' {
+                        // CSS Syntax Level 3: unescaped newline ends a bad-string token.
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                copy_from = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&step[copy_from..]);
+    out
+}
+
+/// If `decl` is a `transform` (or vendor-prefixed `*-transform`) declaration,
+/// return its value slice; unrelated properties (including `--custom` vars)
+/// return `None` so they cannot contribute to or overwrite the step's transform.
+fn transform_decl_value(decl: &str) -> Option<&str> {
+    let (raw_prop, value) = decl.split_once(':')?;
+    let prop = raw_prop.trim();
+    if prop.eq_ignore_ascii_case("transform")
+        || prop.eq_ignore_ascii_case("-webkit-transform")
+        || prop.eq_ignore_ascii_case("-moz-transform")
+        || prop.eq_ignore_ascii_case("-ms-transform")
+        || prop.eq_ignore_ascii_case("-o-transform")
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// Read the effective `(x, y)` percentage translation of one keyframe step
+/// block: chained `translate*()` functions inside one `transform` declaration
+/// sum together, while a later `transform` declaration (e.g. `transform` after
+/// `-webkit-transform`) overrides an earlier one. Unrelated properties (such as
+/// `--child-transform`), quoted strings, and CSS comments are ignored.
+fn collect_step_translates(step: &str, x_pct: &mut Vec<f64>, y_pct: &mut Vec<f64>) {
+    let cleaned;
+    let step = if step.as_bytes().iter().any(|&b| matches!(b, b'/' | b'"' | b'\'')) {
+        cleaned = sanitize_step_for_decls(step);
+        cleaned.as_str()
+    } else {
+        step
+    };
+    let mut step_x: Option<f64> = None;
+    let mut step_y: Option<f64> = None;
+    for decl in step.split(';') {
+        let Some(value) = transform_decl_value(decl) else {
+            continue;
+        };
+        let (dx, dy) = scan_decl_translates(value);
+        if dx.is_some() || dy.is_some() {
+            step_x = dx;
+            step_y = dy;
+        }
+    }
+    if let Some(x) = step_x {
+        x_pct.push(x);
+    }
+    if let Some(y) = step_y {
+        y_pct.push(y);
+    }
+}
 
 /// JS: checks.mjs#collectMarqueeKeyframes (a Set, in insertion order)
 pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
@@ -363,32 +614,43 @@ pub fn collect_marquee_keyframes(content: &str) -> Vec<String> {
         let (i, closed) = scan_brace_block(content, after);
         let body = brace_body(content, after, i, closed);
         pos = i;
-        let pct: Vec<f64> = TRANSLATE_X_PCT_RE
-            .captures_iter(body)
-            .map(|xm| parse_float(&xm[1]))
-            .collect();
-        if pct.is_empty() {
+
+        let mut x_pct: Vec<f64> = Vec::new();
+        let mut y_pct: Vec<f64> = Vec::new();
+        let mut step_pos = 0usize;
+        let mut found_step = false;
+        while let Some(rel_open) = body[step_pos..].find('{') {
+            found_step = true;
+            let after_step = step_pos + rel_open + 1;
+            let (end_step, step_closed) = scan_brace_block(body, after_step);
+            let step_body = brace_body(body, after_step, end_step, step_closed);
+            step_pos = end_step;
+            collect_step_translates(step_body, &mut x_pct, &mut y_pct);
+        }
+        if !found_step {
+            collect_step_translates(body, &mut x_pct, &mut y_pct);
+        }
+
+        if x_pct.is_empty() {
             continue;
         }
-        if pct.len() == 1 && SCALE_OR_OPACITY_RE.is_match(body) {
+        if x_pct.len() == 1 && SCALE_OR_OPACITY_RE.is_match(body) {
             continue;
         }
-        let travel_pct = if pct.len() > 1 {
-            let mut mx = f64::NEG_INFINITY;
-            let mut mn = f64::INFINITY;
-            for &p in &pct {
-                mx = math_max(mx, p);
-                mn = math_min(mn, p);
-            }
-            mx - mn
-        } else {
-            pct[0].abs()
-        };
-        if travel_pct >= 20.0 {
-            let name = m[1].to_string();
-            if !names.contains(&name) {
-                names.push(name);
-            }
+        let travel_x = axis_travel_pct(&x_pct);
+        if travel_x < 20.0 {
+            continue;
+        }
+        // A marquee travels along one horizontal axis; when the same keyframes
+        // also move vertically by at least half the horizontal travel, it is a
+        // diagonal ambient drift rather than a horizontal loop (REN-2849).
+        let travel_y = axis_travel_pct(&y_pct);
+        if travel_y >= travel_x * 0.5 {
+            continue;
+        }
+        let name = m[1].to_string();
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     names

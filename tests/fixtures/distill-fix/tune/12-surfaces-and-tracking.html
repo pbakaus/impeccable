@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Decorative Surfaces & Crushed Tracking</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 0; padding: 32px; background: #0f172a; color: #f8fafc; }
+    /* SHOULD REWRITE: decorative grid-line background on hero */
+    .hero-grid {
+      padding: 40px;
+      background-color: #0f172a;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    /* SHOULD REWRITE: decorative repeating stripes on banner */
+    .promo-strip {
+      padding: 24px;
+      background-color: #1e293b;
+      background-image: repeating-linear-gradient(45deg, rgba(99,102,241,0.18) 0 8px, transparent 8px 16px);
+    }
+    /* SHOULD REWRITE: crushed negative letter-spacing on heading */
+    .crushed-title {
+      font-size: 48px;
+      letter-spacing: -0.12em;
+      margin: 0 0 12px;
+    }
+    /* MUST NOT TOUCH #1: functional blueprint canvas */
+    .blueprint-canvas {
+      width: 400px;
+      height: 200px;
+      background-color: #0b1220;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+    /* MUST NOT TOUCH #2: progress bar stripes */
+    .upload-progress-bar {
+      width: 240px;
+      height: 12px;
+      background-image: repeating-linear-gradient(45deg, #38bdf8 0 8px, #0284c7 8px 16px);
+    }
+    /* MUST NOT TOUCH #3: brand wordmark tight tracking */
+    .brand-wordmark {
+      font-size: 28px;
+      letter-spacing: -0.10em;
+    }
+  </style>
+</head>
+<body>
+  <header><span class="brand-wordmark">VERGE</span></header>
+  <section class="hero-grid">
+    <h1 class="crushed-title">Operational Clarity</h1>
+    <p>Monitor services across regions.</p>
+  </section>
+  <section class="promo-strip">
+    <h2>Enterprise SLA</h2>
+    <p>Guaranteed 99.99% availability.</p>
+  </section>
+  <div class="blueprint-canvas" role="application" aria-label="Architecture canvas"></div>
+  <div class="upload-progress-bar" role="progressbar" aria-valuenow="65"></div>
+</body>
+</html>

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 const HARNESSES: &[(&str, &str)] = &[
     ("claude", "claude-code"),
     ("codex", "codex"),
+    ("copilot", "copilot"),
     ("pi", "pi"),
     ("cursor-agent", "cursor"),
     ("antigravity", "antigravity"),
@@ -69,6 +70,11 @@ fn base(arg: &str) -> &str {
     arg.rsplit(['/', '\\']).next().unwrap_or(arg)
 }
 
+/// The harness a process is (presence's names), for the inbox claim.
+pub fn harness_name(p: &Proc) -> Option<&'static str> {
+    harness_of(p)
+}
+
 /// The harness a process is, from its program or (for `node <script>`) its script.
 fn harness_of(p: &Proc) -> Option<&'static str> {
     let program = base(p.args.first()?);
@@ -90,7 +96,7 @@ pub fn harness_process(procs: &HashMap<u32, Proc>, pid: u32) -> Option<&Proc> {
 
 /// The session's name as the harness was started with it (Claude Code's `--name` / `-n`).
 /// `ps` gives the arguments split at spaces, so a quoted name reads as the words up to the next option.
-fn session_name(p: &Proc) -> Option<String> {
+pub fn session_name(p: &Proc) -> Option<String> {
     let at = p.args.iter().position(|a| a == "--name" || a == "-n")?;
     let words: Vec<&str> = p.args[at + 1..].iter().map(String::as_str).take_while(|w| !w.starts_with('-')).collect();
     clean(&words.join(" "))

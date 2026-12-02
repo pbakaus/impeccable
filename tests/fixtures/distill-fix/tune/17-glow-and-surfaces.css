@@ -1,0 +1,40 @@
+body {
+  background: #0a0e1a;
+  color: #f1f5f9;
+}
+
+.hero-bg {
+  background-color: #0a0e1a;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.ambient-halo {
+  background: radial-gradient(circle at 50% 20%, rgba(99, 102, 241, 0.45), transparent 60%);
+}
+
+.stripe-band {
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.06) 0 10px, transparent 10px 20px);
+}
+
+.cta-card {
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), 0 0 28px rgba(56, 189, 248, 0.55);
+  transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+button:focus-visible {
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.7);
+}
+
+.editor-canvas {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.progress-stripe {
+  background-image: repeating-linear-gradient(45deg, #22c55e 0 8px, #16a34a 8px 16px);
+}

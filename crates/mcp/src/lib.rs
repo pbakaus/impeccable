@@ -14,7 +14,9 @@
 //! URL is ever written to either.
 pub mod asset;
 pub mod browser;
+pub mod claims;
 pub mod host_setup;
+pub mod lease;
 pub mod page_agent;
 pub mod presence;
 
@@ -79,6 +81,11 @@ pub trait Upstream: Send + Sync {
     }
     /// Keep a result the service gave for `kind` to the sign-in `by`; dropped when that sign-in is no longer current.
     fn keep(&self, _kind: &str, _result: &Value, _by: Option<u64>) {}
+    /// This session's claim on its Loop inbox (REN-2503), started at `initialize` from where the agent runs. Every
+    /// call to the service carries its instance while the claim is held.
+    fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        None
+    }
 }
 
 /// How long the session waits. `start`: on the service for `initialize` and `tools/list`, before answering from what
@@ -214,6 +221,8 @@ pub fn serve_limited(
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
     let mut flying: HashMap<String, InFlight> = HashMap::new();
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
+    let mut inbox: Option<Arc<claims::Claims>> = None;
+    let mut inbox_asked = false;
     std::thread::scope(|scope| {
         let reader = tx.clone();
         scope.spawn(move || {
@@ -243,9 +252,15 @@ pub fn serve_limited(
                         f.until = Instant::now() + f.allowance + limits.hold;
                     }
                 }
-                Ok(Msg::Done(key, reply)) => {
-                    if flying.remove(&key).is_some() {
-                        frame(out, &reply);
+                Ok(Msg::Done(key, mut reply)) => {
+                    if let Some(f) = flying.remove(&key) {
+                        let handed = inbox.as_deref().map(|c| told(c, &f.request, &mut reply)).unwrap_or_default();
+                        // Received means handed over: the receipt follows the written reply, never precedes it.
+                        if sent(out, &reply) {
+                            if let Some(c) = &inbox {
+                                c.received(handed);
+                            }
+                        }
                     }
                     if browsing.remove(&key) && browsing.is_empty() {
                         for request in std::mem::take(&mut deferred) {
@@ -287,11 +302,24 @@ pub fn serve_limited(
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
+                        if !std::mem::replace(&mut inbox_asked, true) {
+                            inbox = upstream.claims(here);
+                        }
                     }
                     // The name the session gives itself, before a missing one is filled with the harness's.
-                    if let (Some(p), Some(from)) = (presence.as_mut(), named_by(&request)) {
-                        p.named(&from);
+                    if let Some(from) = named_by(&request) {
+                        if let Some(p) = presence.as_mut() {
+                            p.named(&from);
+                        }
+                        if let Some(c) = &inbox {
+                            c.named(&from);
+                        }
                     }
+                    let ticket = inbox.as_ref().filter(|_| is_needs_you_call(&request)).map(|c| c.called());
+                    // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
+                    // deliveries are receipted only under it: both wait (on their own thread) for a claim in flight.
+                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.post" | "needs_you.answer"));
+                    let settle = inbox.clone().zip(ticket).filter(|_| waits);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
                         frame(out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -346,6 +374,9 @@ pub fn serve_limited(
                             // Detached: a call stuck on the service is answered at its deadline, and never holds the
                             // session open past it.
                             std::thread::spawn(move || {
+                                if let Some((c, ticket)) = settle {
+                                    c.settle(ticket, Duration::from_secs(5));
+                                }
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else {
@@ -362,6 +393,32 @@ pub fn serve_limited(
         drop(browser_calls.take());
         drop(rx);
     });
+    // The session ended: its inbox is released, with a moment for the server to confirm.
+    if let Some(c) = inbox {
+        c.stop();
+    }
+}
+
+fn is_needs_you_call(request: &Value) -> bool {
+    request.get("method").and_then(Value::as_str) == Some("tools/call")
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."))
+}
+
+/// A Needs-you reply as the agent reads it: with the claim's one line, if it has one to say. Returns the deliveries a
+/// `needs_you.answer` hands the agent.
+fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<String> {
+    if !is_needs_you_call(request) {
+        return Vec::new();
+    }
+    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+        if let Some(note) = inbox.take_note() {
+            content.push(json!({ "type": "text", "text": note }));
+        }
+    }
+    match reply.get("result") {
+        Some(result) if request.pointer("/params/name") == Some(&json!("needs_you.answer")) => claims::deliveries(result),
+        _ => Vec::new(),
+    }
 }
 
 /// The reply to `initialize`. Who we are is ours; what the service tells the model (its instructions) is passed on
@@ -570,8 +627,12 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
 }
 
 fn frame(out: &mut dyn Write, v: &Value) {
-    let _ = writeln!(out, "{v}");
-    let _ = out.flush();
+    sent(out, v);
+}
+
+/// Write one frame; whether it reached the agent's pipe.
+fn sent(out: &mut dyn Write, v: &Value) -> bool {
+    writeln!(out, "{v}").is_ok() && out.flush().is_ok()
 }
 
 /// The reply to one request on its own thread (`initialize`, `tools/list`, `ping` and notifications are the
@@ -646,7 +707,7 @@ fn failed(id: &Value, f: Failure) -> Value {
 /// The real account service, under the CLI's stored sign-in. `browser`: whether one can open here; `open` opens one
 /// on the authorization URL and says whether it did (tests hand in the fake service's).
 pub fn service(env: HashMap<String, String>, browser: bool, open: Box<dyn FnMut(&str) -> bool + Send>) -> impl Upstream {
-    Service { env, browser, open: Mutex::new(open), unopened: Mutex::new(None) }
+    Service { env, browser, open: Mutex::new(open), unopened: Mutex::new(None), inbox: std::sync::OnceLock::new() }
 }
 
 /// Shared by every call in flight. Its locks are held only to read or swap a field, never across a wait, so a sign-in
@@ -658,6 +719,8 @@ struct Service {
     /// A sign-in whose browser did not open, still waiting out its own deadline on its worker (which holds the
     /// machine's sign-in lock): until it ends, every call answers without starting another.
     unopened: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
+    /// This session's claim on its inbox, once started: its instance goes with every call while held.
+    inbox: std::sync::OnceLock<Arc<claims::Claims>>,
 }
 
 impl Service {
@@ -690,7 +753,9 @@ impl Upstream for Service {
             Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
             Err(e) => return Err(Failure::Other(e.to_string())),
         };
-        match session.call(|client, token| client.post_json(&url, token, request.clone())) {
+        let instance = self.inbox.get().and_then(|c| c.instance());
+        let headers: Vec<(&str, &str)> = instance.as_deref().map(|i| ("Impeccable-Instance", i)).into_iter().collect();
+        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
             Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
             // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
@@ -708,6 +773,14 @@ impl Upstream for Service {
 
     fn browser(&self) -> bool {
         self.browser
+    }
+
+    fn claims(&self, here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        let (env, cwd) = here.map(|(e, c)| (e.clone(), c.to_path_buf()))?;
+        let door = Arc::new(ClaimsDoor { env: self.env.clone() });
+        let started = Arc::new(claims::Claims::start(door, move || claims::find(&env, &cwd))?);
+        self.inbox.set(started.clone()).ok()?;
+        Some(started)
     }
 
     fn signed_in_as(&self) -> Option<u64> {
@@ -776,6 +849,46 @@ impl Upstream for Service {
             Ok(true) => Ok(()),
             _ => Err(NOT_APPROVED.into()),
         }
+    }
+}
+
+/// The claims door on the account service, under the CLI's stored sign-in. It never opens a browser or a Keychain
+/// dialog: without a sign-in the claim simply isn't taken.
+struct ClaimsDoor {
+    env: HashMap<String, String>,
+}
+
+impl claims::Door for ClaimsDoor {
+    fn post(&self, body: &Value, deadline: Duration) -> Result<Value, lease::Answer> {
+        let account = Account::from_env(&self.env).map_err(|_| lease::Answer::Failed)?;
+        let url = format!("{}/cli/v1/needs-you/claims", account.issuer);
+        let mut session = Session::load_quietly(&account).map_err(|_| lease::Answer::Failed)?;
+        session.client = impeccable_account::http::Client::with_deadline(&account, deadline);
+        match session.call(|client, token| client.post_json(&url, token, body.clone())) {
+            Ok(v) => Ok(v),
+            Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
+            // No workspace to claim in, or a field the server won't take: the same body won't do better.
+            Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
+            Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
+            Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
+            Err(_) => Err(lease::Answer::Failed),
+        }
+    }
+
+    fn issuer(&self) -> Option<String> {
+        Account::from_env(&self.env).ok().map(|a| a.issuer)
+    }
+
+    /// `impeccable_needs_you_claims: true` in the signed-in issuer's OAuth metadata. Without a sign-in, or without an
+    /// answer, it is read again later (None); another issuer, or the field missing or false, is off.
+    fn switch(&self) -> Option<bool> {
+        let account = Account::from_env(&self.env).ok()?;
+        if !impeccable_account::store::Store::new(&account).state().is_some_and(|s| s.signed_in) {
+            return None;
+        }
+        let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
+        let doc = impeccable_account::http::Client::with_deadline(&account, Duration::from_secs(5)).get_json(&url, None).ok()?;
+        Some(doc["issuer"].as_str() == Some(account.issuer.as_str()) && doc["impeccable_needs_you_claims"] == json!(true))
     }
 }
 

@@ -1027,9 +1027,20 @@ fn design_refresh_can_finish_safely_after_detect_stops_waiting() {
     env.remove("IMPECCABLE_TEST_GIT_DEADLINE_MS");
     login(&env);
     fake.knobs.lock().unwrap().access_ttl = 900;
+    // What detect costs on this machine, measured in a separate signed-out home
+    // so this account's state is untouched: a loaded Windows runner has spent
+    // the whole fixed allowance on process start and the scan alone (REN-2190).
+    let probe_env = fake.env("design-renew-baseline");
+    let probe = repo(&probe_env, None);
+    let baseline = std::time::Instant::now();
+    run(&probe_env, &probe, &["detect", "--json", "."]);
+    let baseline = baseline.elapsed();
     let root = repo(&env, None);
     std::fs::write(root.join("DESIGN.md"), "# Site\n").unwrap();
     run(&env, &root, &["health", "design", "on"]);
+    // Below the client's 30 s read timeout, so a stalled rotation cannot end by
+    // itself inside the window and pass this test for the wrong reason.
+    let allowance = (baseline + std::time::Duration::from_secs(3)).min(std::time::Duration::from_secs(25));
     let gate = fake.hold("/oauth/token");
     let mut scan = impeccable(&env, &root, &["detect", "--json", "."])
         .stdout(Stdio::null())
@@ -1037,7 +1048,7 @@ fn design_refresh_can_finish_safely_after_detect_stops_waiting() {
         .spawn()
         .unwrap();
     fake.wait_for_hits("/oauth/token", 2);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let until = std::time::Instant::now() + allowance;
     let early = loop {
         if let Some(status) = scan.try_wait().unwrap() {
             break Some(status);
@@ -1051,7 +1062,7 @@ fn design_refresh_can_finish_safely_after_detect_stops_waiting() {
     scan.wait().unwrap();
     assert!(
         early.is_some(),
-        "detect waited for a stalled token rotation"
+        "detect waited for a stalled token rotation (allowed {allowance:?}, baseline {baseline:?})"
     );
     assert!(
         run(&env, &root, &["whoami", "--json"]).status.success(),

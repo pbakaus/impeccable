@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B · Field and palette (REN-2866)</title>
+<link rel="stylesheet" href="base.css"><script src="base.js"></script>
+<style>
+  /* B: the app's own paper, light or dark with the system. A large field with the mic inside it and an ink Go; under it
+     the actions as one palette of icon-over-label keys on a recessed track, the skill's grid laid out as a single row.
+     Versions are the system's strip: a recessed track with a raised cap on the current one. */
+  .card { background: var(--float); border: 1px solid var(--rule-strong); border-radius: 14px; box-shadow: var(--overlay); padding: 6px; width: 600px; }
+  .top { display: flex; gap: 8px; align-items: center; }
+  .field { flex: 1; display: flex; align-items: center; height: 40px; background: var(--field); border: 1px solid var(--control); border-radius: 8px;
+    box-shadow: var(--inset-shadow); padding: 0 4px 0 12px; }
+  .inp { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: 400 14px/20px var(--sans); caret-color: var(--text); }
+  .inp::placeholder { color: var(--muted); }
+  .mic { width: 32px; height: 32px; color: var(--muted); }
+  .mic:hover { background: var(--hover); color: var(--text); }
+  [data-mic="listening"] .field { border-color: var(--text); }
+  [data-mic="listening"] .mic { background: var(--pressed); color: var(--text); box-shadow: var(--inset-shadow); }
+  .listening { display: none; align-items: center; gap: 6px; padding: 0 8px; color: var(--text-2); font: 500 11px/16px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+  [data-mic="listening"] .listening { display: inline-flex; }
+  .go { width: 40px; height: 40px; border-radius: 8px; background: var(--action); color: var(--on-action); box-shadow: var(--cap); }
+  .palette { display: grid; grid-template-columns: repeat(9, 1fr); gap: 2px; margin-top: 6px; padding: 3px; border-radius: 8px; background: var(--inset); box-shadow: var(--inset-shadow); }
+  .tile { flex-direction: column; gap: 4px; height: 52px; padding: 0; color: var(--text-2); font: 500 11px/12px var(--sans); border-radius: 5px; }
+  .tile svg { width: 18px; height: 18px; }
+  .tile:hover, .tile.hot { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+  .ready { display: none; align-items: center; gap: 8px; }
+  [data-state="3"] .ask { display: none; }
+  [data-state="3"] .ready { display: flex; }
+  [data-state="3"] .card { width: auto; padding: 6px; border-radius: 999px; }
+  .strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--inset); box-shadow: var(--inset-shadow); }
+  .strip .k { height: 28px; min-width: 32px; padding: 0 12px; border-radius: 999px; color: var(--text-2); font: 500 11px/16px var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+  .strip .k[aria-pressed="true"] { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+  .key { height: 34px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--raised-surface); color: var(--text); border: 1px solid var(--rule-strong); box-shadow: var(--cap); }
+  .keep { height: 34px; padding: 0 16px 0 12px; border-radius: 999px; }
+  .quiet { width: 34px; height: 34px; color: var(--muted); border-radius: 999px; }
+  .quiet:hover { background: var(--hover); color: var(--text); }
+</style></head>
+<body>
+<nav>Fernbook<div><span>Pricing</span><span>Customers</span><span>Sign in</span></div></nav>
+<section class="hero" id="hero"><h1>Close your books in an afternoon.</h1>
+  <p>Fernbook matches every bank line to its invoice, so month-end takes an afternoon, not a week.</p><a href="#">Start free</a></section>
+<p class="after">Plans that grow with your studio. Every plan includes unlimited bank feeds.</p>
+<div class="live">
+  <div class="ring"></div><div class="tag">Hero</div>
+  <div class="anchor"><div class="card">
+    <div class="ask">
+      <div class="top">
+        <label class="field">
+          <input class="inp" placeholder="Describe a change" value="Make the headline land harder" aria-label="Describe a change">
+          <span class="listening"><span class="mark"></span>Listening</span>
+          <button class="k mic" aria-label="Dictate" data-i="mic"></button>
+        </label>
+        <button class="k go" aria-label="Go" data-i="go"></button>
+      </div>
+      <div class="palette" role="group" aria-label="Actions" data-actions='<button class="k tile">$icon$label</button>'></div>
+    </div>
+    <div class="ready">
+      <div class="strip" role="group" aria-label="Versions"><button class="k">Original</button><button class="k">1</button><button class="k" aria-pressed="true">2</button><button class="k">3</button></div>
+      <button class="k key"><span data-i="cmp"></span>Compare</button>
+      <button class="k gold-key keep"><span data-i="check"></span>Keep</button>
+      <button class="k quiet" aria-label="Discard" data-i="x"></button>
+    </div>
+  </div></div>
+</div>
+</body></html>

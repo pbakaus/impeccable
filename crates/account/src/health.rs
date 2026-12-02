@@ -45,8 +45,9 @@ fn git_deadline() -> Duration {
 
 /// `IMPECCABLE_TEST_GIT_DEADLINE_MS`, set only by tests: a loaded CI runner has
 /// taken over 2 s to answer a git question (REN-2117). It lifts git's deadline
-/// and the DESIGN.md upload budget that contains those questions.
-fn test_git_deadline() -> Option<Duration> {
+/// and the DESIGN.md and critique upload budgets that contain those questions
+/// (REN-2190).
+pub(crate) fn test_git_deadline() -> Option<Duration> {
     std::env::var("IMPECCABLE_TEST_GIT_DEADLINE_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
@@ -393,6 +394,9 @@ pub(crate) fn refresh_after_report(io: &Io, top: &str) {
     }
 }
 
+/// How long a report-refresh claim waits for a busy `health.json.lock` (REN-2190).
+const CLAIM_WAIT: Duration = Duration::from_millis(250);
+
 fn claim_report_refresh(env: &std::collections::HashMap<String, String>, root: &str, now: u64) -> bool {
     // Local repository tops, not remotes: separate clones each need their own scan.
     // Persist only an opaque key, just as firstScans does.
@@ -403,13 +407,17 @@ fn claim_report_refresh(env: &std::collections::HashMap<String, String>, root: &
         return false;
     }
     let mut claimed = false;
-    let saved = Local::update_with_wait(env, Duration::ZERO, |l| {
+    // One health.json holds every top's claim, so one lock: a claim for another
+    // top (or a child process that briefly inherited the lock) can hold it. Wait
+    // a moment for it rather than skip this top's refresh until its next save.
+    // try_lock answers at once when the lock is free, so this costs nothing then.
+    let saved = Local::update_with_wait(env, CLAIM_WAIT, |l| {
         if due(l) {
             l.critique_refreshes.insert(key.clone(), now);
             claimed = true;
         }
     });
-    // Failure (including a busy lock) never spawns an unthrottled worker.
+    // Failure (including a lock still busy after the wait) never spawns an unthrottled worker.
     saved.is_ok() && claimed
 }
 
@@ -724,6 +732,11 @@ pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
 /// its label: what an agent's presence record names its repository by (REN-2124).
 pub fn repo_key(root: &str, env: &std::collections::HashMap<String, String>) -> Option<(String, Option<String>)> {
     critique_repo(root, env)
+}
+
+/// [`repo_key`]'s key and the branch checked out (`None` when detached), from the same deadline-bounded git reads.
+pub fn repo_key_and_branch(root: &str, env: &std::collections::HashMap<String, String>) -> Option<(String, Option<String>)> {
+    critique_repo_at(root, env).map(|r| (r.key, r.branch))
 }
 
 /// Critiques use the same repo identity, including for native projects and subdirectories.
@@ -1221,20 +1234,58 @@ mod tests {
         assert_eq!(claims.into_iter().map(|t| t.join().unwrap() as usize).sum::<usize>(), 1);
         assert!(!claim_report_refresh(&env, "/repo", now + 86_399));
         assert!(!claim_report_refresh(&env, "/repo", now - 1));
-        assert!(claim_report_refresh(&env, "/repo", now + 86_400));
-        assert!(claim_report_refresh(&env, "/another-clone", now));
+        // Other tests spawn processes, and a child forked while a claim held the
+        // lock keeps it until it execs; a claim that loses writes nothing, so retry.
+        let claims = |root: &str, at: u64| {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if claim_report_refresh(&env, root, at) {
+                    return true;
+                }
+                if std::time::Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(claims("/repo", now + 86_400));
+        assert!(claims("/another-clone", now));
         let local = Local::read(&env).unwrap();
         assert_eq!(local.critique_refreshes.len(), 2);
-        // A busy lock skips immediately; unreadable/disabled state cannot claim.
+        // A lock held past the bounded wait skips; unreadable/disabled state cannot claim.
         let path = Local::path(&env).unwrap();
         let lock = std::fs::OpenOptions::new().write(true).open(path.with_extension("json.lock")).unwrap();
         lock.lock().unwrap();
+        let start = std::time::Instant::now();
         assert!(!claim_report_refresh(&env, "/busy", now));
+        assert!(start.elapsed() >= CLAIM_WAIT && start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         drop(lock);
         std::fs::write(&path, b"unreadable").unwrap();
         assert!(!claim_report_refresh(&env, "/bad-state", now));
         Local::update(&env, |l| l.sync = Some(false)).unwrap();
         assert!(!claim_report_refresh(&env, "/disabled", now));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_claim_waits_briefly_for_another_tops_claim_instead_of_skipping() {
+        let env = std::collections::HashMap::from([(
+            "IMPECCABLE_HOME".into(),
+            crate::test_fake::temp_home("report-refresh-contended").to_string_lossy().into_owned(),
+        )]);
+        let now = 1_794_000_000;
+        assert!(claim_report_refresh(&env, "/first", now));
+        let path = Local::path(&env).unwrap();
+        let lock = std::fs::OpenOptions::new().write(true).open(path.with_extension("json.lock")).unwrap();
+        lock.lock().unwrap();
+        // The holder lets go well inside the wait: the second top still claims.
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(lock);
+        });
+        assert!(claim_report_refresh(&env, "/second", now));
+        holder.join().unwrap();
+        assert_eq!(Local::read(&env).unwrap().critique_refreshes.len(), 2);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

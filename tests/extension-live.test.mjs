@@ -289,6 +289,8 @@ const NESTED = '<section class="hero v-root"><div style="border:1px solid #333;p
 const NDJSON = [
   { pick: 'pk_1' },
   { direction: 0, text: 'Scale' },
+  { direction: 1, text: 'Calm' },
+  { direction: 3, text: 'Boxed' },
   { variant: 0, receipt: 'r0', html: '<section class="hero v-root"><h1>Books closed by lunch.</h1></section>', css: '.v-root h1 { font-size: 64px }' },
   { variant: 1, receipt: 'r1', html: NESTED, css: '' },
   { variant: 2, receipt: 'r2', edits: [{ op: 'text', target: 'h1', text: 'Month-end, done.' }], css: '' },
@@ -300,10 +302,10 @@ const REDRAWN = [{ variant: 1, receipt: 'r1b', html: '<section class="hero v-roo
   .map((line) => JSON.stringify(line)).join('\n');
 
 const FAKE_PORT = `
-  const { drawVariants, redrawVariant } = await import('/live-worker.js');
+  const { drawVariants, redrawVariant, contextOf } = await import('/live-worker.js');
   const request = (path, body, signal) => fetch('/extension/v1' + path, { method: 'POST', body: JSON.stringify(body), signal });
-  const heard = [], runs = new Set(), receipts = new Map();
-  let pick = null;
+  const heard = [], runs = new Set(), receipts = new Map(), directions = new Map();
+  let pick = null, context = null;
   const post = (m) => heard.forEach((f) => f(m));
   async function handle(m) {
     if (m.snap) return post({ snap: null });
@@ -311,11 +313,14 @@ const FAKE_PORT = `
     const c = new AbortController();
     runs.add(c);
     const tag = m.draw ? { draw: m.draw.id } : { draw: m.redraw.id, redraw: m.redraw.variant };
-    const stream = m.draw ? drawVariants(m.draw, { request, signal: c.signal })
-      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous }, { request, signal: c.signal });
+    if (m.draw) context = contextOf(m.draw);
+    const stream = m.draw ? drawVariants({ context, pick: m.draw.pick }, { request, signal: c.signal })
+      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous,
+        direction: directions.get(m.redraw.variant), context }, { request, signal: c.signal });
     for await (const e of stream) {
       if (c.signal.aborted) return;
       if (e.pick) pick = e.pick;
+      if (e.direction) directions.set(e.direction.index, e.direction.text);
       if (e.variant) receipts.set(e.variant.index, e.variant.receipt);
       post({ ...tag, ...e });
     }
@@ -337,14 +342,16 @@ describe('Live pill', () => {
     return {
       tag: root?.querySelector('.tag:not([hidden])')?.textContent ?? null,
       pill: pa && !pa.hidden ? [...pa.querySelectorAll('input, button, span, div:not(:has(*))')].map((n) => n.textContent.trim() || n.getAttribute('aria-label') || n.placeholder).filter(Boolean).join(' ') : '',
-      versions: [...(pa?.querySelectorAll('.seg button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+      versions: [...(pa?.querySelectorAll('.strip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
     };
   });
   // A real click: the pill acts only on the person's own input.
   const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
+  // Every action is a key under the field; a press draws at once.
+  const drawWith = (action) => press(`[data-go="${action}"]`);
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
-  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.seg button').length === ${n}
+  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.strip button').length === ${n}
     && !ImpeccableLive.pill.root().querySelector('.pill[aria-busy="true"]')`);
 
   before(async () => {
@@ -380,27 +387,28 @@ describe('Live pill', () => {
     await pillPage.mouse.move(cta.x + 8, cta.y + 8);
     assert.equal((await ui()).tag, 'a');
     await pillPage.mouse.click(cta.x + 8, cta.y + 8);
-    assert.match((await ui()).pill, /Polish/);
+    assert.match((await ui()).pill, /Describe a change Go Bolder/);
     // Esc lets go of the link, and the hero is picked instead.
     await pillPage.keyboard.press('Escape');
     const hero = await (await pillPage.$('#hero')).boundingBox();
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
-    const shown = await ui();
-    assert.equal(shown.tag, 'Hero');
-    assert.match(shown.pill, /Polish Bolder Quieter Distill Colorize Layout Delight Typeset Overdrive/);
+    assert.equal((await ui()).tag, 'Hero');
+    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('[data-go]')].map((b) => b.textContent)),
+      ['Bolder', 'Quieter', 'Distill', 'Polish', 'Typeset', 'Colorize', 'Layout', 'Delight', 'Overdrive']);
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 
   it('draws the variants that pass the check, redraws each that fails once, and flips them with the arrow keys', async () => {
     const before = await pageState();
-    await press('[data-go="bolder"]');
+    await drawWith('bolder');
     await versionsShown(4);
     const [, body] = posted[0];
     assert.deepEqual({ action: body.action, label: body.label, url: body.url }, { action: 'bolder', label: 'Hero', url: 'http://app.test/pill' });
     assert.match(body.html, /Close your books/);
-    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons]).sort();
-    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box']], ['pk_1', 3, 'r3', ['nested-box']]]);
+    // A redraw sends what the route's receipt and context checks need: the variant's direction and the pick as asked.
+    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons, r.direction, r.context?.action, r.context?.html === body.html]).sort();
+    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box'], 'Calm', 'bolder', true], ['pk_1', 3, 'r3', ['nested-box'], 'Boxed', 'bolder', true]]);
     // Variant 3 was dropped after its one redraw: three versions, numbered as they came, never "3 of 4".
     assert.deepEqual((await ui()).versions, ['Original', '1*', '2', '3']);
     const heading = () => pill(() => document.querySelector('[data-live-variant] h1')?.textContent ?? document.querySelector('#hero h1').textContent);
@@ -409,12 +417,15 @@ describe('Live pill', () => {
     await pillPage.keyboard.press('ArrowRight');
     assert.deepEqual((await ui()).versions, ['Original', '1', '2*', '3']);
     seen.push(await heading());
-    await pillPage.keyboard.press('ArrowRight');
+    // A press on a number shows that version too.
+    await press('[data-v="3"]');
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3*']);
     seen.push(await heading());
     assert.equal(seen[0], 'Books closed by lunch.');
     assert.deepEqual(seen.slice(1).sort(), ['Month-end, done.', 'Redrawn, calmer.']);
     await pillPage.keyboard.press('ArrowRight');
     assert.equal(await heading(), 'Close your books in an afternoon.');
+    assert.deepEqual((await ui()).versions, ['Original*', '1', '2', '3']);
     await pillPage.keyboard.press('ArrowLeft');
     assert.equal(await heading(), seen[2]);
     // Esc discards: the page is exactly as it was.
@@ -425,14 +436,14 @@ describe('Live pill', () => {
 
   it('keeps on Enter, not while a button has focus, copies it for the coding agent, and leaves the page exactly as it was', async () => {
     const before = await pageState();
-    await press('[data-go="polish"]');
+    await drawWith('polish');
     await versionsShown(4);
     // Enter on a focused Discard presses Discard.
     await pill(() => ImpeccableLive.pill.root().querySelector('[data-a="discard"]').focus());
     await pillPage.keyboard.press('Enter');
     assert.deepEqual((await ui()).versions, []);
     assert.deepEqual(await pageState(), before);
-    await press('[data-go="polish"]');
+    await drawWith('polish');
     await versionsShown(4);
     await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
     // The page can't keep a version for the person: a made-up Enter does nothing.
@@ -450,6 +461,30 @@ describe('Live pill', () => {
     assert.deepEqual(await pageState(), before);
     const copied = await pill(() => window.copied);
     assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px \}\n\nApply this design to the source of this element\.$/);
+  });
+
+  it('keeps the bar inside the window: wrapped in a narrow one, and held on screen when its element scrolls away', async () => {
+    const hero = await (await pillPage.$('#hero')).boundingBox();
+    await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await drawWith('polish');
+    await versionsShown(4);
+    const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    try {
+      await pillPage.setViewport({ width: 320, height: 700 });
+      await frames();
+      const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]
+        .map((b) => [b.dataset.a ?? b.dataset.v, b.getBoundingClientRect()]).filter(([, r]) => r.left < 0 || r.right > innerWidth).map(([name]) => name));
+      assert.deepEqual(outside, []);
+      await pill(() => { document.body.style.height = '4000px'; scrollTo(0, 3000); });
+      await frames();
+      const bar = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight }; });
+      assert.ok(bar.top >= 0 && bar.bottom <= bar.height, `the bar sits at ${bar.top}..${bar.bottom} in a window ${bar.height} high`);
+    } finally {
+      await pill(() => { scrollTo(0, 0); document.body.style.height = ''; });
+      await pillPage.setViewport({ width: 1024, height: 700 });
+      await pillPage.keyboard.press('Escape');
+    }
   });
 
   it('starts only on a local app', () => {

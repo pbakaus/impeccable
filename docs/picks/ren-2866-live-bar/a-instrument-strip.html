@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A · Instrument strip (REN-2866)</title>
+<link rel="stylesheet" href="base.css"><script src="base.js"></script>
+<style>
+  /* A: one dense strip on the system's instrument (its one dark island), as the skill's bar was dark on any page.
+     Field, mic and Go on top; the actions as icon chips raised from the strip below; versions as numbered keys. */
+  .strip { background: var(--instrument); color: var(--on-instrument); border: 1px solid var(--instrument-rule); border-radius: 8px;
+    box-shadow: var(--overlay); padding: 4px; width: max-content; }
+  .top { display: flex; align-items: center; height: 36px; }
+  .inp { flex: 1; min-width: 0; height: 36px; padding: 0 10px; background: transparent; border: 0; outline: none; color: var(--on-instrument);
+    font: 400 14px/20px var(--sans); caret-color: var(--on-instrument); }
+  .inp::placeholder { color: var(--on-instrument-muted); }
+  .mic { width: 36px; height: 36px; color: var(--on-instrument-muted); }
+  .mic:hover { background: var(--instrument-raised); color: var(--on-instrument); }
+  [data-mic="listening"] .mic { background: var(--instrument-raised); color: var(--on-instrument); }
+  .listening { display: none; align-items: center; gap: 6px; padding: 0 10px; color: var(--on-instrument); font: 500 11px/16px var(--mono);
+    letter-spacing: .08em; text-transform: uppercase; }
+  [data-mic="listening"] .listening { display: inline-flex; }
+  .go { width: 36px; height: 36px; background: var(--on-instrument); color: var(--instrument); margin-left: 2px; }
+  .chips { display: flex; gap: 4px; padding: 4px 0 0; border-top: 1px solid var(--instrument-rule); margin-top: 4px; }
+  .chip { flex: none; height: 32px; padding: 0 9px 0 7px; background: var(--instrument-raised); color: var(--on-instrument); font-size: 12px;
+    box-shadow: inset 0 1px 0 oklch(100% 0 0 / .06); }
+  .chip svg { width: 15px; height: 15px; opacity: .85; }
+  .chip:hover { background: oklch(32% 0 0); }
+  .ready { display: none; align-items: center; gap: 4px; height: 36px; }
+  [data-state="3"] .ask { display: none; }
+  [data-state="3"] .ready { display: flex; }
+  [data-state="3"] .strip { width: auto; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px; background: oklch(0% 0 0 / .35); }
+  .seg .k { height: 28px; min-width: 32px; padding: 0 10px; color: var(--on-instrument-muted); font: 500 12px/16px var(--mono); }
+  .seg .k[aria-pressed="true"] { background: var(--instrument-raised); color: var(--on-instrument); box-shadow: inset 0 1px 0 oklch(100% 0 0 / .08), 0 1px 2px oklch(0% 0 0 / .5); }
+  .sep { width: 1px; align-self: stretch; margin: 6px 4px; background: var(--instrument-rule); }
+  .q { height: 32px; padding: 0 10px; color: var(--on-instrument); }
+  .q:hover { background: var(--instrument-raised); }
+  .q.i { width: 32px; padding: 0; color: var(--on-instrument-muted); }
+  .keep { height: 32px; padding: 0 14px 0 10px; }
+</style></head>
+<body>
+<nav>Fernbook<div><span>Pricing</span><span>Customers</span><span>Sign in</span></div></nav>
+<section class="hero" id="hero"><h1>Close your books in an afternoon.</h1>
+  <p>Fernbook matches every bank line to its invoice, so month-end takes an afternoon, not a week.</p><a href="#">Start free</a></section>
+<p class="after">Plans that grow with your studio. Every plan includes unlimited bank feeds.</p>
+<div class="live">
+  <div class="ring"></div><div class="tag">Hero</div>
+  <div class="anchor"><div class="strip">
+    <div class="ask">
+      <div class="top">
+        <input class="inp" placeholder="Describe a change" value="Make the headline land harder" aria-label="Describe a change">
+        <span class="listening"><span class="mark"></span>Listening</span>
+        <button class="k mic" aria-label="Dictate" data-i="mic"></button>
+        <button class="k go" aria-label="Go" data-i="go"></button>
+      </div>
+      <div class="chips" role="group" aria-label="Actions" data-actions='<button class="k chip">$icon$label</button>'></div>
+    </div>
+    <div class="ready">
+      <div class="seg" role="group" aria-label="Versions"><button class="k">Original</button><button class="k">1</button><button class="k" aria-pressed="true">2</button><button class="k">3</button></div>
+      <span class="sep"></span>
+      <button class="k q"><span data-i="cmp"></span>Compare</button>
+      <span class="sep"></span>
+      <button class="k gold-key keep"><span data-i="check"></span>Keep</button>
+      <button class="k q i" aria-label="Discard" data-i="x"></button>
+    </div>
+  </div></div>
+</div>
+</body></html>
