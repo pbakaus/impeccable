@@ -2078,7 +2078,7 @@ fn wait_for_preloaders(page: &mut Page<'_>) -> u64 {
 /// The `measureContentHiddenAfterReveal` reveal sweep: scroll the page top to
 /// bottom (revealing lazy / on-scroll content), then back to the top and
 /// settle. The hidden-text measure then runs natively over a fresh capture.
-fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
+pub(crate) fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
     page.evaluate_value(
         r#"(async () => {
     const step = Math.max(200, Math.floor(window.innerHeight * 0.7));

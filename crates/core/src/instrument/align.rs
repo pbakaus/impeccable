@@ -131,6 +131,7 @@ pub struct TextGeom {
     pub lines: usize,
     pub font_size: f64,
     pub baseline: f64,
+    pub last_baseline: f64,
     pub cap_height: f64,
     pub x_height: f64,
     /// The first glyph, then the first letter when punctuation leads.
@@ -532,11 +533,14 @@ impl Walk<'_> {
                             let all_caps = tt.eq_ignore_ascii_case("uppercase") || (has_upper && !has_lower);
                             let trimmed_raw = raw_text.trim();
                             let single_symbol = trimmed_raw.chars().count() == 1 && !trimmed_raw.chars().next().unwrap().is_alphanumeric();
+                            let baseline = g.baseline + self.sy;
+                            let last_baseline = lines.last().map(|l| l.t + (baseline - lines[0].t)).unwrap_or(baseline);
                             let text = TextGeom {
                                 align: text_align,
                                 lines: lines.len(),
                                 font_size: g.font_size,
-                                baseline: g.baseline + self.sy,
+                                baseline,
+                                last_baseline,
                                 cap_height: g.cap_height,
                                 x_height: g.x_height,
                                 starts,
@@ -670,6 +674,7 @@ fn how_static(h: &str) -> &'static str {
         "opaque pixels" => "opaque pixels",
         "drawn bbox" => "drawn bbox",
         "chart frame" => "chart frame",
+        "marker box" => "marker box",
         "object-fit box" => "object-fit box",
         "glyph ink" => "glyph ink",
         _ => "content box",
@@ -899,6 +904,11 @@ enum Relation {
 /// How two atoms are related, if they are: stacked in one column or side by
 /// side in one row, inside the same visual container, near each other.
 fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
+    if (a.kind == Kind::Media && (a.how == "marker box" || a.how == "chart frame"))
+        || (b.kind == Kind::Media && (b.how == "marker box" || b.how == "chart frame"))
+    {
+        return None;
+    }
     let same_el_icon_label = a.el == b.el
         && ((a.kind == Kind::Media && a.how == "glyph ink" && b.kind == Kind::Text)
             || (b.kind == Kind::Media && b.how == "glyph ink" && a.kind == Kind::Text));
@@ -1329,6 +1339,7 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
     grid_right_pass(atoms, &groups, &mut found);
     chart_and_row_right_pass(atoms, &groups, container_name, &mut found);
     column_top_pass(atoms, rows, container_name, &mut found);
+    marker_heading_pass(atoms, container_name, &mut found);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
@@ -1368,7 +1379,7 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         .filter(|(i, a)| {
             !a.abs_x
                 && !is_micro_surface(a)
-                && !(a.kind == Kind::Media && a.how == "glyph ink")
+                && !(a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 && !(!a.is_cell && has_row_predecessor(atoms, &groups[&a.container], *i))
         })
         .filter_map(|(i, a)| {
@@ -1565,7 +1576,7 @@ fn grid_right_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &
             if a.abs_x
                 || is_micro_surface(a)
                 || is_svg_drawn_icon(a)
-                || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame"))
+                || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "chart frame" || a.how == "marker box"))
                 || (!a.is_cell && has_row_successor(atoms, &groups[&a.container], i))
             {
                 return None;
@@ -1879,7 +1890,7 @@ fn chart_and_row_right_pass(
 fn topmost_in_column(atoms: &[Atom], col_el: ElId) -> Option<usize> {
     let mut best: Option<(usize, f64, bool)> = None;
     for (i, a) in atoms.iter().enumerate() {
-        if a.abs_x || (a.kind == Kind::Media && a.how == "glyph ink") {
+        if a.abs_x || (a.kind == Kind::Media && (a.how == "glyph ink" || a.how == "marker box")) {
             continue;
         }
         if a.el != col_el && !a.ancestors.contains(&col_el) {
@@ -1918,6 +1929,26 @@ fn is_pure_media_plate(atoms: &[Atom], atom: &Atom) -> bool {
     has_media && !has_text
 }
 
+/// Returns the sole `Kind::Text` atom inside `col_el` when that column holds
+/// exactly one text block (e.g. a heading, a short intro paragraph, or a
+/// painted badge containing one text run), and `None` for multi-block columns.
+fn single_text_in_column(atoms: &[Atom], col_el: ElId) -> Option<usize> {
+    let mut hit: Option<usize> = None;
+    for (i, a) in atoms.iter().enumerate() {
+        if a.kind != Kind::Text || a.abs_x {
+            continue;
+        }
+        if a.el != col_el && !a.ancestors.contains(&col_el) {
+            continue;
+        }
+        if hit.is_some() {
+            return None;
+        }
+        hit = Some(i);
+    }
+    hit
+}
+
 /// Cross-column top alignment inside horizontal CSS Grid / Flex rows: compares
 /// the topmost visual atom of adjacent direct child columns (e.g. a label
 /// column beside a prose column with a stray `margin-top`, a padded kicker
@@ -1928,13 +1959,14 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
     for row in rows {
         let mut cols = row.cols.clone();
         cols.sort_by(|p, q| p.1.l.total_cmp(&q.1.l).then(p.1.t.total_cmp(&q.1.t)));
+        let max_row_hgap = if cols.len() == 2 { 260.0 } else { 120.0 };
         for a_idx in 0..cols.len() {
             let (c1, rect1) = cols[a_idx];
             // Pick the nearest horizontally adjacent column on the same row.
             let mut next: Option<(ElId, R, f64)> = None;
             for &(c2, rect2) in &cols[a_idx + 1..] {
                 let hgap = rect2.l - rect1.r;
-                if hgap < -1.0 || hgap > 120.0 {
+                if hgap < -1.0 || hgap > max_row_hgap {
                     continue;
                 }
                 let voverlap = rect1.b.min(rect2.b) - rect1.t.max(rect2.t);
@@ -1967,6 +1999,54 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
             } else {
                 format!("adjacent columns in one row, {}px apart, inside {row_name}", r1(hgap))
             };
+            // Bottom-aligned mixed-size split header row (e.g. `align-items:
+            // flex-end` on a display heading beside a 2-line intro paragraph,
+            // or a heading with stray `margin-bottom` beside a wrapped 2-line
+            // badge): invisible bottom border-boxes align while top edges,
+            // vertical centres, and both first- and last-line baselines miss.
+            if cols.len() == 2
+                && min_col_h >= 32.0
+                && max_col_h <= 120.0
+                && max_col_h / min_col_h.max(1.0) <= 1.6
+                && (rect1.b - rect2.b).abs() <= 2.5
+                && (4.0..=18.0).contains(&col_top_diff)
+                && (rect1.cy() - rect2.cy()).abs() >= 2.0
+            {
+                if let (Some(ti1), Some(ti2)) = (single_text_in_column(atoms, c1), single_text_in_column(atoms, c2)) {
+                    if let (Some(t1), Some(t2)) = (&atoms[ti1].text, &atoms[ti2].text) {
+                        let fs_ratio = t1.font_size.max(t2.font_size) / t1.font_size.min(t2.font_size).max(1.0);
+                        let cap_d = ((t1.baseline - t1.cap_height) - (t2.baseline - t2.cap_height)).abs();
+                        let base0_d = (t1.baseline - t2.baseline).abs();
+                        let base_last_d = (t1.last_baseline - t2.last_baseline).abs();
+                        if (t1.lines >= 2 || t2.lines >= 2)
+                            && fs_ratio >= 1.35
+                            && cap_d >= 4.0
+                            && base0_d >= 1.5
+                            && base_last_d >= 1.5
+                        {
+                            let (mover, anchor, mt, at) = if rect1.t > rect2.t {
+                                (i, j, rect1.t, rect2.t)
+                            } else {
+                                (j, i, rect2.t, rect1.t)
+                            };
+                            found.push(Miss {
+                                edge: Edge::Top,
+                                grid: false,
+                                mover,
+                                anchor,
+                                mover_at: (mt, atoms[mover].how),
+                                anchor_at: (at, atoms[anchor].how),
+                                support: 1,
+                                why,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+            if hgap > 120.0 {
+                continue;
+            }
             match (&a.text, &b.text) {
                 (Some(ta), Some(tb)) => {
                     if hgap > 80.0 {
@@ -2125,6 +2205,73 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                 }
             }
         }
+    }
+}
+
+/// Vertical centring of an in-flow painted `::before` marker/step box (e.g. a
+/// numbered step square `1`, `2`, `3`) against the single-line heading sitting
+/// immediately to its right inside the same grid/flex row.
+fn marker_heading_pass(atoms: &[Atom], container_name: &dyn Fn(ElId) -> String, found: &mut Vec<Miss>) {
+    for (mi, m) in atoms.iter().enumerate() {
+        if m.kind != Kind::Media || m.how != "marker box" {
+            continue;
+        }
+        if found.iter().any(|f| !f.edge.horizontal() && f.mover == mi) {
+            continue;
+        }
+        // Pick the topmost single-line text block inside `m.el` sitting
+        // immediately to the right of the marker box.
+        let mut best: Option<(usize, f64, f64)> = None;
+        for (ti, t) in atoms.iter().enumerate() {
+            if ti == mi || !t.is_text() || t.abs_x || !t.ancestors.contains(&m.el) {
+                continue;
+            }
+            let Some(tt) = &t.text else { continue };
+            if tt.lines != 1 {
+                continue;
+            }
+            let hgap = t.rect.l - m.rect.r;
+            if !(-1.0..=48.0).contains(&hgap) {
+                continue;
+            }
+            let voverlap = m.rect.b.min(t.rect.b) - m.rect.t.max(t.rect.t);
+            if voverlap <= 0.0 || (t.rect.t - m.rect.t).abs() > 24.0 {
+                continue;
+            }
+            if best.map(|b| t.rect.t < b.1).unwrap_or(true) {
+                best = Some((ti, t.rect.t, hgap.max(0.0)));
+            }
+        }
+        let Some((ti, _, hgap)) = best else { continue };
+        if found.iter().any(|f| !f.edge.horizontal() && f.mover == ti) {
+            continue;
+        }
+        let t = &atoms[ti];
+        let Some(tt) = &t.text else { continue };
+        let cap_mid = tt.baseline - tt.cap_height / 2.0;
+        let line_mid = t.rect.cy();
+        let m_cy = m.rect.cy();
+        let d_cap = (cap_mid - m_cy).abs();
+        let d_line = (line_mid - m_cy).abs();
+        if d_cap < 2.0 || d_line < 2.0 || d_cap > 12.0 {
+            continue;
+        }
+        let cname = container_name(m.container);
+        let inside = if cname.is_empty() {
+            "on the page".to_string()
+        } else {
+            format!("inside {cname}")
+        };
+        found.push(Miss {
+            edge: Edge::CentreY,
+            grid: false,
+            mover: ti,
+            anchor: mi,
+            mover_at: (cap_mid, "cap-height middle"),
+            anchor_at: (m_cy, "marker box"),
+            support: 1,
+            why: format!("heading beside marker box, {}px apart, {inside}", r1(hgap)),
+        });
     }
 }
 
@@ -3386,5 +3533,158 @@ mod tests {
         assert_eq!(m.findings.len(), 2, "{:#?}", m.findings);
         assert!(m.findings.iter().any(|f| f.check == "align.right" && f.fix.as_ref().unwrap().direction == "right" && (f.fix.as_ref().unwrap().px - 9.5).abs() <= 0.1));
         assert!(m.findings.iter().any(|f| f.check == "align.right" && f.fix.as_ref().unwrap().direction == "left" && (f.fix.as_ref().unwrap().px - 7.5).abs() <= 0.1));
+    }
+
+    #[test]
+    fn grid_pass_skips_chart_frame_left_edge() {
+        let (mut d, body) = page();
+        // Establish a dominant x=40 left grid line with 3 cards, then place a
+        // chart frame whose internal plot area starts 8px right at x=48.
+        bar(&mut d, body, 40.0, 40.0, 400.0, 40.0);
+        bar(&mut d, body, 40.0, 96.0, 400.0, 40.0);
+        bar(&mut d, body, 40.0, 152.0, 400.0, 40.0);
+        let svg = d.add(Some(body), "svg");
+        d.set_rect(svg, 40.0, 208.0, 400.0, 160.0);
+        d.el_mut(svg).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(48.0, 208.0, 384.0, 160.0),
+            how: "chart frame".into(),
+        });
+        assert!(run(&d).findings.is_empty(), "{:#?}", run(&d).findings);
+    }
+
+    #[test]
+    fn marker_box_centres_against_adjacent_heading() {
+        let (mut d, body) = page();
+        // 1. Misaligned step row: 36x36 marker box (cy = 58) beside heading
+        // whose cap-height middle (54.5) and line-box middle (54.5) sit 3.5px above.
+        let li1 = d.add(Some(body), "li");
+        d.set_rect(li1, 40.0, 40.0, 600.0, 80.0);
+        d.set_style(li1, "display", "grid");
+        d.el_mut(li1).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(40.0, 40.0, 36.0, 36.0), // cy = 58.0
+            how: "marker box".into(),
+        });
+        let body1 = d.add(Some(li1), "div");
+        d.set_rect(body1, 92.0, 40.0, 540.0, 80.0);
+        let h1 = d.add(Some(body1), "h3");
+        d.set_rect(h1, 92.0, 43.0, 300.0, 23.0); // line_mid = 54.5
+        d.el_mut(h1).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(92.0, 43.0, 300.0, 23.0)],
+            first: Some(GlyphStart { ch: "P".into(), origin: 92.0, ink_left: 92.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 61.5,
+            cap_height: 14.0, // cap_mid = 54.5 (3.5px above 58.0)
+            x_height: 10.0,
+            font_size: 20.0,
+        });
+
+        // 2. Properly centred step row: marker cy = 178, heading cap_mid = 177.5 -> silent.
+        let li2 = d.add(Some(body), "li");
+        d.set_rect(li2, 40.0, 160.0, 600.0, 80.0);
+        d.set_style(li2, "display", "grid");
+        d.el_mut(li2).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(40.0, 160.0, 36.0, 36.0), // cy = 178.0
+            how: "marker box".into(),
+        });
+        let body2 = d.add(Some(li2), "div");
+        d.set_rect(body2, 92.0, 160.0, 540.0, 80.0);
+        let h2 = d.add(Some(body2), "h3");
+        d.set_rect(h2, 92.0, 166.0, 300.0, 23.0); // line_mid = 177.5
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(92.0, 166.0, 300.0, 23.0)],
+            first: Some(GlyphStart { ch: "A".into(), origin: 92.0, ink_left: 92.4 }),
+            first_letter: None,
+            last: None,
+            baseline: 184.5,
+            cap_height: 14.0, // cap_mid = 177.5 (0.5px from 178.0)
+            x_height: 10.0,
+            font_size: 20.0,
+        });
+
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.centre-y");
+        let fix = m.findings[0].fix.as_ref().unwrap();
+        assert_eq!(fix.direction, "down");
+        assert!((fix.px - 3.5).abs() <= 0.15, "got {}", fix.px);
+    }
+
+    #[test]
+    fn bottom_aligned_split_header_flags_mismatched_top_and_skips_baseline_aligned() {
+        // 1. Flex-end split header: 43px 1-line heading beside 17px 2-line intro
+        // (166px gap), bottom boxes aligned at y=158 while tops miss by 9.4px
+        // and last-line baselines miss by 2.5px -> MUST flag align.top.
+        let (mut d, body) = page();
+        let row = d.add(Some(body), "div");
+        d.set_rect(row, 40.0, 100.0, 1156.0, 58.0);
+        d.set_style(row, "display", "flex");
+        let h2 = d.add(Some(row), "h2");
+        d.set_rect(h2, 40.0, 109.4, 572.0, 48.6); // bottom = 158.0
+        d.el_mut(h2).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 109.4, 572.0, 48.6)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 30.0, // cap_top = 113.5
+            x_height: 20.0,
+            font_size: 43.2,
+        });
+        let intro = d.add(Some(row), "p");
+        d.set_rect(intro, 778.0, 100.0, 418.0, 58.0); // bottom = 158.0, hgap = 166
+        d.el_mut(intro).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 117.0, // last_baseline = 129 + 17 = 146.0 (2.5px below 143.5)
+            cap_height: 12.0, // cap_top = 105.0 (8.5px above 113.5)
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        let m = run(&d);
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "align.top");
+        assert_eq!(m.findings[0].fix.as_ref().unwrap().direction, "up");
+        assert!((m.findings[0].fix.as_ref().unwrap().px - 9.4).abs() <= 0.2);
+
+        // 2. Same geometry, except last-line baselines align (`143.5 == 143.5`)
+        // -> intentionally baseline-aligned, MUST pass.
+        let (mut d2, body2) = page();
+        let row2 = d2.add(Some(body2), "div");
+        d2.set_rect(row2, 40.0, 100.0, 1156.0, 58.0);
+        d2.set_style(row2, "display", "flex");
+        let h2b = d2.add(Some(row2), "h2");
+        d2.set_rect(h2b, 40.0, 109.4, 572.0, 48.6);
+        d2.el_mut(h2b).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(40.0, 109.4, 572.0, 48.6)],
+            first: Some(GlyphStart { ch: "R".into(), origin: 40.0, ink_left: 40.5 }),
+            first_letter: None,
+            last: None,
+            baseline: 143.5,
+            cap_height: 30.0,
+            x_height: 20.0,
+            font_size: 43.2,
+        });
+        let intro2 = d2.add(Some(row2), "p");
+        d2.set_rect(intro2, 778.0, 100.0, 418.0, 58.0);
+        d2.el_mut(intro2).glyph_edges = Some(GlyphEdges {
+            lines: vec![
+                Rect::from_xywh(778.0, 100.0, 418.0, 29.0),
+                Rect::from_xywh(778.0, 129.0, 390.0, 29.0),
+            ],
+            first: Some(GlyphStart { ch: "F".into(), origin: 778.0, ink_left: 778.3 }),
+            first_letter: None,
+            last: None,
+            baseline: 114.5, // last_baseline = 129 + 14.5 = 143.5 (matches h2b!)
+            cap_height: 12.0,
+            x_height: 8.5,
+            font_size: 17.0,
+        });
+        assert!(run(&d2).findings.is_empty(), "{:#?}", run(&d2).findings);
     }
 }

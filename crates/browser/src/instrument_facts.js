@@ -425,6 +425,66 @@
       }
     }
     if (cx) centred_x.push(i);
+    // Painted in-flow `::before` marker/step boxes inside horizontal grid/flex
+    // rows (e.g. `.steps > li::before { content: counter(step); width: 2.2rem;
+    // height: 2.2rem; border: ... }`): capture their rendered box so
+    // `measure align` can check their vertical centring against the adjacent
+    // heading.
+    if (
+      (cs.display === 'grid' || cs.display === 'inline-grid' || cs.display === 'flex' || cs.display === 'inline-flex') &&
+      cs.flexDirection !== 'column' &&
+      cs.flexDirection !== 'column-reverse' &&
+      el.children.length >= 1 &&
+      !drawn.some((d) => d[0] === i)
+    ) {
+      const bcs = getComputedStyle(el, '::before');
+      if (
+        bcs &&
+        bcs.content !== 'none' &&
+        bcs.content !== 'normal' &&
+        bcs.display !== 'none' &&
+        bcs.position !== 'absolute' &&
+        bcs.position !== 'fixed'
+      ) {
+        const bw = parseFloat(bcs.width) || 0;
+        const bh = parseFloat(bcs.height) || 0;
+        const hasBg = colorAlpha(bcs.backgroundColor) > 0.04;
+        const hasBdr = ['Top', 'Right', 'Bottom', 'Left'].some(
+          (side) =>
+            (parseFloat(bcs['border' + side + 'Width']) || 0) > 0 &&
+            bcs['border' + side + 'Style'] !== 'none' &&
+            bcs['border' + side + 'Style'] !== 'hidden' &&
+            colorAlpha(bcs['border' + side + 'Color']) > 0.04
+        );
+        if (bw >= 18 && bw <= 64 && bh >= 18 && bh <= 64 && (hasBg || hasBdr)) {
+          const er = el.getBoundingClientRect();
+          const bdrL = parseFloat(cs.borderLeftWidth) || 0;
+          const bdrT = parseFloat(cs.borderTopWidth) || 0;
+          const bdrB = parseFloat(cs.borderBottomWidth) || 0;
+          const padL = parseFloat(cs.paddingLeft) || 0;
+          const padT = parseFloat(cs.paddingTop) || 0;
+          const padB = parseFloat(cs.paddingBottom) || 0;
+          const bLeft = er.left + bdrL + padL + (parseFloat(bcs.marginLeft) || 0);
+          const firstChild = [...el.children].find((c) => {
+            const cr = c.getBoundingClientRect();
+            return cr.width > 1 && cr.height > 1;
+          });
+          if (firstChild && firstChild.getBoundingClientRect().left >= bLeft + bw - 2) {
+            const align = bcs.alignSelf && bcs.alignSelf !== 'auto' && bcs.alignSelf !== 'normal' ? bcs.alignSelf : cs.alignItems;
+            const contentH = Math.max(0, er.height - bdrT - bdrB - padT - padB);
+            let bTop = null;
+            if (align === 'center') {
+              bTop = er.top + bdrT + padT + Math.max(0, (contentH - bh) / 2);
+            } else if (align === 'normal' || align === 'start' || align === 'flex-start' || align === 'stretch') {
+              bTop = er.top + bdrT + padT + (parseFloat(bcs.marginTop) || 0);
+            }
+            if (bTop !== null) {
+              drawn.push([i, { rect: rect(bLeft, bTop, bLeft + bw, bTop + bh), how: 'marker box' }]);
+            }
+          }
+        }
+      }
+    }
     if (!['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED'].includes(tag)) continue;
     if (tag === 'SVG' && el.parentElement && el.parentElement.closest('svg')) continue;
     let c = contentBox(el, cs), how = 'content box';

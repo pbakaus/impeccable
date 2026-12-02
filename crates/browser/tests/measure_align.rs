@@ -275,3 +275,81 @@ fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
         assert!(f.subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", f);
     }
 }
+
+#[test]
+fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut browser = match launch(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skip: no installed browser found ({e})");
+            return;
+        }
+    };
+    let html = r##"<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 40px; font: 16px/1.5 sans-serif; background: #fff; color: #111; }
+  .steps { list-style: none; margin: 0 0 600px 0; padding: 0; display: grid; gap: 24px; counter-reset: step; }
+  .steps > li { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 0 16px; counter-increment: step; }
+  .steps > li::before {
+    content: counter(step); width: 36px; height: 36px; display: grid; place-items: center;
+    border: 1.5px solid #111; font: 700 18px/1 sans-serif;
+  }
+  .steps > li.good { align-items: center; }
+  .steps h3 { margin: 0; font: 700 20px/1.2 sans-serif; }
+  .steps > li.bad h3 { padding-top: 2px; }
+  .reveal { opacity: 0; transition: none; margin-top: 40px; }
+  .reveal.is-visible { opacity: 1; }
+  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 1120px; }
+  .rooms-head h2 { margin: 0; font: 400 44px/1.1 serif; }
+  .rooms-head p { margin: 0; width: 400px; font: 400 17px/1.65 serif; }
+</style></head><body>
+  <ol class="steps">
+    <li class="bad" id="bad-step"><div><h3>Point it at your collector</h3></div></li>
+    <li class="good" id="good-step"><div><h3>Ask for the critical path</h3></div></li>
+  </ol>
+
+  <section class="reveal" id="below-fold">
+    <div class="rooms-head" id="split-head">
+      <h2>Rooms with names, not numbers</h2>
+      <p>Fourteen rooms across four levels of the villa. No two share the same light, floor, or window onto the gulf.</p>
+    </div>
+  </section>
+
+  <script>
+    const el = document.getElementById('below-fold');
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) el.classList.add('is-visible');
+    });
+    io.observe(el);
+  </script>
+</body></html>"##;
+    let tmp = std::env::temp_dir().join(format!(
+        "impeccable-measure-align-marker-reveal-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, html).expect("write temp fixture");
+    let url = file_url(&tmp.canonicalize().expect("canonicalize"));
+
+    let mut page = browser.new_page().expect("page");
+    page.set_viewport(Viewport { width: 1280, height: 600 }).expect("viewport");
+    page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
+    settle(&mut page);
+    let m = instruments::measure(&mut page, &url, "align", &Options::default()).expect("measure");
+    page.close();
+    browser.close();
+    let _ = std::fs::remove_file(&tmp);
+
+    // 1. `#bad-step` `::before` marker box vs heading MUST flag `align.centre-y`;
+    //    `#good-step` (`align-items: center`) MUST stay silent.
+    let marker_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.centre-y").collect();
+    assert_eq!(marker_hits.len(), 1, "expected only #bad-step align.centre-y: {:#?}", m.findings);
+    assert!(marker_hits[0].subject.selector.contains("bad-step"), "unexpected marker hit: {:#?}", marker_hits[0]);
+
+    // 2. `#below-fold` scroll-reveal section MUST be revealed by `reveal_sweep`
+    //    and `#split-head` flex-end split header MUST flag `align.top`.
+    let split_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.top").collect();
+    assert_eq!(split_hits.len(), 1, "expected #split-head align.top after reveal_sweep: {:#?}", m.findings);
+    assert!(split_hits[0].subject.selector.contains("split-head"), "unexpected split hit: {:#?}", split_hits[0]);
+}
