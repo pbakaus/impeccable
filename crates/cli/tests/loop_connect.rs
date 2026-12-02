@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 
 struct Box {
     root: PathBuf,
@@ -1981,6 +1981,14 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
             let quoted = format!("'{}'", helper.display().to_string().replace('\'', "'\\''"));
             assert_eq!(command, format!("/usr/bin/xattr -p com.apple.quarantine {quoted} 2>/dev/null | /usr/bin/grep -Eq '^[0-9a-fA-F]{{2}}[0-389abAB][0-9a-fA-F];' || exec {quoted} opencode"));
             assert!(plugin.contains("spawn(\"/bin/sh\", [\"-c\", COMMAND + \" \" + kind]"));
+            // REN-2504: Loop's tools are loop.*, and needs_you.* stays callable until REN-2759: both register.
+            let start = plugin.find("/^impeccable_").unwrap() + 1;
+            let pattern = &plugin[start..start + plugin[start..].find("$/").unwrap() + 1];
+            let registers = regex::Regex::new(pattern).unwrap();
+            for tool in ["impeccable_loop_post", "impeccable_loop_answer", "impeccable_needs_you_post", "impeccable_needs_you_withdraw"] {
+                assert!(registers.is_match(tool), "{tool}");
+            }
+            assert!(!registers.is_match("impeccable_taste_get") && !registers.is_match("impeccable_loopy_post"));
         } else { assert!(!root.join("plugin").exists()); }
         let record: serde_json::Value = serde_json::from_slice(&fs::read(b.support().join("opencode-install.json")).unwrap()).unwrap();
         assert_eq!(record, serde_json::json!({"enabled":true,"harness":"opencode","executable":b.root.join("bin/opencode").display().to_string()}));

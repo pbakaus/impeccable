@@ -559,7 +559,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         }
     }
     if connected > 0 {
-        out.push_str("To check it works, ask your agent to post a test question to Needs you.\n");
+        out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
     }
     Ok((out, connected, failed, rows))
 }
