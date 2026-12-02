@@ -320,7 +320,7 @@ pub(crate) fn send(
         return Err(missing_scope(io));
     }
     let session = if session.existing_access_token().is_none() {
-        match crate::session::renew_for_upload(io, &account, started, "critiques-refresh") {
+        match crate::session::renew_for_upload(io, &account, started, budget, "critiques-refresh") {
             Some(fresh) => fresh,
             // Out of time, the refresh carries on and may still succeed.
             None if left().is_none() => return Err(Stop::Slow),
