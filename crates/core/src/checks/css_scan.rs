@@ -3589,6 +3589,13 @@ mod tests {
             ),
             vec!["with-quoted-marker".to_string()]
         );
+        // 9. Escaped quotes outside strings (e.g. `don\'t`) do not open a string.
+        assert_eq!(
+            collect_marquee_keyframes(
+                r#"@keyframes with-escaped-quote { from { transform: translateX(0%); } to { --label: don\'t; transform: translateX(-100%); } }"#
+            ),
+            vec!["with-escaped-quote".to_string()]
+        );
     }
 
     #[test]

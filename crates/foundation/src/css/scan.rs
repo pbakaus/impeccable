@@ -500,6 +500,14 @@ fn sanitize_step_for_decls(step: &str) -> String {
     let mut copy_from = 0usize;
     while i < len {
         match bytes[i] {
+            b'\\' => {
+                // Skip backslash-escaped characters outside strings (e.g. `don\'t`)
+                // so an escaped quote or slash cannot open a string or comment.
+                i += 1;
+                if i < len {
+                    i += step[i..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
             b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
                 out.push_str(&step[copy_from..i]);
                 out.push(' ');
@@ -518,10 +526,14 @@ fn sanitize_step_for_decls(step: &str) -> String {
                 while i < len {
                     let b = bytes[i];
                     if b == b'\\' {
-                        // Advance past the backslash and the escaped UTF-8 char (if any).
+                        // Advance past the backslash and the escaped UTF-8 char (or CRLF).
                         i += 1;
                         if i < len {
-                            i += step[i..].chars().next().map_or(1, char::len_utf8);
+                            if bytes[i] == b'\r' && i + 1 < len && bytes[i + 1] == b'\n' {
+                                i += 2;
+                            } else {
+                                i += step[i..].chars().next().map_or(1, char::len_utf8);
+                            }
                         }
                     } else if b == quote {
                         i += 1;
