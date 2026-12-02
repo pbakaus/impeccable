@@ -20,6 +20,7 @@
 
   let host = null;
   let quiet = null;
+  let focusTurn = 0;
   let svg = null;
   let marks = null;
   let dim = null;
@@ -75,36 +76,45 @@
     parent.insertBefore(el('rect', { x: b.x - 5, y: b.y - 3, width: b.width + 10, height: b.height + 6, rx: 3, fill: PATINA }), t);
   }
 
-  /** Where a finding's gap is: the anchor's edge, at the subject's first line. Document coordinates. */
-  function gapOf(f) {
+  // Which edge a finding is about comes from its check (`align.left`, `align.baseline`, …), never from the way it
+  // should move: a left edge can need to move right. The measured position (`at`: a glyph origin, a drawn bound) wins
+  // over the box, which text and pictures need; the box stands in when a finding has none.
+  const VERTICAL = new Set(['left', 'right', 'centre-x', 'grid']);
+  const EDGE = {
+    left: (b) => b.x, grid: (b) => b.x, right: (b) => b.x + b.w, 'centre-x': (b) => b.x + b.w / 2,
+    top: (b) => b.y, bottom: (b) => b.y + b.h, 'centre-y': (b) => b.y + b.h / 2, baseline: (b) => b.y + b.h,
+  };
+  /** A finding's two edges and where its gap is, in document coordinates. */
+  function geometry(f) {
+    const kind = String(f.check ?? '').split('.')[1] ?? 'left';
+    const edge = EDGE[kind] ?? EDGE.left;
     const s = f.subject.box;
     const a = f.anchor?.box ?? s;
-    const vertical = f.fix?.direction === 'left' || f.fix?.direction === 'right';
-    const meet = vertical ? (f.fix.direction === 'left' ? a.x : a.x + a.w) : (f.fix?.direction === 'up' ? a.y : a.y + a.h);
-    return vertical ? { x: meet, y: s.y + Math.min(s.h, 24) / 2, vertical } : { x: s.x + Math.min(s.w, 24) / 2, y: meet, vertical };
+    const off = f.subject.at ?? edge(s);
+    const meet = f.anchor?.at ?? edge(a);
+    const vertical = VERTICAL.has(kind) || !EDGE[kind];
+    const gap = vertical ? { x: meet, y: s.y + Math.min(s.h, 24) / 2 } : { x: s.x + Math.min(s.w, 24) / 2, y: meet };
+    return { s, a, off, meet, vertical, gap };
   }
 
   function drawMarks() {
     marks.replaceChildren();
     for (const f of findings) {
-      const s = f.subject.box;
-      const a = f.anchor?.box ?? s;
-      const g = gapOf(f);
+      const { s, a, off, meet, vertical, gap } = geometry(f);
+      const how = `${ARROW[f.fix?.direction] ?? ''} ${f.fix?.px ?? f.measure?.value}px`.trim();
       el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: PATINA_WASH }, marks);
-      if (g.vertical) {
-        const edge = f.fix.direction === 'left' ? s.x : s.x + s.w;
+      if (vertical) {
         const top = Math.min(a.y, s.y) - 10;
         const bottom = Math.max(a.y + a.h, s.y + s.h) + 10;
-        el('line', { x1: g.x, y1: top, x2: g.x, y2: bottom, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
-        el('line', { x1: edge, y1: s.y, x2: edge, y2: s.y + s.h, stroke: PATINA, 'stroke-width': 2 }, marks);
-        tag(marks, Math.min(g.x, edge) - 10, g.y, `${ARROW[f.fix.direction]} ${f.fix.px}px`);
+        el('line', { x1: meet, y1: top, x2: meet, y2: bottom, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
+        el('line', { x1: off, y1: s.y, x2: off, y2: s.y + s.h, stroke: PATINA, 'stroke-width': 2 }, marks);
+        tag(marks, Math.min(meet, off) - 10, gap.y, how);
       } else {
-        const edge = f.fix?.direction === 'up' ? s.y : s.y + s.h;
         const left = Math.min(a.x, s.x) - 10;
         const right = Math.max(a.x + a.w, s.x + s.w) + 10;
-        el('line', { x1: left, y1: g.y, x2: right, y2: g.y, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
-        el('line', { x1: s.x, y1: edge, x2: s.x + s.w, y2: edge, stroke: PATINA, 'stroke-width': 2 }, marks);
-        tag(marks, left - 6, g.y, `${ARROW[f.fix?.direction] ?? ''} ${f.fix?.px ?? f.measure?.value}px`);
+        el('line', { x1: left, y1: meet, x2: right, y2: meet, stroke: INK, 'stroke-width': 1, 'stroke-dasharray': '3 3' }, marks);
+        el('line', { x1: s.x, y1: off, x2: s.x + s.w, y2: off, stroke: PATINA, 'stroke-width': 2 }, marks);
+        tag(marks, left - 6, meet, how);
       }
     }
   }
@@ -141,8 +151,7 @@
     const f = findings[index];
     if (!f || !svg) return;
     blur();
-    const s = f.subject.box;
-    const a = f.anchor?.box ?? s;
+    const { s, a, gap: g } = geometry(f);
     const pad = 10;
     // Wide enough on the left to keep the miss's own tag, which sits in the gutter beside its edge, out of the dim.
     const x = Math.min(a.x, s.x) - pad - 64;
@@ -156,7 +165,6 @@
     el('rect', { x: 0, y: 0, width: w, height: h, fill: PAPER_DIM, mask: 'url(#imp-align-spot)' }, dim);
     if (!capture?.dataUrl) return;
     // The loupe sits beside the spotlight, right of it if there is room, else left; centred on the gap.
-    const g = gapOf(f);
     const scale = capture.imageWidth / capture.width;
     const left = r + 24 + LOUPE <= scrollX + innerWidth ? r + 24 : Math.max(scrollX + 8, x - 24 - LOUPE);
     const top = Math.min(Math.max(g.y - LOUPE / 2, scrollY + 8), scrollY + innerHeight - LOUPE - 8);
@@ -173,8 +181,9 @@
     requestAnimationFrame(() => loupe.classList.add('on'));
   }
 
-  /** Back to the marks alone. */
+  /** Back to the marks alone; a focus still on its way (capturing, decoding) no longer lands. */
   function blur() {
+    focusTurn += 1;
     dim?.replaceChildren();
     loupe?.classList.remove('on');
   }
@@ -201,8 +210,12 @@
   // The side panel's Alignment lens, through the worker (background/service-worker.js `alignMarks`).
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
-    else if (msg?.action === 'align-prepare') { prepare(msg.index).then(reply, () => reply(null)); return true; }
-    else if (msg?.action === 'align-focus') { sized(msg.capture).then((capture) => { focus(msg.index, capture); reply({ ok: true }); }); return true; }
+    // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
+    else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
+    else if (msg?.action === 'align-focus') {
+      sized(msg.capture).then((capture) => { if (msg.turn === focusTurn) focus(msg.index, capture); reply({ ok: true }); });
+      return true;
+    }
     else if (msg?.action === 'align-blur') { blur(); reply({ ok: true }); }
     else if (msg?.action === 'align-clear') { clear(); reply({ ok: true }); }
     return false;

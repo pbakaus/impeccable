@@ -254,17 +254,30 @@ async function alignTab(tabId) {
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
-async function alignMarks(msg) {
+// One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
+// still injecting (which would bring the marks back after the lens was left).
+const alignLanes = new Map();
+function alignMarks(msg) {
+  const next = (alignLanes.get(msg.tabId) ?? Promise.resolve()).then(() => alignStep(msg)).catch(() => null);
+  alignLanes.set(msg.tabId, next);
+  void next.finally(() => { if (alignLanes.get(msg.tabId) === next) alignLanes.delete(msg.tabId); });
+  return next;
+}
+/** The tab, if it is still the one showing in its window: a capture of anything else is never taken or passed on. */
+const stillShowing = (tabId) => chrome.tabs.get(tabId).then((tab) => (tab.active ? tab : null), () => null);
+async function alignStep(msg) {
   const { tabId, action } = msg;
   if (action === 'align-show') await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
   if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
   // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
-  // two captures a second: past that, the dim alone.
+  // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
   const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index });
   if (!at) return null;
-  const { windowId } = await chrome.tabs.get(tabId);
-  const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).catch(() => null);
-  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, capture: dataUrl ? { dataUrl, ...at } : null });
+  const tab = await stillShowing(tabId);
+  const shot = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+  const dataUrl = shot && (await stillShowing(tabId)) ? shot : null;
+  const { turn, ...view } = at;
+  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
 }
 
 // Handle messages from content scripts and popup

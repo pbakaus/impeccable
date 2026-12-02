@@ -359,8 +359,10 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   const updated = [];
   let front = tab, at = url;
   const area = (kept) => ({ async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); }, async remove(key) { delete kept[key]; } });
+  // The panel page's own events (`pagehide` as the panel closes), fired by `close`.
+  const pageListeners = {};
   Object.assign(globalThis, {
-    document, location: { search }, addEventListener() {},
+    document, location: { search }, addEventListener(type, listener) { (pageListeners[type] ??= []).push(listener); },
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
@@ -390,7 +392,8 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, moveFront };
+  const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, moveFront, close };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -1009,6 +1012,21 @@ test('Scan’s Alignment lens checks the front tab, lists the edges that are off
   await h.press('lens-design');
   assert.deepEqual(aligns().slice(2), [{ action: 'align-focus', tabId: 1, index: 1 }, { action: 'align-blur', tabId: 1, index: undefined }, { action: 'align-clear', tabId: 1, index: undefined }]);
   assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+// Catches the old page's fixes outliving it: another page in the same tab, a failed check, or the panel closing.
+test('Scan’s Alignment lens checks again on another page, clears old marks first, and clears them when the panel closes', async () => {
+  const measurement = { findings: [{ check: 'align.left', summary: 'Move p.lead 3px left.', subject: { label: 'lead', selector: 'p.lead' }, fix: { selector: 'p.lead', px: 3, direction: 'left' } }] };
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
+  await h.press('scan');
+  await h.press('lens-alignment');
+  const aligns = () => h.sent.filter((m) => String(m.action).startsWith('align')).map((m) => m.action);
+  assert.deepEqual(aligns(), ['align', 'align-show']);
+  await h.navigate('https://tidy.example/pricing');
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(aligns(), ['align', 'align-show', 'align-clear', 'align', 'align-show'], 'another page: the old marks go, then a check of its own');
+  h.close();
+  assert.equal(aligns().at(-1), 'align-clear', 'closing the panel takes the marks off the page');
 });
 
 test('Scan’s Alignment lens says so when every edge lines up, and when the page could not be checked', async () => {

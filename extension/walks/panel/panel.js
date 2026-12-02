@@ -285,10 +285,13 @@ let alignTurn = 0;
 
 async function checkAlign() {
   const turn = ++alignTurn;
+  // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
+  if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== alignTurn) return;
   if (tab?.id == null) { aligned = { tab: null, state: 'failed' }; render(); return; }
-  aligned = { tab: tab.id, url: tab.url ?? hereUrl, state: 'checking' };
+  // `page`: the panel's own idea of the page (`hereUrl`, which follows navigations), so another page is noticed.
+  aligned = { tab: tab.id, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
   render();
   const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'align', tabId: tab.id })).catch(() => null);
   if (turn !== alignTurn) return;
@@ -318,9 +321,15 @@ function blurMiss() {
   if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-blur', tabId: aligned.tab })).catch(() => undefined);
 }
 
+/** A page, apart from its fragment: a jump within it keeps the check, another page does not. */
+const pageOf = (url) => String(url ?? '').split('#')[0];
+
 function alignBox() {
-  // Another tab came to the front: its own check, and the last tab's marks go.
-  if (aligned && aligned.tab !== null && here !== undefined && aligned.tab !== here) { const was = aligned.tab; aligned = null; void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: was })).catch(() => undefined); queueMicrotask(() => void checkAlign()); }
+  // Another tab came to the front, or this one went to another page: a check of its own (checkAlign clears the
+  // last one's marks first), never the old page's fixes.
+  const moved = aligned && aligned.tab !== null && aligned.state !== 'checking'
+    && ((here !== undefined && aligned.tab !== here) || pageOf(hereUrl) !== aligned.page);
+  if (moved) { aligned = { ...aligned, state: 'checking', measurement: null }; queueMicrotask(() => void checkAlign()); }
   const state = aligned?.state ?? 'checking';
   const findings = aligned?.measurement?.findings ?? [];
   const head = { checking: COPY.align.checking, found: COPY.align.off(findings.length), clean: COPY.align.clean, failed: COPY.align.failed }[state];
@@ -1559,7 +1568,7 @@ async function start() {
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && site)) && !isLive(view)) render(); } });
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || pre.lens === 'alignment'))) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
@@ -1573,6 +1582,8 @@ async function start() {
 }
 
 // The panel closing ends the mic: the recognition and the stream the bars read.
+// The panel closing ends the Alignment lens too: its marks, spotlight and the detector's hidden outlines leave the page.
 addEventListener('pagehide', () => hush());
+addEventListener('pagehide', () => { if (aligned || pre.lens === 'alignment') leaveAlign(); });
 
 void start();
