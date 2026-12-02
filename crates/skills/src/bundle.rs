@@ -1326,7 +1326,7 @@ mod tests {
         }
         for case in ["connect", "zip-stall"] {
             let root = tmp_dir(case);
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 match (case, url) {
                     ("connect", _) => Err("connection refused".into()),
@@ -1403,7 +1403,7 @@ mod tests {
             ("impeccable.style", "impeccable.style", None),
         ] {
             let root = tmp_dir(&format!("outage-{failing}"));
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 let host = url::Url::parse(url).unwrap().host_str().unwrap().to_string();
                 let (status, location) = if host == failing {
@@ -1439,7 +1439,7 @@ mod tests {
     fn release_resolution_accepts_standard_redirects_only() {
         for status in [200, 300, 301, 302, 303, 304, 305, 306, 307, 308, 404] {
             let root = tmp_dir(&format!("redirect-{status}"));
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut requests = 0;
             let mut fetch = |_: &str| -> Result<FetchResponse, String> {
                 requests += 1;
@@ -1482,18 +1482,28 @@ mod tests {
             "size": zip.len(), "sha256": digest, "signature": hex(key.sign(payload.as_bytes()).as_ref()),
         })).unwrap();
         let release = "https://github.com/pbakaus/impeccable/releases/download/skill-v4.2.0/universal.zip";
-        for case in ["valid", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
+        for case in ["valid", "valid-beta", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
             let root = tmp_dir(case);
             let temp = format!("{root}/temp");
             std::fs::create_dir(&temp).unwrap();
             let installed = format!("{root}/existing-skill.md");
             std::fs::write(&installed, "user's existing skill").unwrap();
-            let sys = Sys::new([("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone())].into(), root.clone());
+            let mut env: util::Env = [("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone()), ("HOME".into(), temp.clone()), ("USERPROFILE".into(), temp.clone())].into();
+            // The beta channel asks the resolver for the beta release, then verifies it exactly as stable.
+            if case == "valid-beta" {
+                env.insert("IMPECCABLE_CHANNEL".into(), "beta".into());
+            }
+            let sys = Sys::new(env, root.clone());
+            let resolver = if case == "valid-beta" {
+                format!("{API_BASE}/api/download/bundle/universal?channel=beta")
+            } else {
+                format!("{API_BASE}/api/download/bundle/universal")
+            };
             let mut requested = Vec::new();
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 requested.push(url.to_string());
                 let mut res = FetchResponse { status: 200, location: None, body: Box::new(std::io::Cursor::new(Vec::new())) };
-                if url.ends_with("/api/download/bundle/universal") {
+                if url == resolver {
                     res.status = 302;
                     res.location = Some(release.into());
                 } else if url == format!("{release}.sig.json") {
@@ -1514,7 +1524,7 @@ mod tests {
                 Ok(res)
             };
             let result = download_and_extract_signed_bundle(&sys, &mut fetch, &keys);
-            if case == "valid" {
+            if case.starts_with("valid") {
                 let staging = result.unwrap();
                 assert_eq!(std::fs::read_to_string(format!("{staging}/.claude/skills/impeccable/SKILL.md")).unwrap(), "verified skill");
                 assert!(!util::exists(&format!("{staging}/bundle.zip")));
@@ -1534,7 +1544,7 @@ mod tests {
             }
             assert_eq!(std::fs::read_to_string(&installed).unwrap(), "user's existing skill");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "staging leak in {case}");
-            assert_eq!(requested[0], format!("{API_BASE}/api/download/bundle/universal"));
+            assert_eq!(requested[0], resolver);
             assert_eq!(requested[1], format!("{release}.sig.json"));
             util::rm_rf(&root);
         }

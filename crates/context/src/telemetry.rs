@@ -923,24 +923,24 @@ mod tests {
         let dir = temp_dir("header");
         let skill = format!("{}/skill", dir);
         std::fs::create_dir_all(&skill).unwrap();
-        let e = env(&[("IMPECCABLE_SKILL_DIR", &skill)]);
+        let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]);
         let h = client_header(&e, &dir);
         assert_eq!(h, format!("impeccable/{}+engine", env!("CARGO_PKG_VERSION")));
         assert!(header_ok(&h), "{h}");
         std::fs::write(format!("{}/SKILL.md", skill), "---\nname: impeccable\nversion: 4.5.2\n---\n# x\n").unwrap();
         assert_eq!(client_header(&e, &dir), "impeccable/4.5.2");
-        let e = env(&[("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]);
+        let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]);
         let h = client_header(&e, &dir);
         assert_eq!(h, "impeccable/4.5.2 test");
         assert!(header_ok(&h), "{h}");
         // A channel that does not fit the format is dropped, never sent malformed.
         for bad in ["Test", "te st", "abcdefghijklmnopq", "t3st"] {
-            let e = env(&[("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", bad)]);
+            let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", bad)]);
             assert_eq!(client_header(&e, &dir), "impeccable/4.5.2", "{bad}");
         }
         // A frontmatter version outside the token alphabet falls back to the engine.
         std::fs::write(format!("{}/SKILL.md", skill), "---\nversion: 4.5 beta\n---\n").unwrap();
-        assert!(client_header(&env(&[("IMPECCABLE_SKILL_DIR", &skill)]), &dir).ends_with("+engine"));
+        assert!(client_header(&env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]), &dir).ends_with("+engine"));
     }
 
     #[test]
