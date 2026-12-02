@@ -605,6 +605,22 @@ describe('walk worker', () => {
     assert.equal(titles.filter((title) => title === COPY.failed['switched-off']).length, 1);
   });
 
+  // Catches a walk that failed on the server's side ending as done: its tab let go, then its socket closed with no word
+  // on how it went. One the server told how it went before it left stays done.
+  for (const [label, told, state, reason] of [['failed on the server', [], 'failed', 'ended'], ['went well', [{ type: 'finish', outcome: { finished: true, issues: [] } }], 'done', null]]) {
+    it(`ends a walk that ${label} as ${state} once its socket closes`, async () => {
+      await loaded;
+      const { current, dispatch } = await import('../extension/walks/store.js');
+      const before = sockets.length;
+      assert.deepEqual(await handOver(fromPage), { ok: true });
+      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await new Promise((resolve) => setImmediate(resolve));
+      for (const action of [{ type: 'opened', name: 'Mira', tab: 9 }, { type: 'closed' }, ...told]) dispatch(action);
+      sockets.at(-1).onclose({ reason: 'outing over' });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual([current().state, current().failure?.reason ?? null], [state, reason]);
+    });
+  }
+
   // A journey from the command or an agent comes through our page, with no panel to pick: the card's sight, beside the
   // block (an older build refuses it inside), draws its pictures. One pixel each: red, then white.
   it('draws the pictures of a journey our page hands over as the persona card’s sight sees them', async () => {
@@ -778,7 +794,8 @@ describe('walk worker', () => {
     const top = [
       { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '4', '6', '7'] },
       { nodeId: '2', role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4242 4242 4242 4242' }, backendDOMNodeId: 20, childIds: ['3'] }, text('3', '4242 4242 4242 4242'),
-      { nodeId: '4', role: { value: 'searchbox' }, name: { value: 'Search' }, value: { value: 'milk' }, backendDOMNodeId: 40, childIds: ['5'] }, text('5', 'milk'),
+      // As Chrome gives it, with what the other end never reads: where its name came from, Chrome's own role, its parent.
+      { nodeId: '4', role: { type: 'role', value: 'searchbox' }, chromeRole: { type: 'internalRole', value: 79 }, name: { type: 'computedString', value: 'Search', sources: [{ type: 'attribute', attribute: 'aria-label' }] }, value: { type: 'string', value: 'milk' }, properties: [{ name: 'focusable', value: { type: 'booleanOrUndefined', value: true } }], ignoredReasons: [], parentId: '1', backendDOMNodeId: 40, childIds: ['5'] }, text('5', 'milk'),
       { nodeId: '6', role: { value: 'Iframe' }, backendDOMNodeId: 60, childIds: [] },
       { nodeId: '7', role: { value: 'Iframe' }, backendDOMNodeId: 70, childIds: [] },
     ];
@@ -795,6 +812,7 @@ describe('walk worker', () => {
       const { value } = await ops.hear({ what: 'tree' });
       const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
       assert.deepEqual([byId.get('2').value, byId.get('2').name.value, byId.has('3'), byId.get('4').value.value, byId.has('5')], [undefined, 'Card number', false, 'milk', true], 'the card field keeps its label, not its number');
+      assert.deepEqual(byId.get('4'), { nodeId: '4', role: { value: 'searchbox' }, name: { value: 'Search' }, value: { value: 'milk' }, properties: [{ name: 'focusable', value: { value: true } }], childIds: ['5'], backendDOMNodeId: 40 }, 'a node goes as it is read, without Chrome’s extras: a long page’s tree is a third the size');
       assert.deepEqual(value.frames.map(([el, nodes]) => [el, nodes ? nodes.filter((n) => n.nodeId !== '1').map((n) => n.value ?? 'blank') : null]), [[60, ['blank', 'blank', 'blank']], [70, null]], 'the same site’s frame is read, its code field and its passwords shown as text (marked, or a new field a button swapped in) blank; another site’s is not');
       assert.deepEqual(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'), ['top', 'own']);
       // One node by its number: its box, in view, focused. Nothing for another tab, a node by no number, or a method by name.

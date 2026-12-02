@@ -1490,6 +1490,22 @@ async function withoutSecrets(nodes) {
 }
 
 /**
+ * A node as the other end reads it: its number, role, name, value, states and children, nothing more. Chrome's extras
+ * (where a name came from, its own role, why a node is ignored) are about two thirds of a long page's tree, and the tree
+ * goes up at the person's upload speed.
+ */
+function heardNode(n) {
+  const bare = (v) => (v && v.value !== undefined ? { value: v.value } : undefined);
+  const node = { nodeId: n.nodeId };
+  if (n.ignored) node.ignored = true;
+  for (const key of ['role', 'name', 'value']) { const v = bare(n[key]); if (v) node[key] = v; }
+  if (n.properties?.length) node.properties = n.properties.map((p) => ({ name: p.name, ...(bare(p.value) ? { value: bare(p.value) } : {}) }));
+  if (n.childIds?.length) node.childIds = n.childIds;
+  if (Number.isInteger(n.backendDOMNodeId)) node.backendDOMNodeId = n.backendDOMNodeId;
+  return node;
+}
+
+/**
  * The walked tab's accessibility tree, as a screen reader starts from it: the top document's, and each frame's of the
  * same site by its frame element (another site's is listed as null, never read), with no secret field's value or text.
  */
@@ -1507,10 +1523,10 @@ async function hearTree() {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
     const inner = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    frames.push([el, inner && (await withoutSecrets(inner))]);
+    frames.push([el, inner && (await withoutSecrets(inner)).map(heardNode)]);
     for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
   }
-  return { nodes: await withoutSecrets(nodes), frames };
+  return { nodes: (await withoutSecrets(nodes)).map(heardNode), frames };
 }
 
 /** The top document's element that has focus, by number (a frame, where focus is inside one), or null. Read in the walk's own reading world. */

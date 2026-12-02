@@ -10,7 +10,7 @@ export const LIVE = ['waiting', 'walking', 'paused', 'takeover'];
 /** The debugger is on the tab. */
 export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
-export const FAILURES = ['tab-closed', 'connection', 'left-site', 'switched-off', 'unanswered'];
+export const FAILURES = ['tab-closed', 'connection', 'left-site', 'switched-off', 'unanswered', 'ended'];
 
 const STEPS_KEPT = 200;
 const NOTES_KEPT = 20;
@@ -148,6 +148,8 @@ function step(view, action) {
     case 'closed': return onTab ? { ...view, state: 'done' } : view;
     // A walk whose question went unanswered ends there: the socket closing after it is no lost connection.
     case 'fail': return live && FAILURES.includes(action.reason) ? { ...view, state: 'failed', failure: { reason: action.reason === 'connection' && view.unanswered ? 'unanswered' : action.reason, detail: text(action.detail, 200) } } : view;
+    // The socket closed after the tab was let go, and no word came on how it went: the walk failed on the server's side.
+    case 'unsaid': return view.state === 'done' && !view.outcome && !view.agent ? { ...view, state: 'failed', failure: { reason: 'ended', detail: '' } } : view;
     default: return view;
   }
 }
