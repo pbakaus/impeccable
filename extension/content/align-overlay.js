@@ -141,7 +141,9 @@
     const inView = box.y >= scrollY && box.y + Math.min(box.h, 48) <= scrollY + innerHeight;
     if (!inView) {
       scrollTo({ top: Math.max(0, box.y - innerHeight / 3), behavior: 'instant' });
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      // Two frames for the scroll to paint, or 100 ms: a hidden tab runs no frames, and a prepare that never ends would
+      // hold the tab's lane in the worker, and the clear queued behind it.
+      await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
     }
     return { scrollX, scrollY, width: innerWidth };
   }

@@ -258,7 +258,9 @@ async function alignTab(tabId) {
 // still injecting (which would bring the marks back after the lens was left).
 const alignLanes = new Map();
 function alignMarks(msg) {
-  const next = (alignLanes.get(msg.tabId) ?? Promise.resolve()).then(() => alignStep(msg)).catch(() => null);
+  // A step holds the lane 3 s at most (a hidden tab, a page that stopped answering), so a clear always gets through.
+  const step = () => Promise.race([alignStep(msg), new Promise((r) => { setTimeout(r, 3000); })]);
+  const next = (alignLanes.get(msg.tabId) ?? Promise.resolve()).then(step).catch(() => null);
   alignLanes.set(msg.tabId, next);
   void next.finally(() => { if (alignLanes.get(msg.tabId) === next) alignLanes.delete(msg.tabId); });
   return next;
