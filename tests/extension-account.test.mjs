@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 import { CLIENT_ID, PRODUCTION, authorizeUrl, challengeFor, issuerAllowed, readCallback, readMetadata } from '../extension/account/flow.js';
-import { createSession, idbStore } from '../extension/account/session.js';
+import { OFFER_DEADLINE_MS, createSession, idbStore } from '../extension/account/session.js';
 
 const ISSUER = PRODUCTION;
 const REDIRECT = 'https://ext.chromiumapp.org/callback';
@@ -13,6 +13,8 @@ const META = {
   authorization_endpoint: 'https://app.impeccable.style/app/oauth/authorize',
   token_endpoint: `${ISSUER}/oauth/token`,
   revocation_endpoint: `${ISSUER}/oauth/revoke`,
+  // A server that offers sign-in, as staging does; the off and missing cases are tested on their own.
+  impeccable_sign_in_offered: true,
 };
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
 
@@ -85,7 +87,9 @@ describe('account sign-in flow', () => {
 // `use` is the one in use, which a test may change mid-way.
 const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
-function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated = true } = {}) {
+// `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
+// never answers.
+function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
   const gates = [];
@@ -96,10 +100,11 @@ function harness({ grant = null, me = 401, launched, issuers = [ISSUER], gated =
   let issued = 0;
   const server = {};
   for (const at of issuers) {
-    const meta = metaOf(at);
+    const { impeccable_sign_in_offered: _, ...rest } = metaOf(at);
+    const meta = offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
-      [`${at}/.well-known/oauth-authorization-server`]: () => json(200, meta),
+      [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
       [meta.token_endpoint]: (init) => {
         const body = new URLSearchParams(String(init.body));
         if (body.get('grant_type') === 'refresh_token' && !live.has(body.get('refresh_token'))) return json(400, { error: 'invalid_grant' });
@@ -150,13 +155,34 @@ const fakeIndexedDB = (records, disk = {}) => {
 };
 
 describe('account session', () => {
-  for (const [label, answer, available] of [['404', 404, false], ['401', 401, true], ['no answer', null, false]]) {
-    it(`takes a ${label} from the door asked with no token as sign-in ${available ? 'on offer' : 'off'}`, async () => {
-      const { session, sent } = harness({ me: answer ?? 404 });
+  // Sign-in is offered only when the door takes sign-ins (a 401 with no token) and the server says it is offering it:
+  // before launch, a missing field or any error reads as off, so nothing published invites anyone to sign in.
+  for (const [label, answer, offered, available] of [
+    ['a 401 and the offer on', 401, true, true],
+    ['a 401 with the offer off', 401, false, false],
+    ['a 401 and no word on the offer', 401, 'missing', false],
+    ['a 404 with the offer on', 404, true, false],
+    ['no answer', null, true, false],
+  ]) {
+    it(`takes ${label} as sign-in ${available ? 'on offer' : 'off'}`, async () => {
+      const { session, sent } = harness({ me: answer ?? 404, offered });
       if (answer === null) sent.push = () => { throw new TypeError('offline'); };
       assert.equal(await session.available(), available);
     });
   }
+
+  // A server that never says whether it offers sign-in reads as no once the deadline passes, so the panel leaves
+  // loading for Scan rather than waiting on it.
+  it('takes metadata that never answers as sign-in off, at the deadline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session } = harness({ stalls: true });
+    let answer;
+    const asked = session.available().then((value) => { answer = value; });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    t.mock.timers.tick(OFFER_DEADLINE_MS);
+    await asked;
+    assert.equal(answer, false);
+  });
 
   // Catches a write said saved before its transaction committed: a rotated refresh token, or a sign-out, lost to an abort.
   it('says an account record is saved only once the disk committed it', async () => {
