@@ -463,7 +463,7 @@
     ring.hidden = !r || S.cmp || !run.hasAttribute('hidden');
     tag.hidden = !r || S.cmp;
     if (r) {
-      // The skill bar's outline: 2px of gold just outside the element.
+      // The picked ring: 2px of ink just outside the element, with a paper halo so it reads on any page.
       const w = r.width + 4, h = r.height + 4;
       box(ring, r.left - 2, r.top - 2, w, h);
       tag.textContent = picking() ? labelOf(anchor) : S.pick?.label ?? '';
