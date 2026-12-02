@@ -26,7 +26,7 @@ Use the feature yourself at the surface's representative sizes: desktop and mobi
 - known constraints or deliberately unfinished work;
 - the states, content lengths, roles, and input methods users will actually encounter.
 
-When `IMPECCABLE_POLISH_ALIGN=1` is set on a web surface, run `{{scripts_path}}/impeccable measure align <target>` and `{{scripts_path}}/impeccable shot <target> --view guides`, inspect the guides view, fix real findings at their shared CSS/layout root, and re-run `measure align` to verify they clear.
+When `impeccable context` printed `INSTRUMENTS`, run `{{scripts_path}}/impeccable measure align <target>` and `{{scripts_path}}/impeccable shot <target> --view guides`, inspect the guides view, fix real findings at their shared CSS/layout root, and re-run `measure align` to verify they clear.
 
 If a prior critique exists, use it as one input:
 

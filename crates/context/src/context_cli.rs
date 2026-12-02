@@ -254,6 +254,65 @@ fn append_build_path_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str) {
     }
 }
 
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn read_polish_align_at(root: &str) -> Option<bool> {
+    let mut found: Option<bool> = None;
+    for name in ["config.json", "config.local.json"] {
+        if let Some(raw) = read_json(&jsp::join(&[root, ".impeccable", name])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                found = Some(v);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
+/// within a root `config.local.json` overrides `config.json`.
+fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
+    if let Some(raw) = env.get("IMPECCABLE_POLISH_ALIGN") {
+        if let Some(flag) = parse_bool_flag(raw) {
+            return flag;
+        }
+    }
+    let mut roots: Vec<String> = Vec::new();
+    for r in [if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &ctx.repo_root] {
+        if r.is_empty() {
+            continue;
+        }
+        let a = jsp::resolve(r, &[]);
+        if !roots.contains(&a) {
+            roots.push(a);
+        }
+    }
+    if let Some(v) = roots.iter().find_map(|root| read_polish_align_at(root)) {
+        return v;
+    }
+    let home = crate::util::homedir(env);
+    if !home.is_empty() {
+        if let Some(raw) = read_json(&jsp::join(&[&home, ".impeccable", "config.json"])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                return v;
+            }
+        }
+    }
+    false
+}
+
+fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
+    if !is_native(ctx.platform.as_deref()) && polish_align_enabled(ctx, cwd, env) {
+        parts.push("INSTRUMENTS: measure align available; polish runs it.".to_string());
+    }
+}
+
 fn append_image_gen_directive(parts: &mut Parts, env: &Env, provider: &Provider) {
     if !env.get("OPENAI_API_KEY").map(|v| !v.is_empty()).unwrap_or(false) {
         return;
@@ -982,6 +1041,7 @@ pub fn run_with_hook_repair(
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
+        append_instruments_directive(&mut parts, &ctx, &cwd, &env);
         append_autonomy_counter_directive(&mut parts);
         append_subagent_authorization_directive(&mut parts);
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -1010,6 +1070,7 @@ pub fn run_with_hook_repair(
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
+    append_instruments_directive(&mut parts, &ctx, &cwd, &env);
     append_autonomy_counter_directive(&mut parts);
     append_subagent_authorization_directive(&mut parts);
     if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -2155,6 +2216,56 @@ mod update_check_tests {
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod instruments_flag_tests {
+    use super::*;
+
+    #[test]
+    fn polish_align_flag_prints_instruments_directive_for_env_and_config_on_web_only() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-polish-align-flag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        let boot = |extra: &[(&str, &str)]| -> String {
+            let t = tmp.to_string_lossy().into_owned();
+            let mut env = Env::from([
+                ("HOME".to_string(), t.clone()),
+                ("USERPROFILE".to_string(), t.clone()),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            for (k, v) in extra {
+                env.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+
+        // 1. Default off: no INSTRUMENTS line.
+        assert!(!boot(&[]).contains("INSTRUMENTS:"));
+
+        // 2. Env var on: prints INSTRUMENTS line on web.
+        let on = boot(&[("IMPECCABLE_POLISH_ALIGN", "1")]);
+        assert!(on.contains("INSTRUMENTS: measure align available; polish runs it."), "{on}");
+
+        // 3. Project config.json enables it; config.local.json and env=0 override.
+        std::fs::write(tmp.join(".impeccable/config.json"), r#"{"polishAlign": true}"#).unwrap();
+        assert!(boot(&[]).contains("INSTRUMENTS: measure align available; polish runs it."));
+        assert!(!boot(&[("IMPECCABLE_POLISH_ALIGN", "0")]).contains("INSTRUMENTS:"));
+        std::fs::write(tmp.join(".impeccable/config.local.json"), r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"));
+        std::fs::remove_file(tmp.join(".impeccable/config.local.json")).unwrap();
+
+        // 4. Native platform stays silent even with flag on.
+        std::fs::write(tmp.join("PRODUCT.md"), "# Native App\n\n## Platform\n\nios\n").unwrap();
+        assert!(!boot(&[("IMPECCABLE_POLISH_ALIGN", "1")]).contains("INSTRUMENTS:"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
