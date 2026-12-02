@@ -125,11 +125,16 @@ pub fn key(finding: &Finding, cwd: &str) -> FindingKey {
 /// When the baseline came from another checkout, all of them sit under the
 /// directory that scan ran in, so they can be read relative to it. That
 /// directory is the one ancestor of those paths under which the most saved
-/// keys, read relative to it, equal a current key; every saved path under it
-/// is then rebased. A saved key that already equals a current key (a file
-/// really outside cwd) is left alone, and with no ancestor that matches
-/// anything nothing changes. A tie goes to the longer directory, then the
-/// smaller string, so hash order never decides.
+/// keys, read relative to it, equal a current key, among those that do not
+/// exist on this machine; every saved path under it is then rebased.
+///
+/// A directory that exists here may hold the saved files themselves (a scan
+/// of `../shared` from this checkout), and `../shared/card.html` is not
+/// `card.html`, so it is never taken: a baseline read where its own checkout
+/// still exists is matched as saved. A saved key that already equals a
+/// current key is left alone, and with no candidate nothing changes. A tie
+/// goes to the longer directory, then the smaller string, so hash order
+/// never decides.
 fn rebase(
     counts: &HashMap<FindingKey, usize>,
     current: &HashSet<FindingKey>,
@@ -148,10 +153,13 @@ fn rebase(
             }
         }
     }
-    let Some(root) = scores
+    let mut ranked: Vec<(&str, usize)> = scores.into_iter().collect();
+    ranked.sort_by(|(a, an), (b, bn)| bn.cmp(an).then(b.len().cmp(&a.len())).then(a.cmp(b)));
+    let Some(root) = ranked
         .into_iter()
-        .max_by(|(a, an), (b, bn)| an.cmp(bn).then(a.len().cmp(&b.len())).then(b.cmp(a)))
-        .map(|(root, _)| format!("{root}/"))
+        .map(|(root, _)| root)
+        .find(|root| !exists_here(root))
+        .map(|root| format!("{root}/"))
     else {
         return counts.clone();
     };
@@ -166,6 +174,18 @@ fn rebase(
         *out.entry(key).or_default() += n;
     }
     out
+}
+
+/// Whether the saved directory `root` exists on this machine. `""` is the
+/// filesystem root. A drive path read off Windows names nothing here.
+fn exists_here(root: &str) -> bool {
+    if root.is_empty() {
+        return true;
+    }
+    if root.as_bytes().get(1) == Some(&b':') && !cfg!(windows) {
+        return false;
+    }
+    Path::new(root).exists()
 }
 
 /// `/...`, or a drive path (`C:/...`) saved on Windows and read anywhere.
@@ -341,6 +361,33 @@ mod tests {
                 "{root}"
             );
         }
+    }
+
+    /// `../shared/card.html` from this checkout is a different file from
+    /// `card.html`, even with the same rule and snippet. Its directory exists
+    /// here, so it is never taken for the folder another checkout ran in.
+    #[test]
+    fn a_directory_that_exists_here_is_never_rebased() {
+        let dir = temp("exists");
+        let app = dir.join("app");
+        let shared = dir.join("shared");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let cwd = app.to_string_lossy().into_owned();
+        let saved = shared.join("card.html").to_string_lossy().into_owned();
+        let baseline = Baseline::from_findings(vec![finding("side-tab", &saved, "a", 1.0)], &cwd);
+        let (kept, matched) = baseline.filter(vec![finding(
+            "side-tab",
+            &app.join("card.html").to_string_lossy(),
+            "a",
+            2.0,
+        )]);
+        assert_eq!(matched, 0);
+        assert_eq!(kept.len(), 1);
+        // The same file from this checkout still matches as saved.
+        let (kept, matched) = baseline.filter(vec![finding("side-tab", &saved, "a", 3.0)]);
+        assert_eq!((kept.len(), matched), (0, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
