@@ -39,10 +39,15 @@ body { background: #0f172a; color: #f8fafc; }
   border: 1px solid #334155;
   box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);
 }
+.hero-title {
+  background-image: linear-gradient(90deg, #94a3b8, #f8fafc);
+  background-clip: text;
+  color: transparent;
+}
 </style>
 </head>
 <body>
-<header><div class="grid-bg"></div><h1>Hero</h1></header>
+<header><div class="grid-bg"></div><h1 class="hero-title">Hero</h1></header>
 <div class="card"><p>Metrics</p></div>
 </body>
 </html>
@@ -533,8 +538,9 @@ function Thumb({ url }: { url?: string }) {
     },
 
     // detect --fix: dry-run unified diff by default, --write to apply, --rule
-    // to scope (including opt-in experimental rules), --json structured output,
-    // and full parity with detect's config/inline ignores.
+    // to scope, --json structured output, and full parity with detect's
+    // config/inline ignores. All 6 allowlisted rules (including dark-glow and
+    // gradient-text) are enabled by default.
     {
       id: 'detect-fix-dry-run', verb: 'detect',
       setup: stageDetectFixPage,
@@ -554,7 +560,7 @@ function Thumb({ url }: { url?: string }) {
       files: ['page.html'],
     },
     {
-      id: 'detect-fix-experimental-rule', verb: 'detect',
+      id: 'detect-fix-rule-scope', verb: 'detect',
       setup: stageDetectFixPage,
       args: ['--fix', '--rule', 'dark-glow', '--write', 'page.html'],
       files: ['page.html'],

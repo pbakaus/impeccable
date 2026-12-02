@@ -9,10 +9,13 @@ use crate::edit::{expand_whole_line_deletion, line_of_offset, SkipRecord, SpanEd
 use crate::guards;
 use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpan};
 use crate::rewrite_css::{
-    chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes,
+    chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes, contrast_ratio,
     control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
-    infer_dark_page_from_css, is_decorative_radial_orb_element, rewrite_css_rules,
-    rewrite_inline_css_rule, strip_script_blocks, CssRewriteCtx,
+    extreme_lightness_bg_note, infer_dark_page_from_css, is_decorative_radial_orb_element,
+    min_text_contrast_for_element, parent_heading_has_proven_readable_ink,
+    parse_tailwind_color_spec, resolve_bg_for_text, resolve_inherited_text_color,
+    rewrite_css_rules, rewrite_inline_css_rule, shadow_is_sole_visible_edge_against_parent,
+    strip_script_blocks, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -1254,8 +1257,15 @@ fn rewrite_inline_styles_and_tailwind(
                 };
                 let is_control_without_edge = guards::element_is_button_or_control(&el)
                     && !control_has_visible_non_shadow_edge(&el);
+                let sole_edge_against_parent = shadow_is_sole_visible_edge_against_parent(&el);
                 let is_brand = guards::element_is_wordmark_next_to_logo(&el)
                     || guards::element_text_is_product_name(&el, &brand_names);
+                let tw_gradient_fallback = decide_tailwind_gradient_fallback(
+                    &el,
+                    &class_attr.value,
+                    css_ctx.dark_page,
+                    css_ctx.stylesheet_rules,
+                );
                 rewrite_tailwind_class_attr(
                     &class_attr.value,
                     class_attr.value_start,
@@ -1269,12 +1279,14 @@ fn rewrite_inline_styles_and_tailwind(
                     guards::element_is_meaningful_border(&el),
                     guards::element_is_protected_glow(&el),
                     is_control_without_edge,
+                    sole_edge_against_parent,
                     guards::element_is_live_status_dot(&el),
                     scoped_ignore_active(&el, "gradient-text"),
                     scoped_ignore_active(&el, "side-tab"),
                     scoped_ignore_active(&el, "dark-glow"),
                     scoped_ignore_active(&el, "pulsing-dot"),
                     css_ctx.dark_page,
+                    tw_gradient_fallback,
                     source,
                     css_ctx.rules_filter,
                     Some(css_ctx),
@@ -1761,6 +1773,111 @@ fn rewrite_inline_rule(
     false
 }
 
+/// Strip non-interactive theme/responsive prefixes (`dark:`, `light:`, `sm:`, `md:`,
+/// `lg:`, `xl:`, `2xl:`, `max-*`) from a Tailwind utility token so paired gradient
+/// stops like `dark:from-accent` and `dark:to-purple-400` are cleaned up too (#52).
+fn strip_non_state_tw_variant(tok: &str) -> Option<&str> {
+    // Split on `:` ONLY outside `[...]` brackets so `bg-[length:200%_auto]` is
+    // treated as a bare token with zero variant prefixes, while `dark:from-accent`
+    // and `dark:bg-[length:200%_auto]` strip their `dark:` prefix (#52).
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut bracket_depth = 0usize;
+    for (i, ch) in tok.char_indices() {
+        match ch {
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            ':' if bracket_depth == 0 => {
+                parts.push(&tok[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&tok[start..]);
+    if parts.len() == 1 {
+        return Some(tok);
+    }
+    let (base, prefixes) = parts.split_last()?;
+    let all_non_state = prefixes.iter().all(|&p| {
+        matches!(
+            p,
+            "dark" | "light" | "sm" | "md" | "lg" | "xl" | "2xl"
+                | "max-sm" | "max-md" | "max-lg" | "max-xl" | "max-2xl"
+        )
+    });
+    all_non_state.then_some(*base)
+}
+
+/// Decide the explicit Tailwind fallback color class when stripping Tailwind
+/// `gradient-text` on `el` (#57 `myrecomy.com`):
+/// - `Ok(None)`: safe to inherit parent color (parent heading has proven-readable ink,
+///   or an explicit inherited ancestor color meets contrast against resolved `bg`).
+/// - `Ok(Some(text_cls))`: replace `text-transparent` with this contrast-verified
+///   dominant stop class (e.g. `text-[#E5B962]` or `text-indigo-400`).
+/// - `Err(reason)`: neither a readable stop nor a proven-readable inherited color
+///   could be verified -> skip rather than risk unreadable text.
+fn decide_tailwind_gradient_fallback(
+    el: &StaticElement<'_>,
+    class_val: &str,
+    _dark_page: bool,
+    stylesheet_rules: &[CssRuleSpan],
+) -> Result<Option<(String, Option<String>)>, &'static str> {
+    let tokens: Vec<&str> = class_val.split_whitespace().collect();
+    let has_clip = tokens.iter().any(|&t| t == "bg-clip-text");
+    let has_grad = tokens
+        .iter()
+        .any(|&t| t.starts_with("bg-gradient-to-") || t.starts_with("bg-[linear-gradient("));
+    if !(has_clip && has_grad) {
+        return Ok(None);
+    }
+
+    let Some(bg) = resolve_bg_for_text(el, stylesheet_rules) else {
+        return Err("cannot prove background color behind gradient text");
+    };
+    let min_cr = min_text_contrast_for_element(el);
+    if parent_heading_has_proven_readable_ink(el, &bg, min_cr, stylesheet_rules) {
+        return Ok(None);
+    }
+
+    // Collect candidate Tailwind stops (`from-*`, `via-*`, `to-*`), ignoring `dark:`/`sm:`
+    // prefixed overrides, and pick the stop with the **best** WCAG contrast against `bg`
+    // (R8 #37, #39).
+    let mut stops: Vec<(String, Rgba)> = Vec::new();
+    for prefix in ["from-", "via-", "to-"] {
+        for &tok in &tokens {
+            if tok.contains(':') {
+                continue;
+            }
+            if let Some(spec) = tok.strip_prefix(prefix) {
+                if let Some(rgba) = parse_tailwind_color_spec(spec) {
+                    if rgba.alpha_or_one() >= 0.5 {
+                        let clean_spec = spec.split('/').next().unwrap_or(spec);
+                        stops.push((format!("text-{clean_spec}"), rgba));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((cls, chosen)) = stops
+        .iter()
+        .filter(|(_, c)| contrast_ratio(c, &bg) >= min_cr)
+        .max_by(|(_, a), (_, b)| {
+            contrast_ratio(a, &bg)
+                .partial_cmp(&contrast_ratio(b, &bg))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        return Ok(Some((cls.clone(), extreme_lightness_bg_note(chosen, &bg))));
+    }
+    let inherited_readable = resolve_inherited_text_color(el, stylesheet_rules)
+        .is_some_and(|c| contrast_ratio(&c, &bg) >= min_cr);
+    if inherited_readable {
+        return Ok(None);
+    }
+    Err("cannot verify readable fallback color against resolved background")
+}
+
 /// Shared Tailwind class-attribute cleaner (used by both HTML/Vue/Svelte and JSX/TSX).
 #[allow(clippy::too_many_arguments)]
 pub fn rewrite_tailwind_class_attr(
@@ -1776,12 +1893,14 @@ pub fn rewrite_tailwind_class_attr(
     meaningful_border: Option<&'static str>,
     protected_glow: Option<&'static str>,
     is_control_without_edge: bool,
+    sole_edge_against_parent: bool,
     is_live_dot: bool,
     ignore_gradient: bool,
     ignore_side_tab: bool,
     ignore_dark_glow: bool,
     ignore_pulsing_dot: bool,
     dark_page: bool,
+    gradient_fallback_color: Result<Option<(String, Option<String>)>, &'static str>,
     source: &str,
     rules_filter: Option<&HashSet<String>>,
     css_ctx: Option<&CssRewriteCtx<'_>>,
@@ -1795,6 +1914,7 @@ pub fn rewrite_tailwind_class_attr(
     }
     let line = line_of_offset(source, val_start);
     let mut remove_indices: HashSet<usize> = HashSet::new();
+    let mut added_tokens: Vec<String> = Vec::new();
     let mut reasons: Vec<(&'static str, String)> = Vec::new();
 
     // 1. Tailwind `gradient-text` (`bg-clip-text` + `bg-gradient-to-*`).
@@ -1818,17 +1938,27 @@ pub fn rewrite_tailwind_class_attr(
                     snippet: format!("<{tag_lower} class=\"{class_val}\">"),
                     reason: "gradient brand mark or logo".to_string(),
                 });
+            } else if let Err(reason) = gradient_fallback_color {
+                skipped.push(SkipRecord {
+                    rule: "gradient-text".to_string(),
+                    line,
+                    snippet: format!("<{tag_lower} class=\"{class_val}\">"),
+                    reason: reason.to_string(),
+                });
             } else {
                 for (i, &t) in tokens.iter().enumerate() {
-                    if t == "bg-clip-text"
-                        || t == "text-transparent"
-                        || t.starts_with("bg-gradient-to-")
-                        || t.starts_with("bg-[linear-gradient(")
-                        || t.starts_with("bg-[length:")
-                        || t.starts_with("bg-[size:")
-                        || t.starts_with("from-")
-                        || t.starts_with("via-")
-                        || t.starts_with("to-")
+                    let is_grad_tok = strip_non_state_tw_variant(t).is_some_and(|base| {
+                        base == "bg-clip-text"
+                            || base == "text-transparent"
+                            || base.starts_with("bg-gradient-to-")
+                            || base.starts_with("bg-[linear-gradient(")
+                            || base.starts_with("bg-[length:")
+                            || base.starts_with("bg-[size:")
+                            || base.starts_with("from-")
+                            || base.starts_with("via-")
+                            || base.starts_with("to-")
+                    });
+                    if is_grad_tok
                         || css_ctx.map_or_else(
                             || is_gradient_text_animate_utility(t),
                             |ctx| is_dead_gradient_animate_token(t, ctx),
@@ -1837,10 +1967,23 @@ pub fn rewrite_tailwind_class_attr(
                         remove_indices.insert(i);
                     }
                 }
-                reasons.push((
-                    "gradient-text",
-                    format!("strip Tailwind gradient-text utilities on <{tag_lower}>"),
-                ));
+                if let Ok(Some((fallback_cls, bg_note))) = gradient_fallback_color {
+                    if !tokens.iter().enumerate().any(|(i, &t)| !remove_indices.contains(&i) && t == fallback_cls) {
+                        added_tokens.push(fallback_cls.clone());
+                    }
+                    let note_suffix = bg_note.map(|n| format!(" ({n})")).unwrap_or_default();
+                    reasons.push((
+                        "gradient-text",
+                        format!(
+                            "strip Tailwind gradient-text utilities on <{tag_lower}> (set contrast-checked `{fallback_cls}`{note_suffix})"
+                        ),
+                    ));
+                } else {
+                    reasons.push((
+                        "gradient-text",
+                        format!("strip Tailwind gradient-text utilities on <{tag_lower}>"),
+                    ));
+                }
             }
         }
     }
@@ -1961,6 +2104,11 @@ pub fn rewrite_tailwind_class_attr(
                 .or_else(|| guards::selector_is_brand_mark(class_val).then_some("brand or logo mark treatment"))
                 .or_else(|| guards::selector_is_status_indicator(class_val).then_some("status or indicator element"))
                 .or_else(|| {
+                    sole_edge_against_parent.then_some(
+                        "shadow is element's only visible edge (fill nearly matches parent background)",
+                    )
+                })
+                .or_else(|| {
                     (is_control_without_edge && max_alpha <= 0.25)
                         .then_some("low-alpha shadow may be sole edge of button or control")
                 })
@@ -2025,11 +2173,12 @@ pub fn rewrite_tailwind_class_attr(
         return;
     }
 
-    let kept: Vec<&str> = tokens
+    let mut kept: Vec<String> = tokens
         .iter()
         .enumerate()
-        .filter_map(|(i, &t)| (!remove_indices.contains(&i)).then_some(t))
+        .filter_map(|(i, &t)| (!remove_indices.contains(&i)).then(|| t.to_string()))
         .collect();
+    kept.extend(added_tokens);
     let primary_rule = reasons[0].0;
     let detail = reasons
         .into_iter()

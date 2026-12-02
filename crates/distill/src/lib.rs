@@ -8,13 +8,11 @@
 //!
 //! Enabled by default:
 //! - `codex-grid-background`
+//! - `dark-glow`
 //! - `extreme-negative-tracking`
+//! - `gradient-text`
 //! - `radial-halo`
 //! - `radial-spotlight-glow`
-//!
-//! Experimental (off by default; opt in via `--rule <id>`):
-//! - `dark-glow`
-//! - `gradient-text`
 //!
 //! Defaults to dry-run (prints unified diffs to stdout and a summary to stderr;
 //! never mutates files unless `--write` is explicitly passed).
@@ -642,34 +640,31 @@ fn build_linked_css_index(
     map
 }
 
-/// Proven-clean deterministic mechanical slop rules enabled by default in `distill-fix`.
+/// Proven-clean deterministic mechanical slop rules enabled by default in `detect --fix`.
 pub const DEFAULT_RULES: &[&str] = &[
     "codex-grid-background",
+    "dark-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
     "radial-halo",
     "radial-spotlight-glow",
-    "extreme-negative-tracking",
 ];
 
-/// Experimental rules shipped in `distill-fix` that stay OFF by default and are
-/// reachable only when explicitly requested via `--rule <id>`.
-pub const EXPERIMENTAL_RULES: &[&str] = &[
-    "dark-glow",
-    "gradient-text",
-];
+/// Experimental rules that stay OFF by default and require explicit `--rule <id>`.
+pub const EXPERIMENTAL_RULES: &[&str] = &[];
 
-/// Full allowlist of rules accepted by `distill-fix` (`DEFAULT_RULES` by default,
-/// plus `EXPERIMENTAL_RULES` when explicitly named via `--rule <id>`).
+/// Full allowlist of rules accepted by `detect --fix`.
 /// Every other slop rule (hero-eyebrow-chip, pulsing-dot, repeating-stripes-gradient,
 /// side-tab, border-accent-on-rounded, em-dash-overuse, bounce-easing,
 /// kicker-above-heading, blinking-cursor, plus creative/style rules) is intentionally
 /// left to the model.
 pub const ALLOWED_RULES: &[&str] = &[
     "codex-grid-background",
+    "dark-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
     "radial-halo",
     "radial-spotlight-glow",
-    "extreme-negative-tracking",
-    "dark-glow",
-    "gradient-text",
 ];
 
 fn filter_effective_rules(
@@ -1212,8 +1207,23 @@ fn snapshot_doc_elements(clean_html: &str) -> (String, Vec<ElInvariantSnap>) {
     (visible_text, els)
 }
 
-fn is_strict_class_subset(after: &[String], before: &[String]) -> bool {
-    after.len() < before.len() && after.iter().all(|c| before.contains(c))
+fn is_allowed_class_edit(after: &[String], before: &[String]) -> bool {
+    if after.len() < before.len() && after.iter().all(|c| before.contains(c)) {
+        return true;
+    }
+    // Also allow Tailwind `gradient-text` fallback replacement: `bg-clip-text` +
+    // `text-transparent` removed and replaced by at most one explicit `text-*` color class.
+    let had_grad_text =
+        before.iter().any(|c| c == "bg-clip-text") && before.iter().any(|c| c == "text-transparent");
+    let removed_grad_text =
+        !after.iter().any(|c| c == "bg-clip-text") && !after.iter().any(|c| c == "text-transparent");
+    if had_grad_text && removed_grad_text {
+        let added: Vec<&String> = after.iter().filter(|c| !before.contains(c)).collect();
+        if added.len() == 1 && added[0].starts_with("text-") {
+            return true;
+        }
+    }
+    false
 }
 
 fn count_deleted_empty_tags_in_slice(slice: &str) -> usize {
@@ -1319,7 +1329,7 @@ pub fn verify_html_file_invariant(
             && b.href == a.href
             && b.src == a.src
             && b.text_empty == a.text_empty
-            && is_strict_class_subset(&a.classes, &b.classes)
+            && is_allowed_class_edit(&a.classes, &b.classes)
             && allowed_class_edits > 0
         {
             allowed_class_edits -= 1;
@@ -1341,7 +1351,7 @@ pub fn verify_html_file_invariant(
             && b.id == a.id
             && b.href == a.href
             && b.src == a.src
-            && is_strict_class_subset(&a.classes, &b.classes)
+            && is_allowed_class_edit(&a.classes, &b.classes)
             && allowed_class_edits > 0
         {
             allowed_class_edits -= 1;
@@ -1766,17 +1776,18 @@ mod tests {
     }
 
     #[test]
-    fn experimental_rules_off_by_default_and_enabled_via_explicit_rule_flag() {
+    fn dark_glow_and_gradient_text_enabled_by_default_and_scoped_by_rule_flag() {
         let html = r#"<!doctype html><html><head><style>
 body { background: #0f172a; color: #f8fafc; }
 .card { background: #1e293b; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.55); }
 .title { background: linear-gradient(90deg, #6366f1, #ec4899); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 </style></head><body><div class="card"><h1 class="title">Hello</h1></div></body></html>"#;
 
-        // Default (`rules: None`): dark-glow and gradient-text are experimental and OFF.
+        // Default (`rules: None`): both dark-glow and gradient-text are now enabled by default.
         let (default_out, default_res) = process_source(html, "exp.html", "html", None);
-        assert!(!default_res.changed, "experimental rules must be off by default: {:?}", default_res.edits);
-        assert_eq!(default_out, html);
+        assert!(default_res.changed, "dark-glow and gradient-text should run by default: {:?}", default_res.skipped);
+        assert!(!default_out.contains("box-shadow:"), "dark-glow removed by default: {default_out}");
+        assert!(!default_out.contains("background-clip: text;"), "gradient-text removed by default: {default_out}");
 
         // Explicit `--rule dark-glow`: removes only dark-glow.
         let only_glow: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
@@ -2489,7 +2500,7 @@ body { background: #0b0d13; color: #fff; }
         assert!(clean_out.contains("class=\"font-semibold\""), "non-animation class kept: {clean_out}");
         assert!(!clean_out.contains("animate-gradient"), "dead animate-gradient class must be removed: {clean_out}");
         assert!(!clean_out.contains("bg-[length:200%_auto]"), "dead bg-[length:...] must be removed: {clean_out}");
-        assert!(clean_out.contains("<h2 class=\"font-bold\">Ship faster</h2>"), "h2 keeps font-bold: {clean_out}");
+        assert!(clean_out.contains("<h2 class=\"font-bold text-pink-500\">Ship faster</h2>"), "h2 keeps font-bold and gets contrast-checked text-pink-500: {clean_out}");
         assert!(!clean_out.contains("AskAiButton_label__4YyvX::after"), "both ::after base & modifier rules must be deleted: {clean_out}");
         assert!(!clean_out.contains("@keyframes AskAiButton_label-gradient-in__n3UzD"), "orphan ::after @keyframes must be deleted: {clean_out}");
     }
@@ -2577,7 +2588,7 @@ body { background: #0a0a16; color: #fff; }
         let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", Some(&all_allowed_rules()));
         assert!(res_r.changed, "expected outreign cleanups: {:?}", res_r.skipped);
         assert!(!out_r.contains("animate-shiny"), "dead animate-shiny must be stripped: {out_r}");
-        assert!(out_r.contains("<h3 class=\"font-bold\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3: {out_r}");
+        assert!(out_r.contains("<h3 class=\"font-bold text-pink-500\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3 and replaced with contrast-checked color: {out_r}");
         assert!(out_r.contains("style=\"filter: url(&quot;#c3-noise&quot;);\""), "leftover inline style must have no leading space and preserve &quot;: {out_r}");
         assert!(!out_r.contains("style=\" filter:"), "must not leave leading space in style attr: {out_r}");
     }
@@ -2792,5 +2803,249 @@ body { background: #0a0a16; color: #fff; }
         let _ = std::fs::remove_dir_all(&repo_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_dark_glow_partial_state_series_and_near_matching_fill_toggle_skipped() {
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // #31 codecanary.org: `.uniq-pct` / `.uniq-pct.warn` share a state series with
+        // `.uniq-pct.mid` (var glow) and `.uniq-pct.ok` (not in initial DOM) -> skip whole series!
+        let state_series_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.uniq-pct { font-size: 48px; color: #ff6b5c; text-shadow: 0 0 22px rgba(255,107,92,.28); }
+.uniq-pct.warn { color: #ff6b5c; text-shadow: 0 0 22px rgba(255,107,92,.28); }
+.uniq-pct.mid { color: #f59e0b; text-shadow: 0 0 22px var(--amber-glow); }
+.uniq-pct.ok { color: #52c7b0; text-shadow: 0 0 22px rgba(82,199,176,.28); }
+</style></head><body><div class="uniq-pct warn">94%</div></body></html>"#;
+        let (out1, res1) = process_source(state_series_html, "codecanary.html", "html", Some(&glow_only));
+        assert!(!res1.changed, "partial state series must be skipped whole: {:?}", res1.edits);
+        assert_eq!(out1, state_series_html);
+
+        // #34 zoptron.framer.ai: Framer toggle knob `rgb(0, 16, 79)` on track `rgb(0, 11, 42)`
+        // has no border and near-identical fill -> inset blue shadow is sole visible edge -> skip!
+        let framer_html = r#"<!doctype html><html><head><style>body { background: #000820; }</style></head><body>
+<div data-framer-name="Toggle" style="background-color: var(--token-a, rgb(0, 11, 42)); opacity: 1;">
+  <div class="framer-e1rg9f" data-framer-name="Indicator" style="background-color: var(--token-b, rgb(0, 16, 79)); box-shadow: inset 1px 2px 12px 0px var(--token-c, rgb(3, 74, 216)), inset -1px -2px 12px 0px var(--token-c, rgb(3, 74, 216)); opacity: 1;"></div>
+</div>
+</body></html>"#;
+        let (out2, res2) = process_source(framer_html, "framer-toggle.html", "html", Some(&glow_only));
+        assert!(!res2.changed, "Framer toggle knob whose fill nearly matches track must be skipped: {:?}", res2.edits);
+        assert_eq!(out2, framer_html);
+    }
+
+    #[test]
+    fn round8_gradient_text_explicit_contrast_fallback_dark_variants_and_strict_keyframes() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+
+        // #42 cochat.ai/pricing/: on dark section with unverified inherited ink, write explicit
+        // contrast-checked dominant stop (`color: #ffffff`) instead of deleting the rule!
+        let cochat_dark = r##"<!doctype html><html><head><style>
+body { background: #0b0d13; }
+.pxl-heading__style-gradient { background: linear-gradient(90deg, #fff 17.81%, #535353 131.33%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+</style></head><body><h2 class="pxl-heading__style-gradient">Simple Pricing</h2></body></html>"##;
+        let (out1, res1) = process_source(cochat_dark, "cochat-pricing.html", "html", Some(&grad_only));
+        assert!(res1.changed, "expected cochat gradient-text rewritten: {:?}", res1.skipped);
+        assert!(out1.contains("color: #ffffff"), "must emit explicit readable dominant stop color: {out1}");
+        assert!(!out1.contains("background-clip: text"), "gradient clip must be removed: {out1}");
+
+        // #57 myrecomy.com + #52 dark: variants:
+        // - Dark card price "Free" (no light inherited color) gets explicit `text-[#E5B962]`!
+        // - Cream hero h1 ("Now get paid") inside `<h1 class="text-[#4A3520]">` unwraps cleanly!
+        // - `dark:from-accent dark:to-purple-400` stripped cleanly!
+        let myrecomy_html = r##"<!doctype html><html><body class="bg-[#FAF6F0]">
+<h1 class="text-4xl font-bold text-[#4A3520]">Recommend for free. <span class="bg-gradient-to-r from-[#E5B962] to-[#C69C36] bg-clip-text text-transparent dark:from-accent dark:to-purple-400">Now get paid</span></h1>
+<div class="bg-[#16120F] border-[#36302A]">
+  <h3 class="text-[#F2EBE0]">Starter</h3>
+  <div class="flex items-end"><span class="text-3xl font-bold bg-gradient-to-r from-[#E5B962] to-[#C69C36] bg-clip-text text-transparent">Free</span></div>
+</div>
+</body></html>"##;
+        let (out2, res2) = process_source(myrecomy_html, "myrecomy.html", "html", Some(&grad_only));
+        assert!(res2.changed, "expected myrecomy gradient-text rewrites: {:?}", res2.skipped);
+        assert!(out2.contains("Recommend for free. Now get paid</h1>"), "readable parent heading span unwraps cleanly: {out2}");
+        assert!(!out2.contains("dark:from-accent"), "dark:from-accent must be stripped: {out2}");
+        assert!(!out2.contains("dark:to-purple-400"), "dark:to-purple-400 must be stripped: {out2}");
+        assert!(out2.contains("text-3xl font-bold text-[#E5B962]\">Free</span>"), "dark card Free must get explicit contrast-checked text-[#E5B962]: {out2}");
+
+        // #56 adant.ai: unrelated `@keyframes studio-report-start-sweep` must NEVER be deleted
+        // when only `.lp-sweep-text` (referencing `lp-text-sweep`) is removed!
+        let adant_html = r##"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111111; }
+.lp-sweep-text { background-image: linear-gradient(90deg, #111, #38bdf8); background-clip: text; color: transparent; animation: 1s ease lp-text-sweep; }
+@keyframes lp-text-sweep { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@keyframes studio-report-start-sweep { 0% { background-position: 130% 0; } 100% { background-position: -30% 0; } }
+</style></head><body><h1 class="lp-sweep-text">Launch</h1></body></html>"##;
+        let (out3, res3) = process_source(adant_html, "adant.html", "html", Some(&grad_only));
+        assert!(res3.changed);
+        assert!(!out3.contains("@keyframes lp-text-sweep"), "referenced lp-text-sweep keyframes must be deleted: {out3}");
+        assert!(out3.contains("@keyframes studio-report-start-sweep"), "unreferenced-by-removed-rule studio-report-start-sweep must be preserved: {out3}");
+    }
+
+    #[test]
+    fn round9_r8_verdict_fixes_best_contrast_unproven_bg_tw_vars_and_hover_glow() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // R8 #37 (v0-tripura-sundari-mandir): gradient ancestor surface cannot be proven as
+        // a single solid background -> skip rather than write palest stop `#fff3b0`.
+        let mandir_html = r##"<!doctype html><html><head><style>
+.text-gold-gradient { background-image: linear-gradient(rgb(255, 243, 176), rgb(255, 215, 0) 45%, rgb(224, 154, 0)); background-clip: text; color: transparent; }
+</style></head><body><section class="bg-gradient-to-br from-[#2B0A0A] via-[#5A0000] to-[#8F0000]"><h1 class="text-gold-gradient">FAQ</h1></section></body></html>"##;
+        let (out1, res1) = process_source(mandir_html, "mandir.html", "html", Some(&grad_only));
+        assert!(!res1.changed, "unproven gradient ancestor background must be skipped: {out1}");
+
+        // R8 #39 (heynoah.io): prefer the highest-contrast stop (`#111111`), not first stop (`#828282`).
+        let noah_html = r#"<!doctype html><html><head><style>body { background: #ffffff; color: #111111; }</style></head><body><h2 style="background-image:linear-gradient(-73.5deg, rgb(130, 130, 130) 3.86%, rgb(17, 17, 17) 49.7%);-webkit-background-clip:text;-webkit-text-fill-color:transparent">Seamlessly integrated</h2></body></html>"#;
+        let (out2, res2) = process_source(noah_html, "noah.html", "html", Some(&grad_only));
+        assert!(res2.changed, "expected heynoah gradient removal");
+        assert!(out2.contains("color: #111111"), "must pick highest-contrast stop #111111 over #828282: {out2}");
+        assert!(!out2.contains("#828282"), "must not pick weaker #828282 stop: {out2}");
+
+        // R8 #27 (vantage.neuron.com): strip orphaned `--tw-gradient-*` decls in same rule AND exact-selector sibling rules.
+        let neuron_html = r##"<!doctype html><html><head><style>
+body { background: #0a0c12; color: #f8fafc; }
+.text-gradient { --tw-gradient-position: to right; }
+.text-gradient { --tw-gradient-position: to right in oklab; }
+.text-gradient { background-image: linear-gradient(var(--tw-gradient-stops)); --tw-gradient-from: #7dd3dc; --tw-gradient-to: #a855f7; --tw-gradient-stops: var(--tw-gradient-position), var(--tw-gradient-from), var(--tw-gradient-to); color: rgba(0, 0, 0, 0); background-clip: text; }
+.other { background-image: linear-gradient(var(--tw-gradient-stops)); }
+</style></head><body><h1 class="text-gradient">Vantage</h1></body></html>"##;
+        let (out3, res3) = process_source(neuron_html, "neuron.html", "html", Some(&grad_only));
+        assert!(res3.changed, "expected neuron gradient removal: {:?}", res3.skipped);
+        assert!(!out3.contains("--tw-gradient-from"), "orphaned --tw-gradient-from must be removed: {out3}");
+        assert!(!out3.contains("--tw-gradient-to"), "orphaned --tw-gradient-to must be removed: {out3}");
+        assert!(!out3.contains("--tw-gradient-position"), "orphaned sibling --tw-gradient-position rules must be removed: {out3}");
+
+        // R8 #16: all-or-none state series applies to state pseudo-classes too:
+        // (a) `:hover` keeps its glow (`var(--hp-glow)`) -> base glow skipped too;
+        // (b) both base and `:hover` glows removable -> both removed together;
+        // (c) neutral elevation on `:hover` -> base glow still removed cleanly.
+        let hover_glow_html = r#"<!doctype html><html><head><style>
+:root { --hp-glow: rgba(57,211,83,0.65); }
+body { background: #0d1117; color: #f8fafc; }
+.hp-btn-kept { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }
+.hp-btn-kept:hover { background-color: #4be063; box-shadow: 0 0 28px var(--hp-glow); }
+.hp-btn-both { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }
+.hp-btn-both:hover { background-color: #4be063; box-shadow: 0 0 28px rgba(57,211,83,0.65); }
+.neutral-hover-card { background: #161b22; border: 1px solid #30363d; box-shadow: 0 0 24px rgba(57,211,83,0.55); }
+.neutral-hover-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.25); }
+</style></head><body><a class="hp-btn-kept">Kept</a><a class="hp-btn-both">Both</a><div class="neutral-hover-card">Card</div></body></html>"#;
+        let (out4, res4) = process_source(hover_glow_html, "hover-glow.html", "html", Some(&glow_only));
+        assert!(res4.changed, "hp-btn-both and neutral-hover-card glows should be removed");
+        assert!(out4.contains(".hp-btn-kept { background-color: #39d353; color: #0d1117; box-shadow: 0 0 18px rgba(57,211,83,0.45); border: none; }"), "base glow whose :hover keeps its glow must stay untouched: {out4}");
+        assert!(!out4.contains("box-shadow: 0 0 28px rgba(57,211,83,0.65)"), "removable :hover glow must be removed alongside base: {out4}");
+        assert!(!out4.contains("box-shadow: 0 0 24px rgba(57,211,83,0.55)"), "base glow with neutral :hover elevation must still be removed: {out4}");
+        assert!(
+            res4.edits.iter().any(|e| e.detail.contains("[paired .hp-btn-both:hover glow also removed]")),
+            "paired :hover removal should be noted in detail: {:?}",
+            res4.edits
+        );
+        assert!(
+            res4.edits.iter().any(|e| e.detail.contains("[paired .neutral-hover-card:hover kept non-glow shadow]")),
+            "paired neutral :hover should be noted in detail: {:?}",
+            res4.edits
+        );
+
+        // R9 follow-up fixes:
+        // (a) Extreme-lightness gradient-text stop prints the checked background hex.
+        let extreme_html = r##"<!doctype html><html><head><style>
+.text-gold-gradient { background-image: linear-gradient(rgb(255, 243, 176), rgb(255, 215, 0) 45%, rgb(224, 154, 0)); background-clip: text; color: transparent; }
+</style></head><body><section class="bg-[#2B0A0A]"><h1 class="text-gold-gradient">Title</h1></section></body></html>"##;
+        let (out5, res5) = process_source(extreme_html, "extreme.html", "html", Some(&grad_only));
+        assert!(res5.changed && out5.contains("color: #fff3b0"));
+        assert!(
+            res5.edits.iter().any(|e| e.detail.contains("checked against #2b0a0a")),
+            "extreme lightness stop (>85%) must print checked background hex: {:?}",
+            res5.edits
+        );
+
+        // (b) Diff 20 (.neon-border): inset chromatic glow stripped alongside outer glow,
+        // while crisp thin inset highlight (0px 2px 1px inset) stays preserved.
+        let neon_inset_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.neon-border { border: 1px solid oklch(0.7 0.21 302 / 0.45); box-shadow: oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset, oklch(0.7 0.21 302 / 0.18) 0px 0px 22px; }
+</style></head><body><div class="neon-border">Panel</div></body></html>"#;
+        let (out6, res6) = process_source(neon_inset_html, "neon-inset.html", "html", Some(&glow_only));
+        assert!(res6.changed, "neon-border glow should be removed");
+        assert!(!out6.contains("box-shadow:"), "both outer and inset chromatic glows must be stripped: {out6}");
+        assert!(
+            res6.edits.iter().any(|e| e.detail.contains("[no paired base/:hover shadow rule]")),
+            "unpaired dark-glow edit should state no paired base/:hover rule: {:?}",
+            res6.edits
+        );
+
+        // (c) Diff 3 (.cta-primary): small tinted drop shadow (`0px 4px 12px`, blur/offset = 3.0 < 4.0) is preserved.
+        let cta_elev_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.cta-primary { background: linear-gradient(135deg, #667eea, #764ba2); border: none; border-radius: 8px; padding: 14px 32px; color: #fff; box-shadow: rgba(102, 126, 234, 0.3) 0px 4px 12px; }
+</style></head><body><button class="cta-primary">Launch</button></body></html>"#;
+        let (out7, res7) = process_source(cta_elev_html, "cta-elev.html", "html", Some(&glow_only));
+        assert!(!res7.changed, "small tinted drop shadow (blur/offset < 4x) must not be removed as glow: {out7}");
+    }
+
+    #[test]
+    fn greptile_pr1810_regressions_all_fixed() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // 1. JSX gradient-text skips when readable fallback ink cannot be proved statically.
+        let jsx = r#"export function Hero() {
+  return (
+    <div className="bg-black">
+      <h1 className="bg-gradient-to-r from-white to-gray-200 bg-clip-text text-transparent">Hello</h1>
+    </div>
+  );
+}"#;
+        let (jsx_out, jsx_res) = process_source(jsx, "Hero.tsx", "tsx", Some(&grad_only));
+        assert!(!jsx_res.changed, "JSX gradient-text must skip without proven fallback ink: {jsx_out}");
+        assert!(
+            jsx_res.skipped.iter().any(|s| s.rule == "gradient-text"),
+            "expected skipped record for JSX gradient-text: {:?}",
+            jsx_res.skipped
+        );
+
+        // 2. Translucent ancestor fill (alpha 0.8 on white body) returns unresolved instead
+        // of reading through to white and choosing dark text over dark gray.
+        let translucent_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111111; }
+.overlay { background-color: rgba(0, 0, 0, 0.8); }
+.title { background-image: linear-gradient(90deg, #000000, #ffffff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+</style></head><body><section class="overlay"><h1 class="title">Readable</h1></section></body></html>"#;
+        let (t_out, t_res) = process_source(translucent_html, "translucent.html", "html", Some(&grad_only));
+        assert!(!t_res.changed, "translucent ancestor fill must be treated as unresolved: {t_out}");
+
+        // 3. Existing low-contrast `color: #000` paired with `-webkit-text-fill-color: transparent`
+        // on a black page must be replaced with a readable stop, NOT exposed as black-on-black.
+        let bad_existing_color = r#"<!doctype html><html><head><style>
+body { background: #000000; }
+.title { color: #000000; background-image: linear-gradient(90deg, #ffffff, #cbd5e1); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+</style></head><body><h1 class="title">Visible</h1></body></html>"#;
+        let (c_out, c_res) = process_source(bad_existing_color, "bad-color.html", "html", Some(&grad_only));
+        assert!(c_res.changed, "expected gradient-text rewrite with readable fallback");
+        assert!(c_out.contains("color: #ffffff;"), "unreadable existing color must be replaced with readable stop: {c_out}");
+        assert!(!c_out.contains("color: #000000;"), "black-on-black color must not remain: {c_out}");
+
+        // 4. Surviving child reference to `var(--tw-gradient-from)` prevents deleting `--tw-gradient-from`
+        // on both the gradient rule and sibling selector rules.
+        let live_tw_var = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.title { --tw-gradient-from: #6366f1; --tw-gradient-to: #ec4899; background-image: linear-gradient(90deg, #f8fafc, #94a3b8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.title { --tw-gradient-position: to right; }
+.title .badge { background-color: var(--tw-gradient-from); }
+</style></head><body><h1 class="title">Hello <span class="badge">New</span></h1></body></html>"#;
+        let (v_out, v_res) = process_source(live_tw_var, "live-var.html", "html", Some(&grad_only));
+        assert!(v_res.changed, "expected gradient-text rewrite");
+        assert!(v_out.contains("--tw-gradient-from: #6366f1;"), "referenced --tw-gradient-from must be preserved: {v_out}");
+        assert!(!v_out.contains("--tw-gradient-to:"), "unreferenced --tw-gradient-to should still be removed: {v_out}");
+        assert!(!v_out.contains("--tw-gradient-position:"), "unreferenced sibling --tw-gradient-position should still be removed: {v_out}");
+
+        // 5. Mixed-layer dark-glow base shadow (`push_value_replace`) paired with an unresolved
+        // `:hover` glow (`var(--btn-hover-glow)`) must be reverted by the all-or-none state guard.
+        let mixed_state_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.btn { background: #1e293b; border: 1px solid #334155; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 0 24px rgba(99, 102, 241, 0.6); }
+.btn:hover { box-shadow: var(--btn-hover-glow); }
+</style></head><body><button class="btn">Go</button></body></html>"#;
+        let (m_out, m_res) = process_source(mixed_state_html, "mixed-state.html", "html", Some(&glow_only));
+        assert!(!m_res.changed, "mixed-layer base shadow must revert when :hover keeps unresolved glow: {m_out}");
     }
 }

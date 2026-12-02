@@ -90,8 +90,7 @@ Options:
                       findings without modifying files (local paths only)
   --write             With --fix: apply the fixes to disk in place
   --rule <id>         With --fix: restrict fixes to one or more rule ids
-                      (repeatable or comma-separated; required for experimental
-                      rules: dark-glow, gradient-text)
+                      (repeatable or comma-separated)
   --help              Show this help message
 
 Advisory findings:
@@ -123,9 +122,8 @@ Exit status:
 Fix mode:
   --fix rewrites only findings detect itself reports, on the same paths and
   with the same config, scope, and inline ignores. Default rules:
-  codex-grid-background, extreme-negative-tracking, radial-halo,
-  radial-spotlight-glow. Experimental rules (opt in with --rule): dark-glow,
-  gradient-text.
+  codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
+  radial-halo, radial-spotlight-glow.
 
 Project config:
   Respects .impeccable/config.json and .impeccable/config.local.json detector
