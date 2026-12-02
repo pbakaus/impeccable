@@ -318,25 +318,31 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
     box-sizing: content-box; width: 32px; height: 32px; border: 4px solid #111;
   }
   .steps > li.content-box-good h3 { padding-top: 8px; }
+  .steps > li.hidden-marker::before { opacity: 0; }
+  .steps > li.hidden-marker h3 { padding-top: 2px; }
+  .steps > li.rel-marker::before { position: relative; top: -5px; }
+  .steps > li.rel-marker h3 { padding-top: 2px; }
   .steps > li.good { align-items: center; }
   .steps h3 { margin: 0; font: 700 20px/1.2 sans-serif; }
   .steps > li.bad h3 { padding-top: 2px; }
   .reveal { opacity: 0; transition: none; margin-top: 40px; }
   .reveal.is-visible { opacity: 1; }
-  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 1120px; }
-  .rooms-head h2 { margin: 0; font: 400 44px/1.1 serif; }
-  .rooms-head p { margin: 0; width: 400px; font: 400 17px/1.65 serif; }
+  .rooms-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; width: 920px; }
+  .rooms-head h2 { margin: 0; font: 400 50px/1.25 serif; white-space: nowrap; }
+  .rooms-head p { margin: 0; width: 440px; font: 400 18px/1.35 serif; }
 </style></head><body>
   <ol class="steps">
     <li class="bad" id="bad-step"><div><h3>Point it at your collector</h3></div></li>
     <li class="good" id="good-step"><div><h3>Ask for the critical path</h3></div></li>
     <li class="content-box-good" id="content-box-step"><div><h3>Bordered content-box step</h3></div></li>
+    <li class="hidden-marker" id="hidden-marker-step"><div><h3>Invisible marker stays silent</h3></div></li>
+    <li class="rel-marker" id="rel-marker-step"><div><h3>Relative-offset marker aligns</h3></div></li>
   </ol>
 
   <section class="reveal" id="below-fold">
     <div class="rooms-head" id="split-head">
-      <h2>Rooms with names, not numbers</h2>
-      <p>Fourteen rooms across four levels of the villa. No two share the same light, floor, or window onto the gulf.</p>
+      <h2>Rooms with names</h2>
+      <p>Fourteen rooms across four levels.<br>No two share the same light or floor.<br>Each looks out onto the quiet gulf.</p>
     </div>
   </section>
 

@@ -470,8 +470,14 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
         bcs.content !== 'none' &&
         bcs.content !== 'normal' &&
         bcs.display !== 'none' &&
+        bcs.visibility !== 'hidden' &&
+        bcs.visibility !== 'collapse' &&
+        (parseFloat(bcs.opacity) || 0) > 0.02 &&
         bcs.position !== 'absolute' &&
-        bcs.position !== 'fixed'
+        bcs.position !== 'fixed' &&
+        bcs.position !== 'sticky' &&
+        (!bcs.transform || bcs.transform === 'none') &&
+        (!bcs.translate || bcs.translate === 'none')
       ) {
         const rawW = parseFloat(bcs.width) || 0;
         const rawH = parseFloat(bcs.height) || 0;
@@ -507,12 +513,12 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
           const padL = parseFloat(cs.paddingLeft) || 0;
           const padT = parseFloat(cs.paddingTop) || 0;
           const padB = parseFloat(cs.paddingBottom) || 0;
-          const bLeft = er.left + bdrL + padL + (parseFloat(bcs.marginLeft) || 0);
+          const baseLeft = er.left + bdrL + padL + (parseFloat(bcs.marginLeft) || 0);
           const firstChild = [...el.children].find((c) => {
             const cr = c.getBoundingClientRect();
             return cr.width > 1 && cr.height > 1;
           });
-          if (firstChild && firstChild.getBoundingClientRect().left >= bLeft + bw - 2) {
+          if (firstChild && firstChild.getBoundingClientRect().left >= baseLeft + bw - 2) {
             const align = bcs.alignSelf && bcs.alignSelf !== 'auto' && bcs.alignSelf !== 'normal' ? bcs.alignSelf : cs.alignItems;
             const contentH = Math.max(0, er.height - bdrT - bdrB - padT - padB);
             let bTop = null;
@@ -520,6 +526,35 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
               bTop = er.top + bdrT + padT + Math.max(0, (contentH - bh) / 2);
             } else if (align === 'normal' || align === 'start' || align === 'flex-start' || align === 'stretch') {
               bTop = er.top + bdrT + padT + (parseFloat(bcs.marginTop) || 0);
+            }
+            let bLeft = baseLeft;
+            if (bTop !== null && bcs.position === 'relative') {
+              const pxOff = (v) => {
+                if (!v || v === 'auto') return 0;
+                if (v.endsWith('px')) {
+                  const n = parseFloat(v);
+                  return Number.isFinite(n) ? n : null;
+                }
+                return null;
+              };
+              const dx =
+                bcs.left && bcs.left !== 'auto'
+                  ? pxOff(bcs.left)
+                  : bcs.right && bcs.right !== 'auto'
+                    ? (pxOff(bcs.right) === null ? null : -pxOff(bcs.right))
+                    : 0;
+              const dy =
+                bcs.top && bcs.top !== 'auto'
+                  ? pxOff(bcs.top)
+                  : bcs.bottom && bcs.bottom !== 'auto'
+                    ? (pxOff(bcs.bottom) === null ? null : -pxOff(bcs.bottom))
+                    : 0;
+              if (dx === null || dy === null) {
+                bTop = null;
+              } else {
+                bLeft += dx;
+                bTop += dy;
+              }
             }
             if (bTop !== null) {
               drawn.push([i, { rect: rect(bLeft, bTop, bLeft + bw, bTop + bh), how: 'marker box' }]);
