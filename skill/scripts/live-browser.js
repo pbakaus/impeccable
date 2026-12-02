@@ -11250,9 +11250,9 @@ void main() {
     clearSteerAwaitTimer();
     steerAwaitTimer = setTimeout(() => {
       if (!steerLocked || steerRequestId !== id) return;
-      // The steer stays queued on the server until steer_done, so refilling the input would invite a duplicate.
+      // The steer stays queued on the server until the agent replies, so refilling the input would invite a duplicate.
       steerTimedOutIds.add(id);
-      unlockSteerChat({ error: steerTimeoutMessage() });
+      settleSteer(id, 'timed_out', { message: steerTimeoutMessage() });
     }, STEER_AWAIT_TIMEOUT_MS);
   }
 
@@ -11303,9 +11303,8 @@ void main() {
   function unlockSteerChat(opts) {
     clearSteerAwaitTimer();
     const restoreMessage = typeof opts?.restoreMessage === 'string' ? opts.restoreMessage : '';
-    const keepExpanded = Boolean(opts?.error && restoreMessage);
+    const keepExpanded = Boolean(restoreMessage);
     steerLocked = false;
-    const completedId = steerRequestId;
     steerRequestId = null;
     if (!pageChatEl) return;
     pageChatEl.dataset.processing = 'false';
@@ -11346,14 +11345,6 @@ void main() {
     syncGlobalBarExpandedLabels();
     syncPageChatChrome();
     syncPageChatFocusRing();
-    if (opts?.error) showToast(String(opts.error), 5000);
-    else if (opts?.message) showToast(String(opts.message), 4000);
-    if (completedId) {
-      sendSteerCheckpoint(completedId, opts?.error ? 'steer_error' : 'steer_done', {
-        message: opts?.message || opts?.error || '',
-        file: opts?.file || '',
-      });
-    }
     if (keepExpanded && touchPrimary()) preparePageChatInputForTyping();
     else if (keepExpanded) focusPageChatInput('steer-error-restore');
     else syncPageChatFocus('steer-unlock');
@@ -11593,7 +11584,7 @@ void main() {
       pageUrl: location.href,
     }).then((res) => {
       if (!res) {
-        unlockSteerChat({ error: 'Could not reach live server', restoreMessage: text });
+        settleSteer(id, 'error', { message: 'Could not reach live server', restoreMessage: text });
         return;
       }
       if (steerInputWasFocused) sendSteerCheckpoint(id, 'steer_input_focused', { focused: true });
@@ -11601,26 +11592,35 @@ void main() {
     });
   }
 
+  /**
+   * Ends one steer by id. outcome is 'done', 'error', or 'timed_out' (the bar
+   * stopped waiting; the steer stays queued and its real outcome follows).
+   * Only the steer that still holds the bar releases it, so a late reply never
+   * disturbs a newer steer.
+   */
+  function settleSteer(id, outcome, { message = '', file = '', toast = message, restoreMessage = '' } = {}) {
+    sendSteerCheckpoint(id, 'steer_' + outcome, { message, file });
+    if (steerRequestId === id) unlockSteerChat({ restoreMessage });
+    if (toast) showToast(toast, outcome === 'done' ? 4000 : 5000);
+  }
+
   function maybeCompleteSteer(msg) {
-    if (msg.type === 'steer_done' && steerTimedOutIds.delete(msg.id)) {
-      showToast(msg.message || 'Queued steer applied', 4000);
+    if (msg.type !== 'steer_done' && msg.type !== 'error') return false;
+    const outcome = msg.type === 'steer_done' ? 'done' : 'error';
+    const message = msg.message || (outcome === 'error' ? 'Steer failed' : '');
+    if (steerTimedOutIds.delete(msg.id)) {
+      const toast = outcome === 'done' ? message || 'Queued steer applied' : 'Queued steer failed' + (msg.message ? ': ' + msg.message : '');
+      settleSteer(msg.id, outcome, { message, file: msg.file, toast });
       return true;
     }
     if (!steerRequestId || msg.id !== steerRequestId) return false;
-    if (msg.type === 'steer_done') {
-      unlockSteerChat({ message: msg.message, file: msg.file });
-      if (msg.file && /\.svelte(?:$|\?)/.test(String(msg.file))) {
-        setTimeout(() => {
-          if (!steerLocked) showToast('Steer applied. Reload if the page has not refreshed yet.', 5000);
-        }, 4500);
-      }
-      return true;
+    settleSteer(msg.id, outcome, { message, file: msg.file, restoreMessage: outcome === 'error' ? steerPendingMessage : '' });
+    if (outcome === 'done' && msg.file && /\.svelte(?:$|\?)/.test(String(msg.file))) {
+      setTimeout(() => {
+        if (!steerLocked) showToast('Steer applied. Reload if the page has not refreshed yet.', 5000);
+      }, 4500);
     }
-    if (msg.type === 'error') {
-      unlockSteerChat({ error: msg.message || 'Steer failed', restoreMessage: steerPendingMessage });
-      return true;
-    }
-    return false;
+    return true;
   }
 
   function expandPageChat(opts) {
