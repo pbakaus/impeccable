@@ -9,24 +9,30 @@
 
 pub mod align;
 pub mod layout;
+pub mod rhythm;
 
 use crate::browser::dom::Dom;
 use crate::instruments::{Measurement, Target};
 
 /// The instruments by name.
-pub const INSTRUMENTS: &[&str] = &["align"];
+pub const INSTRUMENTS: &[&str] = &["align", "rhythm"];
 
 /// What every instrument takes besides the page.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Measure only inside the elements this selector matches.
     pub selector: Option<String>,
+    /// Optional spacing scale in CSS px (e.g. from `DESIGN.md` `spacing:` tokens).
+    pub spacing_scale: Vec<f64>,
+    /// Label naming where `spacing_scale` came from (e.g. `"DESIGN.md"`).
+    pub spacing_source: Option<String>,
 }
 
 /// Run the named instrument. `None` for a name that is not one.
 pub fn run(name: &str, dom: &dyn Dom, target: Target, options: &Options) -> Option<Result<Measurement, String>> {
     match name {
         "align" => Some(align::measure(dom, target, options)),
+        "rhythm" => Some(rhythm::measure(dom, target, options)),
         _ => None,
     }
 }

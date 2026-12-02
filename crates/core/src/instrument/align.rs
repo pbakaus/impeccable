@@ -2378,7 +2378,7 @@ fn shape_of(dom: &dyn Dom, el: ElId) -> String {
     }
 }
 
-fn label_of(dom: &dyn Dom, el: ElId) -> String {
+pub(crate) fn label_of(dom: &dyn Dom, el: ElId) -> String {
     let raw = dom
         .attr(el, "aria-label")
         .filter(|s| !s.trim().is_empty())

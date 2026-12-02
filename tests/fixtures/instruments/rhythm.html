@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vertical rhythm instrument fixture</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px;
+    width: 1360px;
+    font: 400 15px/1.5 system-ui, -apple-system, sans-serif;
+    background: #f6f7f9;
+    color: #14171d;
+  }
+  h1 { margin: 0 0 24px 0; font-size: 24px; line-height: 1.2; }
+  .cols { display: grid; grid-template-columns: 620px 620px; gap: 48px; align-items: start; }
+  .col > h2 { margin: 0 0 16px 0; font-size: 16px; text-transform: uppercase; letter-spacing: 0.06em; color: #525866; }
+  .case { background: #ffffff; border: 1px solid #dde1e8; padding: 20px; margin-bottom: 24px; width: 620px; }
+  .case > h3 { margin: 0 0 12px 0; font-size: 14px; font-weight: 700; color: #1f2937; }
+
+  /* Shared card/row primitives on an 8px scale (8, 16, 24, 32) */
+  .item { background: #eef1f6; border: 1px solid #d5dbe5; padding: 10px 14px; height: 40px; }
+  .card-grid { display: grid; grid-template-columns: repeat(3, 180px); gap: 16px; }
+  .mini-card { background: #f8fafc; border: 1px solid #d5dbe5; padding: 16px; }
+  .mini-card h4 { margin: 0; font-size: 14px; line-height: 1.25; }
+  .mini-card p { margin: 0; font-size: 13px; line-height: 1.4; color: #4b5563; }
+
+  /* FLAG 1: Intra-stack outlier (16, 16, 16, 23, 16 -> 23px drifts +7px from 16px modal) */
+  .stack-outlier > .item + .item { margin-top: 16px; }
+  .stack-outlier > .item.drift { margin-top: 23px; }
+
+  /* FLAG 2: Tight intra-stack outlier (16, 16, 11, 16 -> 11px drifts -5px from 16px modal) */
+  .stack-tight > .item + .item { margin-top: 16px; }
+  .stack-tight > .item.tight { margin-top: 11px; }
+
+  /* FLAG 3: Peer-card internal slot drift (cards 1 & 2 have 16px title->body; card 3 has 22px) */
+  .peer-drift .mini-card p { margin-top: 16px; }
+  .peer-drift .mini-card.bad p { margin-top: 22px; }
+
+  /* FLAG 4: Off-scale slip on 8px scale (19px sits 3px off 16px, rare on page) */
+  .off-scale-wrap > .block { background: #eef1f6; border: 1px solid #d5dbe5; padding: 12px; height: 48px; }
+  .off-scale-wrap > .block.bad-gap { margin-top: 19px; }
+
+  /* FLAG 5: Unpainted adjacent sections with mismatched vertical padding (48px, 62px, 48px) */
+  .band { padding: 24px 0; }
+  .band.extra { padding-top: 38px; }
+  .band-inner { background: #eef1f6; border: 1px solid #d5dbe5; height: 32px; padding: 6px 12px; }
+
+  /* FLAG 6: Lopsided interstitial connector between stacked cards (4px above vs 16px below, r03 shape) */
+  .chain-bad .node { background: #eef1f6; border: 1px solid #d5dbe5; height: 44px; padding: 10px 14px; }
+  .chain-bad .conn { margin: 4px 0 16px 0; font-size: 12px; line-height: 16px; color: #0369a1; }
+
+  /* FLAG 7: Heading floating equidistant between tab bar above and its paragraph below (28px vs 28px, r07 shape) */
+  .tab-bar { display: flex; border: 1px solid #cbd5e1; height: 44px; width: 420px; }
+  .tab-bar span { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+  .tab-bar span.active { background: #0f172a; color: #fff; }
+  .panel-bad h4 { margin: 28px 0 28px 0; font-size: 17px; line-height: 22px; }
+  .panel-bad p { margin: 0; font-size: 14px; line-height: 22px; color: #374151; }
+
+  /* PASS 1: Clean uniform 16px stack */
+  .clean-stack > .item + .item { margin-top: 16px; }
+
+  /* PASS 2: Intentional 2.5x group break (16, 16, 40, 16) — section divider, NOT drift */
+  .group-break > .item + .item { margin-top: 16px; }
+  .group-break > .item.new-group { margin-top: 40px; }
+
+  /* PASS 3: Heading tightly paired with its body (8px) after larger 24px block gap */
+  .heading-pair h4 { margin: 0; font-size: 16px; line-height: 1.25; }
+  .heading-pair p { margin: 8px 0 0 0; font-size: 14px; line-height: 1.5; }
+  .heading-pair .second { margin-top: 24px; }
+
+  /* PASS 4: Uniform peer cards (all 3 have 16px title->body) */
+  .peer-clean .mini-card p { margin-top: 16px; }
+
+  /* PASS 5: Data table rows and code block (must be ignored by layout rhythm) */
+  table.metrics { width: 100%; border-collapse: separate; border-spacing: 0 5px; font-size: 13px; }
+  table.metrics td { background: #eef1f6; padding: 6px 10px; }
+  pre.snippet { margin: 16px 0 0 0; background: #14171d; color: #e5e7eb; padding: 12px; font: 12px/1.4 monospace; }
+
+  /* PASS 6: Centred interstitial connector between stacked cards (8px above, 8px below) */
+  .chain-good .node { background: #eef1f6; border: 1px solid #d5dbe5; height: 44px; padding: 10px 14px; }
+  .chain-good .conn { margin: 8px 0 8px 0; font-size: 12px; line-height: 16px; color: #0369a1; }
+
+  /* PASS 7: Heading clearly bound to its own paragraph below tab bar (28px above vs 12px below) */
+  .panel-good h4 { margin: 28px 0 12px 0; font-size: 17px; line-height: 22px; }
+  .panel-good p { margin: 0; font-size: 14px; line-height: 22px; color: #374151; }
+
+  /* FLAG 8: Wrapped lopsided connector inside unpainted React-style div wrappers (r03 shape) */
+  .chain-wrapped .node { background: #eef1f6; border: 1px solid #d5dbe5; height: 44px; padding: 10px 14px; }
+  .chain-wrapped .conn { margin: 2px 0 14px 0; font-size: 12px; line-height: 16px; color: #0369a1; }
+
+  /* FLAG 9: Bold <p> subheading inside unpainted .prose div with line-height half-leading (r07 shape) */
+  .panel-prose .tab-bar { margin-bottom: 28px; }
+  .panel-prose .prose p { margin: 0 0 20px 0; font-size: 16px; line-height: 1.68; }
+  .panel-prose .prose p:last-child { margin-bottom: 0; }
+  .panel-prose .prose p.sub-head { font-weight: 600; }
+
+  /* PASS 8: Normal body sentence above small uppercase sub-label (r16 shape) */
+  .docs-block .sig-box { background: #eef1f6; border: 1px solid #d5dbe5; padding: 10px 12px; margin-bottom: 16px; }
+  .docs-block p.body-line { margin: 0; font-size: 15px; line-height: 1.5; }
+  .docs-block p.sub-label { margin: 20px 0 6px 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; }
+
+  /* PASS 9: Semantic <article> header row containing a heading above a painted code bar (r17 shape) */
+  .api-list article { padding: 16px 0; border-bottom: 1px solid #d5dbe5; }
+  .api-list article:last-child { border-bottom: 0; padding-bottom: 0; }
+  .api-list .entry-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .api-list .entry-head h4 { margin: 0; font-size: 15px; line-height: 20px; }
+  .api-list .entry-head span { font-size: 12px; color: #64748b; }
+  .api-list .sig-bar { margin-top: 12px; background: #eef1f6; border: 1px solid #d5dbe5; padding: 8px 12px; height: 40px; }
+
+  /* PASS 10: Stacked form with labels bound to inputs (28px above, 0px below) + 36px before submit row */
+  .letter-form { display: flex; flex-direction: column; gap: 28px; }
+  .letter-form .field { display: flex; flex-direction: column; }
+  .letter-form label { font-size: 13px; line-height: 18px; margin-bottom: 0; }
+  .letter-form input { height: 36px; border: 1px solid #94a3b8; background: #fff; padding: 4px 8px; }
+  .letter-form .submit-row { margin-top: 8px; display: flex; gap: 12px; align-items: center; }
+  .letter-form .submit-row button { background: #0f172a; color: #fff; border: 0; padding: 10px 18px; }
+
+  /* PASS 11: Compact painted eyebrow pill above giant display H1 (24px above, 24px below) */
+  .hero-lockup .pill { display: inline-block; background: #e2e8f0; border: 1px solid #cbd5e1; padding: 4px 10px; font-size: 12px; line-height: 16px; margin-bottom: 24px; }
+  .hero-lockup h1.disp { margin: 0 0 24px 0; font-size: 52px; line-height: 1.08; }
+  .hero-lockup p { margin: 0; font-size: 16px; line-height: 1.5; }
+
+  /* PASS 12: TOC list with 2px leaf items and 10px nested-sublist parent items */
+  .toc-list { list-style: none; margin: 0; padding: 0; }
+  .toc-list > li { margin-bottom: 2px; line-height: 22px; }
+  .toc-list > li.has-sub { margin-bottom: 10px; }
+  .toc-list > li ul { list-style: none; margin: 4px 0 0 16px; padding: 0; }
+
+  /* PASS 13: Multi-column grid row where col 1 wraps to 2 lines above a spanning subnote */
+  .scope-rows { display: flex; flex-direction: column; gap: 16px; }
+  .scope-row { display: grid; grid-template-columns: 140px 1fr 80px; gap: 8px 12px; padding: 10px; border: 1px solid #d5dbe5; }
+  .scope-row .subnote { grid-column: 1 / -1; font-size: 12px; color: #64748b; }
+
+  /* PASS 14: Sidebar nav-group title sitting 20px below prior list and 6px above its own list */
+  .side-nav { display: flex; flex-direction: column; }
+  .side-nav .nav-group { display: flex; flex-direction: column; margin-bottom: 24px; }
+  .side-nav .nav-title { font-size: 12px; font-weight: 700; text-transform: uppercase; line-height: 16px; margin-bottom: 8px; }
+  .side-nav .nav-box { background: #eef1f6; border: 1px solid #d5dbe5; padding: 8px 10px; height: 48px; }
+
+  /* PASS 15: Overview index box 32px above homogeneous 24px-spaced API detail cards */
+  .api-ref .index-box { background: #eef1f6; border: 1px solid #d5dbe5; padding: 12px; margin-bottom: 32px; }
+  .api-ref .api-card { background: #f8fafc; border: 1px solid #d5dbe5; padding: 12px; margin-bottom: 24px; }
+  .api-ref .api-card:last-child { margin-bottom: 0; }
+</style>
+</head>
+<body>
+  <h1>Vertical Rhythm Instrument Fixture (8px baseline scale)</h1>
+  <div class="cols">
+    <div class="col" id="should-flag">
+      <h2>Should Flag</h2>
+
+      <div class="case" id="flag-stack-wide">
+        <h3>Flag 1: Wide intra-stack outlier (23px in 16px stack)</h3>
+        <div class="stack-outlier">
+          <div class="item">Row 1</div>
+          <div class="item">Row 2</div>
+          <div class="item">Row 3</div>
+          <div class="item drift" id="flag-wide-subject">Row 4 (23px gap)</div>
+          <div class="item">Row 5</div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-stack-tight">
+        <h3>Flag 2: Tight intra-stack outlier (11px in 16px stack)</h3>
+        <div class="stack-tight">
+          <div class="item">Step 1</div>
+          <div class="item">Step 2</div>
+          <div class="item tight" id="flag-tight-subject">Step 3 (11px gap)</div>
+          <div class="item">Step 4</div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-peer-cards">
+        <h3>Flag 3: Peer card slot drift (22px vs 16px)</h3>
+        <div class="card-grid peer-drift">
+          <div class="mini-card"><h4>Latency</h4><p>p99 stays under 45ms.</p></div>
+          <div class="mini-card"><h4>Errors</h4><p>0.02% over last hour.</p></div>
+          <div class="mini-card bad"><h4>Throughput</h4><p id="flag-peer-subject">4.2k req/s steady.</p></div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-off-scale">
+        <h3>Flag 4: Off-scale slip (19px on 8px scale)</h3>
+        <div class="off-scale-wrap">
+          <div class="block">Header band</div>
+          <div class="block bad-gap" id="flag-offscale-subject">Detail band (19px gap)</div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-section-padding">
+        <h3>Flag 5: Unpainted section padding drift (62px vs 48px)</h3>
+        <div class="bands">
+          <section class="band"><div class="band-inner">Section A</div></section>
+          <section class="band"><div class="band-inner">Section B</div></section>
+          <section class="band extra"><div class="band-inner" id="flag-band-subject">Section C (+14px padding)</div></section>
+          <section class="band"><div class="band-inner">Section D</div></section>
+        </div>
+      </div>
+
+      <div class="case" id="flag-lopsided-connector">
+        <h3>Flag 6: Lopsided interstitial connector (4px above vs 16px below)</h3>
+        <div class="chain-bad">
+          <div class="node">checkout-api</div>
+          <div class="conn" id="flag-conn-1">↓ causal dependency</div>
+          <div class="node">pricing</div>
+          <div class="conn" id="flag-conn-2">↓ causal dependency</div>
+          <div class="node">tax-service</div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-equidistant-heading">
+        <h3>Flag 7: Heading floating equidistant below tab bar (28px vs 28px)</h3>
+        <div class="panel-bad">
+          <div class="tab-bar"><span>April to May</span><span class="active">June</span><span>July to August</span></div>
+          <h4 id="flag-heading-subject">Long light before high summer arrives</h4>
+          <p>Our favorite month on the cliff. You can swim from the stone steps at seven in the morning.</p>
+        </div>
+      </div>
+
+      <div class="case" id="flag-wrapped-connector">
+        <h3>Flag 8: Wrapped lopsided connector inside unpainted divs</h3>
+        <div class="chain-wrapped">
+          <div>
+            <div class="node">checkout-api</div>
+            <div class="conn" id="flag-wrapped-conn">↓ causal dependency</div>
+          </div>
+          <div>
+            <div class="node">pricing</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="case" id="flag-bold-p-subheading">
+        <h3>Flag 9: Bold paragraph subheading inside prose div with half-leading</h3>
+        <div class="panel-prose">
+          <div class="tab-bar"><span>April to May</span><span class="active">June</span><span>July to August</span></div>
+          <div class="prose">
+            <p class="sub-head" id="flag-prose-subhead">Long light before high summer arrives</p>
+            <p>Our favorite month on the cliff. You can swim from the stone steps at seven in the morning.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col" id="should-pass">
+      <h2>Should Pass</h2>
+
+      <div class="case" id="pass-uniform-stack">
+        <h3>Pass 1: Uniform 16px stack</h3>
+        <div class="clean-stack">
+          <div class="item">Alpha</div>
+          <div class="item">Beta</div>
+          <div class="item">Gamma</div>
+          <div class="item">Delta</div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-group-break">
+        <h3>Pass 2: Intentional 2.5x group break (40px in 16px list)</h3>
+        <div class="group-break">
+          <div class="item">Group A - 1</div>
+          <div class="item">Group A - 2</div>
+          <div class="item new-group">Group B - 1 (40px break)</div>
+          <div class="item">Group B - 2</div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-heading-pair">
+        <h3>Pass 3: Heading paired tightly (8px) with body after 24px break</h3>
+        <div class="heading-pair">
+          <h4>First topic</h4>
+          <p>Short paragraph paired 8px under its heading on the 8px scale.</p>
+          <h4 class="second">Second topic</h4>
+          <p>Second paragraph 8px under its heading after a clean 24px gap.</p>
+        </div>
+      </div>
+
+      <div class="case" id="pass-peer-cards">
+        <h3>Pass 4: Consistent peer cards (all 16px)</h3>
+        <div class="card-grid peer-clean">
+          <div class="mini-card"><h4>CPU</h4><p>42% average load.</p></div>
+          <div class="mini-card"><h4>Memory</h4><p>61% resident heap.</p></div>
+          <div class="mini-card"><h4>Disk</h4><p>18% write queue.</p></div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-table-code">
+        <h3>Pass 5: Data table rows and code block</h3>
+        <table class="metrics">
+          <tr><td>checkout-api</td><td>41ms</td></tr>
+          <tr><td>ledger-sync</td><td>19ms</td></tr>
+          <tr><td>edge-proxy</td><td>8ms</td></tr>
+        </table>
+        <pre class="snippet">impeccable measure rhythm page.html --json</pre>
+      </div>
+
+      <div class="case" id="pass-centred-connector">
+        <h3>Pass 6: Centred interstitial connector (8px above, 8px below)</h3>
+        <div class="chain-good">
+          <div class="node">checkout-api</div>
+          <div class="conn">↓ causal dependency</div>
+          <div class="node">pricing</div>
+          <div class="conn">↓ causal dependency</div>
+          <div class="node">tax-service</div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-bound-heading">
+        <h3>Pass 7: Heading clearly bound to paragraph below tab bar (28px vs 12px)</h3>
+        <div class="panel-good">
+          <div class="tab-bar"><span>April to May</span><span class="active">June</span><span>July to August</span></div>
+          <h4>Long light before high summer arrives</h4>
+          <p>Our favorite month on the cliff. You can swim from the stone steps at seven in the morning.</p>
+        </div>
+      </div>
+
+      <div class="case" id="pass-body-over-sublabel">
+        <h3>Pass 8: Body sentence above small uppercase sub-label</h3>
+        <div class="docs-block">
+          <div class="sig-box">brinepool.read(path) -&gt; Dataset</div>
+          <p class="body-line">Read a sensor file and return a Dataset.</p>
+          <p class="sub-label">Parameters</p>
+          <p class="body-line">Path to the local archive on disk.</p>
+        </div>
+      </div>
+
+      <div class="case" id="pass-article-header">
+        <h3>Pass 9: Article entry header row above signature bar</h3>
+        <div class="api-list">
+          <article>
+            <div class="entry-head"><h4>brinepool.read</h4><span>function</span></div>
+            <div class="sig-bar">read(path) -&gt; Dataset</div>
+          </article>
+          <article>
+            <div class="entry-head"><h4>ValidationError</h4><span>exception</span></div>
+            <div class="sig-bar">class ValidationError(ValueError)</div>
+          </article>
+        </div>
+      </div>
+
+      <div class="case" id="pass-form-labels-and-submit">
+        <h3>Pass 10: Form labels above inputs + extra breathing room before submit</h3>
+        <form class="letter-form">
+          <div class="field"><label>Your names</label><input type="text" value="Elena"></div>
+          <div class="field"><label>Roughly when</label><input type="text" value="Late May"></div>
+          <div class="field"><label>Room preference</label><input type="text" value="East terrace"></div>
+          <div class="field"><label>Notes</label><input type="text" value="Quiet floor"></div>
+          <div class="submit-row"><button type="submit">Start my letter</button></div>
+        </form>
+      </div>
+
+      <div class="case" id="pass-hero-eyebrow-pill">
+        <h3>Pass 11: Hero eyebrow pill above 52px display H1</h3>
+        <div class="hero-lockup">
+          <div class="pill">OpenTelemetry Native</div>
+          <h1 class="disp">Trace the cause</h1>
+          <p>Correlate traces, metrics, and deploy diffs across your critical path.</p>
+        </div>
+      </div>
+
+      <div class="case" id="pass-toc-nested-list">
+        <h3>Pass 12: TOC list with 2px leaf items and 10px nested parent groups</h3>
+        <ul class="toc-list">
+          <li>Quickstart</li>
+          <li>Install</li>
+          <li class="has-sub">Read a sensor file<ul><li>path</li><li>format</li></ul></li>
+          <li class="has-sub">Validate a cast<ul><li>dataset</li><li>flags</li></ul></li>
+          <li class="has-sub">Export a dataset<ul><li>to_csv</li><li>to_netcdf</li></ul></li>
+        </ul>
+      </div>
+
+      <div class="case" id="pass-grid-wrap-subnote">
+        <h3>Pass 13: Wrapped multi-column grid cell above spanning subnote</h3>
+        <div class="scope-rows">
+          <div class="scope-row"><span>Causal service sequence wrapped</span><span>checkout-api</span><span>SUPPLIED</span><div class="subnote">Primary path from fixture</div></div>
+          <div class="scope-row"><span>Latency</span><span>184ms</span><span>SUPPLIED</span><div class="subnote">Measured at edge</div></div>
+          <div class="scope-row"><span>Errors</span><span>0.02%</span><span>SUPPLIED</span><div class="subnote">Last 15 minutes</div></div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-sidebar-nav-groups">
+        <h3>Pass 14: Sidebar nav-group titles grouped closer to their own lists (20px vs 6px)</h3>
+        <div class="side-nav">
+          <div class="nav-group"><div class="nav-title">Getting Started</div><div class="nav-box">Quickstart / Install</div></div>
+          <div class="nav-group"><div class="nav-title">Core Workflow</div><div class="nav-box">Read / Validate / Export</div></div>
+          <div class="nav-group"><div class="nav-title">API Reference</div><div class="nav-box">Dataset / ValidationReport</div></div>
+        </div>
+      </div>
+
+      <div class="case" id="pass-heterogeneous-overview">
+        <h3>Pass 15: Overview index 32px above 22px-spaced API detail cards</h3>
+        <div class="api-ref">
+          <div class="index-box">API Symbol Index (read, validate, export)</div>
+          <div class="api-card">brinepool.read()</div>
+          <div class="api-card">brinepool.validate()</div>
+          <div class="api-card">brinepool.export()</div>
+          <div class="api-card">ValidationReport</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

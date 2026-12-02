@@ -18,10 +18,12 @@ use impeccable_browser::cdp::Viewport;
 use impeccable_browser::instruments;
 use impeccable_comp::raster::{self, Image};
 use impeccable_common::Io;
+use impeccable_context::design_parser::parse_design_md;
+use impeccable_core::instrument::rhythm::parse_design_spacing_tokens;
 use impeccable_core::instrument::{Options, INSTRUMENTS};
 use impeccable_core::instruments::{Crop, DocRect, InstrumentFinding, Mark, MarkRole, Measurement, Subject};
 
-const USAGE: &str = "Usage: impeccable measure <instrument> <page or url> [--selector S] [--viewport WxH] [--json] [--overlay out.png]\n";
+const USAGE: &str = "Usage: impeccable measure <instrument> <page or url> [--selector S] [--design path] [--viewport WxH] [--json] [--overlay out.png]\n";
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn colour(role: MarkRole) -> [f64; 4] {
@@ -268,9 +270,84 @@ fn shown(path: &Path, cwd: &Path) -> String {
     path.strip_prefix(cwd).unwrap_or(path).display().to_string()
 }
 
+fn resolve_design_md_for_target(page_arg: &str, cwd: &Path) -> Option<PathBuf> {
+    // Check beside a local file target (and its parent if inside dist/).
+    if !page_arg.starts_with("http://") && !page_arg.starts_with("https://") && !page_arg.starts_with("file://") {
+        let p = PathBuf::from(page_arg);
+        let abs = if p.is_absolute() { p } else { cwd.join(p) };
+        if let Some(dir) = abs.parent() {
+            let direct = dir.join("DESIGN.md");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if dir.file_name().and_then(|n| n.to_str()) == Some("dist") {
+                if let Some(up) = dir.parent() {
+                    let parent_dm = up.join("DESIGN.md");
+                    if parent_dm.is_file() {
+                        return Some(parent_dm);
+                    }
+                }
+            }
+        }
+    }
+    if page_arg.starts_with("http://") || page_arg.starts_with("https://") {
+        let cwd_dm = cwd.join("DESIGN.md");
+        return cwd_dm.is_file().then_some(cwd_dm);
+    }
+    None
+}
+
+fn load_design_spacing_scale(
+    page_arg: &str,
+    cwd: &Path,
+    explicit: Option<&str>,
+    viewport_w: f64,
+) -> Result<(Vec<f64>, Option<String>), String> {
+    let path = match explicit {
+        Some(p) => {
+            let pb = PathBuf::from(p);
+            let abs = if pb.is_absolute() { pb } else { cwd.join(pb) };
+            if !abs.is_file() {
+                return Err(format!("--design file not found: {p}"));
+            }
+            abs
+        }
+        None => match resolve_design_md_for_target(page_arg, cwd) {
+            Some(p) => p,
+            None => return Ok((Vec::new(), None)),
+        },
+    };
+    let body = match std::fs::read_to_string(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            if explicit.is_some() {
+                return Err(format!("--design: cannot read {}: {e}", path.display()));
+            }
+            return Ok((Vec::new(), None));
+        }
+    };
+    let Some(fm) = parse_design_md(&body).frontmatter else {
+        return Ok((Vec::new(), None));
+    };
+    let Some(spacing) = fm.get("spacing").and_then(|v| v.as_object()) else {
+        return Ok((Vec::new(), None));
+    };
+    let pairs: Vec<(&str, &str)> = spacing
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.as_str(), s)))
+        .collect();
+    let stops = parse_design_spacing_tokens(pairs, 16.0, viewport_w);
+    if stops.len() >= 3 {
+        Ok((stops, Some("DESIGN.md".to_string())))
+    } else {
+        Ok((Vec::new(), None))
+    }
+}
+
 pub fn run(rest: &[String], io: &mut Io) -> i32 {
     let mut positional: Vec<String> = Vec::new();
     let mut selector: Option<String> = None;
+    let mut design: Option<String> = None;
     let mut viewport = Viewport { width: 1440, height: 900 };
     let mut json = false;
     let mut overlay: Option<String> = None;
@@ -280,6 +357,13 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             "--json" => json = true,
             "--selector" => match it.next() {
                 Some(s) if !s.trim().is_empty() => selector = Some(s.clone()),
+                _ => {
+                    io.err(USAGE);
+                    return 2;
+                }
+            },
+            "--design" => match it.next() {
+                Some(s) if !s.trim().is_empty() && !s.starts_with("--") => design = Some(s.clone()),
                 _ => {
                     io.err(USAGE);
                     return 2;
@@ -328,6 +412,17 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             return 2;
         }
     };
+    let (spacing_scale, spacing_source) = if name == "rhythm" {
+        match load_design_spacing_scale(&page_arg, &io.cwd, design.as_deref(), viewport.width as f64) {
+            Ok(v) => v,
+            Err(e) => {
+                io.err(&format!("{e}\n"));
+                return 2;
+            }
+        }
+    } else {
+        (Vec::new(), None)
+    };
     let mut browser = match launch(&io.env) {
         Ok(b) => b,
         Err(e) => {
@@ -335,7 +430,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     };
-    let options = Options { selector };
+    let options = Options { selector, spacing_scale, spacing_source };
     let result = (|| -> Result<(Measurement, Vec<PathBuf>), String> {
         let mut page = browser.new_page().map_err(|e| e.message)?;
         let r = (|| {
@@ -385,4 +480,31 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         io.out(&format!("{}\n", shown(f, &io.cwd)));
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_design_md_does_not_leak_cwd_onto_external_local_file() {
+        let base = std::env::temp_dir().join(format!("impeccable-measure-dm-{}", std::process::id()));
+        let cwd = base.join("cwd-with-design");
+        let ext = base.join("other-site");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(cwd.join("DESIGN.md"), "---\nspacing:\n  a: 4px\n  b: 8px\n  c: 16px\n---\n").unwrap();
+        let page = ext.join("index.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+
+        assert_eq!(resolve_design_md_for_target(&page.to_string_lossy(), &cwd), None);
+        assert_eq!(
+            resolve_design_md_for_target("http://127.0.0.1:8000/", &cwd),
+            Some(cwd.join("DESIGN.md"))
+        );
+        assert!(load_design_spacing_scale(&page.to_string_lossy(), &cwd, Some("missing.md"), 1440.0).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

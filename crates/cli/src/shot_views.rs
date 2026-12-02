@@ -15,8 +15,8 @@ use impeccable_core::instrument::layout::{
     border_radius_px, guide_lines, has_ancestor_in, has_ancestor_tag, has_visible_border, has_visible_fill, has_visible_shadow,
     is_control, is_element_drawn, is_media_tag, rect_in_frame, skip_subtree_tag, walk_elements,
 };
-use impeccable_core::instrument::{align, Options};
-use impeccable_core::instruments::{InstrumentFinding, Target};
+use impeccable_core::instrument::{align, rhythm, Options};
+use impeccable_core::instruments::{DocRect, InstrumentFinding, Mark, MarkRole, Target};
 
 /// Every supported view name, in canonical sheet order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -769,24 +769,44 @@ pub fn render_gaps(base: &Image, dom: &dyn Dom, scale: f64) -> Image {
     let css_h = base.height as f64 / scale.max(1e-6);
     let gaps = collect_sibling_gaps(dom, css_w, css_h);
 
-    // Global px frequency and per-(parent, axis) modal px to flag anomalies/off-scale values.
-    let mut global_counts: BTreeMap<i32, usize> = BTreeMap::new();
+    // Verified vertical-rhythm anomalies come from `measure rhythm` (matching
+    // how `guides` highlights verified `measure align` findings); horizontal
+    // sibling gaps still flag single-outlier drift among >= 3 siblings.
+    let rhythm_bands: Vec<DocRect> = rhythm::measure(dom, Target::default(), &Options::default())
+        .ok()
+        .map(|m| {
+            m.findings
+                .iter()
+                .flat_map(|f| f.marks.iter())
+                .filter_map(|mk| match mk {
+                    Mark::Box { rect, role: MarkRole::Delta } => Some(*rect),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut group_counts: BTreeMap<(ElId, u8), BTreeMap<i32, usize>> = BTreeMap::new();
     for g in &gaps {
-        *global_counts.entry(g.px).or_default() += 1;
         let ak = if g.axis == Axis::Vert { 0 } else { 1 };
         *group_counts.entry((g.parent, ak)).or_default().entry(g.px).or_default() += 1;
     }
 
     let is_flagged = |g: &GapBar| -> bool {
-        let ak = if g.axis == Axis::Vert { 0 } else { 1 };
-        // Odd pixel value > 5px used rarely on the page (off even/4px scale).
-        let off_scale = g.px > 5 && g.px % 2 != 0 && global_counts.get(&g.px).copied().unwrap_or(0) <= 2;
-        if off_scale {
-            return true;
+        if g.axis == Axis::Vert {
+            return rhythm_bands.iter().any(|rb| {
+                let ix = (g.x + g.w).min(rb.right()) - g.x.max(rb.x);
+                let iy = (g.y + g.h).min(rb.bottom()) - g.y.max(rb.y);
+                if ix <= 0.0 || iy <= 0.0 {
+                    return false;
+                }
+                let inter = ix * iy;
+                let min_area = (g.w * g.h).min(rb.w * rb.h).max(1.0);
+                inter / min_area >= 0.45
+            });
         }
-        // Single outlier among >= 3 siblings in the same container/axis.
-        if let Some(map) = group_counts.get(&(g.parent, ak)) {
+        // Horizontal single outlier among >= 3 siblings in the same container.
+        if let Some(map) = group_counts.get(&(g.parent, 1)) {
             let total: usize = map.values().sum();
             let this_count = map.get(&g.px).copied().unwrap_or(0);
             let modal = map
