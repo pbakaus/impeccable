@@ -440,6 +440,18 @@ fn revert_partial_dark_glow_state_series(
     if edits.is_empty() {
         return;
     }
+    let rule_prop_edited = |r: &CssRuleSpan, prop: &str, edits: &[SpanEdit]| {
+        edits.iter().any(|e| {
+            e.rule == "dark-glow"
+                && ((e.start <= r.rule_start && e.end >= r.rule_end)
+                    || r.decls.iter().any(|d| {
+                        d.prop_lower == prop
+                            && ((e.start <= d.full_start && e.end >= d.full_end)
+                                || (e.start >= d.full_start && e.end <= d.full_end))
+                    }))
+        })
+    };
+
     // Collect `(stem, prop_lower)` pairs touched by `dark-glow` edits.
     let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
     for rule in rules {
@@ -451,16 +463,7 @@ fn revert_partial_dark_glow_state_series(
             if !rule_has_prop {
                 continue;
             }
-            let edited = edits.iter().any(|e| {
-                e.rule == "dark-glow"
-                    && ((e.start <= rule.rule_start && e.end >= rule.rule_end)
-                        || rule.decls.iter().any(|d| {
-                            d.prop_lower == prop
-                                && e.start <= d.full_start
-                                && e.end >= d.full_end
-                        }))
-            });
-            if edited {
+            if rule_prop_edited(rule, prop, edits) {
                 touched_families.insert((stem.clone(), prop));
             }
         }
@@ -478,15 +481,7 @@ fn revert_partial_dark_glow_state_series(
                     return false;
                 }
                 let is_state_pseudo = without_state_pseudos(r.selector.trim()) != r.selector.trim();
-                let edited_by_dark_glow = edits.iter().any(|e| {
-                    e.rule == "dark-glow"
-                        && ((e.start <= r.rule_start && e.end >= r.rule_end)
-                            || r.decls.iter().any(|d| {
-                                d.prop_lower == prop
-                                    && e.start <= d.full_start
-                                    && e.end >= d.full_end
-                            }))
-                });
+                let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
                 r.decls.iter().any(|d| {
                     if d.prop_lower != prop
                         || d.value_raw.eq_ignore_ascii_case("none")
@@ -510,17 +505,7 @@ fn revert_partial_dark_glow_state_series(
         if distinct_sels.len() < 2 {
             continue;
         }
-        let all_edited = family.iter().all(|r| {
-            edits.iter().any(|e| {
-                e.rule == "dark-glow"
-                    && ((e.start <= r.rule_start && e.end >= r.rule_end)
-                        || r.decls.iter().any(|d| {
-                            d.prop_lower == prop
-                                && e.start <= d.full_start
-                                && e.end >= d.full_end
-                        }))
-            })
-        });
+        let all_edited = family.iter().all(|r| rule_prop_edited(r, prop, edits));
         if !all_edited {
             for r in family {
                 rules_to_revert.push((r.rule_start, r.rule_end, r.selector.clone()));
@@ -755,6 +740,164 @@ fn is_tw_gradient_prop(prop_lower: &str) -> bool {
     )
 }
 
+/// Returns `true` if any element matched by `consumer_selector` is either an element
+/// matched by `owner_selector` or a descendant of one (so CSS custom properties defined
+/// on `owner_selector` can inherit into `consumer_selector`). Conservatively returns
+/// `true` when `docs` is empty or either selector cannot be parsed statically.
+fn selector_can_inherit_from_owner(
+    consumer_selector: &str,
+    owner_selector: &str,
+    docs: &[&StaticDocument],
+) -> bool {
+    if docs.is_empty() {
+        return true;
+    }
+    let collect_ids = |doc: &StaticDocument, sel: &str| {
+        let mut ids = HashSet::new();
+        for part in split_top_level_commas(sel) {
+            let base = without_state_pseudos(part.trim());
+            let base = PSEUDO_EL_RE.replace_all(&base, "");
+            let base = base.trim();
+            if base.is_empty() {
+                return None;
+            }
+            let matched = doc.select_ids_quiet(base)?;
+            ids.extend(matched);
+        }
+        Some(ids)
+    };
+    for doc in docs {
+        let Some(owner_ids) = collect_ids(doc, owner_selector) else {
+            return true;
+        };
+        if owner_ids.is_empty() {
+            continue;
+        }
+        let Some(consumer_ids) = collect_ids(doc, consumer_selector) else {
+            return true;
+        };
+        for cid in consumer_ids {
+            if owner_ids.contains(&cid) {
+                return true;
+            }
+            let mut cur = doc.element(cid).and_then(|el| el.parent_element());
+            while let Some(anc) = cur {
+                if owner_ids.contains(&anc.id()) {
+                    return true;
+                }
+                cur = anc.parent_element();
+            }
+        }
+    }
+    false
+}
+
+fn tw_gradient_prop_still_referenced(
+    var_name: &str,
+    owner_rule: &CssRuleSpan,
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &[SpanEdit],
+) -> bool {
+    let check_var = |needle: &str| -> bool {
+        // 1. Referenced by a surviving non-gradient-var declaration on the same rule.
+        let used_in_owner = owner_rule.decls.iter().any(|d| {
+            d.prop_lower != needle
+                && !is_tw_gradient_prop(&d.prop_lower)
+                && !(matches!(d.prop_lower.as_str(), "background" | "background-image")
+                    && d.value_raw.to_ascii_lowercase().contains("gradient("))
+                && !edit_covers_span(edits, d.full_start, d.full_end)
+                && count_ident_occurrences(&d.value_raw, needle) > 0
+        });
+        if used_in_owner {
+            return true;
+        }
+        // 2. Referenced by any other surviving rule in the current stylesheet slice
+        // whose matched elements can actually inherit custom properties from `owner_rule`.
+        let used_in_rules = rules.iter().any(|other| {
+            if other.rule_start == owner_rule.rule_start
+                || edit_covers_span(edits, other.rule_start, other.rule_end)
+            {
+                return false;
+            }
+            let refs_var = other.decls.iter().any(|d| {
+                d.prop_lower != needle
+                    && !edit_covers_span(edits, d.full_start, d.full_end)
+                    && count_ident_occurrences(&d.value_raw, needle) > 0
+            });
+            refs_var && selector_can_inherit_from_owner(&other.selector, &owner_rule.selector, ctx.docs)
+        });
+        if used_in_rules {
+            return true;
+        }
+        // 3. Referenced by any external stylesheet rule in `ctx.stylesheet_rules`
+        // whose matched elements can inherit from `owner_rule`.
+        let used_external = ctx.stylesheet_rules.iter().any(|other| {
+            if rule_matches_in_slice(other, rules)
+                || rule_matches_in_slice(other, std::slice::from_ref(owner_rule))
+            {
+                return false;
+            }
+            let refs_var = other.decls.iter().any(|d| {
+                d.prop_lower != needle && count_ident_occurrences(&d.value_raw, needle) > 0
+            });
+            refs_var && selector_can_inherit_from_owner(&other.selector, &owner_rule.selector, ctx.docs)
+        });
+        if used_external {
+            return true;
+        }
+        // 4. Referenced by an inline `style` on an element matched by `owner_rule`
+        // or any descendant of one.
+        ctx.docs.iter().any(|doc| {
+            let mut owner_ids = HashSet::new();
+            for part in split_top_level_commas(&owner_rule.selector) {
+                let base = without_state_pseudos(part.trim());
+                let base = PSEUDO_EL_RE.replace_all(&base, "");
+                let base = base.trim();
+                if base.is_empty() {
+                    return true;
+                }
+                let Some(matched) = doc.select_ids_quiet(base) else {
+                    return true;
+                };
+                owner_ids.extend(matched);
+            }
+            if owner_ids.is_empty() {
+                return false;
+            }
+            doc.query_selector_all("[style]").iter().any(|el| {
+                if !el
+                    .get_attribute("style")
+                    .is_some_and(|s| count_ident_occurrences(s, needle) > 0)
+                {
+                    return false;
+                }
+                if owner_ids.contains(&el.id()) {
+                    return true;
+                }
+                let mut cur = el.parent_element();
+                while let Some(anc) = cur {
+                    if owner_ids.contains(&anc.id()) {
+                        return true;
+                    }
+                    cur = anc.parent_element();
+                }
+                false
+            })
+        })
+    };
+
+    if check_var(var_name) {
+        return true;
+    }
+    // If a surviving consumer inheriting from `owner_rule` still reads `--tw-gradient-stops`
+    // (which transitively expands `--tw-gradient-from`/`via`/`to`), preserve those stops too.
+    if var_name != "--tw-gradient-stops" && check_var("--tw-gradient-stops") {
+        return true;
+    }
+    false
+}
+
 /// Remove orphaned Tailwind `--tw-gradient-*` declarations on sibling CSS rules
 /// sharing the exact same selector whose gradient `background-image` was removed
 /// (R8 #27 `vantage.neuron.com`: `.text-gradient { --tw-gradient-position: to right; }`).
@@ -817,6 +960,7 @@ fn cleanup_orphan_tw_gradient_sibling_rules(
                 && !edits
                     .iter()
                     .any(|e| e.start <= d.full_start && e.end >= d.full_end)
+                && !tw_gradient_prop_still_referenced(&d.prop_lower, rule, rules, ctx, edits)
             {
                 push_decl_delete(
                     ctx.file_source,
@@ -2121,8 +2265,11 @@ fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg 
             )
         {
             if let Some(c) = parse_color_with_rules(raw, rules) {
-                if c.alpha_or_one() >= 0.85 {
+                let alpha = c.alpha_or_one();
+                if alpha >= 0.85 {
                     return AncBg::Solid(c);
+                } else if alpha > 0.05 {
+                    return AncBg::Unresolved;
                 }
             } else {
                 return AncBg::Unresolved;
@@ -2146,8 +2293,11 @@ fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg 
                 )
             {
                 if let Some(c) = parse_color_with_rules(&d.value_raw, rules) {
-                    if c.alpha_or_one() >= 0.85 {
+                    let alpha = c.alpha_or_one();
+                    if alpha >= 0.85 {
                         return AncBg::Solid(c);
+                    } else if alpha > 0.05 {
+                        return AncBg::Unresolved;
                     }
                 } else {
                     return AncBg::Unresolved;
@@ -2177,8 +2327,11 @@ fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg 
                     continue;
                 }
                 if let Some(c) = parse_tailwind_color_spec(spec) {
-                    if c.alpha_or_one() >= 0.85 {
+                    let alpha = c.alpha_or_one();
+                    if alpha >= 0.85 {
                         return AncBg::Solid(c);
+                    } else if alpha > 0.05 {
+                        return AncBg::Unresolved;
                     }
                 } else {
                     // Unrecognized Tailwind color token (e.g. `bg-background`, `bg-card`):
@@ -2421,12 +2574,36 @@ fn decide_css_gradient_fallback_color(
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
 ) -> Result<Option<(Rgba, Rgba)>, ()> {
-    let has_solid_color_decl = rule
+    if matched_els.is_empty() {
+        return Ok(None);
+    }
+
+    // Every matched element must have a proven resolvable background (R8 #37).
+    let mut resolved_bgs: Vec<(Rgba, f64)> = Vec::with_capacity(matched_els.len());
+    for el in matched_els {
+        let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
+            return Err(());
+        };
+        resolved_bgs.push((ebg, min_text_contrast_for_element(el)));
+    }
+
+    // If the rule already declares a non-transparent `color`, only keep it when
+    // it actually passes readability contrast against every resolved background.
+    if let Some(existing) = rule
         .decls
         .iter()
-        .any(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw));
-    if has_solid_color_decl || matched_els.is_empty() {
-        return Ok(None);
+        .rev()
+        .find(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw))
+    {
+        if let Some(c) = parse_color_with_rules(&existing.value_raw, ctx.stylesheet_rules) {
+            if c.alpha_or_one() >= 0.85
+                && resolved_bgs
+                    .iter()
+                    .all(|(ebg, mcr)| contrast_ratio(&c, ebg) >= *mcr)
+            {
+                return Ok(None);
+            }
+        }
     }
 
     let grad_val = rule
@@ -2440,22 +2617,18 @@ fn decide_css_gradient_fallback_color(
         .unwrap_or("");
     let stops = extract_css_gradient_stops(grad_val, ctx);
 
-    // Every matched element must have a proven resolvable background (R8 #37).
-    let mut resolved_bgs: Vec<(Rgba, f64)> = Vec::with_capacity(matched_els.len());
-    for el in matched_els {
-        let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
-            return Err(());
-        };
-        resolved_bgs.push((ebg, min_text_contrast_for_element(el)));
-    }
-
     let all_in_readable_heading = matched_els
         .iter()
         .zip(resolved_bgs.iter())
         .all(|(el, (ebg, mcr))| {
             parent_heading_has_proven_readable_ink(el, ebg, *mcr, ctx.stylesheet_rules)
         });
-    if all_in_readable_heading {
+    if all_in_readable_heading
+        && !rule
+            .decls
+            .iter()
+            .any(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw))
+    {
         return Ok(None);
     }
 
@@ -2487,13 +2660,18 @@ fn decide_css_gradient_fallback_color(
 
     // Fall back to inheritance only when an explicit ancestor text color is proven
     // readable against the resolved background on every matched element.
-    let all_inherited_readable = matched_els
+    let has_existing_solid_color = rule
+        .decls
         .iter()
-        .zip(resolved_bgs.iter())
-        .all(|(el, (ebg, mcr))| {
-            resolve_inherited_text_color(el, ctx.stylesheet_rules)
-                .is_some_and(|c| contrast_ratio(&c, ebg) >= *mcr)
-        });
+        .any(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw));
+    let all_inherited_readable = !has_existing_solid_color
+        && matched_els
+            .iter()
+            .zip(resolved_bgs.iter())
+            .all(|(el, (ebg, mcr))| {
+                resolve_inherited_text_color(el, ctx.stylesheet_rules)
+                    .is_some_and(|c| contrast_ratio(&c, ebg) >= *mcr)
+            });
     if all_inherited_readable {
         return Ok(None);
     }
@@ -2701,10 +2879,7 @@ fn check_rule_gradient_text(
         .and_then(|(c, bg)| extreme_lightness_bg_note(c, bg))
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
-    let has_transparent_color_decl = rule
-        .decls
-        .iter()
-        .any(|d| d.prop_lower == "color" && is_transparent_color_value(&d.value_raw));
+    let has_color_decl = rule.decls.iter().any(|d| d.prop_lower == "color");
     let mut wrote_explicit_color = false;
 
     let mut removed_sweep_anim = false;
@@ -2723,7 +2898,7 @@ fn check_rule_gradient_text(
                 );
             }
             "-webkit-text-fill-color" if is_transparent_color_value(&d.value_raw) => {
-                if !has_transparent_color_decl && !wrote_explicit_color {
+                if !has_color_decl && !wrote_explicit_color {
                     if let Some(ref hex) = explicit_hex {
                         wrote_explicit_color = true;
                         let orig_slice = &ctx.file_source[d.full_start..d.full_end];
@@ -2782,6 +2957,23 @@ fn check_rule_gradient_text(
                     edits,
                 );
             }
+            "color" if explicit_hex.is_some() && !wrote_explicit_color => {
+                if let Some(ref hex) = explicit_hex {
+                    wrote_explicit_color = true;
+                    push_value_replace(
+                        ctx.file_source,
+                        d,
+                        hex.clone(),
+                        "gradient-text",
+                        "set-readable-fallback-color",
+                        format!(
+                            "replace low-contrast `color: {}` with contrast-checked `color: {hex}`{explicit_bg_note} on {}",
+                            d.value_raw, rule.selector
+                        ),
+                        edits,
+                    );
+                }
+            }
             "background" | "background-image"
                 if d.value_raw.to_ascii_lowercase().contains("gradient(") =>
             {
@@ -2811,7 +3003,9 @@ fn check_rule_gradient_text(
                     edits,
                 );
             }
-            prop if is_tw_gradient_prop(prop) => {
+            prop if is_tw_gradient_prop(prop)
+                && !tw_gradient_prop_still_referenced(prop, rule, &[], ctx, edits) =>
+            {
                 push_decl_delete(
                     ctx.file_source,
                     d,

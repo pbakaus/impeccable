@@ -124,7 +124,7 @@ pub fn rewrite_jsx_file(
                 ignored("dark-glow"),
                 ignored("pulsing-dot"),
                 dark_page,
-                Ok(None),
+                Err("cannot prove readable fallback ink statically in JSX"),
                 source,
                 rules_filter,
                 None,

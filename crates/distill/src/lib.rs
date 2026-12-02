@@ -2981,4 +2981,71 @@ body { background: #090d16; color: #f8fafc; }
         let (out7, res7) = process_source(cta_elev_html, "cta-elev.html", "html", Some(&glow_only));
         assert!(!res7.changed, "small tinted drop shadow (blur/offset < 4x) must not be removed as glow: {out7}");
     }
+
+    #[test]
+    fn greptile_pr1810_regressions_all_fixed() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // 1. JSX gradient-text skips when readable fallback ink cannot be proved statically.
+        let jsx = r#"export function Hero() {
+  return (
+    <div className="bg-black">
+      <h1 className="bg-gradient-to-r from-white to-gray-200 bg-clip-text text-transparent">Hello</h1>
+    </div>
+  );
+}"#;
+        let (jsx_out, jsx_res) = process_source(jsx, "Hero.tsx", "tsx", Some(&grad_only));
+        assert!(!jsx_res.changed, "JSX gradient-text must skip without proven fallback ink: {jsx_out}");
+        assert!(
+            jsx_res.skipped.iter().any(|s| s.rule == "gradient-text"),
+            "expected skipped record for JSX gradient-text: {:?}",
+            jsx_res.skipped
+        );
+
+        // 2. Translucent ancestor fill (alpha 0.8 on white body) returns unresolved instead
+        // of reading through to white and choosing dark text over dark gray.
+        let translucent_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111111; }
+.overlay { background-color: rgba(0, 0, 0, 0.8); }
+.title { background-image: linear-gradient(90deg, #000000, #ffffff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+</style></head><body><section class="overlay"><h1 class="title">Readable</h1></section></body></html>"#;
+        let (t_out, t_res) = process_source(translucent_html, "translucent.html", "html", Some(&grad_only));
+        assert!(!t_res.changed, "translucent ancestor fill must be treated as unresolved: {t_out}");
+
+        // 3. Existing low-contrast `color: #000` paired with `-webkit-text-fill-color: transparent`
+        // on a black page must be replaced with a readable stop, NOT exposed as black-on-black.
+        let bad_existing_color = r#"<!doctype html><html><head><style>
+body { background: #000000; }
+.title { color: #000000; background-image: linear-gradient(90deg, #ffffff, #cbd5e1); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+</style></head><body><h1 class="title">Visible</h1></body></html>"#;
+        let (c_out, c_res) = process_source(bad_existing_color, "bad-color.html", "html", Some(&grad_only));
+        assert!(c_res.changed, "expected gradient-text rewrite with readable fallback");
+        assert!(c_out.contains("color: #ffffff;"), "unreadable existing color must be replaced with readable stop: {c_out}");
+        assert!(!c_out.contains("color: #000000;"), "black-on-black color must not remain: {c_out}");
+
+        // 4. Surviving child reference to `var(--tw-gradient-from)` prevents deleting `--tw-gradient-from`
+        // on both the gradient rule and sibling selector rules.
+        let live_tw_var = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.title { --tw-gradient-from: #6366f1; --tw-gradient-to: #ec4899; background-image: linear-gradient(90deg, #f8fafc, #94a3b8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.title { --tw-gradient-position: to right; }
+.title .badge { background-color: var(--tw-gradient-from); }
+</style></head><body><h1 class="title">Hello <span class="badge">New</span></h1></body></html>"#;
+        let (v_out, v_res) = process_source(live_tw_var, "live-var.html", "html", Some(&grad_only));
+        assert!(v_res.changed, "expected gradient-text rewrite");
+        assert!(v_out.contains("--tw-gradient-from: #6366f1;"), "referenced --tw-gradient-from must be preserved: {v_out}");
+        assert!(!v_out.contains("--tw-gradient-to:"), "unreferenced --tw-gradient-to should still be removed: {v_out}");
+        assert!(!v_out.contains("--tw-gradient-position:"), "unreferenced sibling --tw-gradient-position should still be removed: {v_out}");
+
+        // 5. Mixed-layer dark-glow base shadow (`push_value_replace`) paired with an unresolved
+        // `:hover` glow (`var(--btn-hover-glow)`) must be reverted by the all-or-none state guard.
+        let mixed_state_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.btn { background: #1e293b; border: 1px solid #334155; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 0 24px rgba(99, 102, 241, 0.6); }
+.btn:hover { box-shadow: var(--btn-hover-glow); }
+</style></head><body><button class="btn">Go</button></body></html>"#;
+        let (m_out, m_res) = process_source(mixed_state_html, "mixed-state.html", "html", Some(&glow_only));
+        assert!(!m_res.changed, "mixed-layer base shadow must revert when :hover keeps unresolved glow: {m_out}");
+    }
 }
