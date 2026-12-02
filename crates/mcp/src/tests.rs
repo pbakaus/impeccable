@@ -306,3 +306,121 @@ fn a_kept_start_answers_in_the_clients_own_version() {
     let (frames, _) = talk_with(&[init], up, limits);
     assert_eq!((frames[0]["result"]["protocolVersion"].as_str(), frames[0]["result"]["instructions"].as_str()), (Some("2025-03-26"), Some("kept")));
 }
+
+/// The service with a claims door: every claims body is kept, and each `/mcp` call notes the instance it carried.
+struct Inbox {
+    inbox: std::sync::OnceLock<Arc<claims::Claims>>,
+    door: Arc<Door>,
+    home: PathBuf,
+    instances: Mutex<Vec<(String, Option<String>)>>,
+}
+struct Door(Mutex<Vec<Value>>);
+impl claims::Door for Door {
+    fn post(&self, body: &Value, _deadline: Duration) -> Result<Value, lease::Answer> {
+        self.0.lock().unwrap().push(body.clone());
+        Ok(match body["action"].as_str() {
+            // Slow enough that a call not waiting for it would go first.
+            Some("claim") => {
+                std::thread::sleep(Duration::from_millis(200));
+                json!({ "claim": "c1aim-1", "generation": 1, "leaseSeconds": 60 })
+            }
+            _ => json!({ "ok": true }),
+        })
+    }
+    fn issuer(&self) -> Option<String> {
+        None
+    }
+    fn switch(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+impl Upstream for Inbox {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        if request["method"] == "tools/call" {
+            let tool = request.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+            self.instances.lock().unwrap().push((tool, self.inbox.get().and_then(|c| c.instance())));
+        }
+        // Deliveries go only to the instance holding the inbox: an answer waits for the claim, as a later call would.
+        if request.pointer("/params/name") == Some(&json!("needs_you.answer")) {
+            for _ in 0..300 {
+                if self.inbox.get().and_then(|c| c.instance()).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let delivery = request.pointer("/params/arguments/delivery").cloned().unwrap_or(Value::Null);
+        if request.pointer("/params/arguments/slow").is_some() {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let result = json!({ "content": [{ "type": "text", "text": "ok" }], "structuredContent": { "items": [{ "delivery": delivery }] } });
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        let place = claims::Place {
+            harness: "claude",
+            session: "0b5c6f4e-2c1d-4a8e-9f3b-7d6e5c4b3a21".into(),
+            project: String::new(),
+            branch: None,
+            folder: None,
+            installation: Some("installation-handle-0001".into()),
+            home: self.home.clone(),
+            proof: self.home.join("loop/claims/p.json"),
+            rebind: self.home.join("claims/r.json"),
+            name: Some("web".into()),
+        };
+        let c = Arc::new(claims::Claims::start(self.door.clone(), move || Some(place))?);
+        self.inbox.set(c.clone()).ok()?;
+        Some(c)
+    }
+}
+
+// Catches a receipt for a reply the agent never got (it timed out first), a Needs-you reply handed over without its
+// receipt, a post racing the claim in flight (a card posted without the instance never joins the inbox), and a session
+// end that never releases the inbox.
+#[cfg(unix)]
+#[test]
+fn receipts_follow_only_replies_the_agent_was_handed() {
+    let home = std::env::temp_dir().join(format!("impeccable-inbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let door = Arc::new(Door(Mutex::default()));
+    let upstream = Arc::new(Inbox { inbox: Default::default(), door: door.clone(), home: home.clone(), instances: Mutex::default() });
+    let handed = "11111111-2222-4333-8444-555555555555";
+    let late = "99999999-2222-4333-8444-555555555555";
+    let answer = |id: u64, delivery: &str, slow: bool| {
+        let mut args = json!({ "from": "web", "delivery": delivery });
+        if slow {
+            args["slow"] = json!(true);
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "needs_you.answer", "arguments": args } })
+    };
+    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": { "from": "web", "title": "t" } } });
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        post,
+        answer(3, handed, false),
+        answer(4, late, true),
+    ];
+    let limits = Limits { start: Duration::from_millis(50), call: Duration::from_millis(1000), ..Limits::default() };
+    let (frames, _) = talk_with(&lines, upstream.clone(), limits);
+    assert!(frames.iter().any(|f| f["id"] == 4 && f["result"]["content"][0]["text"] == TIMED_OUT), "{frames:?}");
+    // A receipt posts on its own thread: give it a moment.
+    for _ in 0..100 {
+        if door.0.lock().unwrap().iter().any(|b| b["action"] == "receipt") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bodies = door.0.lock().unwrap().clone();
+    let receipts: Vec<&Value> = bodies.iter().filter(|b| b["action"] == "receipt").collect();
+    assert_eq!(receipts.len(), 1, "{bodies:?}");
+    assert_eq!(receipts[0]["deliveries"], json!([handed]));
+    assert!(bodies.iter().any(|b| b["action"] == "release"), "{bodies:?}");
+    let instance = bodies[0]["instance"].as_str().unwrap();
+    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| t == "needs_you.post").cloned();
+    assert_eq!(posted, Some(("needs_you.post".to_string(), Some(instance.to_string()))));
+    let _ = std::fs::remove_dir_all(&home);
+}
