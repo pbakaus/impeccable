@@ -82,8 +82,9 @@ pub const BORDER_SAFE_TAGS: &[&str] = &[
 ];
 
 /// The one list of overused faces. The static, browser and regex engines all
-/// read it, and `impeccable detect --list-overused-fonts` prints it for the
-/// skill text, so no other copy exists. Entries are lowercase family names.
+/// read it. The skill text names the same faces in `new-work.md`, and
+/// `tests/skill-reference.test.mjs` fails when the two differ. Entries are
+/// lowercase family names.
 /// The static and browser engines match a family whole; the regex engine
 /// matches a declaration that starts with one.
 pub const OVERUSED_FONTS: &[&str] = &[

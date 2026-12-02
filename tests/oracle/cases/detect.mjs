@@ -248,7 +248,6 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-list-rules', verb: 'detect', args: ['--list-rules'] },
     { id: 'detect-list-rules-json', verb: 'detect', args: ['--list-rules', '--json'] },
     { id: 'detect-list-rules-quiet', verb: 'detect', args: ['--list-rules', '--quiet'] },
-    { id: 'detect-list-overused-fonts', verb: 'detect', args: ['--list-overused-fonts'] },
     { id: 'detect-list-rules-with-target', verb: 'detect', args: ['--list-rules', 'src/'] },
     { id: 'detect-list-rules-with-cdp', verb: 'detect', args: ['--list-rules', '--cdp', '9222'] },
     { id: 'detect-no-args', verb: 'detect', args: [] },

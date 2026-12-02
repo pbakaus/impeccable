@@ -54,8 +54,6 @@ Options:
                       Not with --json, --github or --list-rules
   --list-rules        Print the detector rule catalog and exit. --json
                       for JSON, --quiet for ids only. Takes no targets
-  --list-overused-fonts
-                      Print the faces overused-font flags and exit
   --scope <name>      Only report rules in the given design domain
                       (type, layout). Comma-separated.
   --viewport <WxH>    Browser viewport for URL scans (default 1280x800),
@@ -148,7 +146,6 @@ Examples:
   impeccable detect --github src/
   impeccable detect --sarif src/
   impeccable detect --list-rules
-  impeccable detect --list-overused-fonts
   impeccable detect --report-unused-ignores src/
   impeccable detect --no-config src/
   impeccable detect --before index.html
@@ -895,10 +892,6 @@ fn detect_cli(
             Mode::Before => run_before(&targets, json_mode, io, engines),
             Mode::Kept => run_kept(&targets, json_mode, io, engines),
         });
-    }
-    if has(&args, "--list-overused-fonts") {
-        io.out(&format!("{}\n", impeccable_core::constants::OVERUSED_FONTS.join(", ")));
-        return Ok(0);
     }
     if has(&args, "--list-rules") {
         if github_mode {

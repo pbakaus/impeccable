@@ -4,7 +4,7 @@ Typography carries information, hierarchy, and voice. Improve it inside the esta
 
 ## Visitor mode
 
-- **Persuade + Experience:** display type may carry the voice. Use decisive contrast and responsive scale when the composition benefits. Before proposing or replacing a face, run `{{scripts_path}}/impeccable detect --list-overused-fonts`: a face it prints needs a reason no other face could satisfy, or the detector flags the pairing the user chose.
+- **Persuade + Experience:** display type may carry the voice. Use decisive contrast and responsive scale when the composition benefits. Before proposing or replacing a face, check it against the list under "Choose faces like objects" in [new-work.md](new-work.md): the build holds a listed face to a reason no other face could satisfy.
 - **Operate + Read:** stability, scanability, and measure come first. A single well-tuned family and fixed role scale are often right.
 - **Native:** follow [ios.md](ios.md) or [android.md](android.md), including platform scaling and accessibility behavior.
 

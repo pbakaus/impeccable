@@ -7597,16 +7597,14 @@ A `--json` scan with no findings printed `[]` even when a target could not be sc
 
 ## Recorded 2026-12-02: one overused-font list, without Inter (#1720)
 
-`OVERUSED_FONTS` is now the only list of overused faces: the regex alternation is built from it, `impeccable detect --list-overused-fonts` prints it, and the skill text runs that command instead of naming faces. Inter left the list, and the sixteen families the skill text used to name joined it (Playfair Display, Cormorant, Cormorant Garamond, Lora, Crimson Text, Crimson Pro, Newsreader, Syne, Space Mono, IBM Plex Sans, IBM Plex Serif, IBM Plex Mono, DM Sans, DM Serif Display, DM Serif Text, Outfit). The rule's description no longer opens with Inter.
+`OVERUSED_FONTS` is now the only list of overused faces: the regex alternation is built from it, and `tests/skill-reference.test.mjs` holds the faces `new-work.md` names to it. Inter left the list, and the sixteen families the skill text used to name joined it (Playfair Display, Cormorant, Cormorant Garamond, Lora, Crimson Text, Crimson Pro, Newsreader, Syne, Space Mono, IBM Plex Sans, IBM Plex Serif, IBM Plex Mono, DM Sans, DM Serif Display, DM Serif Text, Outfit). The rule's description no longer opens with Inter.
 
-85 goldens were re-recorded from the binary, only the cases that failed plus the accepted deltas named below, and each was decoded and compared with its previous version. Every difference is one of these:
+84 goldens were re-recorded from the binary, only the cases that failed plus the accepted deltas named below, and each was decoded and compared with its previous version. Every difference is one of these:
 
 - The `overused-font` description loses `Inter, ` wherever a finding or `--list-rules` prints it.
 - A fixture that named Inter to get an `overused-font` finding now names Montserrat, and its snippet follows: the share and never-loaded fixtures, `typography*.html`, `external-styles.css`, the Vue, CSS-in-JS, multifile and `framework-next-*` fixtures, the `detect-config` and `detect-extensions` workspaces, and the staged repo of the `detect-changed-*` cases.
 - A fixture about another rule that keeps Inter loses its `overused-font` finding: `hero-eyebrow-chip.html` (8 findings to 7).
 - A newly listed face is reported: `Primary font: playfair display` in `italic-serif-display.html` (in place of `inter`), `Primary font: ibm plex mono` in `undersized-ui-text-focus-and-code.html`, and `newsreader` and `instrument sans` in `overused-font.html`, whose should-pass column now holds Inter.
-- Help and hints: `detect-help` gains the `--list-overused-fonts` option and example, and its inline-ignore sample names Roboto. `hadmin-ignore-value-missing` names Roboto in its hint.
-
-New case, recorded from the binary and reviewed by hand: `detect-list-overused-fonts` (the 32 entries on one line, exit 0).
+- Help and hints: the inline-ignore sample in `detect-help` names Roboto. `hadmin-ignore-value-missing` names Roboto in its hint.
 
 Accepted deltas re-recorded with the rest, each differing only as above: `detect-fixture-json-framework-next-modules`, `detect-fixture-json-hero-eyebrow-chip-html`, `detect-fixture-json-kicker-above-heading-html`, `detect-fixture-json-overused-font-share-pass-html`, `detect-fixture-json-overused-font-html`, `detect-framework-next-modules-text`. The directory sweeps (`detect-dir-*-all-fixtures`, `detect-scope-*`, `detect-no-advisory-*`) are accepted deltas that already differ from their goldens on main for other reasons and were left as they were.
