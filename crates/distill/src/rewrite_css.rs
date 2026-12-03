@@ -7524,9 +7524,9 @@ fn is_visual_variant_layer(el: &StaticElement<'_>, is_parent_wrapper: bool) -> b
     true
 }
 
-/// Extract the subject (rightmost) compound selector from a single CSS selector,
+/// Split a single CSS selector into `(ancestor_prefix, subject_compound)`,
 /// respecting `[...]` attribute brackets and `(...)` functional pseudo-classes.
-fn last_compound_selector(sel: &str) -> &str {
+fn split_selector_prefix_and_subject(sel: &str) -> (&str, &str) {
     let bytes = sel.as_bytes();
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
@@ -7561,7 +7561,7 @@ fn last_compound_selector(sel: &str) -> &str {
         }
         i += 1;
     }
-    sel[last_split..].trim()
+    (&sel[..last_split], sel[last_split..].trim())
 }
 
 struct ParsedSubject<'a> {
@@ -7680,8 +7680,9 @@ fn parse_compound_subject(compound: &str) -> ParsedSubject<'_> {
 
 fn strip_important_trimmed(val: &str) -> &str {
     let t = val.trim();
-    if t.len() >= 10 && t[t.len() - 10..].eq_ignore_ascii_case("!important") {
-        t[..t.len() - 10].trim()
+    let bytes = t.as_bytes();
+    if bytes.len() >= 10 && bytes[bytes.len() - 10..].eq_ignore_ascii_case(b"!important") {
+        t[..bytes.len() - 10].trim()
     } else {
         t
     }
@@ -7706,18 +7707,18 @@ fn css_rule_hides_layer(rule: &CssRuleSpan) -> bool {
     let mut is_abs_or_fixed = false;
     let mut has_translate = false;
     for d in &rule.decls {
-        let v = strip_important_trimmed(&d.value_raw);
         match d.prop_lower.as_str() {
-            "display" => last_display = Some(v),
-            "visibility" => last_visibility = Some(v),
-            "opacity" => last_opacity = parse_opacity_number(v),
+            "display" => last_display = Some(strip_important_trimmed(&d.value_raw)),
+            "visibility" => last_visibility = Some(strip_important_trimmed(&d.value_raw)),
+            "opacity" => last_opacity = parse_opacity_number(&d.value_raw),
             "position" => {
+                let v = strip_important_trimmed(&d.value_raw);
                 if v.eq_ignore_ascii_case("absolute") || v.eq_ignore_ascii_case("fixed") {
                     is_abs_or_fixed = true;
                 }
             }
             "transform" => {
-                if v.to_ascii_lowercase().contains("translate") {
+                if d.value_raw.to_ascii_lowercase().contains("translate") {
                     has_translate = true;
                 }
             }
@@ -7745,17 +7746,87 @@ fn css_rule_reveals_layer(rule: &CssRuleSpan) -> bool {
     let mut last_visibility: Option<&str> = None;
     let mut last_opacity: Option<f32> = None;
     for d in &rule.decls {
-        let v = strip_important_trimmed(&d.value_raw);
         match d.prop_lower.as_str() {
-            "display" => last_display = Some(v),
-            "visibility" => last_visibility = Some(v),
-            "opacity" => last_opacity = parse_opacity_number(v),
+            "display" => last_display = Some(strip_important_trimmed(&d.value_raw)),
+            "visibility" => last_visibility = Some(strip_important_trimmed(&d.value_raw)),
+            "opacity" => last_opacity = parse_opacity_number(&d.value_raw),
             _ => {}
         }
     }
     last_display.is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("none"))
         || last_visibility.is_some_and(|v| v.eq_ignore_ascii_case("visible"))
         || last_opacity.is_some_and(|o| o > 0.05)
+}
+
+/// Strip dynamic `:checked` and `[data-*]` state qualifiers from an ancestor/sibling
+/// selector prefix so static structural scopes (e.g. `.modal `, `.stage > `, `#pick-b ~ `)
+/// can be verified directly against the real DOM via `matching_ids_quiet`.
+fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len());
+    let bytes = prefix.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if prefix[i..].len() >= 8 && prefix.as_bytes()[i..i + 8].eq_ignore_ascii_case(b":checked") {
+            let after = i + 8;
+            if after >= bytes.len() || !is_ident_byte(bytes[after]) {
+                i = after;
+                continue;
+            }
+        }
+        if bytes[i] == b'[' && prefix[i..].len() >= 6 && prefix.as_bytes()[i..i + 6].eq_ignore_ascii_case(b"[data-") {
+            if let Some(close) = prefix[i..].find(']') {
+                i += close + 1;
+                continue;
+            }
+        }
+        if let Some(ch) = prefix[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Returns the subset of `visual_siblings` whose surrounding ancestor/sibling
+/// conditions satisfy `prefix` (the selector portion before the subject compound).
+fn prefix_matching_sibling_indices(
+    prefix: &str,
+    visual_siblings: &[StaticElement<'_>],
+) -> HashSet<usize> {
+    let all_indices = || (0..visual_siblings.len()).collect::<HashSet<usize>>();
+    if prefix.trim().is_empty() {
+        return all_indices();
+    }
+    let cleaned = strip_dynamic_state_from_prefix(prefix);
+    let cleaned_trim = cleaned.trim();
+    // If the prefix only consisted of dynamic `[data-*]` / `:checked` plus combinators,
+    // no static ancestor constraint remains.
+    let has_static_scope = cleaned_trim
+        .bytes()
+        .any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'+' | b'~'));
+    if !has_static_scope {
+        return all_indices();
+    }
+    // Trim leading stray combinators left over after removing a leading `[data-*]`.
+    let cleaned_probe = cleaned_trim.trim_start_matches(['>', '+', '~', ' ', '\t']);
+    if cleaned_probe.is_empty() {
+        return all_indices();
+    }
+    let probe_selector = format!("{cleaned_probe} *");
+    let doc = visual_siblings[0].doc;
+    let cand_ids: Vec<_> = visual_siblings.iter().map(|s| s.id()).collect();
+    let Some(matched) = doc.matching_ids_quiet(&probe_selector, &cand_ids) else {
+        return HashSet::new();
+    };
+    let matched_set: HashSet<_> = matched.into_iter().collect();
+    visual_siblings
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matched_set.contains(&s.id()))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn selector_has_checked_combinator(sel: &str) -> bool {
@@ -7837,24 +7908,30 @@ fn css_toggles_sibling_layers(
             if trimmed.is_empty() {
                 continue;
             }
-            let compound = last_compound_selector(trimmed);
+            let (prefix, compound) = split_selector_prefix_and_subject(trimmed);
             let subj = parse_compound_subject(compound);
             if subj.has_pseudo_element || subj.has_ephemeral_pseudo {
                 continue;
             }
+            let scope_matches = prefix_matching_sibling_indices(prefix, visual_siblings);
+            if scope_matches.is_empty() {
+                continue;
+            }
 
             if hides {
-                for &cls in shared_classes {
-                    if subj.classes.len() == 1
-                        && subj.classes[0] == cls
-                        && subj.ids.is_empty()
-                        && !subj.has_attr
-                    {
-                        hidden_shared.insert(cls);
+                if scope_matches.contains(&layer_idx) && scope_matches.len() >= 2 {
+                    for &cls in shared_classes {
+                        if subj.classes.len() == 1
+                            && subj.classes[0] == cls
+                            && subj.ids.is_empty()
+                            && !subj.has_attr
+                        {
+                            hidden_shared.insert(cls);
+                        }
                     }
                 }
                 for (i, sib) in visual_siblings.iter().enumerate() {
-                    if subject_matches_element(&subj, sib) {
+                    if scope_matches.contains(&i) && subject_matches_element(&subj, sib) {
                         hidden_sibs.insert(i);
                     }
                 }
@@ -7863,23 +7940,25 @@ fn css_toggles_sibling_layers(
             if reveals {
                 let is_checked = selector_has_checked_combinator(trimmed);
                 let has_data_attr = selector_has_non_color_scheme_data_attr(trimmed);
-                for &cls in shared_classes {
-                    if subj.classes.contains(&cls)
-                        && (subj.classes.len() >= 2 || subj.has_attr || is_checked)
-                    {
-                        revealed_shared.insert(cls);
+                if scope_matches.contains(&layer_idx) {
+                    for &cls in shared_classes {
+                        if subj.classes.contains(&cls)
+                            && (subj.classes.len() >= 2 || subj.has_attr || is_checked)
+                        {
+                            revealed_shared.insert(cls);
+                        }
                     }
                 }
                 if is_checked {
                     for (i, sib) in visual_siblings.iter().enumerate() {
-                        if subject_matches_element(&subj, sib) {
+                        if scope_matches.contains(&i) && subject_matches_element(&subj, sib) {
                             checked_revealed_sibs.insert(i);
                         }
                     }
                 }
                 if has_data_attr {
                     for (i, sib) in visual_siblings.iter().enumerate() {
-                        if subject_matches_element(&subj, sib) {
+                        if scope_matches.contains(&i) && subject_matches_element(&subj, sib) {
                             data_revealed_sibs.insert(i);
                         }
                     }
@@ -8221,9 +8300,159 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
+/// Extract a balanced call argument slice starting immediately after `(`.
+fn extract_balanced_paren_inner(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut depth = 1usize;
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' | b'`' => in_quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&s[..i]);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extract a simple JS RHS expression immediately after `=`, up to `;`, `\n`, `)`, or `}` at depth 0.
+fn extract_js_assignment_rhs(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' | b'`' => in_quote = Some(b),
+            b'(' => paren += 1,
+            b')' => {
+                if paren == 0 {
+                    break;
+                }
+                paren -= 1;
+            }
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b';' | b'\n' | b'\r' | b'}' | b',' if paren == 0 && bracket == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    s[..i].trim()
+}
+
+/// If `expr` is a single constant JS literal (quoted string without `${`, boolean,
+/// null/undefined, or number), return its normalized literal string; otherwise `None`
+/// (meaning it is dynamic, e.g. ternary or variable).
+fn parse_js_constant_literal(expr: &str) -> Option<String> {
+    let t = expr.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    if matches!(bytes[0], b'\'' | b'"' | b'`') {
+        let q = bytes[0];
+        let mut i = 1usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                if i + 1 == bytes.len() {
+                    let inner = &t[1..i];
+                    if q == b'`' && inner.contains("${") {
+                        return None;
+                    }
+                    return Some(inner.to_string());
+                }
+                return None;
+            }
+            i += 1;
+        }
+        return None;
+    }
+    if matches!(t, "true" | "false" | "null" | "undefined")
+        || t.parse::<f64>().is_ok()
+    {
+        return Some(t.to_string());
+    }
+    None
+}
+
+fn is_static_metadata_attr(attr_lower: &str) -> bool {
+    matches!(
+        attr_lower,
+        "aria-label"
+            | "aria-labelledby"
+            | "aria-describedby"
+            | "role"
+            | "tabindex"
+            | "title"
+            | "alt"
+            | "id"
+            | "name"
+            | "type"
+            | "placeholder"
+            | "href"
+            | "src"
+            | "rel"
+            | "target"
+    )
+}
+
+fn is_state_or_visibility_attr(attr_lower: &str) -> bool {
+    attr_lower.starts_with("data-")
+        || matches!(
+            attr_lower,
+            "aria-hidden"
+                | "aria-selected"
+                | "aria-current"
+                | "aria-pressed"
+                | "aria-expanded"
+                | "hidden"
+                | "class"
+                | "style"
+        )
+}
+
 /// Find byte offsets of two-way DOM visibility/class/attribute toggle operations in
 /// inline JS. One-way `classList.add(...)` without a matching remove/toggle (e.g.
-/// scroll-reveal `IntersectionObserver`) is intentionally excluded.
+/// scroll-reveal `IntersectionObserver`) and constant one-way metadata writes (e.g.
+/// `setAttribute('aria-hidden', 'true')` with no dynamic or opposite value) are excluded.
 fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
     let mut offsets = Vec::new();
     let has_add = js.contains("classList.add(");
@@ -8242,6 +8471,13 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
             offsets.push(idx);
         }
     }
+
+    // Track constant assignments per property/attribute so one-way constant writes
+    // (e.g. `setAttribute('aria-hidden', 'true')`) only count when paired with an
+    // opposite value or removal in the same script.
+    let mut const_prop_writes: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    let mut removed_attrs: HashSet<String> = HashSet::new();
+
     for needle in [
         ".style.display",
         ".style.opacity",
@@ -8252,13 +8488,70 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
         for (idx, _) in js.match_indices(needle) {
             let after = js[idx + needle.len()..].trim_start();
             if after.starts_with('=') && !after.starts_with("==") {
+                let rhs = extract_js_assignment_rhs(&after[1..]);
+                if let Some(lit) = parse_js_constant_literal(rhs) {
+                    const_prop_writes
+                        .entry(format!("prop:{needle}"))
+                        .or_default()
+                        .push((lit, idx));
+                } else if !rhs.is_empty() {
+                    offsets.push(idx);
+                }
+            }
+        }
+    }
+
+    for (idx, _) in js.match_indices(".removeAttribute(") {
+        if let Some(inner) = extract_balanced_paren_inner(&js[idx + ".removeAttribute(".len()..]) {
+            if let Some(attr) = parse_js_constant_literal(inner) {
+                let al = attr.to_ascii_lowercase();
+                if is_state_or_visibility_attr(&al) && !is_static_metadata_attr(&al) {
+                    removed_attrs.insert(al);
+                }
+            }
+        }
+    }
+    for (idx, _) in js.match_indices(".toggleAttribute(") {
+        if let Some(inner) = extract_balanced_paren_inner(&js[idx + ".toggleAttribute(".len()..]) {
+            let first = split_top_level_commas(inner)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            let allowed = parse_js_constant_literal(&first).is_none_or(|attr| {
+                let al = attr.to_ascii_lowercase();
+                is_state_or_visibility_attr(&al) && !is_static_metadata_attr(&al)
+            });
+            if allowed {
                 offsets.push(idx);
             }
         }
     }
-    for needle in [".setAttribute(", ".removeAttribute(", ".toggleAttribute("] {
-        for (idx, _) in js.match_indices(needle) {
-            offsets.push(idx);
+    for (idx, _) in js.match_indices(".setAttribute(") {
+        if let Some(inner) = extract_balanced_paren_inner(&js[idx + ".setAttribute(".len()..]) {
+            let args = split_top_level_commas(inner);
+            if args.len() < 2 {
+                continue;
+            }
+            let attr_key = match parse_js_constant_literal(&args[0]) {
+                Some(attr) => {
+                    let al = attr.to_ascii_lowercase();
+                    if is_static_metadata_attr(&al) || !is_state_or_visibility_attr(&al) {
+                        continue;
+                    }
+                    al
+                }
+                None => "*".to_string(),
+            };
+            if let Some(val_lit) = parse_js_constant_literal(&args[1]) {
+                if attr_key != "*" {
+                    const_prop_writes
+                        .entry(format!("attr:{attr_key}"))
+                        .or_default()
+                        .push((val_lit, idx));
+                }
+            } else if !args[1].trim().is_empty() {
+                offsets.push(idx);
+            }
         }
     }
     for (idx, _) in js.match_indices(".dataset.") {
@@ -8267,9 +8560,30 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
             .bytes()
             .position(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'$')
             .unwrap_or(rest.len());
+        let prop = &rest[..end];
         let after = rest[end..].trim_start();
         if end > 0 && after.starts_with('=') && !after.starts_with("==") {
-            offsets.push(idx);
+            let rhs = extract_js_assignment_rhs(&after[1..]);
+            if let Some(lit) = parse_js_constant_literal(rhs) {
+                const_prop_writes
+                    .entry(format!("dataset:{}", prop.to_ascii_lowercase()))
+                    .or_default()
+                    .push((lit, idx));
+            } else if !rhs.is_empty() {
+                offsets.push(idx);
+            }
+        }
+    }
+
+    for (key, writes) in const_prop_writes {
+        let distinct_vals: HashSet<&str> = writes.iter().map(|(v, _)| v.as_str()).collect();
+        let has_matching_remove = key
+            .strip_prefix("attr:")
+            .is_some_and(|attr| removed_attrs.contains(attr));
+        if distinct_vals.len() >= 2 || has_matching_remove {
+            for (_, idx) in writes {
+                offsets.push(idx);
+            }
         }
     }
     offsets
@@ -8484,6 +8798,34 @@ fn inline_script_toggles_sibling_layers(
     false
 }
 
+/// Normalized fingerprint of an element's inline `background`/`background-image`
+/// (and paired `background-size`), used so identical inline grids applied uniformly
+/// across all sibling layers fail the strict-subset check just like shared CSS rules.
+fn inline_background_fingerprint(el: &StaticElement<'_>) -> Option<String> {
+    let style = el.get_attribute("style")?;
+    let decls = crate::css_spans::parse_inline_decls_spanned(style, 0);
+    let mut bg: Option<String> = None;
+    let mut bg_size: Option<String> = None;
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    for d in &decls {
+        match d.prop_lower.as_str() {
+            "background" | "background-image" => bg = Some(norm(&d.value_raw)),
+            "background-size" => bg_size = Some(norm(&d.value_raw)),
+            _ => {}
+        }
+    }
+    let bg = bg?;
+    match bg_size {
+        Some(sz) => Some(format!("{bg}|{sz}")),
+        None => Some(bg),
+    }
+}
+
 /// Structural selectable-variant guard (name-independent complement to
 /// `selector_is_named_grid_variant`): returns `true` when any matched element (or
 /// its visual-layer wrapper) is one of `>= 2` visual sibling layers under the same
@@ -8539,20 +8881,41 @@ fn elements_are_selectable_variant_layer(
             let doc_key = layer_el.doc as *const StaticDocument as usize;
             // The rule must style a strict subset of the sibling layers, not apply
             // the same decorative grid/glow identically to every sibling.
-            let covered_count = visual_siblings
-                .iter()
-                .filter(|sib| {
-                    if is_parent_wrapper {
-                        matched_ids.contains(&(doc_key, sib.id()))
-                            || sib
-                                .children()
-                                .iter()
-                                .any(|c| matched_ids.contains(&(doc_key, c.id())))
-                    } else {
-                        matched_ids.contains(&(doc_key, sib.id()))
-                    }
-                })
-                .count();
+            let covered_count = if ctx.is_inline {
+                if let Some(fp) = inline_background_fingerprint(el) {
+                    visual_siblings
+                        .iter()
+                        .filter(|sib| {
+                            if is_parent_wrapper {
+                                inline_background_fingerprint(sib).as_deref() == Some(fp.as_str())
+                                    || sib.children().iter().any(|c| {
+                                        inline_background_fingerprint(c).as_deref()
+                                            == Some(fp.as_str())
+                                    })
+                            } else {
+                                inline_background_fingerprint(sib).as_deref() == Some(fp.as_str())
+                            }
+                        })
+                        .count()
+                } else {
+                    1
+                }
+            } else {
+                visual_siblings
+                    .iter()
+                    .filter(|sib| {
+                        if is_parent_wrapper {
+                            matched_ids.contains(&(doc_key, sib.id()))
+                                || sib
+                                    .children()
+                                    .iter()
+                                    .any(|c| matched_ids.contains(&(doc_key, c.id())))
+                        } else {
+                            matched_ids.contains(&(doc_key, sib.id()))
+                        }
+                    })
+                    .count()
+            };
             if covered_count >= visual_siblings.len() {
                 continue;
             }

@@ -4437,5 +4437,133 @@ body { background: #090d16; }
             res_neg_d.changed && !neg_d.contains("linear-gradient"),
             "uniform grid applied to ALL siblings must still be stripped: {neg_d}"
         );
+
+        // 10. Greptile PR #1856 regressions:
+        // (a) Unicode CSS values (e.g. `font-family: 微软雅黑;`, 12 bytes) must never panic in `strip_important_trimmed`.
+        let unicode_css_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; font-family: 微软雅黑; }
+.hero-orb { position: absolute; width: 200px; height: 200px; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="hero">
+    <div class="hero-orb"></div>
+    <div class="hero-grid"></div>
+  </div>
+</body></html>"#;
+        let (u_out, u_res) = process_source(unicode_css_html, "unicode-css.html", "html", Some(&grid_only));
+        assert!(
+            u_res.changed && !u_out.contains("linear-gradient"),
+            "unicode CSS must not panic and must still strip ordinary hero grid: {u_out}"
+        );
+
+        // (b) Ancestor-scoped `.modal .pane { display: none }` must NOT protect `.pane` siblings outside `.modal`.
+        let unrelated_ancestor_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.modal .pane { display: none; }
+.modal .pane.active { display: block; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="hero">
+    <div class="pane hero-orb"></div>
+    <div class="pane hero-grid"></div>
+  </div>
+</body></html>"#;
+        let (ua_out, ua_res) =
+            process_source(unrelated_ancestor_html, "unrelated-ancestor.html", "html", Some(&grid_only));
+        assert!(
+            ua_res.changed && !ua_out.contains("linear-gradient"),
+            "ancestor-scoped .modal .pane rules must not protect siblings outside .modal: {ua_out}"
+        );
+
+        // (c) One-way constant metadata `setAttribute('aria-hidden', 'true')` must NOT mark
+        //     always-visible decorative siblings as selectable, whereas dynamic `setAttribute` does.
+        let metadata_write_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="hero">
+    <div class="decoration hero-orb"></div>
+    <div class="decoration hero-grid"></div>
+  </div>
+  <script>
+    document.querySelectorAll('.decoration').forEach((el) => el.setAttribute('aria-hidden', 'true'));
+  </script>
+</body></html>"#;
+        let (mw_out, mw_res) =
+            process_source(metadata_write_html, "metadata-write.html", "html", Some(&grid_only));
+        assert!(
+            mw_res.changed && !mw_out.contains("linear-gradient"),
+            "one-way setAttribute('aria-hidden', 'true') must not protect decorative siblings: {mw_out}"
+        );
+
+        let dynamic_attr_switch_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="stage">
+    <div class="pane opt-solid"></div>
+    <div class="pane opt-lines"></div>
+  </div>
+  <script>
+    function select(idx) {
+      document.querySelectorAll('.pane').forEach((el, i) => {
+        el.setAttribute('aria-hidden', i === idx ? 'false' : 'true');
+      });
+    }
+  </script>
+</body></html>"#;
+        let (da_out, da_res) =
+            process_source(dynamic_attr_switch_html, "dynamic-attr.html", "html", Some(&grid_only));
+        assert!(
+            !da_res.changed,
+            "dynamic setAttribute('aria-hidden', ternary) switcher must still protect layer: {da_out}"
+        );
+
+        // (d) Identical inline grid on ALL switched `.pane` siblings must be stripped
+        //     just like the equivalent uniform stylesheet rule.
+        let uniform_inline_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.pane { display: none; }
+.pane.active { display: block; }
+</style></head><body>
+  <div class="stage">
+    <div class="pane active" id="p1" style="background-image: linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 24px 24px;"></div>
+    <div class="pane" id="p2" style="background-image: linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 24px 24px;"></div>
+  </div>
+</body></html>"#;
+        let (ui_out, ui_res) =
+            process_source(uniform_inline_html, "uniform-inline.html", "html", Some(&grid_only));
+        assert!(
+            ui_res.changed && !ui_out.contains("linear-gradient"),
+            "identical inline grids across all switched siblings must be stripped: {ui_out}"
+        );
     }
 }
