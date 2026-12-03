@@ -34,6 +34,9 @@ pub fn candidates(env_override: Option<&str>, project: Option<&std::path::Path>)
     for port in &ports {
         out.push(format!("http://127.0.0.1:{}/", port));
         out.push(format!("http://localhost:{}/", port));
+        // A Vite on Node 18+ can listen on ::1 alone; `localhost` reaches it
+        // only where the hosts file maps it there.
+        out.push(format!("http://[::1]:{}/", port));
     }
     out
 }
@@ -243,10 +246,37 @@ mod tests {
         std::fs::write(root.join("vite.config.ts"), "export default { server: { port: 5300 } }").unwrap();
         assert_eq!(project_ports(&root), vec![5199, 5300]);
         let c = candidates(None, Some(&root));
-        assert_eq!(&c[..2], ["http://127.0.0.1:5199/".to_string(), "http://localhost:5199/".to_string()]);
+        assert_eq!(&c[..3], ["http://127.0.0.1:5199/".to_string(), "http://localhost:5199/".to_string(), "http://[::1]:5199/".to_string()]);
         assert!(c.iter().any(|u| u == "http://127.0.0.1:5173/"), "the usual ports stay");
         // An env override still replaces everything.
         assert_eq!(candidates(Some("http://localhost:1/"), Some(&root)), vec!["http://localhost:1/".to_string()]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // Catches (REN-2886, pristine-live's walk) a Vite listening on ::1 only, where 127.0.0.1 refuses: the probe must
+    // still find it from the project's port alone.
+    #[test]
+    fn a_dev_server_listening_on_ipv6_only_is_found() {
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            eprintln!("no IPv6 loopback on this host; skipping");
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n<script src=\"http://localhost:8400/live.js?token=v6\"></script>");
+            }
+        });
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the listener must be IPv6 only");
+        let root = std::env::temp_dir().join(format!("impeccable-devport-v6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("package.json"), format!(r#"{{"scripts":{{"dev":"vite --port {port}"}}}}"#)).unwrap();
+        let found = probe(&candidates(None, Some(&root)), "v6").expect("found over IPv6");
+        assert!(found.ends_with(&format!(":{port}/")), "{found}");
+        assert!(!found.contains("127.0.0.1"), "{found}");
         std::fs::remove_dir_all(&root).ok();
     }
 }
