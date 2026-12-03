@@ -260,8 +260,8 @@
     return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
   }
 
-  async function go(action) {
-    const ask = $.pa.querySelector('.inp')?.value.trim() ?? '';
+  async function go(action, said) {
+    const ask = said ?? $.pa.querySelector('.inp')?.value.trim() ?? '';
     if (!action && !ask) return;
     S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0;
     S.streaming = true;
@@ -584,8 +584,10 @@
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
-      versions: LP ? LP.ids.map((vid, i) => ({ id: vid, n: i + 1 })) : [],
-      shownVariantId: LP && S.cur ? LP.ids[S.cur - 1] ?? null : null,
+      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
+      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
+      ...(LP?.engine === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
     };
   }
 
@@ -597,6 +599,9 @@
     LP.rev++;
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, state: { ...state, rev: LP.rev } } }).catch(() => undefined);
   }
+
+  /** The versions' ids as Loop knows them: the designer's own, or Instant's, named by its draw and number. */
+  const ids = () => (LP?.engine === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
 
   /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
   function dropDraw() {
@@ -703,6 +708,11 @@
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
+    if (cmd.kind === 'steer' && LP.engine === 'instant') {
+      if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
+      void go(null, String(cmd.text).trim());
+      return { outcome: 'done' };
+    }
     if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
     if (cmd.kind === 'letGo') {
       dropDraw();
@@ -712,13 +722,23 @@
       return { outcome: 'done' };
     }
     const original = cmd.variantId === 'original' || cmd.variantId === '';
-    const at = original ? 0 : LP.ids.indexOf(cmd.variantId) + 1;
+    const at = original ? 0 : ids().indexOf(cmd.variantId) + 1;
     if (!original && at === 0) return { outcome: 'stale' };
     if (cmd.kind === 'version') {
       S.cur = at;
       if (at) showCurrent(); else L.render.restore();
       draw();
       return { outcome: 'done' };
+    }
+    if (cmd.kind === 'keep' && LP.engine === 'instant') {
+      // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
+      if (!at || S.mode !== 'ready') return { outcome: 'stale' };
+      S.cur = at; showCurrent();
+      const v = S.versions[at - 1];
+      const out = O().element(v.raw.html, v.raw.css, { secret: inSecret(), hidden: secretNames() });
+      S.line = 'Sent to your designer';
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
     if (cmd.kind === 'keep') {
       // Only the draw the worker approved: a newer draw since is another Keep.

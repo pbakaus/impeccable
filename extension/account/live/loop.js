@@ -153,9 +153,9 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     post({
       type: 'state', conn: conn.n, origin, tabId, docId, selGen, rev, ownerGen, tabLabel, mode, ...(pick ? { pick } : {}),
       // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
-      ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : {}),
+      ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : snap.working ? { drawing: { drawId: snap.working, engine: 'instant' } } : {}),
       versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : null, engine, designerConnected: true,
-      capabilities: { instant: false, voice: false, designer: true, notes: true },
+      capabilities: { instant: true, voice: false, designer: true, notes: true },
     });
   }
 
@@ -278,7 +278,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       if (m.kind === 'keep' && m.rev !== snap.rev) return 'stale';
       // Keep is for the draw on view now: the pill checks it is still that one.
       const drawId = drawing?.docId === docId ? drawing.drawId : null;
-      if (m.kind === 'keep' && !drawId) return 'stale';
+      if (m.kind === 'keep' && !drawId && engine !== 'instant') return 'stale';
       // The note's picture is the worker's alone: read, or let go once Loop has sent it.
       if (m.kind === 'noteRead') return noteChunk(m);
       if (m.kind === 'transferred') {
@@ -310,6 +310,16 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
         queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, op: 'remove', drawId: null, variantId: null, element: { name: String(element.name ?? '').slice(0, 120), html: element.html, css: String(element.css ?? '') }, source }); });
       }
       // Keep goes to the designer once the person's Keep is acknowledged: one transaction, for the draw it was asked for.
+      // Instant's version is the designer's to write (loop-mac: op apply): the version itself, capped as a draw is.
+      if (outcome === 'done' && m.kind === 'keep' && engine === 'instant') {
+        const element = answer.element;
+        const txId = uuid();
+        const keep = { type: 'keep', txId, op: 'apply', drawId: null, variantId: cmd.variantId, element: element && { name: String(element.name ?? '').slice(0, 120), html: String(element.html ?? ''), css: String(element.css ?? '') }, source: snap.pick?.source ?? null };
+        if (!element || bytes(keep) > DRAW_MAX) return 'refused';
+        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'apply' });
+        queueMicrotask(() => { if (conn === mine) post(keep); });
+        return outcome;
+      }
       if (outcome === 'done' && m.kind === 'keep') {
         if (drawing?.drawId !== drawId || answer.drawId !== drawId) return 'stale';
         const txId = uuid();
@@ -431,6 +441,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       mode: MODES.includes(s.mode) ? s.mode : 'pick',
       pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(rectOf(s.pick.rect) ? { rect: rectOf(s.pick.rect) } : {}),
         ...(s.mode === 'insert' && PLACES.includes(s.pick.place) ? { place: s.pick.place } : {}) } : null,
+      ...(str(s.working, 80) ? { working: s.working } : {}),
       // The pill's screen, for a note's picture alone: never sent to Loop.
       viewport: rectOf({ x: 0, y: 0, ...s.viewport }),
       versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id).slice(0, 64), n: Number(v.n) })) : [],

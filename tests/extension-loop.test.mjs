@@ -608,6 +608,55 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(700);
   });
 
+  it('draws with Instant when Loop’s line says so, and sends its kept version for the designer to write', async () => {
+    // Instant's engine: answers a snap with nothing, and a draw with two versions.
+    await page.evaluate(() => {
+      window.__asks = [];
+      ImpeccableLive.connect = () => {
+        const heard = [];
+        return { onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
+          postMessage(m) {
+            const say = (x) => setTimeout(() => heard.forEach((f) => f(x)), 5);
+            if (m.snap) say({ snap: null });
+            if (m.draw) {
+              window.__asks.push(m.draw.ask);
+              say({ draw: m.draw.id, variant: { index: 0, html: '<section class="hero"><h1>Warm</h1></section>', css: '' } });
+              say({ draw: m.draw.id, variant: { index: 1, html: '<section class="hero"><h1>Warmer</h1></section>', css: '' } });
+              setTimeout(() => heard.forEach((f) => f({ draw: m.draw.id, done: true })), 20);
+            }
+          } };
+      };
+    });
+    await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
+    await tick(50);
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 3, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    await cmd('mode', { mode: 'pick' });
+    await cmd('engine', { engine: 'instant' });
+    await tick(50);
+    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant], ['instant', true]);
+    const draws = w.toLoop.filter((m) => m.type === 'draw').length;
+    const box = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.click(box.x + 10, box.y + 10);
+    await tick(50);
+    await cmd('steer', { text: 'warmer' });
+    await tick(300);
+    assert.equal(w.toLoop.filter((m) => m.type === 'draw').length, draws, 'nothing goes to the designer to draw');
+    assert.deepEqual(await page.evaluate(() => window.__asks), ['warmer']);
+    const versions = w.lastState().versions;
+    assert.equal(versions.length, 2);
+    await cmd('keep', { variantId: versions[1].id });
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
+    assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['apply', null, versions[1].id]);
+    assert.ok(keep.element.html.includes('Warmer'), keep.element.html);
+    await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'applied' });
+    await tick(50);
+    assert.deepEqual(replies.filter(([m]) => m.keepAck?.op === 'apply').map(([m]) => m.keepAck.outcome), ['applied'], 'the pill hears it applied');
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+  });
+
   it('keeps its own lease clock, and names a secret pick by its tag', async () => {
     // From here the pill's messages are recorded, not sent to the worker.
     await page.evaluate(() => { window.__sent = []; window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dx' } : { ok: true }; }; });
