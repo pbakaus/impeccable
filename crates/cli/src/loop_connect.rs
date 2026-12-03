@@ -1155,6 +1155,15 @@ fn mcp_stays(support: &Path, spec: &Spec) -> String {
 /// Why connect can't go on without Loop's helper. When agents are already connected,
 /// their hooks call that path and stop waking without an error, so say so.
 fn missing_loop(helper: &Path) -> String {
+    missing_loop_on(helper, cfg!(target_os = "macos"))
+}
+
+/// Off a Mac, `loop install` refuses ("only available on macOS"), so pointing at
+/// it is a dead end: name the one connect that works there, `--mcp-only`.
+fn missing_loop_on(helper: &Path, mac: bool) -> String {
+    if !mac {
+        return "Impeccable Loop is a Mac app, so impeccable loop connect needs a Mac. On Windows or Linux, run impeccable loop connect --mcp-only: it gives your agents the impeccable MCP server without Loop.".into();
+    }
     let connected = installed_specs(OWNER).is_ok_and(|found| !found.committed.is_empty());
     if connected {
         format!(
@@ -2156,6 +2165,17 @@ mod tests {
         assert!(!record.exists(), "no earlier record: none is left behind");
         restore_record(&dir, "claude", None).unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_a_mac_connect_points_at_mcp_only_not_the_mac_only_install() {
+        // Catches plain `loop connect` on Windows or Linux telling people to run
+        // `loop install`, which refuses anywhere but macOS.
+        let helper = Path::new("/nowhere/Impeccable Loop.app/helper");
+        let off = missing_loop_on(helper, false);
+        assert!(off.contains("impeccable loop connect --mcp-only"), "{off}");
+        assert!(!off.contains("loop install"), "{off}");
+        assert!(missing_loop_on(helper, true).contains("impeccable loop install"));
     }
 }
 
