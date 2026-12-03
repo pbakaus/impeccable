@@ -233,7 +233,15 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
     // drop a rotated refresh token the service already spent.
     // A busy sign-in (another command mid-refresh) skips this upload rather
     // than holding detect on the lock.
-    let Ok(token) = session.access_token_within(std::time::Duration::ZERO) else {
+    // Check even when the token is fresh: a prior step may already have
+    // refreshed it, but another sign-in step still owns this account.
+    let store = crate::store::Store::new(&account);
+    let Ok(lock) = store.lock_for(std::time::Duration::ZERO) else {
+        return synced;
+    };
+    let token = session.access_token_locked(&lock);
+    drop(lock);
+    let Ok(token) = token else {
         if !quiet { io.err("Not saved to Impeccable: your sign-in could not be renewed. Run npx impeccable login.\n"); }
         return synced;
     };
