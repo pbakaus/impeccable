@@ -367,7 +367,7 @@ else
     check "loop: the person answers it on the web" '[ "${answer%% *}" = answered ]'
     info "loop: web said: ${answer:-nothing}; took $((SECONDS - t2)) s"
     check "loop: the agent's wait hears the answer" '[ -n "$heard_at" ]'
-    answered_at=$(jq -r '[.. | objects | (.answeredAt? // .answered_at? // .at?) // empty | strings] | first // empty' <<<"$waited" 2>/dev/null)
+    answered_at=$(jq -r '[.. | objects | .answeredAt? // empty | strings] | first // empty' <<<"$waited" 2>/dev/null)
     info "loop: the wait's reply has fields $(jq -c '[.. | objects | keys[]] | unique' <<<"$waited" 2>/dev/null | cut -c1-300)"
     if [ -n "$heard_at" ] && [ -n "$answered_at" ]; then
       info "loop: the agent heard $(awk -v a="$(date -u -d "$answered_at" +%s.%N)" -v b="$heard_at" 'BEGIN{printf "%.1f", b-a}') s after the answer was saved"
