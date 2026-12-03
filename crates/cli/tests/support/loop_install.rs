@@ -16,7 +16,8 @@ fn platform_refuses_non_macos() {
     );
     assert!(check_platform("macos").is_ok());
     // Arguments are read before the platform check: usage is the same everywhere, and only real work is macOS-only.
-    let io = Io::stdio();
+    // A scratch home whose cached sign-in offer says closed (as production before launch): no network, no real home.
+    let (io, home) = offer_io("closed", false);
     assert!(run_inner(&["bogus".into()], &io, "", "linux")
         .unwrap_err()
         .starts_with("Usage: impeccable loop"));
@@ -27,6 +28,32 @@ fn platform_refuses_non_macos() {
         run_inner(&["install".into()], &io, "", "linux").unwrap_err(),
         "Impeccable Loop is only available on macOS."
     );
+    let _ = fs::remove_dir_all(home);
+}
+
+/// An Io on a scratch IMPECCABLE_HOME whose cached sign-in offer is `offered`, current for the day.
+fn offer_io(tag: &str, offered: bool) -> (Io, PathBuf) {
+    let home = std::env::temp_dir().join(format!("impeccable-loop-offer-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let env: std::collections::HashMap<String, String> = [("IMPECCABLE_HOME".to_string(), home.display().to_string())].into();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    fs::create_dir_all(account.dir()).unwrap();
+    fs::write(account.dir().join("sign-in-offered"), format!("{} 9999999999\n", u8::from(offered))).unwrap();
+    let (io, _captured) = Io::captured("", home.clone(), env);
+    (io, home)
+}
+
+// Catches (REN-2886) a person off macOS told only "macOS only", with no word that their agents can still use
+// Impeccable, and that line shown before sign-in opens.
+#[test]
+fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
+    let (io, home) = offer_io("open", true);
+    // Production's account: the Loop page's address comes from its app.
+    assert_eq!(
+        run_inner(&["install".into()], &io, "", "windows").unwrap_err(),
+        "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
+    );
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]

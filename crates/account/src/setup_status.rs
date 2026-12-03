@@ -9,6 +9,9 @@ use crate::{
 };
 use impeccable_common::Io;
 use serde_json::Value;
+/// What signing in brings, under signed-out `status` while sign-in is offered.
+pub(crate) const SIGN_IN_BRINGS: &str = "Signing in saves your taste and critiques across projects, and brings your agents' questions to Loop.";
+
 
 const PATH: &str = "/cli/v1/setup";
 /// The project this folder is, sent in a header so no log carries it.
@@ -202,6 +205,11 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
         }
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
             io.err("Not signed in. Run npx impeccable login.\n");
+            // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
+            // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
+            if crate::sign_in_offered_at_boot(io) {
+                io.err(&format!("{SIGN_IN_BRINGS}\n"));
+            }
             return 1;
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {

@@ -5617,9 +5617,19 @@ pub fn check_text_occlusion_dom(dom: &dyn Dom) -> Vec<ElFinding> {
             } else {
                 (a.el, b.el)
             };
+            if effective_opacity_dom(dom, top) <= 0.02 {
+                continue;
+            }
+            // Measure `top`'s opacity relative to the shared parent: two opaque
+            // cards inside a faded parent (e.g. `opacity: 0.6`) still composite
+            // opaquely over each other before the group fades.
+            let top_own_opacity = {
+                let v = parse_float(&dom.style(top, "opacity"));
+                if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 }
+            };
             let cover_bg_alpha = parse_any_color(Some(&dom.style(top, "backgroundColor")))
                 .map_or(0.0, |c| c.alpha_or_one());
-            if effective_opacity_dom(dom, top) * cover_bg_alpha <= 0.6 {
+            if top_own_opacity * cover_bg_alpha <= 0.6 {
                 continue;
             }
             // A clip or a mask can take away the very part of the box that
@@ -8922,6 +8932,31 @@ mod tests {
         assert!(hits.is_empty(), "combined alpha 0.5625 cover: {hits:?}");
         let (hits, quotes) = run(&[], &[("opacity", "0.85"), ("backgroundColor", "rgba(255, 255, 255, 0.85)")]);
         assert_eq!(hits, vec![Some(quotes[0])], "combined alpha 0.7225 cover still flags");
+        // Two opaque sibling cards inside a faded shared parent (`opacity: 0.6`)
+        // still paint opaquely over each other before the parent group fades.
+        let mut d = FakeDom::new();
+        let (_h, body) = d.with_page();
+        let row = d.add(Some(body), "div");
+        d.set_styles(row, OCCLUSION_BASE);
+        d.set_styles(row, &[("opacity", "0.6")]);
+        d.set_rect(row, 0.0, 0.0, 600.0, 200.0);
+        let mut group_quotes = Vec::new();
+        for x in [0.0, 200.0] {
+            let c = d.add(Some(row), "article");
+            d.set_styles(c, OCCLUSION_BASE);
+            d.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
+            d.set_rect(c, x, 0.0, 260.0, 100.0);
+            let p = d.add(Some(c), "p");
+            d.add_text(p, "A quote that runs the width of its card");
+            d.set_styles(p, OCCLUSION_BASE);
+            d.set_styles(p, &[("fontSize", "14px"), ("lineHeight", "20px")]);
+            d.set_rect(p, x + 10.0, 10.0, 240.0, 40.0);
+            d.el_mut(p).text_line_rects = Some(vec![Rect::from_xywh(x + 10.0, 10.0, 240.0, 20.0), Rect::from_xywh(x + 10.0, 30.0, 240.0, 20.0)]);
+            group_quotes.push(p);
+        }
+        mark_body_descendants(&mut d);
+        let group_hits: Vec<_> = check_text_occlusion_dom(&d).iter().map(|f| f.el).collect();
+        assert_eq!(group_hits, vec![Some(group_quotes[0])], "opaque cards inside opacity: 0.6 parent still flag");
     }
 
     /// A static card opens no stacking context, so a quote inside it at

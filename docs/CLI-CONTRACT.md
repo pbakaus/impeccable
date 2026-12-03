@@ -2526,7 +2526,12 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service's answer as it came. Exit 1, with one line on stderr, when not
   signed in, when the service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
-  `places` list.
+  `places` list. Signed out, while the day's cached sign-in offer
+  (`impeccable_sign_in_offered`) is open, a second stderr line says what signing
+  in brings: `Signing in saves your taste and critiques across projects, and
+  brings your agents' questions to Loop.` It never waits on the network for this:
+  a missing or stale cache reads as closed and is refreshed in the background, as
+  `context`'s boot does.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -2794,7 +2799,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   connected. With any other argument (`--taste`, `--no-taste`, another verb) it
   exits 1 with usage.
 - Both commands open the installed app unless `--no-open` is passed. Other
-  platforms exit non-zero. Downloads require HTTPS, with local HTTP permitted
+  platforms exit non-zero with `Impeccable Loop is only available on macOS.`,
+  and, while the day's cached sign-in offer is open, a second line naming
+  `npx impeccable loop connect --mcp-only`, with questions answered on the account's Loop page (`<app>/-/loop`, such as `https://app.impeccable.style/app/-/loop`; named without an address for a service with no app). Downloads require HTTPS, with local HTTP permitted
   only for `localhost` or `127.0.0.1` fixture servers via `IMPECCABLE_DOWNLOAD_BASE`.
 - SHA-256 pins in `crates/cli/loop-checksums.txt` are compiled into the engine.
   Missing pins or mismatches fail closed before extraction. The initial empty
