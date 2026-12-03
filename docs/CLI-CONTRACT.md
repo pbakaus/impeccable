@@ -2779,6 +2779,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   only that macOS is blocking Loop and to run `impeccable loop update`.
   The JSON form is `{loop:{installed, version, blocked}, agents:[{agent, label, detected,
   mcp, hooks, instruction, connected}]}`.
+- Without Loop's helper in `~/Applications`, `impeccable loop connect` changes nothing and exits 1. On macOS the error names `impeccable loop install`. On Windows and Linux, where `loop install` refuses, it says Loop is a Mac app and names `impeccable loop connect --mcp-only`.
 - `impeccable loop connect --agent claude|codex|cursor|copilot|opencode` connects only that agent. Its text
   report keeps the sign-in and follow-up lines. An agent CLI's own output goes
   to stderr, so stdout carries the report or the one JSON object and nothing else.
