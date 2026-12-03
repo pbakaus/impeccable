@@ -227,7 +227,9 @@ impl std::io::Read for OpenFor {
 }
 
 /// Signed out, but slow to say so (a refresh the service then refuses).
-struct SlowlySignedOut;
+/// A sign-in the service has stopped taking (a scope it lacks), answering only after the start's wait, with a kept
+/// list from before as `Service` keeps one.
+struct SlowlySignedOut(Mutex<Option<Value>>);
 impl Upstream for SlowlySignedOut {
     fn call(&self, _: &Value) -> Result<Value, Failure> {
         std::thread::sleep(Duration::from_millis(500));
@@ -235,6 +237,36 @@ impl Upstream for SlowlySignedOut {
     }
     fn sign_in(&self) -> Result<(), String> {
         Ok(())
+    }
+    fn signed_in_as(&self) -> Option<u64> {
+        Some(1)
+    }
+    fn kept(&self, _: &str) -> Option<Value> {
+        self.0.lock().unwrap().clone()
+    }
+    fn keep(&self, _: &str, result: &Value, _: Option<u64>) {
+        *self.0.lock().unwrap() = Some(result.clone());
+    }
+}
+
+/// Lines with a pause before each after the first, then input held open for `hold`.
+struct Paced(Vec<Vec<u8>>, Duration, Duration, bool);
+impl std::io::Read for Paced {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            if !std::mem::replace(&mut self.3, true) {
+                std::thread::sleep(self.2);
+            }
+            return Ok(0);
+        }
+        if self.3 {
+            std::thread::sleep(self.1);
+        }
+        self.3 = true;
+        let line = self.0.remove(0);
+        buf[..line.len()].copy_from_slice(&line);
+        self.3 = !self.0.is_empty();
+        Ok(line.len())
     }
 }
 
@@ -246,10 +278,26 @@ fn a_late_sign_out_still_offers_the_sign_in() {
     let input = std::io::BufReader::new(OpenFor(std::io::Cursor::new(lines.into_bytes()), Duration::from_millis(1500)));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
-    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut), None, None, limits);
+    let old = json!({ "tools": [{ "name": "taste.get" }] });
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut(Mutex::new(Some(old)))), None, None, limits);
     let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(frames[0]["id"], 2);
     assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+}
+
+// Catches (REN-2878, Greptile on the 4.13.1 release PR) a late "sign in first" thrown away: the agent heard its tools
+// changed, but its next list, slow again, still read the older list and never offered the sign-in tool.
+#[test]
+fn the_next_list_after_a_late_sign_out_offers_the_sign_in() {
+    let list = |id: u64| format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes();
+    let input = std::io::BufReader::new(Paced(vec![list(2), list(3)], Duration::from_millis(900), Duration::from_millis(1500), false));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    let old = json!({ "tools": [{ "name": "taste.get" }] });
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut(Mutex::new(Some(old)))), None, None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let second = frames.iter().find(|f| f["id"] == 3).expect("the second list is answered");
+    assert_eq!(second["result"]["tools"][0]["name"], SIGN_IN_TOOL, "{frames:?}");
 }
 
 /// An upload held for a sign-in: the first call is refused, then the reservation names somewhere to send the bytes,
