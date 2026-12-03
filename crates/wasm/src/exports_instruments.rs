@@ -78,4 +78,32 @@ mod tests {
         assert!(measure_align_json("not json", target).contains("facts did not parse"));
         snapshot_clear();
     }
+
+    /// REN-2053: over the snapshot the extension captures, a password field's value attribute (the one-time code's,
+    /// the card number's) never reaches the Measurement the agent reads, even with the field the one that's off.
+    #[test]
+    fn a_secret_fields_value_never_reaches_the_measurement() {
+        let snapshot = r#"{
+          "v": 1, "innerWidth": 1280, "innerHeight": 800,
+          "styleProps": ["display", "backgroundColor"], "strings": ["block", "rgb(240, 240, 244)", "rgba(0, 0, 0, 0)"],
+          "documentElement": 1, "body": 2,
+          "els": [
+            {"t":"HTML","c":[2],"s":[0,2],"r":[0,0,1280,800]},
+            {"t":"BODY","p":1,"c":[3,4,5],"s":[0,2],"r":[0,0,1280,800]},
+            {"t":"INPUT","p":2,"c":[],"a":[["type","text"],["autocomplete","cc-number"],["value","4242424242424242"]],"s":[0,1],"r":[100,0,240,40]},
+            {"t":"INPUT","p":2,"c":[],"a":[["type","text"],["autocomplete","one-time-code"],["value","918273"]],"s":[0,1],"r":[100,60,240,40]},
+            {"t":"INPUT","p":2,"c":[],"a":[["type","password"],["value","hunter2-secret"]],"s":[0,1],"r":[102,120,240,40]}
+          ]
+        }"#;
+        let target = r#"{"url":"https://example.test/","viewport":{"w":1280,"h":800},"document":{"w":1280,"h":800}}"#;
+        assert_eq!(snapshot_load(snapshot), 5);
+        let out = measure_align_json("{}", target);
+        snapshot_clear();
+        let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(m["findings"].as_array().map(Vec::len), Some(1), "{m:#}");
+        assert_eq!(m["findings"][0]["subject"]["label"], "input");
+        for value in ["4242424242424242", "918273", "hunter2-secret"] {
+            assert!(!out.contains(value), "{value} leaked: {out}");
+        }
+    }
 }

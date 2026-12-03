@@ -2608,6 +2608,33 @@ mod tests {
         let _ = off;
     }
 
+    /// REN-2053: an agent reads these findings through the extension's bridge. A password, card or one-time-code
+    /// field's value is never a finding's label (label_of reads aria-label, alt or text content, never a value), nor
+    /// anywhere else in the Measurement, whether the field is the one that's off or the one it should meet.
+    #[test]
+    fn a_secret_fields_value_is_never_in_a_finding() {
+        let fields = [("password", "current-password", "hunter2-secret"), ("text", "cc-number", "4242424242424242"), ("text", "one-time-code", "918273")];
+        for off in 0..fields.len() {
+            let (mut d, body) = page();
+            for (k, (kind, autocomplete, value)) in fields.iter().enumerate() {
+                let x = if k == off { 102.0 } else { 100.0 };
+                let input = d.add(Some(body), "input");
+                d.set_rect(input, x, k as f64 * 60.0, 240.0, 40.0);
+                d.set_style(input, "backgroundColor", "rgb(240, 240, 244)");
+                d.set_attr(input, "type", kind).set_attr(input, "autocomplete", autocomplete).set_attr(input, "value", value);
+            }
+            let m = run(&d);
+            assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+            let f = &m.findings[0];
+            assert_eq!(f.subject.label, "input", "the off field is measured, labelled by its tag");
+            assert_eq!(f.anchor.as_ref().map(|a| a.label.as_str()), Some("input"));
+            let all = serde_json::to_string(&m).unwrap();
+            for (_, _, value) in fields {
+                assert!(!all.contains(value), "{value} leaked: {all}");
+            }
+        }
+    }
+
     #[test]
     fn exact_and_far_offsets_pass() {
         let (mut d, body) = page();

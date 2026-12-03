@@ -10,7 +10,11 @@
 // controlled at the agent (the decider, 15 Nov). What stays out of reach whatever the agent asks: our own pages
 // (guard.js `isOwnPage`), other tabs, other origins' top documents, password, card and one-time-code keys
 // (driver.js `typable`), a secret field in any picture, scripts of its own (no `evaluate`, no `cdp`), files, and
-// downloads. The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
+// downloads. `browser_look align` and `view` only read, and only the agent's own tab: align measures a capture under
+// the detector's caps (30,000 elements, 48 MB) and labels findings by aria-label, alt or text, never a field's value;
+// its icon pixels are read from images already drawn, a cross-origin one refusing the read; a view is drawn over the
+// agent's own covered screenshot, never Chrome's capture of the tab in front.
+// The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
 import { AGENT, DEVICES, ops, stopOpening, walk, hooks } from './driver.js';
 import { askSite } from './control.js';
@@ -29,6 +33,7 @@ const LOAD_MS = 30_000;
 /** What one answer may carry back: every listed byte costs the agent's every turn. */
 const TREE_CHARS = 12_000;
 const FILM_FRAMES = 6;
+const ALIGN_FINDINGS = 20;
 
 /** The relay's port, while Chrome keeps the host running. */
 let port = null;
@@ -312,7 +317,42 @@ async function look(args) {
     return value ? text(JSON.stringify(value)) : refused('Nothing is at that point.');
   }
   if (kind === 'filmstrip') return filmstrip(Math.min(5, Math.max(0.5, Number(args.seconds) || 2)));
+  if (kind === 'align') {
+    const measured = await globalThis.impeccableLooks?.align(walk.tabId).catch(() => null);
+    return measured?.ok ? text(JSON.stringify(alignAnswer(measured.measurement))) : refused(UNMEASURED);
+  }
+  if (kind === 'view') {
+    const name = String(args.view ?? '');
+    if (!VIEWS.includes(name)) return refused(`view needs a view: ${VIEWS.join(', ')}.`);
+    // The agent's own picture, its secret fields covered (or none at all): never Chrome's capture of whatever tab
+    // is in front.
+    const { data } = (await ops.screenshot({ format: 'png' })).value;
+    const drawn = await globalThis.impeccableLooks?.view(walk.tabId, name, `data:image/png;base64,${data}`).catch(() => null);
+    return drawn?.ok ? image(drawn.data, 'image/jpeg') : refused(UNMEASURED);
+  }
   return refused(`browser_look has no kind ${String(kind).slice(0, 30)}.`);
+}
+
+/** The views `browser_look view` draws: those of the CLI's `shot --view`. */
+const VIEWS = ['squint', 'gray', 'notan', 'weight', 'mirror', 'guides', 'boxes', 'gaps'];
+/** A page past the capture's caps (30,000 elements, 48 MB), or one that didn't answer. */
+const UNMEASURED = 'Couldn’t measure this page.';
+/**
+ * The align Measurement as the agent reads it: the CLI's `measure align --json` keys, each finding's element, the edge
+ * that's off by how many px and which way, what it should meet and why; no crops, marks or boxes. The first
+ * ALIGN_FINDINGS, then how many more of each check.
+ */
+export function alignAnswer(m) {
+  const findings = Array.isArray(m?.findings) ? m.findings : [];
+  const who = (s) => (s ? { selector: s.selector, label: s.label } : undefined);
+  // The CLI's `fix` names the subject's selector again: only how far and which way.
+  const shown = findings.slice(0, ALIGN_FINDINGS).map((f) => ({
+    check: f.check, summary: f.summary, ...(f.fix ? { fix: { px: f.fix.px, direction: f.fix.direction } } : { measure: { value: f.measure?.value, unit: f.measure?.unit } }),
+    subject: who(f.subject), anchor: who(f.anchor), why: f.why,
+  }));
+  const more = {};
+  for (const f of findings.slice(ALIGN_FINDINGS)) more[f.check] = (more[f.check] ?? 0) + 1;
+  return { schema: m?.schema, instrument: 'align', findings: shown, ...(findings.length > ALIGN_FINDINGS ? { more } : {}) };
 }
 
 /** A motion filmstrip: stills across `seconds`, as one contact sheet of three by two, oldest first. */

@@ -844,6 +844,7 @@ dependencies = [
  "impeccable-core",
  "impeccable-detect",
  "impeccable-html",
+ "impeccable-shot",
  "impeccable-wasm",
  "serde_json",
  "wasm-bindgen",
