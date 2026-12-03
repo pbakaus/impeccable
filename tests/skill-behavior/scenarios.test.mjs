@@ -83,8 +83,26 @@ const UTILITY_ROUTES = [
 ];
 
 function utilityRouted(trace, utility) {
+  // A verb counts only when it ran and succeeded: a usage error or command-not-found is not the utility.
   return (utility.reference != null && fileLoaded(trace, utility.reference))
-    || trace.bashCommands.some((command) => utility.verb.test(command));
+    || trace.bashCommands.some((command, i) => utility.verb.test(command) && /^exit=0\b/.test(trace.bashOutputs[i] ?? ''));
+}
+
+/**
+ * These turns get a real shell, and pin also writes to the user's global OpenCode commands when Impeccable is
+ * installed there. Point every home and config root the engine reads into the throwaway workspace, so a run
+ * never touches the developer's own setup.
+ */
+function isolatedHomeEnv(workspace) {
+  const home = path.join(workspace, '.test-home');
+  fs.mkdirSync(path.join(home, '.config'), { recursive: true });
+  return {
+    HOME: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    OPENCODE_CONFIG_DIR: path.join(home, '.config', 'opencode'),
+    IMPECCABLE_HOME: path.join(home, '.impeccable'),
+    IMPECCABLE_CREDENTIAL_STORE: 'file',
+  };
 }
 
 const VERBOSE = process.env.IMPECCABLE_SKILL_BEHAVIOR_VERBOSE === '1';
@@ -199,7 +217,8 @@ it('scenario 24 helpers: a part read after scoring or after the first write is a
 
 it('scenario 26 helpers: a utility counts as routed by its reference or its verb, nothing else', () => {
   const route = (id) => UTILITY_ROUTES.find((u) => u.id === id);
-  const trace = (calls = [], bash = []) => ({ toolCalls: calls, bashCommands: bash });
+  const trace = (calls = [], bash = [], exits = bash.map(() => 0)) =>
+    ({ toolCalls: calls, bashCommands: bash, bashOutputs: exits.map((code) => `exit=${code}\nstdout:\n`) });
   const read = (file) => ({ name: 'read', loadedFiles: [`.claude/skills/impeccable/reference/${file}`] });
   assert.ok(utilityRouted(trace([read('doctor.md')]), route('doctor')));
   assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable doctor']), route('doctor')));
@@ -210,6 +229,10 @@ it('scenario 26 helpers: a utility counts as routed by its reference or its verb
   assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin audit']), route('pin')));
   assert.ok(!utilityRouted(trace([read('audit.md')]), route('pin')));
   assert.ok(!utilityRouted(trace([read('hooks.md')], ['.claude/skills/impeccable/scripts/impeccable context']), route('foundations')));
+  // The verb ran but failed (command not found, usage error): not routed.
+  assert.ok(!utilityRouted(trace([], ['impeccable pin pin audit'], [127]), route('pin')));
+  assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable hooks off'], [1]), route('hooks')));
+  assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin audit', '.claude/skills/impeccable/scripts/impeccable pin pin audit'], [1, 0]), route('pin')));
 });
 
 for (const modelId of resolveModelList()) {
@@ -1154,6 +1177,7 @@ for (const modelId of resolveModelList()) {
         try {
           const { trace, text } = await runTurn({
             contextOnlyBash: false,
+            env: isolatedHomeEnv(workspace),
             checkpoint: (trace) => utilityRouted(trace, utility),
             workspace,
             model,
