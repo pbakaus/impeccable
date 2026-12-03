@@ -3724,5 +3724,90 @@ body { background-color: hsl(var(--background)); }
             !bd_res.changed,
             "full-bleed sibling backdrop contradicting body bg must skip instead of picking dark-on-dark text-primary: {bd_out}"
         );
+
+        // 6. Greptile PR #1846 regressions:
+        // (a) Scoped override of `:root` custom property (`.panel { --ink: 0 0% 100%; }`)
+        //     must make `--ink` ambiguous rather than reading global black.
+        let scoped_var_html = r#"<!doctype html><html><head><style>
+:root { --ink: 0 0% 0%; }
+body { background: #ffffff; }
+.panel { background: #ffffff; --ink: 0 0% 100%; }
+.grad-child {
+  color: hsl(var(--ink));
+  background-image: linear-gradient(90deg, #e2e8f0, #cbd5e1);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+</style></head><body><div class="panel"><span class="grad-child">Hi</span></div></body></html>"#;
+        let (sv_out, sv_res) = process_source(scoped_var_html, "scoped-var.html", "html", Some(&grad_only));
+        assert!(!sv_res.changed, "scoped --ink override must prevent trusting :root black ink: {sv_out}");
+
+        // (b) `.text-primary` overridden under dark media query must NOT emit `text-primary`.
+        let themed_tw_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #cbd5e1; }
+.text-primary { color: #111111; }
+@media (prefers-color-scheme: dark) {
+  .text-primary { color: #ffffff; }
+}
+</style></head><body><h1><span class="bg-gradient-to-r from-primary to-slate-200 bg-clip-text text-transparent">Themed</span></h1></body></html>"#;
+        let (tt_out, tt_res) = process_source(themed_tw_html, "themed-tw.html", "html", Some(&grad_only));
+        assert!(
+            !tt_res.changed && !tt_out.contains("class=\"text-primary\""),
+            "conflicting @media .text-primary must not emit text-primary: {tt_out}"
+        );
+
+        // (c) Variable-backed `repeating-linear-gradient(...)` pattern fill must still be skipped.
+        let var_pattern_html = r#"<!doctype html><html><head><style>
+:root { --fill: repeating-linear-gradient(45deg, #000 0 2px, #fff 2px 4px); }
+body { background: #ffffff; color: #111111; }
+.striped-text {
+  background-image: var(--fill);
+  background-clip: text;
+  color: transparent;
+}
+</style></head><body><h1 class="striped-text">Pattern</h1></body></html>"#;
+        let (vp_out, vp_res) = process_source(var_pattern_html, "var-pattern.html", "html", Some(&grad_only));
+        assert!(!vp_res.changed, "var()-backed repeating pattern fill must be skipped: {vp_out}");
+
+        // (d) `opacity-100` on an `absolute inset-0` backdrop sibling must NOT be treated as
+        //     low-opacity (`opacity-10` prefix bug).
+        let opacity100_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; }
+</style></head><body>
+  <section class="relative">
+    <div class="absolute inset-0 opacity-100 bg-gradient-to-br from-[#020617] to-[#1e1b4b]"></div>
+    <div class="relative z-10">
+      <h1><span class="bg-gradient-to-r from-indigo-700 to-purple-300 bg-clip-text text-transparent">Dark</span></h1>
+    </div>
+  </section>
+</body></html>"#;
+        let (op_out, op_res) = process_source(opacity100_html, "opacity100.html", "html", Some(&grad_only));
+        assert!(!op_res.changed, "opacity-100 full-bleed backdrop sibling must block guessing white body bg: {op_out}");
+
+        // (e) Case-sensitive custom-property lookup: `--Brand` must NOT satisfy `var(--brand, ...)`.
+        let case_var_html = r#"<!doctype html><html><head><style>
+:root { --Brand: 0 0% 100%; }
+body { background: #09090b; color: #f8fafc; }
+.case-grad {
+  background-clip: text;
+  color: transparent;
+  background-image: linear-gradient(135deg, hsl(var(--brand, 32 95% 55%)), hsl(var(--brand, 32 95% 55%)));
+}
+.case-grad-two {
+  background-clip: text;
+  color: transparent;
+  background-image: linear-gradient(135deg, hsl(var(--brand, 32 95% 55%)), #38bdf8);
+}
+</style></head><body>
+  <h2><span class="case-grad">One</span></h2>
+  <h2><span class="case-grad-two">Two</span></h2>
+</body></html>"#;
+        let (cv_out, cv_res) = process_source(case_var_html, "case-var.html", "html", Some(&grad_only));
+        assert!(cv_res.changed, "case-grad-two should use var(--brand) fallback #f9941f, not --Brand #ffffff: {:?}", cv_res.skipped);
+        assert!(
+            !cv_out.contains("color: #ffffff"),
+            "--Brand must NOT match var(--brand): {cv_out}"
+        );
     }
 }

@@ -2697,22 +2697,32 @@ pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -
         let target_cls = format!(".text-{base}");
         let mut resolved: Option<Rgba> = None;
         for r in rules {
-            let matches_cls = split_top_level_commas(&r.selector)
-                .iter()
-                .any(|part| part.trim() == target_cls);
-            if !matches_cls {
+            // Check every rule referencing `.text-{base}` (including `.dark .text-primary` or
+            // `@media (prefers-color-scheme: dark) { .text-primary { ... } }`); if any rule
+            // gives `.text-{base}` a different or unresolvable color, refuse to emit `text-{base}`.
+            let mentions_cls = count_ident_occurrences(&r.selector, &target_cls) > 0;
+            if !mentions_cls {
                 continue;
             }
-            for d in r.decls.iter().rev() {
-                if d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw) {
-                    if let Some(c) = parse_color_with_rule_context(&d.value_raw, Some(r), rules) {
-                        resolved = Some(c);
-                        break;
+            for d in &r.decls {
+                if d.prop_lower != "color" || is_transparent_color_value(&d.value_raw) {
+                    continue;
+                }
+                let Some(c) = parse_color_with_rule_context(&d.value_raw, Some(r), rules) else {
+                    return None;
+                };
+                match resolved {
+                    None => resolved = Some(c),
+                    Some(prev) => {
+                        if (prev.r - c.r).abs() > 1.0
+                            || (prev.g - c.g).abs() > 1.0
+                            || (prev.b - c.b).abs() > 1.0
+                            || (prev.alpha_or_one() - c.alpha_or_one()).abs() > 0.02
+                        {
+                            return None;
+                        }
                     }
                 }
-            }
-            if resolved.is_some() {
-                break;
             }
         }
         resolved?
@@ -2723,30 +2733,6 @@ pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -
         color.a = Some(a);
     }
     Some(color)
-}
-
-fn is_theme_var_selector(sel: &str) -> bool {
-    let lower = sel.to_ascii_lowercase();
-    lower.contains(".dark")
-        || lower.contains(".light")
-        || lower.contains("[data-theme")
-        || lower.contains("[data-mode")
-        || lower.contains("[data-color-scheme")
-        || lower.contains(".theme-dark")
-        || lower.contains(".theme-light")
-        || lower.contains(".dark-theme")
-        || lower.contains(".light-theme")
-}
-
-fn is_global_var_selector(sel: &str) -> bool {
-    split_top_level_commas(sel).iter().any(|part| {
-        let p = part.trim().to_ascii_lowercase();
-        matches!(p.as_str(), ":root" | "html" | "body" | ":host" | "*")
-            || p.starts_with(":root[")
-            || p.starts_with("html[")
-            || p.starts_with("html.")
-            || is_theme_var_selector(&p)
-    })
 }
 
 fn normalize_css_var_value(raw: &str) -> String {
@@ -2768,21 +2754,20 @@ fn lookup_custom_prop_raw<'a>(
     rules: &'a [CssRuleSpan],
 ) -> CustomPropLookup<'a> {
     if let Some(local) = local_rule {
-        if let Some(d) = local.decls.iter().rev().find(|d| d.prop_lower == var_name) {
+        if let Some(d) = local.decls.iter().rev().find(|d| d.prop_raw == var_name) {
             let trimmed = d.value_raw.trim();
             if !trimmed.is_empty() {
                 return CustomPropLookup::Resolved(trimmed);
             }
         }
     }
-    let mut global_val: Option<(&'a str, String)> = None;
-    let mut global_ambiguous = false;
+    // Check EVERY rule (both global/theme and scoped component rules) with exact
+    // case-sensitive custom-property matching: if any scoped or theme rule overrides
+    // `var_name` with a different value, refuse to guess (`Ambiguous`).
+    let mut unique_val: Option<(&'a str, String)> = None;
     for r in rules {
-        if !is_global_var_selector(&r.selector) {
-            continue;
-        }
         for d in &r.decls {
-            if d.prop_lower != var_name {
+            if d.prop_raw != var_name {
                 continue;
             }
             let trimmed = d.value_raw.trim();
@@ -2790,35 +2775,8 @@ fn lookup_custom_prop_raw<'a>(
                 continue;
             }
             let norm = normalize_css_var_value(trimmed);
-            match &global_val {
-                None => global_val = Some((trimmed, norm)),
-                Some((_, prev_norm)) if *prev_norm != norm => {
-                    global_ambiguous = true;
-                }
-                _ => {}
-            }
-        }
-    }
-    if global_ambiguous {
-        return CustomPropLookup::Ambiguous;
-    }
-    if let Some((val, _)) = global_val {
-        return CustomPropLookup::Resolved(val);
-    }
-
-    let mut scoped_val: Option<(&'a str, String)> = None;
-    for r in rules {
-        for d in &r.decls {
-            if d.prop_lower != var_name {
-                continue;
-            }
-            let trimmed = d.value_raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let norm = normalize_css_var_value(trimmed);
-            match &scoped_val {
-                None => scoped_val = Some((trimmed, norm)),
+            match &unique_val {
+                None => unique_val = Some((trimmed, norm)),
                 Some((_, prev_norm)) if *prev_norm != norm => {
                     return CustomPropLookup::Ambiguous;
                 }
@@ -2826,7 +2784,7 @@ fn lookup_custom_prop_raw<'a>(
             }
         }
     }
-    match scoped_val {
+    match unique_val {
         Some((val, _)) => CustomPropLookup::Resolved(val),
         None => CustomPropLookup::NotFound,
     }
@@ -2891,7 +2849,7 @@ fn expand_css_vars_inner(
             Some(cp) => (&rest[..cp], Some(rest[cp + 1..close_rel].trim())),
             None => (&rest[..close_rel], None),
         };
-        let var_name = name_slice.trim().to_ascii_lowercase();
+        let var_name = name_slice.trim().to_string();
         if !var_name.starts_with("--") || visiting.iter().any(|v| v == &var_name) {
             return None;
         }
@@ -3150,14 +3108,14 @@ fn is_fullbleed_backdrop_sibling(sib: &StaticElement<'_>, rules: &[CssRuleSpan])
             has_abs = true;
         } else if tok == "inset-0" {
             has_inset0 = true;
-        } else if tok.starts_with("opacity-0")
-            || tok.starts_with("opacity-5")
-            || tok.starts_with("opacity-10")
-            || tok.starts_with("opacity-15")
-            || tok.starts_with("opacity-20")
-            || tok.starts_with("opacity-[0.0")
-            || tok.starts_with("opacity-[0.1")
-            || tok.starts_with("opacity-[0.2")
+        } else if matches!(
+            tok,
+            "opacity-0" | "opacity-5" | "opacity-10" | "opacity-15" | "opacity-20"
+        ) || tok
+            .strip_prefix("opacity-[")
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|n| n.parse::<f64>().ok())
+            .is_some_and(|o| o <= 0.25)
         {
             return false;
         } else if !tok.contains(':')
@@ -3748,10 +3706,13 @@ fn check_rule_gradient_text(
         return;
     }
     // Skip watermark, dot-pattern, or texture fills clipped to text (removing
-    // `color: transparent` turns a subtle dotted watermark into solid ink).
+    // `color: transparent` turns a subtle dotted watermark into solid ink),
+    // checking both raw declarations and resolved `var(--...)` gradient values.
     let has_pattern_fill = rule.decls.iter().any(|d| {
         if matches!(d.prop_lower.as_str(), "background" | "background-image") {
-            let lower = d.value_raw.to_ascii_lowercase();
+            let resolved = resolve_gradient_decl_value(&d.value_raw, rule, ctx.stylesheet_rules);
+            let check_val = resolved.as_deref().unwrap_or(&d.value_raw);
+            let lower = check_val.to_ascii_lowercase();
             lower.contains("url(")
                 || lower.contains("repeating-")
                 || (lower.contains("radial-gradient(")

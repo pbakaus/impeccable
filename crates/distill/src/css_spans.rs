@@ -19,6 +19,7 @@ pub struct CssDeclSpan {
     /// Byte span of the property name.
     pub prop_start: usize,
     pub prop_end: usize,
+    pub prop_raw: String,
     pub prop_lower: String,
     /// Byte span of the trimmed declaration value (excluding `!important` and `;`).
     pub value_start: usize,
@@ -239,7 +240,8 @@ fn parse_decl_list(
                 let prop_end_c = ts.token_end;
                 let prop_b0 = map.byte(prop_start_c);
                 let prop_b1 = map.byte(prop_end_c);
-                let prop_lower = css[prop_b0..prop_b1].to_ascii_lowercase();
+                let prop_raw = css[prop_b0..prop_b1].to_string();
+                let prop_lower = prop_raw.to_ascii_lowercase();
                 ts.next();
                 ts.skip_sc();
                 if ts.token_type != COLON {
@@ -334,6 +336,7 @@ fn parse_decl_list(
                     full_end: base_offset + map.byte(full_end_c),
                     prop_start: base_offset + prop_b0,
                     prop_end: base_offset + prop_b1,
+                    prop_raw,
                     prop_lower,
                     value_start: base_offset + val_start_b,
                     value_end: base_offset + val_end_b,
