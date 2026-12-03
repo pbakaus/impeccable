@@ -3048,4 +3048,182 @@ body { background: #090d16; color: #f8fafc; }
         let (m_out, m_res) = process_source(mixed_state_html, "mixed-state.html", "html", Some(&glow_only));
         assert!(!m_res.changed, "mixed-layer base shadow must revert when :hover keeps unresolved glow: {m_out}");
     }
+
+    #[test]
+    fn dark_glow_inset_glass_keyframes_and_trailing_comment_fixes() {
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // 1. Glassmorphism inset shadow (`0xDebabrata/commonplace` `.card` / `.suggestion`):
+        // standalone inset shadow next to `backdrop-filter: blur(...)` + translucent gradient fill
+        // must NOT be stripped as a neon glow.
+        let glass_inset_html = r#"<!doctype html><html><head><style>
+body { background: #0b1220; color: #f8fafc; }
+.card {
+  /* Glass effect */
+  background: linear-gradient(180deg, rgba(79, 98, 121, 0.4698) 0%, rgba(79, 98, 121, 0.58) 100%);
+  box-sizing: border-box;
+  box-shadow: inset 0px 0px 50px rgba(10, 129, 171, 0.25);
+  backdrop-filter: blur(50px);
+  border-radius: 10px;
+}
+.plain-inset {
+  background: #102030;
+  border: 1px solid #334155;
+  box-shadow: inset 0 0 36px rgba(10, 129, 171, 0.35);
+}
+.glass-outer-plus-inset {
+  background: rgba(79, 98, 121, 0.45);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 0 28px rgba(0, 255, 255, 0.5), inset 0 0 40px rgba(10, 129, 171, 0.25);
+}
+.neon-border {
+  border: 1px solid oklch(0.7 0.21 302 / 0.45);
+  box-shadow: oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset, oklch(0.7 0.21 302 / 0.18) 0px 0px 22px;
+}
+</style></head><body>
+  <div class="card">Glass</div>
+  <div class="plain-inset">Recessed</div>
+  <div class="glass-outer-plus-inset">Glass + outer glow</div>
+  <article class="neon-border bg-card/70 backdrop-blur">Neon border</article>
+</body></html>"#;
+        let (g_out, g_res) = process_source(glass_inset_html, "glass-inset.html", "html", Some(&glow_only));
+        assert!(g_res.changed, "expected outer glows on .glass-outer-plus-inset and .neon-border to be removed");
+        assert!(
+            g_out.contains("box-shadow: inset 0px 0px 50px rgba(10, 129, 171, 0.25);"),
+            "glassmorphism inset shadow must be preserved: {g_out}"
+        );
+        assert!(
+            g_out.contains("box-shadow: inset 0 0 36px rgba(10, 129, 171, 0.35);"),
+            "standalone inset shadow with no outer glow must be preserved: {g_out}"
+        );
+        assert!(
+            g_out.contains("box-shadow: inset 0 0 40px rgba(10, 129, 171, 0.25);"),
+            "glass surface must keep its inset shadow even when outer glow is stripped: {g_out}"
+        );
+        assert!(
+            !g_out.contains("0 0 28px rgba(0, 255, 255, 0.5)"),
+            "outer glow on glass card should still be stripped: {g_out}"
+        );
+        assert!(
+            !g_out.contains("0px 0px 24px inset") && !g_out.contains("0px 0px 22px"),
+            ".neon-border must still strip both outer and inset halos while preserving border: {g_out}"
+        );
+
+        // 2. Paired `:hover` animation resolving to `@keyframes` glow (`bengoEOZZ/portfolio`):
+        // `.btn:hover .btnText` runs `superTextGlitch` which paints cyan `text-shadow` glows,
+        // so removing the base `.btnText` glow must be skipped/reverted.
+        // Meanwhile a `:hover` animation that only transforms (no shadow/glow) must NOT block removal.
+        let kf_hover_html = r#"<!doctype html><html><head><style>
+body { background: #050816; color: #ffffff; }
+.btnText {
+  color: #ffffff;
+  text-shadow:
+    0 0 1.25rem rgba(0, 255, 255, 1); /* 20px -> rem */
+}
+.btn:hover .btnText {
+  animation: superTextGlitch 1.5s linear infinite;
+}
+@keyframes superTextGlitch {
+  0% { text-shadow: 0 0 1.25rem rgba(0, 255, 255, 1); }
+  80% { text-shadow: 0.25rem 0.125rem 0 rgba(255, 0, 0, 1), 0 0 5rem rgba(255, 255, 0, 1); }
+}
+.iconBadge {
+  border: 1px solid #38bdf8;
+  box-shadow: 0 0 24px rgba(0, 255, 255, 0.7);
+}
+.btn:hover .iconBadge {
+  animation: superIconGlitch 1.5s linear infinite;
+}
+@keyframes superIconGlitch {
+  0% { filter: drop-shadow(0 0 2rem rgba(0, 255, 255, 1)); }
+}
+.plainTitle {
+  color: #ffffff;
+  text-shadow: 0 0 1.25rem rgba(0, 255, 255, 1); /* 20px -> rem */
+}
+.btn:hover .plainTitle {
+  animation: nudge 0.3s ease;
+}
+@keyframes nudge {
+  50% { transform: translateY(-2px); }
+}
+</style></head><body>
+  <button class="btn">
+    <span class="btnText">Home</span>
+    <span class="iconBadge">Go</span>
+    <span class="plainTitle">Docs</span>
+  </button>
+</body></html>"#;
+        let (k_out, k_res) = process_source(kf_hover_html, "kf-hover.html", "html", Some(&glow_only));
+        assert!(k_res.changed, "non-glow @keyframes hover should still allow .plainTitle cleanup");
+        assert!(
+            k_out.contains("0 0 1.25rem rgba(0, 255, 255, 1); /* 20px -> rem */\n}"),
+            ".btnText base glow paired with @keyframes superTextGlitch must be kept intact: {k_out}"
+        );
+        assert!(
+            k_out.contains("box-shadow: 0 0 24px rgba(0, 255, 255, 0.7);"),
+            ".iconBadge base glow paired with @keyframes drop-shadow glow must be kept intact: {k_out}"
+        );
+        assert!(
+            k_res.skipped.iter().any(|s| s.snippet.contains(".btnText") && s.reason.contains("@keyframes")),
+            "expected @keyframes skip reason for .btnText: {:?}",
+            k_res.skipped
+        );
+        assert!(
+            !k_out.contains(".plainTitle {\n  color: #ffffff;\n  text-shadow:"),
+            ".plainTitle glow with transform-only hover animation should be removed: {k_out}"
+        );
+
+        // 3. Trailing same-line comments on removed declarations + multi-line layer comments
+        // + ancestor-state pair annotation (`bengoEOZZ/portfolio` `Briefcase.module.css`).
+        let comments_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.briefcaseLabel {
+  color: #d4af37;
+  text-shadow:
+    0 0 0.75rem rgba(212, 175, 55, 0.6),       /* 12px -> rem */
+    0 0 0.375rem rgba(244, 228, 188, 0.6),     /* 6px -> rem */
+    0 0.0625rem 0.25rem #000;                  /* 1px 4px -> rem */
+}
+.briefcase:hover .briefcaseLabel {
+  color: #f4e4bc;
+  text-shadow:
+    0 0 0.75rem rgba(244, 228, 188, 0.9),      /* 12px -> rem */
+    0 0 0.375rem rgba(255, 215, 0, 0.6);       /* 6px -> rem */
+}
+.inlineRule { text-shadow: 0 0 20px rgba(0, 255, 255, 0.9); /* keep next */ color: #ffffff; }
+.inlineEnd { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 0.9); /* drop end */ }
+</style></head><body>
+  <div class="briefcase"><span class="briefcaseLabel">Work</span></div>
+  <span class="inlineRule">A</span>
+  <span class="inlineEnd">B</span>
+</body></html>"#;
+        let (cm_out, cm_res) = process_source(comments_html, "comments.html", "html", Some(&glow_only));
+        assert!(cm_res.changed, "expected dark-glow cleanup on comments fixture");
+        assert!(
+            !cm_out.contains("/* 6px -> rem */") && !cm_out.contains("/* 12px -> rem */"),
+            "removed declarations and stripped layers must not leave orphaned inline comments: {cm_out}"
+        );
+        assert!(
+            cm_out.contains("0 0.0625rem 0.25rem #000;"),
+            "neutral text-shadow drop shadow must be preserved: {cm_out}"
+        );
+        assert!(
+            cm_out.contains("/* keep next */ color: #ffffff;"),
+            "comment before a surviving same-line declaration must be preserved: {cm_out}"
+        );
+        assert!(
+            !cm_out.contains("/* drop end */"),
+            "trailing comment before `}}` on single-line rule should be dropped with its declaration: {cm_out}"
+        );
+        assert!(
+            cm_res
+                .edits
+                .iter()
+                .any(|e| e.detail.contains("[paired .briefcase:hover .briefcaseLabel glow also removed]")),
+            "ancestor-state pair must annotate paired hover removal: {:?}",
+            cm_res.edits
+        );
+    }
 }
