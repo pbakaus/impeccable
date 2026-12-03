@@ -55,10 +55,11 @@ fn strip_root(path: &Path, root: &Path) -> Option<String> {
     })
 }
 
-/// Path a finding should be reported at: relative to `GITHUB_WORKSPACE` when
-/// that is a prefix, else relative to cwd. URLs and empty paths stay as given.
+/// Path a finding should be reported at: relative to `workspace` when that is
+/// a prefix, else relative to cwd. URLs and empty paths stay as given.
 ///
-/// Shared by `--github` and `--sarif`.
+/// Shared by `--github` and `--sarif` (`GITHUB_WORKSPACE`) and `--gitlab`
+/// (`CI_PROJECT_DIR`).
 pub fn annotation_file(file: &str, cwd: &str, workspace: Option<&str>) -> String {
     if file.is_empty() || file.contains("://") {
         return file.replace('\\', "/");
