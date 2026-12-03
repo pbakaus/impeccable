@@ -63,7 +63,25 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
         let err = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
         assert!(err.contains("loop connect --mcp-only"), "{verb:?}: {err}");
     }
-    let _ = fs::remove_dir_all(home);
+    // Catches (#1850 review) the --json forms keeping the bare "only available on macOS" while the text forms
+    // name the way on: the same error, in `error`.
+    let json_error = |io: &Io, cwd: &PathBuf, verb: &[&str]| {
+        let args: Vec<String> = verb.iter().map(|s| s.to_string()).collect();
+        let (mut io, captured) = Io::captured("", cwd.clone(), io.env.clone());
+        assert_eq!(run_on(&args, &mut io, "linux"), 1, "{verb:?}");
+        drop(io);
+        let out: serde_json::Value = serde_json::from_slice(&captured.stdout.borrow()).unwrap();
+        assert_eq!(out["ok"], false, "{verb:?}");
+        out["error"].as_str().unwrap().to_string()
+    };
+    for verb in [vec!["connect", "--json"], vec!["connect", "--agent", "codex", "--json"], vec!["status", "--json"]] {
+        assert!(json_error(&io, &home, &verb).contains("loop connect --mcp-only"), "{verb:?}");
+    }
+    let _ = fs::remove_dir_all(&home);
+    // Before sign-in opens, nothing names it, in either form.
+    let (closed, closed_home) = offer_io("closed-json", false);
+    assert_eq!(json_error(&closed, &closed_home, &["connect", "--json"]), "Impeccable Loop is only available on macOS.");
+    let _ = fs::remove_dir_all(&closed_home);
 }
 
 #[test]

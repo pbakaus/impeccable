@@ -602,11 +602,10 @@ fn run_json(
         .map(String::as_str)
         .filter(|a| *a != "--json")
         .collect();
+    // Off macOS, the same error as the text form: while sign-in is offered it names connect --mcp-only (REN-2886).
+    let off_mac = platform(io, os).err();
     let (value, ok) = match (args.first().map(String::as_str), rest.as_slice()) {
-        _ if check_platform(os).is_err() => (
-            serde_json::json!({ "ok": false, "error": "Impeccable Loop is only available on macOS." }),
-            false,
-        ),
+        _ if off_mac.is_some() => (serde_json::json!({ "ok": false, "error": off_mac }), false),
         (Some("status"), []) => match crate::loop_connect::status(io) {
             Ok(v) => (v, true),
             Err(e) => (serde_json::json!({ "ok": false, "error": e }), false),

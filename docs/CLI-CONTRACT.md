@@ -2758,7 +2758,6 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   only that macOS is blocking Loop and to run `impeccable loop update`.
   The JSON form is `{loop:{installed, version, blocked}, agents:[{agent, label, detected,
   mcp, hooks, instruction, connected}]}`.
-- Without Loop's helper in `~/Applications`, `impeccable loop connect` changes nothing and exits 1. On macOS the error names `impeccable loop install`. On Windows and Linux, where `loop install` refuses, it says Loop is a Mac app and names `impeccable loop connect --mcp-only`.
 - `impeccable loop connect --agent claude|codex|cursor|copilot|opencode` connects only that agent. Its text
   report keeps the sign-in and follow-up lines. An agent CLI's own output goes
   to stderr, so stdout carries the report or the one JSON object and nothing else.
@@ -2780,7 +2779,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   exits 1 with usage.
 - Both commands open the installed app unless `--no-open` is passed. Other
   platforms exit non-zero with `Impeccable Loop is only available on macOS.`
-  (as do `loop connect` and `loop status` there),
+  (as do `loop connect` and `loop status` there, and their `--json` forms, with the same text in `error`),
   and, while the day's cached sign-in offer is open, a second line naming
   `npx impeccable loop connect --mcp-only`, with questions answered on the account's Loop page (`<app>/-/loop`, such as `https://app.impeccable.style/app/-/loop`; named without an address for a service with no app). Downloads require HTTPS, with local HTTP permitted
   only for `localhost` or `127.0.0.1` fixture servers via `IMPECCABLE_DOWNLOAD_BASE`.
