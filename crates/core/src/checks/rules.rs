@@ -2112,6 +2112,7 @@ pub fn is_inner_content_url_path(url_or_path: &str) -> bool {
 fn is_pill_excluded_text(text: &str) -> bool {
     HERO_PILL_ANNOUNCEMENT_RE.is_match(text)
         || HERO_PILL_NAV_OR_ARROW_RE.is_match(text)
+        || is_byline_or_date_line(text)
         || crate::checks::text_rules::KICKER_META_YEAR_RE.is_match(text)
         || crate::checks::text_rules::KICKER_DOC_NUMBERING_RE.is_match(text)
 }
@@ -2911,6 +2912,8 @@ mod tests {
         assert!(check_hero_eyebrow(&pill_opts("Docs / Build Cache", "div", 48.0)).is_empty());
         assert!(check_hero_eyebrow(&pill_opts("September 2026 · Release", "div", 48.0)).is_empty());
         assert!(check_hero_eyebrow(&pill_opts("Sep 2", "time", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("Sep 12", "div", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("6 min read", "div", 48.0)).is_empty());
 
         // REN-2693 blind-review exclusions: name labels, bylines, inner-page paths.
         assert!(is_pill_name_label("EcoFlow STREAM", "EcoFlow STREAM thuisbatterij", None, &[]));

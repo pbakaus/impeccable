@@ -1846,7 +1846,31 @@ const STATIC_HERO_PILL_FORBIDDEN_DESCENDANTS: &str = "a,button,[role=\"button\"]
 
 fn static_has_pill_chrome(el: &StaticElement<'_>) -> bool {
     let style = el.style();
-    if resolve_border_radius_px(style, 28.0) < 11.0 {
+    let fs = resolve_font_size_px(el).unwrap_or(16.0);
+    let decl_h = resolve_length_px(sv_opt(style, "height"), fs).filter(|&n| n > 0.0);
+    let decl_min_h = resolve_length_px(sv_opt(style, "minHeight"), fs).filter(|&n| n > 0.0);
+    let decl_w = resolve_length_px(sv_opt(style, "width"), fs).filter(|&n| n > 0.0);
+    let decl_min_w = resolve_length_px(sv_opt(style, "minWidth"), fs).filter(|&n| n > 0.0);
+    if decl_h.is_some_and(|h| !(14.0..=48.0).contains(&h)) {
+        return false;
+    }
+    if decl_min_h.is_some_and(|mh| mh > 48.0) {
+        return false;
+    }
+    if decl_w.is_some_and(|w| w > 560.0) || decl_min_w.is_some_and(|mw| mw > 560.0) {
+        return false;
+    }
+    if let (Some(w), Some(h)) = (decl_w, decl_h) {
+        if w <= h * 1.4 {
+            return false;
+        }
+    }
+    let ref_h = decl_h.or(decl_min_h).unwrap_or(28.0);
+    let min_radius = decl_h
+        .or(decl_min_h)
+        .map(|h| (h * 0.4).max(10.0))
+        .unwrap_or(11.0);
+    if resolve_border_radius_px(style, ref_h) < min_radius {
         return false;
     }
     let bg = sv(style, "backgroundColor");
@@ -1862,6 +1886,39 @@ fn static_has_pill_chrome(el: &StaticElement<'_>) -> bool {
     let border = sv(style, "border");
     (bw >= 0.5 && (!is_no_paint_color_value(Some(bc)) || bc.contains("var(")))
         || (!border.is_empty() && !border.eq_ignore_ascii_case("none") && !border.starts_with('0'))
+}
+
+fn static_is_hidden_in_tree(el: &StaticElement<'_>) -> bool {
+    let mut cur = Some(*el);
+    while let Some(node) = cur {
+        if node.get_attribute("hidden").is_some()
+            || node
+                .get_attribute("aria-hidden")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            return true;
+        }
+        let s = node.style();
+        if sv(s, "display").eq_ignore_ascii_case("none") {
+            return true;
+        }
+        let vis = sv(s, "visibility");
+        if vis.eq_ignore_ascii_case("hidden") || vis.eq_ignore_ascii_case("collapse") {
+            return true;
+        }
+        let op = sv(s, "opacity");
+        if !op.is_empty() {
+            let n = parse_float(op);
+            if n.is_finite() && n <= 0.05 {
+                return true;
+            }
+        }
+        if is_visually_hidden(&node, s) {
+            return true;
+        }
+        cur = node.parent_element();
+    }
+    false
 }
 
 fn static_resolve_hero_pill<'a>(sibling: StaticElement<'a>) -> Option<StaticElement<'a>> {
@@ -2109,6 +2166,8 @@ fn static_is_icon_pill_eyebrow(
     }
     if pill.closest(STATIC_HERO_PILL_SKIP_SELECTOR).is_some()
         || heading.closest(STATIC_HERO_PILL_SKIP_SELECTOR).is_some()
+        || static_is_hidden_in_tree(pill)
+        || static_is_hidden_in_tree(heading)
     {
         return false;
     }

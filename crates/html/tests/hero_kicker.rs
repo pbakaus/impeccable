@@ -80,4 +80,53 @@ fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
         .filter(|f| f.antipattern == "hero-eyebrow-chip")
         .collect();
     assert!(blog_hits.is_empty(), "inner /blog/ canonical URL must skip: {blog_hits:#?}");
+
+    // Hidden pills (display:none, opacity:0, hidden ancestor), oversized banners,
+    // and yearless date / reading-time pills must not fire in static HTML.
+    let edge_cases = [
+        (
+            "display-none-pill",
+            r#"<div class="pill" style="display:none"><svg width="14" height="14"></svg>Built for modern platform teams</div>"#,
+        ),
+        (
+            "opacity-zero-pill",
+            r#"<div class="pill" style="opacity:0"><svg width="14" height="14"></svg>Built for modern platform teams</div>"#,
+        ),
+        (
+            "hidden-wrapper",
+            r#"<div style="display:none"><div class="pill"><svg width="14" height="14"></svg>Built for modern platform teams</div></div>"#,
+        ),
+        (
+            "wide-rounded-banner",
+            r#"<div style="width:800px;border-radius:12px;background:#f6f8fa;border:1px solid #ccc;font-size:12px;font-weight:500"><svg width="14" height="14"></svg>Built for modern platform teams</div>"#,
+        ),
+        (
+            "tall-rounded-banner",
+            r#"<div style="height:200px;border-radius:12px;background:#f6f8fa;border:1px solid #ccc;font-size:12px;font-weight:500"><svg width="14" height="14"></svg>Built for modern platform teams</div>"#,
+        ),
+        (
+            "square-icon-box",
+            r#"<div style="width:40px;height:40px;border-radius:20px;background:#f6f8fa;border:1px solid #ccc;font-size:12px;font-weight:500"><svg width="14" height="14"></svg>Go</div>"#,
+        ),
+        (
+            "yearless-date-pill",
+            r#"<div class="pill"><svg width="14" height="14"></svg>Sep 12</div>"#,
+        ),
+        (
+            "reading-time-pill",
+            r#"<div class="pill"><svg width="14" height="14"></svg>6 min read</div>"#,
+        ),
+    ];
+    for (name, pill_markup) in edge_cases {
+        let html = format!(
+            r#"<!doctype html><html><head>
+            <style>.pill{{display:inline-flex;align-items:center;border-radius:999px;border:1px solid #ccc;background:#f6f8fa;font-size:12px;font-weight:500;padding:4px 12px;}}h1{{font-size:48px;}}</style>
+            </head><body><main>{pill_markup}<h1>Reproducible builds for every team</h1></main></body></html>"#
+        );
+        let hits: Vec<_> = detect_html_source(&html, Path::new("edge.html"), &DetectHtmlOptions::default())
+            .into_iter()
+            .filter(|f| f.antipattern == "hero-eyebrow-chip")
+            .collect();
+        assert!(hits.is_empty(), "{name} must not fire hero-eyebrow-chip: {hits:#?}");
+    }
 }
