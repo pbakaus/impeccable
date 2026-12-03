@@ -80,13 +80,13 @@ mod tests {
     }
 
     /// REN-2053: over the snapshot the extension captures, no secret field's words reach the Measurement the agent
-    /// reads: a password's value attribute, a one-time code's text, an aria-label on a field marked secret, or a card
+    /// reads: a password's value attribute, a one-time code's text, an aria-label, id or class on a field marked secret, or a card
     /// code's text inside a labelled row. Each one the element that's off in turn, and each one an anchor.
     #[test]
     fn a_secret_fields_words_never_reach_the_measurement() {
         let els = [
             r#""t":"TEXTAREA","p":2,"c":["918273"],"a":[["autocomplete","one-time-code"]]"#,
-            r#""t":"DIV","p":2,"c":["swordfish"],"a":[["data-impeccable-secret-field",""],["aria-label","hunter2-secret"]]"#,
+            r#""t":"DIV","p":2,"c":["swordfish"],"a":[["data-impeccable-secret-field",""],["aria-label","hunter2-secret"],["id","otp-482913"],["class","code-551177 wide"]]"#,
             r#""t":"INPUT","p":2,"c":[],"a":[["type","password"],["value","pa55word-value"]]"#,
             r#""t":"DIV","p":2,"c":["Plans ",7],"a":[]"#,
         ];
@@ -110,7 +110,7 @@ mod tests {
             snapshot_clear();
             let m: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert!(!m["findings"].as_array().map(Vec::is_empty).unwrap_or(true), "{off}: {m:#}");
-            for value in ["918273", "swordfish", "hunter2-secret", "pa55word-value", "737"] {
+            for value in ["918273", "swordfish", "hunter2-secret", "pa55word-value", "737", "482913", "551177"] {
                 assert!(!out.contains(value), "{off}: {value} leaked: {out}");
             }
             if off == 3 {

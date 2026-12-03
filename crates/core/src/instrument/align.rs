@@ -2313,7 +2313,11 @@ fn r1(v: f64) -> f64 {
 /// a unique id (or `body`), checked for uniqueness as it grows.
 pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
     let unique = |sel: &str| dom.query_all(None, sel).map(|v| v.len() == 1).unwrap_or(false);
+    // A secret field, and anything in one, is named by its tag and place alone: never its id or classes (REN-2053).
     let id_sel = |e: ElId| -> Option<String> {
+        if in_secret(dom, e) {
+            return None;
+        }
         let id = dom.attr(e, "id")?;
         if id.is_empty() {
             return None;
@@ -2336,8 +2340,7 @@ pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
         }
         let tag = dom.tag_name(e).to_ascii_lowercase();
         let mut part = tag.clone();
-        let classes: Vec<String> = dom
-            .attr(e, "class")
+        let classes: Vec<String> = (if in_secret(dom, e) { None } else { dom.attr(e, "class") })
             .unwrap_or_default()
             .split_whitespace()
             .filter(|c| c.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '-') && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
@@ -2388,6 +2391,16 @@ fn is_secret(dom: &dyn Dom, el: ElId) -> bool {
         || attr("autocomplete").split_whitespace().any(|t| t == "current-password" || t == "new-password" || t == "one-time-code" || t.starts_with("cc-"))
 }
 
+/// `el` is a secret field or inside one.
+fn in_secret(dom: &dyn Dom, el: ElId) -> bool {
+    std::iter::successors(Some(el), |&e| dom.parent(e)).any(|e| is_secret(dom, e))
+}
+
+/// A secret field is somewhere inside `el`.
+fn holds_secret(dom: &dyn Dom, el: ElId) -> bool {
+    dom.children(el).into_iter().any(|c| is_secret(dom, c) || holds_secret(dom, c))
+}
+
 /// `el`'s text as `textContent` reads it, but for any secret field's inside it.
 fn open_text(dom: &dyn Dom, el: ElId, out: &mut String) {
     for child in dom.child_nodes(el) {
@@ -2401,7 +2414,7 @@ fn open_text(dom: &dyn Dom, el: ElId, out: &mut String) {
 
 fn label_of(dom: &dyn Dom, el: ElId) -> String {
     // A secret field, or anything inside one, is named by its tag alone, whatever its aria-label or alt says.
-    if std::iter::successors(Some(el), |&e| dom.parent(e)).any(|e| is_secret(dom, e)) {
+    if in_secret(dom, el) {
         return dom.tag_name(el).to_ascii_lowercase();
     }
     let raw = dom
@@ -2409,6 +2422,10 @@ fn label_of(dom: &dyn Dom, el: ElId) -> String {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dom.attr(el, "alt").filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| {
+            // textContent as ever (CDATA and all), unless a secret field is inside.
+            if !holds_secret(dom, el) {
+                return dom.text_content(el);
+            }
             let mut text = String::new();
             open_text(dom, el, &mut text);
             text
