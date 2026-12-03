@@ -469,6 +469,24 @@ fn filter_decl_has_glow_drop_shadow(value_raw: &str, dark_page: bool) -> bool {
     false
 }
 
+/// Strip all CSS block comments (`/* ... */`) from a declaration value before tokenizing.
+fn strip_css_block_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("/*") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(end) = after.find("*/") {
+            out.push(' ');
+            rest = &after[end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Extract concrete animation names declared on `rule`'s `animation` / `animation-name` declarations.
 fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
     let mut out = Vec::new();
@@ -478,8 +496,12 @@ fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
         }
     };
     for d in &rule.decls {
+        if !matches!(d.prop_lower.as_str(), "animation" | "animation-name") {
+            continue;
+        }
+        let uncommented = strip_css_block_comments(&d.value_raw);
         if d.prop_lower == "animation-name" {
-            for layer in split_top_level_commas(&d.value_raw) {
+            for layer in split_top_level_commas(&uncommented) {
                 let trimmed = layer.trim().trim_matches('"').trim_matches('\'');
                 if trimmed.is_empty()
                     || trimmed.starts_with("var(")
@@ -496,10 +518,7 @@ fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
             }
             continue;
         }
-        if d.prop_lower != "animation" {
-            continue;
-        }
-        for layer in split_top_level_commas(&d.value_raw) {
+        for layer in split_top_level_commas(&uncommented) {
             let mut cleaned = String::with_capacity(layer.len());
             let mut depth = 0usize;
             for ch in layer.chars() {

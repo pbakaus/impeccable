@@ -3234,7 +3234,7 @@ body { background: #0d1117; color: #f8fafc; }
         let edge_html = r#"<!doctype html><html><head><style>
 body { background: #050816; color: #ffffff; }
 .animKeyword { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }
-.animKeyword:hover { animation-name: linear; animation-duration: 1s; }
+.animKeyword:hover { animation-name: linear /* glow */, nudge; animation-duration: 1s; }
 @keyframes linear { 50% { text-shadow: 0 0 30px rgba(0, 255, 255, 1); } }
 
 .animDash { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }
