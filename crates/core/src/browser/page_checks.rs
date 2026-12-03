@@ -5617,7 +5617,9 @@ pub fn check_text_occlusion_dom(dom: &dyn Dom) -> Vec<ElFinding> {
             } else {
                 (a.el, b.el)
             };
-            if effective_opacity_dom(dom, top) <= 0.02 {
+            let cover_bg_alpha = parse_any_color(Some(&dom.style(top, "backgroundColor")))
+                .map_or(0.0, |c| c.alpha_or_one());
+            if effective_opacity_dom(dom, top) * cover_bg_alpha <= 0.6 {
                 continue;
             }
             // A clip or a mask can take away the very part of the box that
@@ -8912,6 +8914,14 @@ mod tests {
         assert!(hits.is_empty(), "a tilted cover: {hits:?}");
         let (hits, _) = run(&[], &[("clipPath", "inset(0px 0px 0px 80px)")]);
         assert!(hits.is_empty(), "{hits:?}");
+        // A faint cover (low element opacity or combined opacity * background
+        // alpha <= 0.6) leaves the text underneath readable and is skipped.
+        let (hits, _) = run(&[], &[("opacity", "0.1")]);
+        assert!(hits.is_empty(), "faint opacity 0.1 cover: {hits:?}");
+        let (hits, _) = run(&[], &[("opacity", "0.75"), ("backgroundColor", "rgba(255, 255, 255, 0.75)")]);
+        assert!(hits.is_empty(), "combined alpha 0.5625 cover: {hits:?}");
+        let (hits, quotes) = run(&[], &[("opacity", "0.85"), ("backgroundColor", "rgba(255, 255, 255, 0.85)")]);
+        assert_eq!(hits, vec![Some(quotes[0])], "combined alpha 0.7225 cover still flags");
     }
 
     /// A static card opens no stacking context, so a quote inside it at
