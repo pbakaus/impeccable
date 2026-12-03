@@ -48,11 +48,11 @@ fn offer_io(tag: &str, offered: bool) -> (Io, PathBuf) {
 #[test]
 fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
     let (io, home) = offer_io("open", true);
+    // Production's account: the Loop page's address comes from its app.
     assert_eq!(
         run_inner(&["install".into()], &io, "", "windows").unwrap_err(),
-        format!("Impeccable Loop is only available on macOS.\n{MCP_ONLY}")
+        "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
     );
-    assert!(MCP_ONLY.contains("npx impeccable loop connect --mcp-only"));
     let _ = fs::remove_dir_all(home);
 }
 
