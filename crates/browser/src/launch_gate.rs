@@ -597,7 +597,7 @@ mod tests {
         let mut line = String::new();
         let mut grandchild_pid: Option<u32> = None;
         while reader_a.read_line(&mut line).unwrap_or(0) > 0 {
-            if let Some(rest) = line.trim().strip_prefix("HOLDING_PID=") {
+            if let Some((_, rest)) = line.trim().split_once("HOLDING_PID=") {
                 grandchild_pid = rest.parse().ok();
                 break;
             }
