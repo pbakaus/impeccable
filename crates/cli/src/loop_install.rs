@@ -725,7 +725,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             _ => return Err(format!("Unknown Loop argument: {arg}\n{USAGE}")),
         }
     }
-    // The way on without the app, only while sign-in is offered (the day's cached answer: no network here).
+    // The way on without the app, only while sign-in is offered: the day's cached answer, never a wait on the network.
     check_platform(os).map_err(|e| {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
