@@ -205,7 +205,8 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
         }
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
             io.err("Not signed in. Run npx impeccable login.\n");
-            // Why sign in, once, only while sign-in is offered (the day's cached answer: no network here; REN-2886).
+            // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
+            // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
             if crate::sign_in_offered_at_boot(io) {
                 io.err(&format!("{SIGN_IN_BRINGS}\n"));
             }
