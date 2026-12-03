@@ -7,11 +7,88 @@
  * the detect-config workspace, and the flag surface (help, scope, quiet,
  * no-advisory, errors).
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT } from '../lib.mjs';
 
 const FIXTURES = path.join(REPO_ROOT, 'tests', 'fixtures', 'antipatterns');
+const WIRING = path.join(REPO_ROOT, 'tests', 'fixtures', 'wiring', 'before.html');
+const WIRING_AFTER = path.join(REPO_ROOT, 'tests', 'fixtures', 'wiring', 'after.html');
+
+/** A one-page project for detect --before / --kept (package.json marks its root). */
+function stageWiringPage(ws) {
+  fs.writeFileSync(path.join(ws, 'package.json'), '{"name":"wiring"}\n');
+  fs.copyFileSync(WIRING, path.join(ws, 'page.html'));
+}
+
+const DETECT_FIX_PAGE = `<!doctype html>
+<html>
+<head>
+<style>
+body { background: #0f172a; color: #f8fafc; }
+.grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+.card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);
+}
+.hero-title {
+  background-image: linear-gradient(90deg, #94a3b8, #f8fafc);
+  background-clip: text;
+  color: transparent;
+}
+</style>
+</head>
+<body>
+<header><div class="grid-bg"></div><h1 class="hero-title">Hero</h1></header>
+<div class="card"><p>Metrics</p></div>
+</body>
+</html>
+`;
+
+function stageDetectFixPage(ws) {
+  fs.writeFileSync(path.join(ws, 'page.html'), DETECT_FIX_PAGE);
+}
+
+function stageDetectFixIgnoresProject(ws) {
+  fs.mkdirSync(path.join(ws, '.impeccable'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'vendor'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, '.impeccable', 'config.json'),
+    JSON.stringify({
+      detector: {
+        ignoreFiles: ['vendor/**'],
+        ignoreRules: ['codex-grid-background'],
+      },
+    }) + '\n',
+  );
+  const html = `<!doctype html>
+<html>
+<head>
+<style>
+.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }
+.tight-keep { font-size: 48px; letter-spacing: -0.09em; }
+.tight-fix { font-size: 48px; letter-spacing: -0.09em; }
+</style>
+</head>
+<body>
+<div class="grid-bg"></div>
+<!-- impeccable-disable-next-line extreme-negative-tracking -->
+<h1 class="tight-keep">Waived tight display headline</h1>
+<h2 class="tight-fix">Reported tight display headline</h2>
+</body>
+</html>
+`;
+  fs.writeFileSync(path.join(ws, 'index.html'), html);
+  fs.writeFileSync(path.join(ws, 'vendor', 'ignored.html'), html);
+}
 
 /**
  * A project whose DESIGN.md declares `primary` and whose pages wear purple:
@@ -40,6 +117,35 @@ function stageBrandProject(ws, primary) {
       + '    <h1 className="text-purple-700 text-5xl">Featured services</h1>\n'
       + '  </section>\n);\n',
   );
+}
+
+// A git repo with one commit, then a change of every kind on top of it, for
+// `detect --changed`. Git runs isolated from the user's config.
+const GIT_ENV = {
+  GIT_AUTHOR_NAME: 'Oracle', GIT_AUTHOR_EMAIL: 'oracle@example.com', GIT_AUTHOR_DATE: '2026-01-02T03:04:05Z',
+  GIT_COMMITTER_NAME: 'Oracle', GIT_COMMITTER_EMAIL: 'oracle@example.com', GIT_COMMITTER_DATE: '2026-01-02T03:04:05Z',
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+};
+const git = (ws, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.defaultBranch=main', ...args], { cwd: ws, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
+const FLAGGED_CSS = '.a { font-family: Inter, sans-serif; }\n';
+function stageChangedRepo(ws, { dirty = true } = {}) {
+  const put = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
+    fs.writeFileSync(path.join(ws, rel), text);
+  };
+  put('.gitignore', '.oracle-home/\nignored/\n');
+  put('src/clean.css', FLAGGED_CSS);
+  put('src/modified.css', '.m { color: red; }\n');
+  put('src/deleted.css', FLAGGED_CSS);
+  git(ws, 'init', '-q');
+  git(ws, 'add', '.');
+  git(ws, 'commit', '-qm', 'init');
+  if (!dirty) return;
+  put('src/modified.css', FLAGGED_CSS);
+  fs.rmSync(path.join(ws, 'src/deleted.css'));
+  put('src/New.jsx', 'export const New = () => <p style={{ fontFamily: "Inter" }}>new</p>;\n');
+  put('src/notes.md', 'font-family: Inter\n');
+  put('ignored/skip.css', FLAGGED_CSS);
 }
 
 export default function cases() {
@@ -142,6 +248,30 @@ function Thumb({ url }: { url?: string }) {
 `),
       args: ['--no-config', '--json', 'image-card.html'],
     },
+    // REN-2849: diagonal ambient drift (vertical travel >= half horizontal) is
+    // not a horizontal marquee, while a true horizontal loop still fires.
+    {
+      id: 'detect-marquee-diagonal-drift', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'city-painting.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 24px; background: #fff; color: #1a1a1a; font: 16px/1.5 system-ui, sans-serif; }
+  .cp__flock { animation: cp-fly 28s linear infinite; }
+  .ticker { animation: ticker-scroll 18s linear infinite; }
+  @keyframes cp-fly { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }
+  @keyframes ticker-scroll { from { transform: translate(0%, -50%); } to { transform: translate(-50%, -50%); } }
+</style>
+</head>
+<body>
+  <div class="cp__flock"><i></i></div>
+  <div class="ticker"><span>Breaking news</span></div>
+</body>
+</html>
+`),
+      args: ['--no-config', '--json', 'city-painting.html'],
+    },
 
     // Flag surface and errors
     { id: 'detect-help', verb: 'detect', args: ['--help'] },
@@ -160,6 +290,53 @@ function Thumb({ url }: { url?: string }) {
       setup: (ws) => fs.writeFileSync(path.join(ws, 'ok.css'), 'body { margin: 0; }\n'),
       args: ['--no-config', '--github', 'ok.css'],
     },
+    {
+      // One live file-level waiver, one stale file-level waiver, a partial
+      // multi-rule line waiver, a stale next-line, a live next-line, and a
+      // file-level `*` on a clean component. See
+      // crates/detect/tests/fixtures/unused-ignores/.
+      id: 'detect-unused-ignores', verb: 'detect',
+      args: [
+        '--no-design-system', '--json', '--report-unused-ignores',
+        '<REPO>/crates/detect/tests/fixtures/unused-ignores/page.html',
+        '<REPO>/crates/detect/tests/fixtures/unused-ignores/brand.css',
+        '<REPO>/crates/detect/tests/fixtures/unused-ignores/Quiet.tsx',
+      ],
+      isolateHome: false,
+    },
+    // --changed: the UI files git reports as changed.
+    { id: 'detect-changed-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--no-config', '--json', '--changed'] },
+    { id: 'detect-changed-text', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--no-config', '--changed'] },
+    { id: 'detect-changed-clean', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--changed'] },
+    { id: 'detect-changed-clean-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--json', '--changed'] },
+    { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
+    { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
+    { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },
+    {
+      id: 'detect-sarif', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(
+        path.join(ws, 'card.html'),
+        '<div style="border-left: 4px solid #ff0000; border-radius: 10px">x</div>\n',
+      ),
+      args: ['--no-config', '--sarif', 'card.html'],
+      // driver.version is the crate version. The lookahead keeps the SARIF
+      // log version (2.1.0, which is followed by "runs") pinned.
+      normalize: [[
+        '"version": "\\d+\\.\\d+\\.\\d+"(?=,\\s+"informationUri")',
+        '',
+        '"version": "<ENGINE>"',
+      ]],
+    },
+    {
+      id: 'detect-sarif-clean', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'ok.css'), 'body { margin: 0; }\n'),
+      args: ['--no-config', '--sarif', 'ok.css'],
+      normalize: [[
+        '"version": "\\d+\\.\\d+\\.\\d+"(?=,\\s+"informationUri")',
+        '',
+        '"version": "<ENGINE>"',
+      ]],
+    },
     { id: 'detect-list-rules', verb: 'detect', args: ['--list-rules'] },
     { id: 'detect-list-rules-json', verb: 'detect', args: ['--list-rules', '--json'] },
     { id: 'detect-list-rules-quiet', verb: 'detect', args: ['--list-rules', '--quiet'] },
@@ -174,6 +351,13 @@ function Thumb({ url }: { url?: string }) {
       id: 'detect-missing-file-with-findings', verb: 'detect',
       args: ['--no-config', '--json', `<REPO>/tests/fixtures/antipatterns/layout.html`, 'does-not-exist.html'],
       isolateHome: false,
+    },
+    // #1713: a clean target next to one that cannot be scanned prints no
+    // `[]`, so the failed run cannot read as a clean one.
+    {
+      id: 'detect-missing-file-with-clean-json', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'clean.html'), '<!doctype html><title>t</title><p>Hi</p>\n'),
+      args: ['--no-config', '--json', 'clean.html', 'does-not-exist.html'],
     },
     {
       id: 'detect-unreadable-file-json', verb: 'detect',
@@ -322,6 +506,89 @@ function Thumb({ url }: { url?: string }) {
       setup: (ws) => stageBrandProject(ws, hue === 'purple' ? '#5c2d91' : '#1a4d8f'),
       args: mode === 'json' ? ['--json', 'src'] : ['src'],
     }))),
+
+    // detect --before / --kept (#1291): the wiring of a static HTML page,
+    // saved under .impeccable/wiring/ and compared after a rewrite.
+    {
+      id: 'detect-wiring-before-kept-rewrite', verb: 'detect',
+      setup: stageWiringPage,
+      files: ['.impeccable/wiring/**'],
+      steps: [
+        { args: ['--before', 'page.html'] },
+        {
+          setup: (ws) => fs.copyFileSync(WIRING_AFTER, path.join(ws, 'page.html')),
+          args: ['--kept', 'page.html'],
+        },
+        { args: ['--kept', '--json', 'page.html'] },
+      ],
+    },
+    {
+      id: 'detect-wiring-before-kept-unchanged', verb: 'detect',
+      setup: stageWiringPage,
+      steps: [
+        { args: ['--before', '--json', 'page.html'] },
+        { args: ['--kept', './page.html'] },
+        { args: ['--kept', '--json', 'page.html'] },
+      ],
+    },
+    {
+      id: 'detect-wiring-kept-no-inventory', verb: 'detect',
+      setup: stageWiringPage,
+      args: ['--kept', 'page.html'],
+    },
+
+    // detect --fix: dry-run unified diff by default, --write to apply, --rule
+    // to scope, --json structured output, and full parity with detect's
+    // config/inline ignores. All 6 allowlisted rules (including dark-glow and
+    // gradient-text) are enabled by default.
+    {
+      id: 'detect-fix-dry-run', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-json', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--json', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-write', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--write', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-rule-scope', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--fix', '--rule', 'dark-glow', '--write', 'page.html'],
+      files: ['page.html'],
+    },
+    {
+      id: 'detect-fix-respects-ignores', verb: 'detect',
+      setup: stageDetectFixIgnoresProject,
+      args: ['--fix', '--json', '.'],
+      files: ['index.html', 'vendor/ignored.html'],
+    },
+    {
+      id: 'detect-fix-write-without-fix', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--write', 'page.html'],
+    },
+    {
+      id: 'detect-fix-rule-without-fix', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--rule', 'dark-glow', 'page.html'],
+    },
+    {
+      id: 'detect-fix-url-error', verb: 'detect',
+      args: ['--fix', 'https://example.com'],
+    },
+    {
+      id: 'detect-fix-unknown-flag', verb: 'detect',
+      args: ['--fix', '--nope', 'page.html'],
+    },
   );
 
   return out;

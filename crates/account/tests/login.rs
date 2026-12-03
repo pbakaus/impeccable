@@ -210,6 +210,39 @@ fn a_sign_in_started_before_a_logout_never_replaces_a_later_one() {
 }
 
 #[test]
+fn signing_in_again_names_the_new_sign_in_when_it_ends_the_old_one() {
+    // Catches (REN-2610): a sign-in again ending the old grant without naming the new one, which stranded
+    // every question the old one asked; and a logout handing anything over.
+    let fake = Fake::start();
+    let env = fake.env("sign-in-again");
+    login(&env, &mut |url| browser(url), WAIT).expect("first login");
+    let first = fake.record.lock().unwrap().live_refresh_tokens();
+    login(&env, &mut |url| browser(url), WAIT).expect("second login");
+    let second = fake.record.lock().unwrap().live_refresh_tokens();
+    assert_eq!(second.len(), 1);
+    assert!(logout(&env).unwrap().is_some());
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, [first, second.clone()].concat());
+    assert_eq!(r.successors, vec![Some(second[0].clone()), None]);
+    assert_eq!(r.reasons, vec![None, Some("logout".to_string())]);
+}
+
+#[test]
+fn a_moved_revocation_endpoint_is_never_handed_the_new_sign_in() {
+    // Catches (review, Greptile): the new refresh token sent to an endpoint the service no longer names.
+    let fake = Fake::start();
+    let env = fake.env("moved-revocation");
+    login(&env, &mut |url| browser(url), WAIT).expect("first login");
+    let first = fake.record.lock().unwrap().live_refresh_tokens();
+    fake.knobs.lock().unwrap().revocation_path = Some("/oauth/revoke-v2".into());
+    login(&env, &mut |url| browser(url), WAIT).expect("second login");
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, first, "the old grant still ends");
+    assert_eq!(r.revoke_paths, ["/oauth/revoke"], "at the endpoint it was issued with");
+    assert_eq!(r.successors, vec![None], "without the new sign-in's token");
+}
+
+#[test]
 fn logout_ends_the_grant_at_the_service() {
     // Catches (review, Greptile): logout revoking the wrong token, or none, while the grant stays usable.
     let fake = Fake::start();
@@ -268,5 +301,91 @@ fn a_sign_in_that_cannot_be_read_says_so_instead_of_signed_out() {
     let loaded = Session::load(&account).err();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(loaded, Some(SessionError::Local(_))), "{loaded:?}");
+    assert!(Session::load(&account).is_ok());
+}
+
+/// The Your setup landings the fake has seen, once the browser thread has had time to land.
+fn landings(fake: &Fake, want: usize) -> Vec<String> {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let seen = fake.record.lock().unwrap().setup_landings.clone();
+        if seen.len() >= want || std::time::Instant::now() >= until {
+            return seen;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_finished_sign_in_lands_the_browser_on_your_setup() {
+    // Catches: the browser left on "you can close this tab" instead of the account's setup page.
+    let fake = Fake::start();
+    let env = fake.env("lands-on-setup");
+    login(&env, &mut |url| browser(url), WAIT).expect("login");
+    assert_eq!(landings(&fake, 1), vec!["signed-in=cli".to_string()]);
+}
+
+#[test]
+fn a_sign_in_that_fails_after_the_callback_never_lands_on_your_setup() {
+    // Catches: the browser told it worked (and sent on to Your setup) when the code exchange
+    // that follows the callback failed and nothing was saved.
+    let fake = Fake::start();
+    fake.route("POST", "/oauth/token", 400, vec![], r#"{"error":"invalid_grant"}"#);
+    let env = fake.env("exchange-fails");
+    let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+    // Catches (REN-2669 walk): the person read `invalid_grant (HTTP 400)`.
+    assert_eq!(err, "this sign-in expired or was already used");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(landings(&fake, 0).is_empty());
+}
+
+#[test]
+fn any_other_failed_exchange_says_one_plain_line() {
+    // Catches (#1798 review): a refusal other than invalid_grant, a server error or an answer the CLI
+    // can't use reaching the person as the service's raw code or a parse error.
+    for (status, body) in [
+        (400, r#"{"error":"invalid_client"}"#),
+        (500, r#"{"error":"server_error"}"#),
+        (200, "not json"),
+        (200, r#"{"token_type":"Bearer"}"#),
+    ] {
+        let fake = Fake::start();
+        fake.route("POST", "/oauth/token", status, vec![], body);
+        let env = fake.env(&format!("exchange-{status}-{}", body.len()));
+        let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+        assert_eq!(err, "Impeccable couldn't finish this sign-in", "{status} {body}");
+    }
+}
+
+#[test]
+fn a_keychain_refresh_while_the_browser_is_open_is_not_a_logout_to_a_source_build() {
+    // Catches (REN-2638 review, Greptile): a source build reads a keychain sign-in
+    // as signed out, so a refresh by the released CLI during its sign-in moved the
+    // generation, looked like a logout, and threw the new sign-in away.
+    let fake = Fake::start();
+    let env = fake.env("keychain-refresh");
+    let account = Account::from_env(&env).unwrap();
+    let state = account.dir().join("state.json");
+    let kept = |generation: u64| {
+        serde_json::json!({
+            "schema": 1, "issuer": account.issuer, "generation": generation, "login": 1,
+            "signed_in": true, "backend": "keychain", "token_endpoint": format!("{}/oauth/token", account.issuer),
+        })
+    };
+    let write = |generation: u64| {
+        impeccable_account::store::write_private(&state, kept(generation).to_string().as_bytes()).unwrap()
+    };
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    write(1);
+    let done = login(
+        &env,
+        &mut |url| {
+            // The released CLI refreshes its keychain sign-in meanwhile.
+            write(2);
+            browser(url)
+        },
+        WAIT,
+    );
+    assert!(done.is_ok(), "{:?}", done.err());
     assert!(Session::load(&account).is_ok());
 }

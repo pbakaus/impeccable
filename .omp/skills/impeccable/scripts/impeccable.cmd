@@ -13,7 +13,9 @@ rem - The unversioned user binary and the PATH candidate are validated with
 rem   the engine-probe handshake (see :probe) so the retired 3.x npm CLI,
 rem   whose bin is also named impeccable, is never exec'd. The sibling binary
 rem   must also report the version in VERSION: it is not tracked, so a skill
-rem   upgrade can leave an old engine in place. IMPECCABLE_BIN stays trusted.
+rem   upgrade can leave an old engine in place. The user binary outlives every
+rem   skill upgrade, so it must report that version too. IMPECCABLE_BIN stays
+rem   trusted.
 rem - Downloads and the version-pinned cache are verified via certutil
 rem   against engine-checksums.txt next to this file, and fail closed; a
 rem   .verified stamp lets later runs skip hashing the cache while it holds
@@ -21,6 +23,14 @@ rem   the manifest digest and the binary's size and is not older than the
 rem   binary. On ARM64 the arm64 asset is tried first and the x64 asset is the
 rem   fallback (Windows on ARM runs x64 binaries), each only when the manifest
 rem   has a line for it.
+rem - Nothing is resolved from the working directory, which may be a project
+rem   nobody has vetted (#1735). cmd looks there before PATH for every command
+rem   run by name unless NoDefaultCurrentDirectoryInExePath is set, and so
+rem   does where unless it is given $PATH. The engine runs without the
+rem   variable when this launcher set it, so its own child shells behave as
+rem   they did.
+set "cwd_guard="
+if not defined NoDefaultCurrentDirectoryInExePath set "cwd_guard=1"& set "NoDefaultCurrentDirectoryInExePath=1"
 if not defined IMPECCABLE_SKILL_DIR set "IMPECCABLE_SKILL_DIR=%~dp0.."
 if not defined IMPECCABLE_SELF set "IMPECCABLE_SELF=%~f0"
 set "arch=x64"
@@ -52,7 +62,15 @@ set "home_bin=%USERPROFILE%\.impeccable\bin\impeccable.exe"
 if not exist "%home_bin%" goto no_home_bin
 if defined IMPECCABLE_LAUNCHER_PROBE goto no_home_bin
 call :probe "%home_bin%"
-if not "%probe_ok%"=="1" goto no_home_bin
+if not "%probe_ok%"=="1" goto home_bin_stale
+if not defined version goto home_bin_ok
+if "%probe_version%"=="%version%" goto home_bin_ok
+:home_bin_stale
+if not defined version goto no_home_bin
+if not defined probe_version set "probe_version=unknown"
+echo impeccable: skipping "%home_bin%": it reports engine %probe_version% but this skill pins %version%; delete it to stop this warning 1>&2
+goto no_home_bin
+:home_bin_ok
 set "run=%home_bin%"
 goto run
 :no_home_bin
@@ -93,11 +111,27 @@ goto run
 :no_cache
 
 if defined IMPECCABLE_LAUNCHER_PROBE goto download
-where impeccable >nul 2>nul
-if errorlevel 1 goto download
-call :probe impeccable
+rem The first impeccable on PATH, resolved once so the probe and the run see
+rem the same file. A batch shim (npm writes impeccable.cmd) must run under
+rem call to return here (#1240), and call expands % in the arguments a second
+rem time; a real binary runs directly so a target such as a%20b reaches it intact.
+set "path_bin="
+rem where also lists npm's extensionless POSIX shim, which cmd cannot run:
+rem take the first match with a runnable extension.
+rem Loop letters c and k are not path modifiers, so %%~xc reads as the
+rem extension of c and never as a loop variable followed by text.
+for /f "delims=" %%c in ('where $PATH:impeccable 2^>nul') do if not defined path_bin for %%k in (.exe .com .cmd .bat) do if /I "%%~xc"=="%%k" set "path_bin=%%c"
+if not defined path_bin goto download
+call :probe "%path_bin%"
 if not "%probe_ok%"=="1" goto download
-impeccable %*
+if defined cwd_guard set "NoDefaultCurrentDirectoryInExePath="
+for %%k in ("%path_bin%") do set "path_ext=%%~xk"
+if /I "%path_ext%"==".cmd" goto path_shim
+if /I "%path_ext%"==".bat" goto path_shim
+"%path_bin%" %*
+exit /b %errorlevel%
+:path_shim
+call "%path_bin%" %*
 exit /b %errorlevel%
 
 :download
@@ -108,13 +142,16 @@ if defined IMPECCABLE_LAUNCHER_PROBE exit /b 127
 if not defined version goto fail
 call :read_expected
 if not defined expected if not defined expected_x64 goto no_checksum
-where curl.exe >nul 2>nul
+where $PATH:curl.exe >nul 2>nul
 if errorlevel 1 goto curl_missing
 if not defined IMPECCABLE_DOWNLOAD_BASE set "IMPECCABLE_DOWNLOAD_BASE=https://github.com/pbakaus/impeccable/releases/download"
 if exist "%IMPECCABLE_HOME%\bin\%version%\" goto cache_ready
 mkdir "%IMPECCABLE_HOME%\bin\%version%" >nul 2>nul
 if errorlevel 1 goto cache_directory_failed
 :cache_ready
+rem Remove staging directories killed runs left in any version's cache, once
+rem two days idle (forfiles /d counts days; a live curl's open file stays).
+forfiles /p "%IMPECCABLE_HOME%\bin" /s /m .impeccable.part.* /d -2 /c "cmd /c if @isdir==TRUE rd /s /q @path" >nul 2>nul
 rem Stage the download in a directory only this run owns, as the sh launcher
 rem does with .impeccable.part.$$: concurrent first runs (parallel hooks, two
 rem agents) must never write, hash or move each other's files. mkdir fails
@@ -176,10 +213,12 @@ exit /b 127
 set "http_status="
 set "effective_url="
 set "download_host="
-curl.exe -fsSL --retry 2 -w "%%{http_code} %%{url_effective}" -o "%part%" "%url%" >"%staging%\http.txt" 2>nul
+set "curl_error="
+curl.exe -fsSL --retry 2 -w "%%{http_code} %%{url_effective} %%{errormsg}" -o "%part%" "%url%" >"%staging%\http.txt" 2>nul
 set "fetch_result=%errorlevel%"
 for /f "usebackq tokens=1" %%a in ("%staging%\http.txt") do set "http_status=%%a"
 for /f "usebackq tokens=2" %%a in ("%staging%\http.txt") do set "effective_url=%%a"
+for /f "usebackq tokens=2,*" %%a in ("%staging%\http.txt") do set "curl_error=%%b"
 rem Token 2 is the authority after scheme://. Drop userinfo and the port.
 for /f "tokens=2 delims=/" %%h in ("%effective_url%") do set "download_host=%%h"
 for /f "tokens=1,* delims=@" %%h in ("%download_host%") do if not "%%i"=="" set "download_host=%%i"
@@ -266,6 +305,7 @@ echo impeccable: could not cache the verified download: %url% 1>&2
 exit /b 127
 
 :run
+if defined cwd_guard set "NoDefaultCurrentDirectoryInExePath="
 "%run%" %*
 exit /b %errorlevel%
 
@@ -274,11 +314,13 @@ rem Sets probe_ok=1 when %1 answers the engine handshake: prints
 rem "impeccable-engine <version>" and exits 0, and probe_version to that
 rem version. The 3.x npm CLI answers any unknown verb with "Unknown command",
 rem exit 1, so it never passes.
+rem The candidate runs under call: an npm .cmd shim run without it takes
+rem over this script and never returns (#1240).
 set "probe_ok="
 set "probe_version="
 set "probe_tmp=%TEMP%\impeccable-probe-%RANDOM%%RANDOM%.txt"
 set "IMPECCABLE_LAUNCHER_PROBE=1"
-"%~1" engine-probe >"%probe_tmp%" 2>nul
+call "%~1" engine-probe >"%probe_tmp%" 2>nul
 set "probe_err=%ERRORLEVEL%"
 set "IMPECCABLE_LAUNCHER_PROBE="
 if not "%probe_err%"=="0" goto probe_done
@@ -323,7 +365,11 @@ exit /b 127
 echo impeccable: could not download engine %version%: GitHub's downloads are failing right now (HTTP %http_status% from %download_host%). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered. 1>&2
 exit /b 127
 :download_generic
-echo impeccable: could not download engine %version% from %url%; check network access and the release URL. 1>&2
+rem Delayed expansion keeps cmd metacharacters in curl's message literal.
+setlocal EnableDelayedExpansion
+if defined curl_error set "curl_error=: !curl_error!"
+echo impeccable: could not download engine %version% from !url! (curl exit %fetch_result%!curl_error!); check network access and the release URL. 1>&2
+endlocal
 
 :setup_failed
 echo Engine %version% setup needs network access and write permission to "%IMPECCABLE_HOME%\bin\%version%". 1>&2

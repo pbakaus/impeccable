@@ -1,5 +1,5 @@
 /**
- * Impeccable DevTools Extension - Content Script
+ * Impeccable extension - Content Script
  *
  * Runs in the tab's isolated world with two generated companions injected
  * before it (detector/snapshot.js, detector/overlay.js). A scan is:
@@ -11,6 +11,10 @@
  *      pixels — and this script answers from the live page;
  *   3. draw the findings it returns (overlay.js) and report them to the
  *      service worker exactly as before (`findings`, `overlays-toggled`).
+ *
+ * The align instrument (`align`) is the same trip without asks: a capture
+ * plus its geometry facts (snapshot.js `instrumentFacts`) to the offscreen
+ * core, the Measurement back to the worker. It draws nothing.
  *
  * No rule logic lives in this world, so the page's Content-Security-Policy
  * (which gates WebAssembly in every world an extension can reach) does not
@@ -171,7 +175,7 @@
     }, { threshold: 0.5 });
     for (const candidate of candidates) {
       let el = null;
-      try { el = document.querySelector(candidate.selector); } catch { el = null; }
+      try { el = snapshot.queryAll(candidate.selector)[0] || null; } catch { el = null; }
       if (!el) continue;
       lazyPending.set(el, candidate);
       lazyObserver.observe(el);
@@ -227,7 +231,7 @@
     if (generation !== scanGeneration) return;
     disconnectLazy();
     ui.clearOverlays();
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     capture = cap;
     visualIO = snapshot.visualIO(cap);
@@ -268,7 +272,7 @@
     const ready = await chrome.runtime.sendMessage({ action: 'prepare-rule-core', scanId });
     if (generation !== scanGeneration || ready?.superseded) return;
     if (!ready?.ok) throw new Error(ready?.error || 'the rule core did not answer');
-    const cap = snapshot.capture();
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     const priorCapture = capture;
     const priorIO = visualIO;
@@ -302,9 +306,38 @@
     }
   }
 
+  // Impeccable's own nodes on the page, never measured as the page's design:
+  // the scan's outlines and spotlight backdrop (overlay.js), and the root of
+  // the align marks. Not every `impeccable-*` class: overlay.js marks the
+  // page's own <body> `impeccable-hidden`.
+  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-live'];
+  const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
+
+  // The align instrument: one capture and its geometry facts, read in one
+  // synchronous run so nothing scrolls between them, measured by the
+  // offscreen core. Its own capture: a running scan's stays untouched.
+  async function runAlign() {
+    const cap = snapshot.capture({ exclude: isOwn });
+    if (cap.error) throw new Error(cap.error);
+    const facts = snapshot.instrumentFacts(cap);
+    if (facts.error) throw new Error(facts.error);
+    const root = document.documentElement;
+    const page = {
+      url: location.href.split(/[?#]/)[0],
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      document: { w: root.scrollWidth, h: root.scrollHeight },
+    };
+    const r = await send({ action: 'align', snapshot: cap.json, facts, page });
+    if (!r) throw new Error('the rule core did not answer');
+    if (r.error) throw new Error(r.error);
+    return { measurement: r.measurement };
+  }
+
   // Listen for commands from the service worker
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.action === 'scan') {
+    if (msg.action === 'align') {
+      runAlign().then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
+    } else if (msg.action === 'scan') {
       const generation = scanGeneration + 1;
       runScan(msg.config || null, msg.scanId).catch((err) => {
         if (generation !== scanGeneration || (err && err.message === 'superseded')) return;
@@ -319,16 +352,12 @@
         chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
       }
       sendResponse({ ok: true });
-    } else if (msg.action === 'remove') {
-      scanGeneration += 1;
-      scanId = null;
-      void cancelScans().catch(() => {});
-      disconnectLazy();
-      if (ui) ui.remove();
-      groupMap.clear();
-      injected = false;
-      sendResponse({ ok: true });
     } else if (msg.action === 'highlight') {
+      if (ui) ui.highlightSelector(msg.selector);
+      sendResponse({ ok: true });
+    } else if (msg.action === 'reveal') {
+      // A click in the findings list: the element to the middle of the view, then outlined.
+      try { snapshot.queryAll(msg.selector)[0]?.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch { /* invalid selector */ }
       if (ui) ui.highlightSelector(msg.selector);
       sendResponse({ ok: true });
     } else if (msg.action === 'unhighlight') {
@@ -339,8 +368,8 @@
   });
 
   // Forward "page is active" signal to the extension when the cursor moves over the page.
-  // This is the reliable way to know the user has left the DevTools panel — the panel's
-  // own pointerleave/mouseleave events are unreliable on fast cursor movement.
+  // This is the reliable way to know the person has left the findings list: its own
+  // pointerleave events are unreliable on fast cursor movement.
   let lastPageActive = 0;
   document.addEventListener('pointermove', () => {
     const now = Date.now();

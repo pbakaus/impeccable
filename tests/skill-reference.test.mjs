@@ -6,7 +6,20 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
+// new-work.md plus the branch files it loads on the step that needs them.
+const newWorkFlow = () => ['new-work.md', 'new-work-world.md', 'new-work-comp.md']
+  .map((f) => readFileSync(join(ROOT, 'skill/reference', f), 'utf-8').replace(/\r\n?/g, '\n'))
+  .join('\n');
+
 describe('skill reference authoring contracts', () => {
+  it('never puts page text inside a shell command when saving a report (#1715)', () => {
+    for (const file of ['audit.md', 'audit.native.md', 'critique.md']) {
+      const text = readFileSync(join(ROOT, 'skill/reference', file), 'utf-8');
+      assert.doesNotMatch(text, /IMPECCABLE_(CRITIQUE|REPORT)_META=/, file);
+      assert.match(text, /--meta /, file);
+    }
+  });
+
   it('keeps direction contracts in development-only surface briefs', () => {
     const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8').replace(/\r\n?/g, '\n');
     const recordDecision = newWork.match(/## 5\. Record the decision\n([\s\S]*?)\n## 6\./)?.[1] ?? '';
@@ -44,7 +57,7 @@ describe('skill reference authoring contracts', () => {
   });
 
   it('defines the FORM seed value for a direction pinned whole', () => {
-    const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8');
+    const newWork = newWorkFlow();
     const reviewer = readFileSync(join(ROOT, 'skill/agents/impeccable-finish-reviewer.md'), 'utf-8');
 
     assert.match(newWork, /pins whole, naming its world and its first-surface experience both in words you can quote/);
@@ -79,6 +92,17 @@ describe('skill reference authoring contracts', () => {
     assert.match(critique, /write `not applicable \(native platform\)` instead/);
   });
 
+  it('keeps critique a fresh review that reads the earlier snapshot last', () => {
+    const critique = readFileSync(join(ROOT, 'skill/reference/critique.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    const assessmentA = critique.match(/### Assessment A: Design Review\n([\s\S]*?)\n### Assessment B/)?.[1] ?? '';
+    const sinceLastRun = critique.match(/### Deliver the Report\n[\s\S]*?\n### Since Last Run\n([\s\S]*?)\n### Persist the Snapshot/)?.[1] ?? '';
+
+    assert.match(assessmentA, /every defect as its own finding/);
+    assert.doesNotMatch(assessmentA, /snapshot|\.impeccable\/critique/);
+    assert.match(critique, /#### All Findings\n/);
+    assert.match(sinceLastRun, /`closed: true`/, 'the earlier snapshot is opened after the report is delivered and before this run is saved');
+  });
+
   it('keeps reduced-motion guidance on the animation build path', () => {
     const animate = readFileSync(join(ROOT, 'skill/reference/animate.md'), 'utf-8').replace(/\r\n?/g, '\n');
     const accessibility = animate.match(/## Accessibility and control\n([\s\S]*?)\n## Verify/)?.[1] ?? '';
@@ -106,7 +130,7 @@ describe('skill reference authoring contracts', () => {
   });
 
   it('routes visual decision fallback through wait capability and start failure', () => {
-    const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    const newWork = newWorkFlow();
     const visualDecisionPage = newWork.match(
       /A harness that can leave a shell blocked[\s\S]*?<!-- rule:skill-visual-decision-page -->/,
     )?.[0] ?? '';
@@ -128,7 +152,7 @@ describe('skill reference authoring contracts', () => {
   });
 
   it('lists every card kind the engine accepts in the identity rule', () => {
-    const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    const newWork = newWorkFlow();
     const telemetry = readFileSync(join(ROOT, 'crates/context/src/telemetry.rs'), 'utf-8');
     const cardKinds = telemetry.match(/pub const CARD_KINDS: .*? = \[(.*?)\];/)?.[1].match(/[a-z]+/g) ?? [];
     const identityRule = newWork.match(/Every option declares its identity: ([\s\S]*?), and each challenger carries/)?.[1] ?? '';
@@ -140,7 +164,7 @@ describe('skill reference authoring contracts', () => {
   });
 
   it('sizes the hand by the verdicts, never by a requested count', () => {
-    const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    const newWork = newWorkFlow();
     const handComposition = newWork.match(
       /A hand holds at most three full-card challengers[\s\S]*?Add one card for your own top-ranked grounded candidate/,
     )?.[0] ?? '';

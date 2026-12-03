@@ -44,7 +44,7 @@ pub struct CommitOptions<'a> {
     pub cwd: &'a str,
     pub env: &'a Env,
     pub page_url: Option<&'a str>,
-    /// Explicit provider ("codex" | "claude" | "mock" | "chat"); None = choose
+    /// Explicit provider ("chat" | "mock"); None = choose
     /// via `copy_edit_agent::choose_copy_edit_agent`.
     pub provider: Option<&'a str>,
     pub timeout_ms: Option<f64>,

@@ -1,5 +1,5 @@
 {
-  "stdout": "[]\n",
+  "stdout": "",
   "stderr": "Warning: cannot access does-not-exist.html\n",
   "exit": 1,
   "signal": null,

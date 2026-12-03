@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Radial Halo & Spotlight Cases</title>
+  <style>
+    body { margin: 0; font-family: Georgia, serif; background-color: #0b0d13; color: #f1f5f9; }
+    /* SHOULD REWRITE #1: radial-halo on hero section */
+    .hero-section {
+      position: relative;
+      width: 900px;
+      height: 520px;
+      padding: 48px;
+      background: radial-gradient(circle at 50% 0%, rgba(139, 92, 246, 0.42), transparent 65%), #0b0d13;
+    }
+    /* SHOULD REWRITE #2: radial-spotlight-glow overlay */
+    .spotlight-host {
+      position: relative;
+      width: 820px;
+      height: 440px;
+      padding: 40px;
+      background-color: #0b0d13;
+    }
+    .spotlight-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 820px;
+      height: 440px;
+      background-image: radial-gradient(ellipse at top, rgba(56, 189, 248, 0.30), transparent 68%);
+      pointer-events: none;
+    }
+    /* MUST NOT TOUCH #1: masked product card texture */
+    .masked-texture {
+      width: 640px;
+      height: 400px;
+      background-image: radial-gradient(circle, rgba(16, 185, 129, 0.35), transparent 65%);
+      mask-image: repeating-linear-gradient(45deg, #000 0 2px, transparent 2px 6px);
+      -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, transparent 2px 6px);
+      padding: 24px;
+    }
+    /* MUST NOT TOUCH #2: illustrative swatch / artwork */
+    .avatar-swatch {
+      width: 640px;
+      height: 400px;
+      background-image: radial-gradient(circle, rgba(244, 63, 94, 0.38), transparent 65%);
+      padding: 24px;
+    }
+  </style>
+</head>
+<body>
+  <section class="hero-section">
+    <h1 class="hero-title">Reliable Cloud Storage</h1>
+    <p>Store petabytes with deterministic latency and strong consistency.</p>
+  </section>
+  <section class="spotlight-host">
+    <div class="spotlight-overlay" aria-hidden="true"></div>
+    <h2>Global Edge Routing</h2>
+    <p>Automatic failover across 42 points of presence.</p>
+  </section>
+  <div class="masked-texture">
+    <h3>Product Card Texture</h3>
+    <p>Intentional masked checker dither.</p>
+  </div>
+  <div class="avatar-swatch">
+    <h3>Color Swatch Preview</h3>
+    <p>Interactive gradient swatch.</p>
+  </div>
+</body>
+</html>

@@ -37,14 +37,22 @@ pub use embed_prompt::run as run_embed_prompt;
 pub mod signals;
 pub use signals::run as run_signals;
 pub mod design_parser;
+pub mod design_map;
+pub mod design_compact;
+pub mod design_lookup;
+pub mod font_fetch;
 pub mod staleness_deep;
 pub mod doctor;
 pub use doctor::run as run_doctor;
+pub use design_compact::run as run_design_compact;
+pub use design_lookup::run as run_design_lookup;
+pub use font_fetch::run as run_font_fetch;
 pub mod catalog;
 pub mod roll_selection;
 pub mod seed_text;
 pub mod telemetry;
 pub use telemetry::run as run_telemetry;
+pub mod channel;
 pub mod concept_seed;
 pub use concept_seed::run as run_concept_seed;
 pub mod generate_image;
@@ -54,3 +62,5 @@ pub mod serve_question;
 pub use serve_question::run as run_serve_question;
 
 pub mod component_review;
+
+pub mod taste;

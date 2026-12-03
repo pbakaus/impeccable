@@ -1,0 +1,426 @@
+use super::*;
+use std::sync::{Arc, Mutex};
+
+/// The account service as a script: each call takes the next answer; `sign_in` answers as told and counts.
+struct Script {
+    answers: Mutex<Vec<Result<Value, Failure>>>,
+    sign_in: Result<(), String>,
+    signed: Mutex<usize>,
+    calls: Mutex<usize>,
+}
+
+impl Upstream for Script {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        *self.calls.lock().unwrap() += 1;
+        match self.answers.lock().unwrap().remove(0) {
+            Ok(result) => Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })),
+            Err(f) => Err(f),
+        }
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        *self.signed.lock().unwrap() += 1;
+        self.sign_in.clone()
+    }
+}
+
+impl Script {
+    fn signed(&self) -> usize {
+        *self.signed.lock().unwrap()
+    }
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+fn script(answers: Vec<Result<Value, Failure>>, sign_in: Result<(), String>) -> Arc<Script> {
+    Arc::new(Script { answers: Mutex::new(answers), sign_in, signed: Mutex::new(0), calls: Mutex::new(0) })
+}
+
+/// Every frame written for `lines`, and stderr.
+fn talk_with(lines: &[Value], upstream: Arc<dyn Upstream>, limits: Limits) -> (Vec<Value>, String) {
+    let input = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve_limited(input.as_bytes(), &mut out, &mut err, upstream, None, None, limits);
+    let frames = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    (frames, String::from_utf8(err).unwrap())
+}
+
+fn talk(lines: &[Value], upstream: &Arc<Script>) -> (Vec<Value>, String) {
+    talk_with(lines, upstream.clone(), Limits::default())
+}
+
+const TOOL: &str = "taste.get";
+fn call(progress: bool) -> Value {
+    let meta = if progress { json!({ "progressToken": "p1" }) } else { json!({}) };
+    json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": TOOL, "arguments": {}, "_meta": meta } })
+}
+
+// Catches a held call that is not retried after the person approves (or retried twice), the agent not told it is
+// waiting, and a reply that is not the service's own.
+#[test]
+fn signs_in_once_and_retries_a_call_the_sign_in_blocked() {
+    let up = script(vec![Err(Failure::Auth), Ok(json!({ "content": [{ "type": "text", "text": "rules" }] }))], Ok(()));
+    let (frames, err) = talk(&[call(true)], &up);
+    assert_eq!((up.signed(), up.calls()), (1, 2));
+    assert_eq!(frames[0]["method"], "notifications/progress");
+    assert_eq!(frames[0]["params"]["message"], WAITING);
+    assert_eq!(frames[1]["result"]["content"][0]["text"], "rules");
+    assert!(err.contains(WAITING));
+}
+
+// Catches a sign-in that cannot happen (no browser, or not approved) answered as anything but the one line, or a
+// call that keeps failing being retried without end.
+#[test]
+fn says_one_line_when_the_sign_in_cannot_happen() {
+    for (sign_in, then, line) in [
+        (Err(NO_BROWSER.to_string()), vec![], NO_BROWSER),
+        (Ok(()), vec![Err(Failure::Auth)], NOT_APPROVED),
+    ] {
+        let mut answers = vec![Err(Failure::Auth)];
+        answers.extend(then);
+        let up = script(answers, sign_in);
+        let (frames, _) = talk(&[call(false)], &up);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["result"]["isError"], true);
+        assert_eq!(frames[0]["result"]["content"][0]["text"], line);
+        assert_eq!(up.signed(), 1);
+    }
+}
+
+// Catches an agent's start opening a browser, a reply that names the service rather than Impeccable, and a
+// notification being answered.
+#[test]
+fn starts_without_signing_in_and_answers_no_notification() {
+    let up = script(vec![Err(Failure::Auth)], Ok(()));
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    let (frames, _) = talk(&[init, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })], &up);
+    assert_eq!(up.signed(), 0);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
+    assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
+}
+
+// Catches an agent's tool list waiting on a sign-in: its start never opens a browser, and the list answers at once.
+#[test]
+fn lists_without_signing_in() {
+    let up = script(vec![Err(Failure::Auth)], Ok(()));
+    let (frames, err) = talk(&[json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], &up);
+    assert_eq!(up.signed(), 0);
+    assert_eq!(frames[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>(), [json!(SIGN_IN_TOOL)]);
+    assert!(!err.contains(WAITING));
+}
+
+// Catches a signed-out agent left without Impeccable's tools after it signs in: the sign-in tool signs in, then the
+// agent hears its tools changed.
+#[test]
+fn signs_in_from_its_tool_and_says_the_tools_changed() {
+    let up = script(vec![Err(Failure::Auth), Ok(json!({ "tools": [{ "name": TOOL }] }))], Ok(()));
+    let ask = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": SIGN_IN_TOOL, "arguments": {}, "_meta": { "progressToken": "p3" } } });
+    let (frames, _) = talk(&[ask], &up);
+    assert_eq!(up.signed(), 1);
+    // The wait is heard on the caller's own progress token.
+    assert_eq!((frames[0]["method"].as_str(), frames[0]["params"]["progressToken"].as_str()), (Some("notifications/progress"), Some("p3")));
+    assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+    assert_eq!(frames[2]["id"], 3);
+    assert_eq!(frames[2]["result"]["isError"], Value::Null);
+}
+
+// Catches a failure that is not about the sign-in opening the browser.
+#[test]
+fn leaves_other_failures_to_the_agent() {
+    let up = script(vec![Err(Failure::Other("down".into()))], Ok(()));
+    let (frames, _) = talk(&[call(false)], &up);
+    assert_eq!((up.signed(), frames[0]["error"]["message"].as_str()), (0, Some("down")));
+}
+
+#[test]
+fn opens_no_browser_over_ssh() {
+    let env = |k: &str| [(k.to_string(), "1".to_string())].into_iter().collect::<HashMap<_, _>>();
+    assert!(!can_open_browser(&env("SSH_CONNECTION")));
+    assert!(!can_open_browser(&env("SSH_TTY")));
+    // Nor where the person said so, as `impeccable login` reads it.
+    assert!(!can_open_browser(&env("IMPECCABLE_NO_BROWSER")));
+    // Read as `impeccable login` reads it: false or 0 leaves the browser on.
+    for off in ["false", "0", "no"] {
+        let env: HashMap<String, String> = [("IMPECCABLE_NO_BROWSER".to_string(), off.to_string())].into_iter().collect();
+        assert_eq!(can_open_browser(&env), !cfg!(target_os = "linux"), "{off}");
+    }
+}
+
+/// A service that never answers in time: each call sleeps `slow` unless its tool is `fast`. What it kept from an
+/// earlier start is what `kept` returns.
+struct Slow {
+    slow: Duration,
+    kept: Option<Value>,
+}
+
+impl Upstream for Slow {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        if request.pointer("/params/name") != Some(&json!("fast")) {
+            std::thread::sleep(self.slow);
+        }
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": "answered" }] } }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn kept(&self, kind: &str) -> Option<Value> {
+        match kind {
+            "tools/list" => self.kept.clone(),
+            _ => Some(json!({ "protocolVersion": "2025-06-18", "instructions": "kept" })),
+        }
+    }
+}
+
+fn tool_call(id: u64, name: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": {} } })
+}
+
+// Catches (REN-1633) an agent's start waiting on a service that doesn't answer: Claude Code gives up on a server
+// whose initialize takes 30 s. The start answers at once, with the tools kept from the last list.
+#[test]
+fn a_hung_service_never_holds_up_the_start() {
+    let kept = json!({ "tools": [{ "name": "loop.post" }] });
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
+    let started = Instant::now();
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
+    assert_eq!(frames[1]["result"]["tools"][0]["name"], "loop.post");
+}
+
+// Catches (REN-1633) requests answered one at a time: a call stuck on the service (a sign-in held for the person,
+// say) held up every call behind it, for half an hour.
+#[test]
+fn a_stuck_call_never_holds_up_another() {
+    let up = Arc::new(Slow { slow: Duration::from_millis(1500), kept: None });
+    let (frames, _) = talk_with(&[tool_call(1, "stuck"), tool_call(2, "fast")], up, Limits::default());
+    let order: Vec<_> = frames.iter().map(|f| f["id"].clone()).collect();
+    assert_eq!(order, [json!(2), json!(1)]);
+}
+
+// Catches (REN-1633) a call that never ends: past its deadline the agent reads one clear line, and the session
+// doesn't wait for the stuck call to end.
+#[test]
+fn a_call_past_its_deadline_says_so() {
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
+    let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(300), ..Limits::default() };
+    let started = Instant::now();
+    let (frames, _) = talk_with(&[tool_call(1, "stuck")], up, limits);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(frames[0]["result"]["isError"], true);
+    assert_eq!(frames[0]["result"]["content"][0]["text"], TIMED_OUT);
+}
+
+/// Input that stays open for `then` after its lines, as an agent's does.
+struct OpenFor(std::io::Cursor<Vec<u8>>, Duration);
+impl std::io::Read for OpenFor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n == 0 {
+            std::thread::sleep(self.1);
+        }
+        Ok(n)
+    }
+}
+
+/// Signed out, but slow to say so (a refresh the service then refuses).
+struct SlowlySignedOut;
+impl Upstream for SlowlySignedOut {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
+        std::thread::sleep(Duration::from_millis(500));
+        Err(Failure::Auth)
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-out found after the start's wait leaving the agent with no tools at all: it hears
+// its tools changed, and its next list has the sign-in tool.
+#[test]
+fn a_late_sign_out_still_offers_the_sign_in() {
+    let lines = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let input = std::io::BufReader::new(OpenFor(std::io::Cursor::new(lines.into_bytes()), Duration::from_millis(1500)));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut), None, None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(frames[0]["id"], 2);
+    assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+}
+
+/// An upload held for a sign-in: the first call is refused, then the reservation names somewhere to send the bytes,
+/// which takes `upload`.
+struct HeldUpload {
+    refused: Mutex<bool>,
+    upload: Duration,
+}
+impl Upstream for HeldUpload {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        let mut refused = self.refused.lock().unwrap();
+        if !*refused {
+            *refused = true;
+            return Err(Failure::Auth);
+        }
+        let text = json!({ "key": "k1", "upload": { "url": "https://api.example/put", "expiresAt": "t" } }).to_string();
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "content": [{ "type": "text", "text": text }] } }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), String> {
+        std::thread::sleep(self.upload);
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a sign-in hold cutting an upload's time to a plain call's: after the person signs in, the
+// upload keeps its own allowance.
+#[test]
+fn a_held_upload_keeps_its_own_time() {
+    let dir = std::env::temp_dir().join(format!("impeccable-held-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hero.webp"), vec![7u8; 64]).unwrap();
+    let ask = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": asset::NAME, "arguments": { "path": "hero.webp" } } });
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { call: Duration::from_millis(100), hold: Duration::from_millis(100), upload: Duration::from_secs(3), ..Limits::default() };
+    let env = HashMap::new();
+    let up = Arc::new(HeldUpload { refused: Mutex::new(false), upload: Duration::from_millis(600) });
+    serve_limited(format!("{ask}\n").as_bytes(), &mut out, &mut err, up, None, Some((&env, &dir)), limits);
+    let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+    assert_ne!(reply["result"]["content"][0]["text"], TIMED_OUT, "{reply}");
+    assert_eq!(reply["result"]["isError"], Value::Null, "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches (review, Greptile) a slow start handing this client another client's protocol version from what was kept:
+// a client that speaks only 2025-03-26 would refuse the connection.
+#[test]
+fn a_kept_start_answers_in_the_clients_own_version() {
+    let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: None });
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    let (frames, _) = talk_with(&[init], up, limits);
+    assert_eq!((frames[0]["result"]["protocolVersion"].as_str(), frames[0]["result"]["instructions"].as_str()), (Some("2025-03-26"), Some("kept")));
+}
+
+/// The service with a claims door: every claims body is kept, and each `/mcp` call notes the instance it carried.
+struct Inbox {
+    inbox: std::sync::OnceLock<Arc<claims::Claims>>,
+    door: Arc<Door>,
+    home: PathBuf,
+    instances: Mutex<Vec<(String, Option<String>)>>,
+}
+struct Door(Mutex<Vec<Value>>);
+impl claims::Door for Door {
+    fn post(&self, body: &Value, _deadline: Duration) -> Result<Value, lease::Answer> {
+        self.0.lock().unwrap().push(body.clone());
+        Ok(match body["action"].as_str() {
+            // Slow enough that a call not waiting for it would go first.
+            Some("claim") => {
+                std::thread::sleep(Duration::from_millis(200));
+                json!({ "claim": "c1aim-1", "generation": 1, "leaseSeconds": 60 })
+            }
+            _ => json!({ "ok": true }),
+        })
+    }
+    fn issuer(&self) -> Option<String> {
+        None
+    }
+    fn switch(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+impl Upstream for Inbox {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        if request["method"] == "tools/call" {
+            let tool = request.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+            self.instances.lock().unwrap().push((tool, self.inbox.get().and_then(|c| c.instance())));
+        }
+        // Deliveries go only to the instance holding the inbox: an answer waits for the claim, as a later call would.
+        if request.pointer("/params/name") == Some(&json!("needs_you.answer")) {
+            for _ in 0..300 {
+                if self.inbox.get().and_then(|c| c.instance()).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let delivery = request.pointer("/params/arguments/delivery").cloned().unwrap_or(Value::Null);
+        if request.pointer("/params/arguments/slow").is_some() {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let result = json!({ "content": [{ "type": "text", "text": "ok" }], "structuredContent": { "items": [{ "delivery": delivery }] } });
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        let place = claims::Place {
+            harness: "claude",
+            session: "0b5c6f4e-2c1d-4a8e-9f3b-7d6e5c4b3a21".into(),
+            project: String::new(),
+            branch: None,
+            folder: None,
+            installation: Some("installation-handle-0001".into()),
+            home: self.home.clone(),
+            proof: self.home.join("loop/claims/p.json"),
+            rebind: self.home.join("claims/r.json"),
+            name: Some("web".into()),
+        };
+        let c = Arc::new(claims::Claims::start(self.door.clone(), move || Some(place))?);
+        self.inbox.set(c.clone()).ok()?;
+        Some(c)
+    }
+}
+
+// Catches a receipt for a reply the agent never got (it timed out first), a Needs-you reply handed over without its
+// receipt, a post racing the claim in flight (a card posted without the instance never joins the inbox), and a session
+// end that never releases the inbox.
+#[cfg(unix)]
+#[test]
+fn receipts_follow_only_replies_the_agent_was_handed() {
+    let home = std::env::temp_dir().join(format!("impeccable-inbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let door = Arc::new(Door(Mutex::default()));
+    let upstream = Arc::new(Inbox { inbox: Default::default(), door: door.clone(), home: home.clone(), instances: Mutex::default() });
+    let handed = "11111111-2222-4333-8444-555555555555";
+    let late = "99999999-2222-4333-8444-555555555555";
+    let answer = |id: u64, delivery: &str, slow: bool| {
+        let mut args = json!({ "from": "web", "delivery": delivery });
+        if slow {
+            args["slow"] = json!(true);
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "needs_you.answer", "arguments": args } })
+    };
+    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": { "from": "web", "title": "t" } } });
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        post,
+        answer(3, handed, false),
+        answer(4, late, true),
+    ];
+    let limits = Limits { start: Duration::from_millis(50), call: Duration::from_millis(1000), ..Limits::default() };
+    let (frames, _) = talk_with(&lines, upstream.clone(), limits);
+    assert!(frames.iter().any(|f| f["id"] == 4 && f["result"]["content"][0]["text"] == TIMED_OUT), "{frames:?}");
+    // A receipt posts on its own thread: give it a moment.
+    for _ in 0..100 {
+        if door.0.lock().unwrap().iter().any(|b| b["action"] == "receipt") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bodies = door.0.lock().unwrap().clone();
+    let receipts: Vec<&Value> = bodies.iter().filter(|b| b["action"] == "receipt").collect();
+    assert_eq!(receipts.len(), 1, "{bodies:?}");
+    assert_eq!(receipts[0]["deliveries"], json!([handed]));
+    assert!(bodies.iter().any(|b| b["action"] == "release"), "{bodies:?}");
+    let instance = bodies[0]["instance"].as_str().unwrap();
+    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| t == "needs_you.post").cloned();
+    assert_eq!(posted, Some(("needs_you.post".to_string(), Some(instance.to_string()))));
+    let _ = std::fs::remove_dir_all(&home);
+}

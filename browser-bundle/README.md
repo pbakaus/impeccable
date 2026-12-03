@@ -8,8 +8,11 @@ is a call into the wasm rule core built from `crates/core` (`docs/ENGINE.md`).
 
 Two consumers:
 
-- `crates/browser` embeds `05-natives.js` and `15-snapshot.js` (the snapshot
-  producer the URL engine injects; no WebAssembly runs in the page). It also
+- `crates/browser` embeds `05-natives.js`, `12-query.js`, `15-snapshot.js` and
+  `16-instrument-facts.js` (the snapshot producer the URL engine injects, and
+  the instruments' geometry pass on it; no WebAssembly runs in the page). The
+  extension's `snapshot.js` carries the same files but `05-natives.js`; the
+  in-page bundle leaves `16-instrument-facts.js` out. `crates/browser` also
   runs `05-natives.js` on every new document before the page's own scripts,
   which stashes the built-ins where a site's own global `Map` or a reassigned
   `Array.from` cannot reach them.

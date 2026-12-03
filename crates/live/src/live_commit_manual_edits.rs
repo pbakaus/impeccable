@@ -25,7 +25,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println(
             io,
-            "Usage: impeccable live-commit-manual-edits [--page-url=<url>] [--provider=auto|codex|claude|mock]",
+            "Usage: impeccable live-commit-manual-edits [--page-url=<url>] [--provider=auto|chat|mock]",
         );
         return 0;
     }

@@ -1,0 +1,7 @@
+{
+  "stdout": "[\n  {\n    \"antipattern\": \"marquee\",\n    \"name\": \"Auto-scrolling marquee\",\n    \"description\": \"Continuously auto-scrolling content demands attention it has not earned and hides half its content at any moment. Reserve motion for content that changes; let readers move at their own pace.\",\n    \"severity\": \"warning\",\n    \"category\": \"slop\",\n    \"file\": \"<WS>/city-painting.html\",\n    \"line\": 0,\n    \"snippet\": \".ticker — infinite horizontal loop animation \\\"ticker-scroll\\\"\"\n  }\n]\n",
+  "stderr": "",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}

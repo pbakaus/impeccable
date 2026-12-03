@@ -51,7 +51,9 @@ page_js![
     "00-header.js",
     "05-natives.js",
     "10-probe.js",
+    "12-query.js",
     "15-snapshot.js",
+    "16-instrument-facts.js",
     "30-scan-common.js",
     "35-visual.js",
     "40-overlay.js",
@@ -80,6 +82,7 @@ const ORDER: &[&str] = &[
     "00-header.js",
     "05-natives.js",
     "10-probe.js",
+    "12-query.js",
     "15-snapshot.js",
     "@@GLUE@@",
     "@@WASM@@",
@@ -98,8 +101,10 @@ const ORDER: &[&str] = &[
 /// `05-natives.js` is left out of the snapshot piece on purpose: a content
 /// script already has its own globals, and in Firefox its `window` is an Xray
 /// view of the page's, so natives built there throw on every capture.
-const EXT_SNAPSHOT: &[&str] = &["15-snapshot.js"];
-const EXT_OVERLAY: &[&str] = &["40-overlay.js"];
+/// `16-instrument-facts.js` (the align instrument's geometry) rides here and
+/// stays out of the in-page bundle's `ORDER`, which never measures.
+const EXT_SNAPSHOT: &[&str] = &["12-query.js", "15-snapshot.js", "16-instrument-facts.js"];
+const EXT_OVERLAY: &[&str] = &["12-query.js", "40-overlay.js"];
 const EXT_CORE: &[&str] = &["@@GLUE@@", "@@LOADER@@", "30-scan-common.js", "35-visual.js", "60-offscreen.js"];
 
 fn push_glue(out: &mut String, glue_js: &str) {
@@ -421,6 +426,7 @@ mod tests {
             assert!(js.ends_with("})();\n"), "{what}");
         }
         assert!(ext.snapshot_js.contains("window.__impeccableSnapshot = __impeccableSnapshot;"));
+        assert!(ext.snapshot_js.contains("__impeccableSnapshot.instrumentFacts = function (cap) {"));
         assert!(ext.overlay_js.contains("window.__impeccableCreateOverlay = createImpeccableOverlay;"));
         assert!(ext.core_js.contains("chrome.runtime.getURL('detector/core_bg.wasm')"));
         // The offscreen core fetches its module; nothing is base64 in there.

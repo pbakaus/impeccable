@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use super::dom::{class_attr, tag_lower, Dom, ElId};
+use super::dom::{class_attr, composed_parent, tag_lower, Dom, ElId};
 use crate::checks::decorative_text::token_parts;
 use crate::js;
 
@@ -119,11 +119,12 @@ pub struct HiddenMockups<'a> {
 
 impl<'a> HiddenMockups<'a> {
     /// The page's candidates: elements carrying `inert`, `aria-hidden` or
-    /// an `aria-label` that names a picture. Nothing is judged yet.
+    /// an `aria-label` that names a picture, open shadow trees included.
+    /// Nothing is judged yet.
     pub fn scan(dom: &'a dyn Dom) -> Self {
         let mut hidden = Vec::new();
         let mut labelled = Vec::new();
-        for el in dom.query_all(None, "*").unwrap_or_default() {
+        for el in super::dom::elements_deep(dom) {
             if declares_hidden(dom, el) {
                 hidden.push(el);
             }
@@ -163,7 +164,7 @@ impl<'a> HiddenMockups<'a> {
             if !labelled && self.labelled.contains(&c) && self.is_labelled_picture(c) {
                 labelled = true;
             }
-            cur = self.dom.parent(c);
+            cur = composed_parent(self.dom, c);
         }
         labelled.then_some(MockupSignal::Labelled)
     }
@@ -216,9 +217,7 @@ impl<'a> HiddenMockups<'a> {
     fn behind_open_modal(&self, el: ElId) -> bool {
         let dom = self.dom;
         let modals = self.modal_open.get_or_init(|| {
-            let open: Vec<ElId> = dom
-                .query_all(None, "*")
-                .unwrap_or_default()
+            let open: Vec<ElId> = super::dom::elements_deep(dom)
                 .into_iter()
                 .filter(|&m| is_dialog(dom, m) && !declares_hidden(dom, m) && shown(dom, m))
                 .collect();
@@ -312,14 +311,23 @@ fn structural_box(dom: &dyn Dom, el: ElId) -> bool {
 
 /// Whether an ancestor makes the root part of a line of text.
 fn under_text_host(dom: &dyn Dom, el: ElId) -> bool {
-    let mut cur = dom.parent(el);
+    let mut cur = composed_parent(dom, el);
     while let Some(c) = cur {
         if TEXT_HOST_TAGS.contains(&tag_lower(dom, c).as_str()) {
             return true;
         }
-        cur = dom.parent(c);
+        cur = composed_parent(dom, c);
     }
     false
+}
+
+/// The root's siblings: its parent's children, or for a top-level node of
+/// an open shadow tree the other top-level nodes of that tree.
+fn siblings(dom: &dyn Dom, el: ElId) -> Vec<ElId> {
+    match dom.parent(el) {
+        Some(parent) => dom.children(parent),
+        None => dom.shadow_host(el).map(|host| dom.shadow_children(host)).unwrap_or_default(),
+    }
 }
 
 /// What a candidate root holds.
@@ -411,33 +419,30 @@ fn has_content_peer(dom: &dyn Dom, el: ElId, text: &str) -> bool {
     // `aria: "auto"`). An ancestor's label holding the root's characters
     // makes the root a visual copy of words the page does read.
     if !text.is_empty() {
-        let mut cur = dom.parent(el);
+        let mut cur = composed_parent(dom, el);
         while let Some(a) = cur {
             if dom.attr(a, "aria-label").is_some_and(|l| squash(&l).contains(text)) {
                 return true;
             }
-            cur = dom.parent(a);
+            cur = composed_parent(dom, a);
         }
     }
-    if let Some(parent) = dom.parent(el) {
-        for sib in dom.children(parent) {
-            if sib == el {
-                continue;
-            }
-            // The same component: one tag, and the sibling wears every
-            // class the root wears (a carousel's current slide is
-            // `quote is-active` beside the resting `quote`), or neither has
-            // a class.
-            let sib_classes = class_tokens(dom, sib);
-            let same_shape = tag_lower(dom, sib) == tag
-                && classes.iter().all(|c| sib_classes.contains(c))
-                && (classes.is_empty() == sib_classes.is_empty());
-            if same_shape && shown(dom, sib) && !declares_hidden(dom, sib) {
-                return true;
-            }
-            if !text.is_empty() && squash(&dom.text_content(sib)) == text {
-                return true;
-            }
+    for sib in siblings(dom, el) {
+        if sib == el {
+            continue;
+        }
+        // The same component: one tag, and the sibling wears every class
+        // the root wears (a carousel's current slide is `quote is-active`
+        // beside the resting `quote`), or neither has a class.
+        let sib_classes = class_tokens(dom, sib);
+        let same_shape = tag_lower(dom, sib) == tag
+            && classes.iter().all(|c| sib_classes.contains(c))
+            && (classes.is_empty() == sib_classes.is_empty());
+        if same_shape && shown(dom, sib) && !declares_hidden(dom, sib) {
+            return true;
+        }
+        if !text.is_empty() && squash(&dom.text_content(sib)) == text {
+            return true;
         }
     }
     false
@@ -471,8 +476,7 @@ static DESCRIBES_PICTURE_RE: Lazy<Regex> = Lazy::new(|| {
 /// content the page means to be read. A sibling that describes a picture
 /// ([`DESCRIBES_PICTURE_RE`]) is not such an alternative.
 fn has_readable_alternative(dom: &dyn Dom, el: ElId) -> bool {
-    let Some(parent) = dom.parent(el) else { return false };
-    dom.children(parent).into_iter().any(|sib| {
+    siblings(dom, el).into_iter().any(|sib| {
         sib != el
             && !SOURCE_TEXT_TAGS.contains(&tag_lower(dom, sib).as_str())
             && !declares_hidden(dom, sib)
@@ -925,5 +929,59 @@ mod tests {
         d.set_attr(w, "aria-label", "Screenshot gallery");
         d.set_attr(w, "role", "tablist");
         assert_eq!(HiddenMockups::scan(&d).signal(runs[0]), None);
+    }
+
+    /// A drawn window inside a component's open shadow tree, under `host`.
+    fn shadow_window(d: &mut FakeDom, host: ElId, labels: &[&str]) -> (ElId, Vec<ElId>) {
+        let w = d.add_shadow_child(host, "div");
+        d.set_rect(w, 100.0, 400.0, 600.0, 400.0);
+        let mut runs = Vec::new();
+        for (i, l) in labels.iter().enumerate() {
+            let s = d.add(Some(w), "span");
+            d.set_rect(s, 110.0, 410.0 + 20.0 * i as f64, 100.0, 14.0);
+            d.add_text(s, l);
+            runs.push(s);
+        }
+        (w, runs)
+    }
+
+    #[test]
+    fn mockups_reach_into_open_shadow_trees() {
+        // A labelled host keeps its advisory over the text it draws.
+        let (mut d, body) = page();
+        let host = d.add(Some(body), "app-preview");
+        d.set_rect(host, 100.0, 400.0, 600.0, 400.0);
+        let (w, runs) = shadow_window(&mut d, host, LABELS);
+        d.set_attr(host, "aria-label", "A screenshot of the Linear app showing an issue");
+        assert_eq!(HiddenMockups::scan(&d).signal(runs[0]), Some(MockupSignal::Labelled));
+        // A mockup declared inside the shadow tree is found.
+        d.set_attr(host, "aria-label", "Preview Impeccable commands");
+        d.set_attr(w, "aria-hidden", "true");
+        assert!(HiddenMockups::scan(&d).declared(runs[1]));
+    }
+
+    #[test]
+    fn the_safeguards_read_siblings_and_dialogs_in_a_shadow_tree() {
+        // A resting slide at the top of a shadow root beside the current one.
+        let (mut d, body) = page();
+        let host = d.add(Some(body), "quote-carousel");
+        d.set_rect(host, 0.0, 400.0, 1280.0, 400.0);
+        let (cur, _) = shadow_window(&mut d, host, LABELS);
+        let (rest, runs) = shadow_window(&mut d, host, &["Billing makes sense", "Sam Okafor", "CFO"]);
+        d.set_attr(cur, "class", "quote is-active");
+        d.set_attr(rest, "class", "quote");
+        d.set_attr(rest, "aria-hidden", "true");
+        assert!(!HiddenMockups::scan(&d).declared(runs[0]), "a content peer");
+        // A shadow-tree window behind a dialog open in another component.
+        let (mut d, body) = page();
+        let host = d.add(Some(body), "app-preview");
+        let (w, runs) = shadow_window(&mut d, host, LABELS);
+        d.set_attr(w, "aria-hidden", "true");
+        assert!(HiddenMockups::scan(&d).declared(runs[0]));
+        let dialog_host = d.add(Some(body), "app-dialog");
+        let modal = d.add_shadow_child(dialog_host, "div");
+        d.set_rect(modal, 300.0, 200.0, 600.0, 400.0);
+        d.set_attr(modal, "aria-modal", "true");
+        assert!(!HiddenMockups::scan(&d).declared(runs[0]), "an open dialog");
     }
 }

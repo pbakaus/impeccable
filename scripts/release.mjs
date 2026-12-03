@@ -2,7 +2,10 @@
 // Tags and publishes a GitHub release for one of the independently versioned
 // components: skill, cli, extension, engine.
 //
-// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--dry-run]
+// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--channel beta] [--dry-run]
+//
+// --channel beta (skill and cli): release from the unmerged release/… branch as
+// a GitHub prerelease, for the beta pointer and npm's beta tag (REN-2897).
 //
 // `engine` is different: it only tags `engine-v<ENGINE_VERSION>` and pushes the
 // tag; .github/workflows/release-engine.yml builds the five binaries and
@@ -36,7 +39,9 @@ const COMPONENTS = {
     engineGated: true,
     buildCmd: 'bun run build:release',
     artifacts: ['dist/universal.zip'],
-    postReleaseHint: null,
+    // The ChatGPT listing is uploaded by hand and lags every release it misses (#1023).
+    postReleaseHint:
+      'Run `bun run release:cli` and `npm publish` at this version, then upload `dist/openai-plugin.zip` to the OpenAI plugin submission (docs/openai-plugin-submission.md) to update the ChatGPT listing.',
     tweetHeader: (v) => `Impeccable v${v} is out.`,
     tweetCta: 'Install / update: npx impeccable install',
   },
@@ -84,10 +89,26 @@ const TWEET_LIMIT = 280;
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
+// --channel beta|stable (also --channel=beta). Its value is not the component.
+let channel = 'stable';
+const channelAt = args.findIndex((a) => a === '--channel' || a.startsWith('--channel='));
+if (channelAt !== -1) {
+  channel = args[channelAt].includes('=') ? args[channelAt].split('=')[1] : args[channelAt + 1];
+  args.splice(channelAt, args[channelAt].includes('=') ? 1 : 2);
+}
 const component = args.find((a) => !a.startsWith('--'));
 
 if (!component || !COMPONENTS[component]) {
-  console.error('usage: release.mjs <skill|cli|extension|engine> [--dry-run]');
+  console.error('usage: release.mjs <skill|cli|extension|engine> [--channel beta] [--dry-run]');
+  process.exit(1);
+}
+if (channel !== 'stable' && channel !== 'beta') {
+  console.error(`✗ Unknown channel ${JSON.stringify(channel ?? '')}. Use --channel beta, or leave it out for stable.`);
+  process.exit(1);
+}
+const beta = channel === 'beta';
+if (beta && component !== 'skill' && component !== 'cli') {
+  console.error(`✗ --channel beta applies to the skill and the CLI; the ${component} release has no channel.`);
   process.exit(1);
 }
 const cfg = COMPONENTS[component];
@@ -124,6 +145,44 @@ const version = manifest.version;
 if (!version) fail(`No version field in ${cfg.manifest}`);
 ok(`${cfg.label} ${version}`);
 
+// A beta release is tagged and released from its release branch, which is never
+// merged to main before promotion: marketplace and `npx skills` installs read the
+// generated copies and manifests on main, so a merge would ship it to stable
+// (REN-2897). Refuse anywhere that would already have leaked.
+if (beta) {
+  step('Checking this beta release has not reached main');
+  const branch = run('git rev-parse --abbrev-ref HEAD');
+  if (!branch.startsWith('release/')) {
+    fail(`A beta release runs from its release/… branch, not ${branch}. Main must keep the last stable copies until promotion.`);
+  }
+  try {
+    execSync('git fetch -q origin main', { cwd: repoRoot, stdio: 'ignore' });
+  } catch {
+    fail('Could not fetch origin/main to check that this release has not reached it.');
+  }
+  let onMain = false;
+  try {
+    execSync('git merge-base --is-ancestor HEAD FETCH_HEAD', { cwd: repoRoot, stdio: 'ignore' });
+    onMain = true;
+  } catch {}
+  if (onMain) fail(`HEAD is already on main, so ${cfg.label} ${version}'s copies are already what stable installs read. A beta release is tagged before its branch merges.`);
+  let mainVersion;
+  try {
+    mainVersion = JSON.parse(run(`git show FETCH_HEAD:${cfg.manifest}`)).version;
+  } catch {}
+  if (mainVersion === version) fail(`main's ${cfg.manifest} already says ${version}: the release branch was merged, so stable already has it.`);
+  if (component === 'cli' && manifest.publishConfig?.tag !== 'beta') {
+    fail('package.json needs "publishConfig": {"tag": "beta"} on the release branch, so `npm publish` lands on the beta dist-tag and cannot move latest.');
+  }
+  ok(`${branch} is not on main${component === 'cli' ? '; npm publishes to the beta tag' : ''}`);
+}
+
+// The beta publishConfig belongs to the release branch only: on a stable CLI
+// release it would send `npm publish` to the beta tag and leave stable users behind.
+if (!beta && component === 'cli' && manifest.publishConfig?.tag === 'beta') {
+  fail('package.json still has "publishConfig": {"tag": "beta"}, so npm publish would land on the beta tag. Release with --channel beta, or remove it for a stable release (the promote pull request removes it).');
+}
+
 if (cfg.sibling) {
   const sibling = JSON.parse(readFileSync(path.join(repoRoot, cfg.sibling), 'utf8'));
   const siblingVersion = cfg.siblingVersion(sibling);
@@ -132,6 +191,7 @@ if (cfg.sibling) {
   }
   ok(`${cfg.sibling} agrees`);
 }
+
 
 // Engine source guard (#813). The binary every machine downloads is built from
 // the engine-v<ENGINE_VERSION> tag, so pinning it from a tree whose engine
@@ -265,6 +325,9 @@ const headerIdx = changelogHtml.indexOf(expectedHeader);
 if (headerIdx === -1) {
   fail(`No changelog entry found for "${cfg.changelogLabel}${version}" in site/pages/changelog.astro. Add one before releasing.`);
 }
+
+// After the local checks: it reads another repository's main.
+if (component === 'extension') checkWalkHelpers();
 // Notes are the entry's bullet list. Scoping to <ul class="cf-items">
 // skips the optional lead paragraph, before/after figure, and stat row
 // that the headline release (v3.5.0) carries, so release notes stay clean.
@@ -339,9 +402,11 @@ try {
 
   step(`Creating GitHub release ${tag}`);
   const artifactArgs = cfg.artifacts.map((a) => `"${a}"`).join(' ');
-  const title = `${cfg.label} ${version}`;
+  const title = `${cfg.label} ${version}${beta ? ' (beta)' : ''}`;
+  // A beta is a prerelease and never GitHub's "latest" release.
+  const betaFlags = beta ? ' --prerelease --latest=false' : '';
   runMutating(
-    `gh release create ${tag} --title "${title}" --notes-file "${releaseNotesFile}"${artifactArgs ? ' ' + artifactArgs : ''}`
+    `gh release create ${tag} --title "${title}" --notes-file "${releaseNotesFile}"${betaFlags}${artifactArgs ? ' ' + artifactArgs : ''}`
   );
 
 } finally {
@@ -358,7 +423,17 @@ console.log(`\n✓ ${cfg.label} ${version} released as ${tag}`);
 // its own. Redeploying alone republishes the old pointer. Warn loudly when the
 // served version lags so a release never silently strands update users on old
 // content again (the 4.0.0 release did exactly that).
-if (component === 'skill' && !dryRun) {
+if (beta) {
+  console.log('\n→ Beta next steps (the stable pointer and npm latest stay where they are):');
+  if (component === 'skill') {
+    console.log(`  In impeccable-site, on a branch from main: bun run skill:publish-pointer ${version} --channel beta, then merge it.`);
+    console.log(`  Then the CLI: node scripts/release.mjs cli --channel beta from this branch, and npm publish (publishConfig sends it to the beta tag).`);
+  } else {
+    console.log('  npm publish from this branch: publishConfig.tag sends it to the beta dist-tag.');
+    console.log(`  Check: npm view impeccable@beta version should print ${version}, and npm view impeccable version should not.`);
+  }
+  console.log('  Do not merge this release branch: it merges to main only when Paul promotes it to stable.');
+} else if (component === 'skill' && !dryRun) {
   try {
     const res = await fetch('https://impeccable.style/api/version');
     const served = (await res.json()).skills;
@@ -375,7 +450,7 @@ if (component === 'skill' && !dryRun) {
     console.log('⚠ could not reach impeccable.style/api/version to verify the served bundle');
   }
 }
-if (cfg.postReleaseHint) {
+if (cfg.postReleaseHint && !beta) {
   console.log(`\n→ Next step: ${cfg.postReleaseHint}`);
 }
 
@@ -471,6 +546,24 @@ async function releaseEngine() {
   if (wrong.length) fail(`package.json pins ${wrong.map(([n, r]) => `${n}@${r}`).join(', ')}; expected ${version}. Bump them with ENGINE_VERSION.`);
   ok(`${pins.length} platform package pins agree`);
 
+  // The engine compiles in scripts/cli-pro-release-keys.json (crates/account
+  // pro/verify.rs). With no key there, every Pro build fails its signature
+  // check and every user falls back to the open rules, and only another engine
+  // release fixes it, so refuse to tag one.
+  step('Checking a Pro release key is compiled in');
+  let releaseKeys = {};
+  try {
+    releaseKeys = JSON.parse(readFileSync(path.join(repoRoot, 'scripts/cli-pro-release-keys.json'), 'utf8'));
+  } catch {}
+  // The engine rejects the whole file if any entry is malformed, so every entry
+  // must be valid, not just one.
+  const entries = releaseKeys && typeof releaseKeys === 'object' && !Array.isArray(releaseKeys) ? Object.entries(releaseKeys) : [];
+  const bad = entries.filter(([id, hex]) => !id || typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex));
+  if (!entries.length || bad.length) {
+    fail(`scripts/cli-pro-release-keys.json holds no Pro release key the engine can use (each id must map to 64 lowercase hex${bad.length ? `; invalid: ${bad.map(([id]) => JSON.stringify(id)).join(', ')}` : ''}). The engine refuses the whole file when any entry is malformed, so this engine would ship with Pro dispatch off for everyone.`);
+  }
+  ok(`${entries.length} Pro release key(s)`);
+
   const tag = `${cfg.tagPrefix}${version}`;
 
   step('Checking working tree is clean');
@@ -511,4 +604,32 @@ async function releaseEngine() {
   console.log(`\n→ Next step: watch the release-engine workflow (${REPO_URL}/actions/workflows/release-engine.yml).`);
   console.log(`  It publishes the five binaries + .sha256 as ${REPO_URL}/releases/tag/${tag}.`);
   console.log('  Then publish the five @impeccable/cli-<os>-<arch> npm platform packages with `bun run release:platform-packages`, then release the CLI/skill.');
+}
+
+// The walk helpers the extension carries (extension/walks/page-helpers.js) are generated from the web app's own
+// helpers (pristine's scripts/gen-page-helpers.ts) and say their hash in every hello. Releasing helpers older than the
+// app's ships none of its fixes to the browsers that walk. Refuse unless they carry pristine main's PAGE_HELPERS_HASH,
+// read from a pristine checkout next to this one, or at PRISTINE_DIR.
+function checkWalkHelpers() {
+  step('Checking the walk helpers against pristine main');
+  const pristine = process.env.PRISTINE_DIR ?? path.resolve(repoRoot, '..', 'pristine');
+  if (!existsSync(path.join(pristine, '.git'))) fail(`No pristine checkout at ${pristine}. Set PRISTINE_DIR to one: the walk helpers are checked against its main.`);
+  try {
+    execSync('git fetch -q origin main', { cwd: pristine, stdio: 'ignore' });
+  } catch {
+    fail(`Could not fetch pristine's main in ${pristine}.`);
+  }
+  const registry = execSync('git show origin/main:src/outings/page-helpers.ts', { cwd: pristine, encoding: 'utf8' });
+  const want = /PAGE_HELPERS_HASH = '([0-9a-f]+)'/.exec(registry)?.[1];
+  if (!want) fail("pristine main's src/outings/page-helpers.ts names no PAGE_HELPERS_HASH.");
+  const file = path.join(repoRoot, 'extension', 'walks', 'page-helpers.js');
+  const have = existsSync(file) ? /export const HASH = '([0-9a-f]+)'/.exec(readFileSync(file, 'utf8'))?.[1] : undefined;
+  if (have !== want) {
+    fail(
+      `extension/walks carries walk helpers ${have ?? '(none)'}, but pristine main has ${want}. Regenerate them from a pristine ` +
+        `worktree at origin/main: bun --no-env-file --preload ./test/cloudflare-modules.preload.mjs scripts/gen-page-helpers.ts ` +
+        `${path.join(repoRoot, 'extension', 'walks')} , then commit them here.`,
+    );
+  }
+  ok(`walk helpers ${have} match pristine main`);
 }

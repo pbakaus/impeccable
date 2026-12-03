@@ -1,0 +1,7 @@
+{
+  "stdout": "WAITING: no answer yet after 0s; the user is still deciding. Run --wait --key k1 again without messaging them.\n",
+  "stderr": "",
+  "exit": 3,
+  "signal": null,
+  "files": {}
+}

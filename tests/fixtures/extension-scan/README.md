@@ -21,17 +21,18 @@ For Chrome, load the unpacked `extension/` directory in `chrome://extensions`.
 
 In each browser:
 
-1. Open `flagged.html`, open the extension popup, and click **Scan page**.
+1. Open `flagged.html`, open the detector (Chrome's side panel, Firefox's
+   popup), and click **Scan this page**.
    Expect a low-contrast finding and an overlay on the pale paragraph, with no startup error. Additional advisories can depend on viewport width.
-2. Use Tab to focus **Copy all findings**, then press Enter. Expect a visible
-   “Copied findings” message. Paste into a plain text editor. The report must
-   name the scanned URL, show the same total count as the popup, and include the low-contrast
+2. Use Tab to focus **Copy for your agent**, then press Enter. Expect the
+   button to say **Copied**. Paste into a plain text editor. The report must
+   name the scanned URL, show the same total count as the detector, and include the low-contrast
    detail and the pale paragraph's selector. Repeat with Space.
 3. Scan again. Copy must be disabled while scanning, then become available with
    the same report and no duplicate overlays.
 4. Follow the link to `clean.html` and explicitly scan. Expect zero findings
    and no error (zero before a scan is not proof of successful scanning).
-   **Copy all findings** must be disabled until this scan completes. After it
+   **Copy for your agent** must be disabled until this scan completes. After it
    completes, copy and paste the report: it must name `clean.html`, show
    `Total findings: 0`, and say no anti-patterns were found.
 5. Navigate back to `flagged.html` and scan. Expect the low-contrast finding again.
@@ -47,15 +48,20 @@ separately; the shared detector bundle does not make their hosting APIs identica
 
 ## Copy report edge cases
 
-- Open a second tab and scan it from DevTools. Reopen the popup on the first
-  tab: it must copy only the first tab's findings and URL.
+- Open a second tab and scan it. Switch back to the first tab (Chrome's side
+  panel follows the tab in front; in Firefox, reopen the popup): it must copy
+  only the first tab's findings and URL.
 - Reload the scanned page or navigate to another URL. Old results must not be
   available to copy before a fresh scan completes.
 - Try a blocked page such as `chrome://extensions` or `about:debugging`. A failed
   scan must not enable copying or retain a report from an earlier page.
-- Open Impeccable in DevTools. Use **Copy all findings** and a finding's copy
-  button. Compare the report with the popup report and confirm that selectors,
-  categories, details, and suggested skills remain present.
+- Use **Copy for your agent** in Chrome's side panel and in Firefox's popup on
+  the same page. Compare the two reports and confirm that selectors,
+  categories, details, and suggested skills are present in both.
+- Open a rule in the findings list and choose **Turn this rule off**. The page
+  scans again without it, and **Settings** lists it under **Rules turned off**;
+  **Turn on** brings it back on the next scan. Switching **Longest line** to 120
+  or the blur off also scans again with the new setting.
 - Scan `../antipatterns/hard-offset-shadow.html` from the same fixture server
   (serve `tests/fixtures` instead if needed). Advisory findings must appear in
   an **Advisories** section. A hard offset shadow must not add a generic
@@ -91,7 +97,7 @@ navigation at the background worker boundary.
   popup. Results from a replaced document must not be accepted.
 
 The protocol tests cover active and queued cancellation, current-document ID
-recovery, concurrent partial/final reports, and teardown during a new scan.
+recovery, and concurrent partial/final reports.
 These controlled tests do not replace the manual worker-stop check above.
 
 

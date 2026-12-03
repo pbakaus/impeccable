@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -19,7 +19,7 @@ const BIN = WINDOWS ? 'impeccable.exe' : 'impeccable';
 // The release asset this host's launcher asks for (the cmd tests pin AMD64).
 const ASSET = `impeccable-${WINDOWS ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux'}-${!WINDOWS && process.arch === 'arm64' ? 'arm64' : 'x64'}${WINDOWS ? '.exe' : ''}`;
 
-async function exercise(t, scenario) {
+async function exercise(t, scenario, planted = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'skill scripts');
@@ -74,6 +74,15 @@ async function exercise(t, scenario) {
     fs.writeFileSync(path.join(cache, 'bin'), 'blocked');
   }
   if (scenario === 'cache-write-failure') fs.mkdirSync(cacheDir, { recursive: true });
+  if (scenario === 'cache-read-only') {
+    // An old part the sweep cannot remove must not end the run early.
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const stale = path.join(cacheDir, `.impeccable.part.${spawnSync(process.execPath, ['-e', '']).pid}`);
+    fs.writeFileSync(stale, 'partial');
+    const when = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    fs.utimesSync(stale, when, when);
+    fs.chmodSync(cacheDir, 0o555);
+  }
   if (scenario === 'stale-staging') {
     // Leftovers from an older launcher (fixed staging names) or a killed run
     // must not block or be reused by a new download.
@@ -84,8 +93,40 @@ async function exercise(t, scenario) {
       fs.chmodSync(stale, 0o444);
     }
   }
+  let survivors = [];
+  if (scenario === 'swept-staging') {
+    // #1541: SIGKILL skips the launcher's traps, so staging leftovers pile up
+    // in every version's cache until a later download sweeps them.
+    const oldVersionDir = path.join(cache, 'bin', '0.0.0-old');
+    const dead = () => spawnSync(process.execPath, ['-e', '']).pid;
+    const stale = WINDOWS
+      ? ['.impeccable.part.0912-1', '.impeccable.part.0913-2', '.impeccable.part.0914-3']
+      : [`.impeccable.part.${dead()}`, `.impeccable.part.${process.pid}`, `.impeccable.part.${dead()}`];
+    // Old with a dead owner, old with a live one (cmd has no PID to check, so
+    // only the age decides there), recent with a dead owner.
+    survivors = WINDOWS ? [stale[2]] : [stale[1], stale[2]];
+    const leftovers = [[cacheDir, stale[0], true], [cacheDir, stale[1], true], [cacheDir, stale[2], false], [oldVersionDir, stale[0], true]];
+    for (const [dir, name, old] of leftovers) {
+      fs.mkdirSync(dir, { recursive: true });
+      const leftover = path.join(dir, name);
+      if (WINDOWS) {
+        fs.mkdirSync(leftover);
+        fs.writeFileSync(path.join(leftover, BIN), 'partial');
+      } else {
+        fs.writeFileSync(leftover, 'partial');
+      }
+      const when = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+      if (old) fs.utimesSync(leftover, when, when);
+    }
+  }
   const tools = path.join(root, 'tools');
   fs.mkdirSync(tools);
+  // #1735: files in the working directory named like something the launcher
+  // runs. Each leaves a marker when run; `impeccable` also passes the probe.
+  for (const name of planted) {
+    fs.writeFileSync(path.join(root, `${name}.cmd`),
+      `@echo off\r\necho ran>"${path.join(root, `planted-${name}.txt`)}"\r\n${name === 'impeccable' ? 'echo impeccable-engine 0.0.0-test\r\n' : ''}`);
+  }
   if (!WINDOWS && scenario === 'github-outage') {
     fs.writeFileSync(path.join(tools, 'curl'), "#!/bin/sh\nprintf '%s' '504 https://release-assets.githubusercontent.com/asset'\nexit 22\n", { mode: 0o755 });
   }
@@ -202,6 +243,10 @@ async function exercise(t, scenario) {
     child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
   const result = await run();
+  for (const name of planted) {
+    assert.ok(!fs.existsSync(path.join(root, `planted-${name}.txt`)), `${name} ran from the working directory`);
+  }
+  if (scenario === 'cache-read-only') fs.chmodSync(cacheDir, 0o755);
   if (scenario === 'valid') {
     // The stamp is the whole check on later runs: a hash tool that always
     // fails proves nothing rehashes the cached engine.
@@ -218,7 +263,7 @@ async function exercise(t, scenario) {
     || ['cached-unstamped', 'cached-empty-stamp', 'cached-foreign-stamp', 'cached-digest-only-stamp', 'cached-stamp-trusted'].includes(scenario);
   assert.equal(requests.length, noDownload ? 0 : scenario.startsWith('outage-') ? 3 : 1,
     'cache failures, a missing digest and a verified cache make no request; other scenarios download once');
-  return { ...result, files: fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).sort() : [], requests, cacheDir };
+  return { ...result, survivors, files: fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).sort() : [], requests, cacheDir };
 }
 
 for (const scenario of ['cache-directory-failure', 'cache-write-failure', 'download-failure', 'transport-failure']) {
@@ -234,6 +279,8 @@ for (const scenario of ['cache-directory-failure', 'cache-write-failure', 'downl
     if (['download-failure', 'transport-failure'].includes(scenario)) {
       assert.match(result.stderr, /could not download/);
       assert.match(result.stderr, /network/);
+      // curl older than 7.75 has no %{errormsg}, so only the exit code is certain.
+      assert.match(result.stderr, /\(curl exit \d+(: [^)]+)?\);/);
       assert.deepEqual(result.files, [], 'failed downloads leave no staging files');
       assert.equal(result.requests.length, 1, 'no verification without a download');
     } else {
@@ -248,6 +295,20 @@ test('launcher downloads and runs a verified executable', async t => {
   assert.match(result.stdout, /verified-engine/);
   assert.deepEqual(result.files, [BIN, `${BIN}.verified`], 'the binary lands with its verified stamp');
   assert.equal(result.requests.length, 1);
+});
+
+test('cmd launcher runs nothing from the working directory', { skip: WINDOWS ? false : 'Windows-only: cmd looks in the working directory before PATH' }, async t => {
+  const failures = [];
+  for (const name of ['impeccable', 'where', 'forfiles', 'certutil']) {
+    try {
+      const result = await exercise(t, 'valid', [name]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /verified-engine/);
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
 
 test('launcher reads a CRLF manifest whose last line has no newline', async t => {
@@ -319,7 +380,21 @@ test('launcher ignores stale staging files from older or killed runs', async t =
   assert.match(result.stdout, /verified-engine/);
   assert.deepEqual(result.files.sort(),
     ['.impeccable.part.1', BIN, `${BIN}.verified`, 'impeccable.exe.part', 'impeccable.exe.sha256'].sort(),
-    'the new download lands and leaves the leftovers untouched');
+    'the new download lands and leaves recent leftovers untouched');
+});
+
+test('launcher sweeps staging leftovers that no live download owns', async t => {
+  const result = await exercise(t, 'swept-staging');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /verified-engine/);
+  assert.deepEqual(result.files, [...result.survivors, BIN, `${BIN}.verified`].sort());
+  assert.deepEqual(fs.readdirSync(path.join(result.cacheDir, '..', '0.0.0-old')), [], 'older versions are swept too');
+});
+
+test('sh launcher reports a read-only cache holding a stale part', { skip: WINDOWS || process.getuid?.() === 0 ? 'POSIX permissions, non-root' : false }, async t => {
+  const result = await exercise(t, 'cache-read-only');
+  assert.equal(result.status, 127, JSON.stringify(result));
+  assert.match(result.stderr, /cannot write to cache directory/);
 });
 
 test('cmd launcher stages each run under its own name', () => {
@@ -334,6 +409,83 @@ test('cmd launcher is checked out with CRLF line endings', () => {
   const source = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'));
   const withoutCrlf = Buffer.from(source.toString('binary').replaceAll('\r\n', ''));
   assert.equal(withoutCrlf.includes(10), false, 'cmd.exe batch labels require CRLF line endings');
+});
+
+test('sh launcher is checked out with LF line endings', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable'));
+  assert.equal(source.includes(13), false, 'sh fails on a CR in the launcher (#1462)');
+});
+
+test('cmd launcher calls PATH candidates so a batch shim returns to it', () => {
+  // Without `call`, cmd.exe hands control to a .cmd candidate and never comes
+  // back, so the probe and the verb it was meant to run are lost (#1240).
+  const source = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
+  assert.match(source, /^call "%~1" engine-probe >"%probe_tmp%" 2>nul\r?$/m);
+  assert.match(source, /^call "%path_bin%" %\*\r?$/m, 'a batch shim runs under call');
+  assert.doesNotMatch(source, /^"%~1" engine-probe/m);
+});
+
+test('cmd launcher runs a PATH binary directly so % in its arguments survives', () => {
+  // call expands % in its arguments a second time, so `a%20b%20c` would lose
+  // `%20b%`; only a .cmd or .bat candidate needs call to return.
+  const source = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
+  assert.match(source, /^if \/I "%path_ext%"==".cmd" goto path_shim\r?$/m);
+  assert.match(source, /^if \/I "%path_ext%"==".bat" goto path_shim\r?$/m);
+  assert.match(source, /^"%path_bin%" %\*\r?$/m, 'a binary runs without call');
+  // npm writes an extensionless POSIX shim next to impeccable.cmd; where lists it first.
+  assert.match(source, /for %%k in \(\.exe \.com \.cmd \.bat\) do if \/I "%%~xc"=="%%k"/, 'only a runnable extension is taken');
+  // A FOR letter that is also a path modifier (d p n x s a t z f) makes %%~x<v> ambiguous.
+  for (const [, v] of source.matchAll(/%%~[a-z$:]*?x([a-z])\b/gi)) assert.doesNotMatch(v, /[dpnxsatzf]/i, `%%~x on a loop variable whose letter is a path modifier: %%${v}`);
+  assert.doesNotMatch(source, /^call impeccable %\*/m);
+});
+
+test('cmd launcher runs a .cmd engine shim found on PATH', { skip: WINDOWS ? false : 'Windows-only cmd launcher PATH probe' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-shim-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'scripts');
+  const tools = path.join(root, 'tools');
+  const home = path.join(root, 'home');
+  for (const dir of [scripts, tools, home]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  const launcher = path.join(scripts, 'impeccable.cmd');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), launcher);
+  // npm also writes an extensionless POSIX shim; where lists it first.
+  fs.writeFileSync(path.join(tools, 'impeccable'), '#!/bin/sh\nexec node "$basedir/x.js" "$@"\n');
+  // An npm-style batch shim that answers the handshake, then runs the verb.
+  fs.writeFileSync(path.join(tools, 'impeccable.cmd'), [
+    '@echo off',
+    'if "%~1"=="engine-probe" (echo impeccable-engine 0.0.0-test& exit /b 0)',
+    'if defined NoDefaultCurrentDirectoryInExePath echo guard-leaked',
+    'echo path-shim-ran %*',
+    'exit /b 0',
+    '',
+  ].join('\r\n'));
+  // #1735: namesakes in the working directory must lose to PATH. This
+  // impeccable passes the probe and then prints nothing.
+  fs.writeFileSync(path.join(root, 'impeccable.cmd'), '@echo off\r\necho impeccable-engine 0.0.0-test\r\n');
+  fs.writeFileSync(path.join(root, 'findstr.cmd'), `@echo off\r\necho ran>"${path.join(root, 'planted.txt')}"\r\n`);
+  const env = {
+    PATH: `${tools};${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
+    HOME: home, USERPROFILE: home, TEMP: root, TMP: root,
+    IMPECCABLE_HOME: path.join(root, 'cache'),
+    SystemRoot: process.env.SystemRoot,
+    ComSpec: COMSPEC,
+    PROCESSOR_ARCHITECTURE: 'AMD64',
+  };
+  const result = await new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(COMSPEC, ['/d', '/s', '/c', `""${launcher}" detect"`], { env, cwd: root, windowsVerbatimArguments: true, timeout: 20000 });
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+  });
+  assert.equal(result.signal, null, JSON.stringify(result));
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.match(result.stdout, /path-shim-ran detect/, 'the launcher came back from the probe and ran the verb');
+  assert.ok(!fs.existsSync(path.join(root, 'planted.txt')), 'nothing ran from the working directory');
+  assert.doesNotMatch(result.stdout, /guard-leaked/, 'the engine runs in the environment the launcher was given');
 });
 
 test('cmd launcher forwards engine exit code through cmd /c', { skip: WINDOWS ? false : 'Windows-only cmd /c exit-code forwarding' }, async t => {
@@ -422,16 +574,18 @@ const SIBLING_DIR = ASSET.slice('impeccable-'.length).replace(/\.exe$/, '');
 // Args for a run that reaches the cached engine (a copy of cmd.exe on Windows).
 const CACHED_ARGS = WINDOWS ? ['/d', '/c', 'echo verified-engine'] : ['engine-probe'];
 
-async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, args = ['engine-probe'] }) {
+async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'] }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-sibling-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // A space and a parenthesis, as in C:\\Program Files (x86).
   const scripts = path.join(root, 'skill (scripts)');
   const home = path.join(root, 'home');
   const cache = path.join(root, 'ca (che)');
-  const sibling = path.join(scripts, 'bin', SIBLING_DIR, BIN);
+  // The stand-in engine sits in the sibling slot, or at the unversioned home path.
+  const sibling = slot === 'home' ? path.join(home, '.impeccable', 'bin', BIN) : path.join(scripts, 'bin', SIBLING_DIR, BIN);
   fs.mkdirSync(path.dirname(sibling), { recursive: true });
-  fs.mkdirSync(home);
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
   // A digest the cached engine does not hash to: running it proves the stamp
   // was honored in a path with a space and a parenthesis, without a rehash.
@@ -487,6 +641,25 @@ async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cache
 
 test('launcher runs a sibling engine that reports the pinned version', async t => {
   const result = await runWithSibling(t, { version: '0.0.0-test' });
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.match(result.stdout, /impeccable-engine 0\.0\.0-test/);
+  assert.equal(result.stderr, '');
+  assert.deepEqual(result.requests, []);
+});
+
+test('launcher skips a home engine from another version and runs the cached one', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-old', slot: 'home', cached: true, args: CACHED_ARGS });
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.match(result.stdout, /verified-engine/);
+  assert.doesNotMatch(result.stdout, /impeccable-engine/);
+  for (const part of [path.join('.impeccable', 'bin', BIN), '0.0.0-old', '0.0.0-test']) {
+    assert.ok(result.stderr.includes(part), result.stderr);
+  }
+  assert.deepEqual(result.requests, []);
+});
+
+test('launcher runs a home engine that reports the pinned version', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-test', slot: 'home' });
   assert.equal(result.status, 0, JSON.stringify(result));
   assert.match(result.stdout, /impeccable-engine 0\.0\.0-test/);
   assert.equal(result.stderr, '');
@@ -571,3 +744,129 @@ test('launcher attributes GitHub storage outages to GitHub', async t => {
   // cmd echo adds a trailing space before redirection and uses CRLF.
   assert.equal(result.stderr.trimEnd(), "impeccable: could not download engine 0.0.0-test: GitHub's downloads are failing right now (HTTP 504 from release-assets.githubusercontent.com). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered.");
 });
+
+// #1237: hooks run this launcher on every edit and turn end, and on a loaded
+// Windows box each process it starts before the engine costs seconds. With a
+// verified cached engine it may start at most one uname and one wc.
+test('sh launcher reaches a cached engine starting almost no processes', { skip: WINDOWS ? 'POSIX launcher' : false }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-cost-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'skill scripts');
+  const cacheDir = path.join(root, 'cache', 'bin', '0.0.0-test');
+  const tools = path.join(root, 'tools');
+  const log = path.join(root, 'spawned.log');
+  for (const dir of [scripts, cacheDir, tools, path.join(root, 'home')]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable'), path.join(scripts, 'impeccable'));
+  // The stub reports where it runs and the skill dir it was handed.
+  const engine = Buffer.from('#!/bin/sh\necho "verified-engine cwd=$PWD skill=$IMPECCABLE_SKILL_DIR"\n');
+  const digest = createHash('sha256').update(engine).digest('hex');
+  fs.writeFileSync(path.join(scripts, 'engine-checksums.txt'), `0.0.0-test ${ASSET} ${digest}\n`);
+  const cached = path.join(cacheDir, BIN);
+  fs.writeFileSync(cached, engine, { mode: 0o755 });
+  fs.writeFileSync(`${cached}.verified`, `${digest} ${engine.length}\n`);
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const past = new Date(Date.now() - 60000);
+  fs.utimesSync(cached, past, past);
+  // Every external tool the launcher could reach logs itself, then runs.
+  for (const name of ['dirname', 'uname', 'tr', 'wc', 'cat', 'sed', 'awk', 'basename', 'shasum', 'sha256sum', 'printf']) {
+    const real = ['/usr/bin', '/bin'].map(d => path.join(d, name)).find(p => fs.existsSync(p));
+    if (!real) continue;
+    fs.writeFileSync(path.join(tools, name), `#!/bin/sh\necho ${name} >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  }
+  const result = spawnSync('/bin/sh', [path.join(scripts, 'impeccable'), 'engine-probe'], {
+    encoding: 'utf8',
+    cwd: project,
+    env: { PATH: tools, HOME: path.join(root, 'home'), IMPECCABLE_HOME: path.join(root, 'cache') },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), `verified-engine cwd=${fs.realpathSync(project)} skill=${root}`,
+    'the engine runs in the caller\'s directory and gets the skill dir');
+  const spawned = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+  const count = name => spawned.filter(s => s === name).length;
+  assert.deepEqual(spawned.filter(s => !['uname', 'wc'].includes(s)), [], `no other tool runs: ${spawned}`);
+  assert.ok(count('uname') <= 1 && count('wc') <= 1, `at most one uname and one wc: ${spawned}`);
+});
+
+// The Windows branch reads OS and PROCESSOR_ARCHITECTURE instead of uname.
+// Exercised from a POSIX shell: a uname that runs at all fails the case.
+for (const [arch, manifestAsset] of [['AMD64', 'impeccable-windows-x64.exe'], ['ARM64', 'impeccable-windows-x64.exe'], ['ARM64', 'impeccable-windows-arm64.exe']]) {
+  test(`sh launcher on Windows ${arch} runs the cached engine stamped for ${manifestAsset} without uname`, { skip: WINDOWS ? 'POSIX shell stand-in for Git Bash' : false }, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-win-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const scripts = path.join(root, 'scripts');
+    const cacheDir = path.join(root, 'cache', 'bin', '0.0.0-test');
+    const tools = path.join(root, 'tools');
+    for (const dir of [scripts, cacheDir, tools, path.join(root, 'home')]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+    fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable'), path.join(scripts, 'impeccable'));
+    const engine = Buffer.from('#!/bin/sh\necho windows-engine\n');
+    const digest = createHash('sha256').update(engine).digest('hex');
+    fs.writeFileSync(path.join(scripts, 'engine-checksums.txt'), `0.0.0-test ${manifestAsset} ${digest}\n`);
+    const cached = path.join(cacheDir, 'impeccable.exe');
+    fs.writeFileSync(cached, engine, { mode: 0o755 });
+    fs.writeFileSync(`${cached}.verified`, `${digest} ${engine.length}\n`);
+    const past = new Date(Date.now() - 60000);
+    fs.utimesSync(cached, past, past);
+    fs.writeFileSync(path.join(tools, 'uname'), `#!/bin/sh\necho uname-ran >&2\nexit 1\n`, { mode: 0o755 });
+    for (const name of ['wc']) {
+      const real = ['/usr/bin', '/bin'].map(d => path.join(d, name)).find(p => fs.existsSync(p));
+      fs.writeFileSync(path.join(tools, name), `#!/bin/sh\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    }
+    const result = spawnSync('/bin/sh', [path.join(scripts, 'impeccable'), 'engine-probe'], {
+      encoding: 'utf8',
+      env: { PATH: tools, HOME: path.join(root, 'home'), IMPECCABLE_HOME: path.join(root, 'cache'), OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: arch },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'windows-engine');
+    assert.doesNotMatch(result.stderr, /uname-ran/);
+  });
+}
+
+// #1462: Windows hook commands spell the launcher C:\...\scripts\impeccable,
+// and Git Bash hands that backslash-only $0 to the script. On Windows this runs
+// the launcher through Git's own sh; elsewhere a directory literally named
+// `skill\scripts` stands in, since a backslash is an ordinary filename byte.
+const GIT_SH = WINDOWS ? (() => {
+  const exec = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout?.trim();
+  const git = exec && path.resolve(exec, '..', '..', '..');
+  return git && ['usr/bin/sh.exe', 'bin/sh.exe'].map(p => path.join(git, p)).find(p => fs.existsSync(p));
+})() : '/bin/sh';
+for (const form of WINDOWS ? ['absolute'] : ['absolute', 'relative']) {
+  test(`sh launcher finds its directory from a backslash path (${form})`, { skip: GIT_SH || process.env.CI ? false : 'no Git sh' }, t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-bs-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const scripts = WINDOWS ? path.join(root, 'skill scripts') : path.join(root, 'skill\\scripts');
+    const sibling = path.join(scripts, 'bin', 'windows-x64', 'impeccable.exe');
+    const project = path.join(root, 'project');
+    fs.mkdirSync(path.dirname(sibling), { recursive: true });
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+    if (WINDOWS) {
+      fs.copyFileSync(process.execPath, sibling);
+      fs.writeFileSync(path.join(project, 'engine-probe.js'), "console.log('impeccable-engine 0.0.0-test');\n");
+    } else {
+      fs.writeFileSync(sibling, '#!/bin/sh\necho impeccable-engine 0.0.0-test\n', { mode: 0o755 });
+    }
+    // On POSIX the file sh opens is named `skill\scripts\impeccable`, next to the directory.
+    const launcher = WINDOWS ? path.join(scripts, 'impeccable') : `${scripts}\\impeccable`;
+    // A CRLF checkout (core.autocrlf) would break sh on `set -eu\r`.
+    fs.writeFileSync(launcher, fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable'), 'utf8').replace(/\r\n/g, '\n'));
+    const arg0 = form === 'relative' ? path.basename(launcher) : launcher;
+    // On Windows, spelled as the hook command is: a double-quoted path in `sh -c`.
+    const result = spawnSync(GIT_SH, WINDOWS ? ['-c', `"${launcher}" engine-probe`] : [arg0, 'engine-probe'], {
+      encoding: 'utf8',
+      cwd: form === 'relative' ? root : project,
+      env: {
+        PATH: WINDOWS ? `${path.dirname(GIT_SH)};${process.env.SystemRoot}\\System32` : '/usr/bin:/bin',
+        HOME: path.join(root, 'home'),
+        OS: 'Windows_NT',
+        PROCESSOR_ARCHITECTURE: 'AMD64',
+        ...(WINDOWS ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'impeccable-engine 0.0.0-test');
+  });
+}
