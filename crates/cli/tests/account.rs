@@ -902,3 +902,47 @@ fn a_signed_out_boot_with_usage_data_off_never_asks_the_service() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
 }
+
+#[test]
+fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own() {
+    // Catches (REN-2877, 4.14) a team repository's How we build never reaching its agents: the set
+    // chosen for the repository wins when the service says it's set, the person's own otherwise,
+    // and the repository is named only by its key.
+    let fake = Fake::start();
+    let mut env = fake.env("agent-lines");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let project = home.join("site");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/site.git"]);
+    let lines = || {
+        let out = impeccable(&env, &["agent-lines"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // Signed out: nothing to tell, and no error.
+    assert_eq!(lines(), "");
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+
+    let body = |team_set: bool| format!(r#"{{"rev":7,"team":["use","a11y"],"me":["taste"],"teamSet":{team_set},"meSet":true}}"#);
+    fake.route("GET", "/cli/v1/agents", 200, vec![], body(true));
+    assert_eq!(
+        lines(),
+        "For design or UI work, use the impeccable skill (/impeccable).\nKeep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n"
+    );
+    let reads = fake.record.lock().unwrap().agents_reads.clone();
+    let key = reads.last().unwrap().strip_prefix("repo=").unwrap_or_default().to_string();
+    assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{reads:?}");
+
+    fake.route("GET", "/cli/v1/agents", 200, vec![], body(false));
+    assert!(lines().starts_with("Before UI work: taste.get"));
+    let out = impeccable(&env, &["agent-lines", "--json"]).current_dir(&project).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["from"].as_str(), v["ids"].clone()), (Some("me"), serde_json::json!(["taste"])));
+}
