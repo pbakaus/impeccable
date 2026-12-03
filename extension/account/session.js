@@ -103,6 +103,9 @@ function planOf(plan) {
 const CREATE_WHY = { 404: 'unavailable', 409: 'limit', 429: 'quota' };
 /** The server's refusal of a person whose account has no Impeccable Pro: it decides on every request, never this code. */
 const notPro = (answer) => answer?.status === 403 && answer.json?.error === 'not-pro';
+/** The server's refusals of a journey that the panel names in words of its own (walks/panel/copy.js `why`), not as a failure. */
+const NAMED_REFUSALS = ['not-team', 'not-enabled', 'no-persona', 'busy', 'not-started', 'bad-url', 'no-repo'];
+const namedRefusal = (answer) => (answer && answer.status >= 400 && NAMED_REFUSALS.includes(answer.json?.error) ? answer.json.error : null);
 /** How long asking whether sign-in is offered may take, each read and its body: past it, no. */
 export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
@@ -516,6 +519,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     async startWalk(body) {
       // `can`: this extension reads a page out, so a persona who hears it may walk here (as `personas` says).
       const answer = await call(issuer(), '/walks?can=hears', body).catch(() => null);
+      const named = namedRefusal(answer);
+      if (named) return { ok: false, why: named };
       if (answer?.status === 404) return { ok: false, why: 'unavailable' };
       if (notPro(answer)) return { ok: false, why: 'not-pro' };
       if (answer?.status === 403 && answer.json?.error === 'insufficient_scope') return { ok: false, why: 'scope' };
@@ -540,6 +545,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async planWalk(body, { early = false } = {}) {
       const answer = await call(issuer(), `/walks/plan?can=hears${early ? '&early=1' : ''}`, body).catch(() => null);
+      const named = namedRefusal(answer);
+      if (named) return { ok: false, why: named };
       if (answer?.status === 404) return { ok: false, why: 'unavailable' };
       if (notPro(answer)) return { ok: false, why: 'not-pro' };
       if (answer?.status === 403 && answer.json?.error === 'insufficient_scope') return { ok: false, why: 'scope' };

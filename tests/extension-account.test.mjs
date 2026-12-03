@@ -576,6 +576,9 @@ describe('account worker', () => {
     ['asks to sign in again for a grant made before walks', () => json(403, { error: 'insufficient_scope' }), { ok: false, why: 'scope' }],
     ['says the account has no Pro when the server refuses it', () => json(403, { error: 'not-pro' }), { ok: false, why: 'not-pro' }],
     ['says too many when the server caps the person’s journeys', () => json(429, { error: 'too-many' }), { ok: false, why: 'too-many' }],
+    // Catches 3 Dec: a workspace the start refuses read as “Couldn’t do that. Try again.”, with no reason.
+    ['names a refusal the server names', () => json(403, { error: 'not-team' }), { ok: false, why: 'not-team' }],
+    ['names a refusal the server names, on a 404 too', () => json(404, { error: 'not-enabled' }), { ok: false, why: 'not-enabled' }],
     // Refused after the server made the outing: called off at once, so it does not block the next start for two minutes.
     ['hands nothing over for a socket off the server’s pair, and calls the outing off', () => json(201, { handoff: { ...HANDOFF, socket: 'wss://example.com/api/outings/o9/socket' } }), { ok: false, why: 'failed' }, true],
     ['hands nothing over for a block of another site than the tab’s, and calls the outing off', () => json(201, { handoff: { ...HANDOFF, url: 'https://other.example.com/' } }), { ok: false, why: 'failed' }, true],
