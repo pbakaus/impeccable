@@ -546,6 +546,25 @@ async function releaseEngine() {
   if (wrong.length) fail(`package.json pins ${wrong.map(([n, r]) => `${n}@${r}`).join(', ')}; expected ${version}. Bump them with ENGINE_VERSION.`);
   ok(`${pins.length} platform package pins agree`);
 
+  // The release binary is built from this tree; a lock the version bump left
+  // behind makes every `cargo build --locked` refuse (the 0.1.35 bump did).
+  // (A tree without the workspace, such as most release-test fixtures, has no lock to check.)
+  if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    step('Checking Cargo.lock matches the workspace manifests');
+    try {
+      execSync('cargo metadata --locked --format-version 1', { cwd: repoRoot, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+    } catch (error) {
+      const said = String(error.stderr ?? error.message ?? '').trim();
+      // Only cargo's own refusal to rewrite the lock means stale; anything else
+      // (no cargo, a registry or toolchain failure) is shown as cargo said it.
+      if (/--locked was passed/.test(said)) {
+        fail('Cargo.lock does not match the workspace manifests. Run `cargo update -w --offline`, commit Cargo.lock, then retry.');
+      }
+      fail(`Could not check Cargo.lock (cargo metadata --locked failed):\n${said || 'no output'}`);
+    }
+    ok('Cargo.lock is current');
+  }
+
   // The engine compiles in scripts/cli-pro-release-keys.json (crates/account
   // pro/verify.rs). With no key there, every Pro build fails its signature
   // check and every user falls back to the open rules, and only another engine
