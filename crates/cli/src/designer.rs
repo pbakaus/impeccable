@@ -542,17 +542,18 @@ mod imp {
     enum Draw {
         /// Queued for the agent or handed to it.
         Open { tx: String, asked: Value },
-        /// The agent's answer is on its way to Loop.
-        Answering,
-        /// Sent: the versions this designer proposed, the only ones a keep may apply.
+        /// Answered: the versions this designer proposed, the only ones a keep may apply. Set before the
+        /// answer goes out, so a keep Loop sends straight back finds them.
         Proposed { asked: Value, versions: Value },
         Cancelled,
     }
 
-    /// A keep's life: queued, then handed to the agent; only a handed keep may be reported applied.
+    /// A keep's life: queued, then handed to the agent; only a handed keep may be reported applied, once.
+    /// An applied keep stays as a tombstone, so the same transaction never queues another edit.
     struct Keep {
         draw: String,
         handed: bool,
+        applied: bool,
     }
 
     #[derive(Default)]
@@ -840,7 +841,7 @@ mod imp {
             if st.keeps.contains_key(&tx) {
                 return;
             }
-            st.keeps.insert(tx, Keep { draw, handed: false });
+            st.keeps.insert(tx, Keep { draw, handed: false, applied: false });
         }
         st.queue.push_back(item);
         shared.wake.notify_all();
@@ -882,18 +883,17 @@ mod imp {
                     }
                     return item;
                 }
-                Ok(()) => {}
-                Err(reason) => {
+                // A check for an older binding or a cancelled draw changes nothing: the ids may be reused now.
+                Err(reason) if live => {
                     if item["t"] == "draw" {
                         st.draws.remove(&draw);
                     } else {
                         st.keeps.remove(&tx);
                     }
                     drop(st);
-                    if live {
-                        refuse_to_loop(shared, binding, &tx, &draw, "not-your-server", Some(&reason));
-                    }
+                    refuse_to_loop(shared, binding, &tx, &draw, "not-your-server", Some(&reason));
                 }
+                _ => {}
             }
         }
     }
@@ -903,30 +903,30 @@ mod imp {
         let versions = req["versions"].clone();
         let closed = || json!({ "error": format!("Draw {draw} isn't open: it was answered, or Loop moved on to a newer one. Run impeccable designer next.") });
         let (tx, asked, binding) = {
-            let mut st = shared.state.lock().unwrap();
-            if !matches!(st.draws.get(&draw), Some(Draw::Open { .. })) {
-                return closed();
-            }
-            let Some(Draw::Open { tx, asked }) = st.draws.insert(draw.clone(), Draw::Answering) else { return closed() };
-            (tx, asked, st.binding)
+            let st = shared.state.lock().unwrap();
+            let Some(Draw::Open { tx, asked }) = st.draws.get(&draw) else { return closed() };
+            (tx.clone(), asked.clone(), st.binding)
         };
         let frame_v = json!({ "t": "answer", "txId": tx, "drawId": draw, "versions": versions });
         if frame(&frame_v).is_none() {
-            let mut st = shared.state.lock().unwrap();
-            if st.binding == binding && matches!(st.draws.get(&draw), Some(Draw::Answering)) {
-                st.draws.insert(draw, Draw::Open { tx, asked });
-            }
             return json!({ "error": "These versions are too large to send together; make them smaller." });
+        }
+        {
+            let mut st = shared.state.lock().unwrap();
+            let same = st.binding == binding && matches!(st.draws.get(&draw), Some(Draw::Open { tx: t, .. }) if *t == tx);
+            if !same {
+                return closed();
+            }
+            st.draws.insert(draw.clone(), Draw::Proposed { asked, versions });
         }
         let sent = shared.to_loop(binding, &frame_v);
         let mut st = shared.state.lock().unwrap();
-        // Only the same binding, with the draw still being answered, takes the result: a cancel or a lost
+        // Only the same binding, with the draw still proposed, takes the result: a cancel or a lost
         // connection meanwhile wins, and nothing missing is ever recreated.
-        if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Answering)) {
+        if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Proposed { .. })) {
             return json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run impeccable designer next.") });
         }
         if sent {
-            st.draws.insert(draw, Draw::Proposed { asked, versions });
             json!({ "ok": true, "said": "Sent three versions to Loop." })
         } else {
             st.draws.remove(&draw);
@@ -938,11 +938,13 @@ mod imp {
         let tx = req["txId"].as_str().unwrap_or("").to_string();
         let binding = {
             let mut st = shared.state.lock().unwrap();
-            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None));
+            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && !k.applied && !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None));
             if !ok {
-                return json!({ "error": format!("Keep {tx} isn't open: it wasn't handed to this designer, or Loop moved on.") });
+                return json!({ "error": format!("Keep {tx} isn't open: it wasn't handed to this designer, it's already applied, or Loop moved on.") });
             }
-            st.keeps.remove(&tx);
+            if let Some(k) = st.keeps.get_mut(&tx) {
+                k.applied = true;
+            }
             st.binding
         };
         if shared.to_loop(binding, &json!({ "t": "applied", "txId": tx })) {
