@@ -18,7 +18,7 @@ const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open
 type Result<T> = std::result::Result<T, String>;
 
 /// Off macOS, while sign-in is offered: what the agents keep without the app (REN-2886).
-const MCP_ONLY: &str = "Your agents can still use Impeccable's tools here, such as asking you a question or reading your taste: `npx impeccable loop connect --mcp-only`.";
+const MCP_ONLY: &str = "Your agents can still ask you questions here, and you answer them on the Loop page in Impeccable's web app: `npx impeccable loop connect --mcp-only`.";
 
 fn check_platform(os: &str) -> Result<()> {
     if os == "macos" {
