@@ -588,6 +588,563 @@ fn gradient_position(token: &str) -> Option<f64> {
     Some(n / full)
 }
 
+// ─── Data-mark and legend/key exemptions for repeating-gradient stripes ─────
+
+fn has_ident_token(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_ok = idx + nlen == bytes.len() || !bytes[idx + nlen].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+/// Strip `:not(...)` negation pseudo-class clauses from a CSS selector so a
+/// negated class like `section:not(.legend)` never matches data-mark/legend
+/// tokens.
+fn strip_negation_pseudos(selector: &str) -> String {
+    let lower = selector.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b":not(") {
+            let mut j = i + 5;
+            let mut depth = 1i32;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            out.push(b' ');
+            i = j;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Whether a single CSS selector part names a data mark (progress/meter fill,
+/// chart bar, legend swatch) directly by element, ARIA attribute, or specific
+/// compound class/id name.
+fn selector_part_is_data_mark_or_legend(part: &str) -> bool {
+    let lower = strip_negation_pseudos(part.trim());
+    let lower = lower.trim();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.contains("-webkit-progress-")
+        || lower.contains("-moz-progress-")
+        || lower.contains("-webkit-meter-")
+        || lower.contains("-moz-meter-")
+        || lower.contains("role=\"progressbar\"")
+        || lower.contains("role='progressbar'")
+        || lower.contains("role=progressbar")
+        || lower.contains("role=\"meter\"")
+        || lower.contains("role='meter'")
+        || lower.contains("role=meter")
+        || lower.contains("aria-valuenow")
+    {
+        return true;
+    }
+    // Bare `<progress>` or `<meter>` element selector (not `.progress-card`).
+    for tag in ["progress", "meter"] {
+        let bytes = lower.as_bytes();
+        let mut s = 0usize;
+        while let Some(rel) = lower[s..].find(tag) {
+            let i = s + rel;
+            let prev_ok = i == 0
+                || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'>' | b'+' | b'~' | b'(' | b',');
+            let next_ok = i + tag.len() == bytes.len()
+                || matches!(bytes[i + tag.len()], b' ' | b'\t' | b'\n' | b'.' | b'#' | b'[' | b':' | b'>' | b'+' | b'~' | b')' | b',');
+            if prev_ok && next_ok {
+                return true;
+            }
+            s = i + 1;
+        }
+    }
+    const MARK_TOKENS: &[&str] = &[
+        "progressbar",
+        "progress-bar",
+        "progress_bar",
+        "progress-fill",
+        "progress_fill",
+        "meter-bar",
+        "meter_bar",
+        "meter-fill",
+        "meter_fill",
+        "chart-bar",
+        "chart_bar",
+        "bar-chart",
+        "bar_chart",
+        "legend-swatch",
+        "legend_swatch",
+        "key-swatch",
+        "key_swatch",
+        "swatch",
+        "legend",
+    ];
+    MARK_TOKENS.iter().any(|tok| has_ident_token(&lower, tok))
+}
+
+fn selector_is_data_mark_or_legend(selector: &str) -> bool {
+    let parts: Vec<&str> = crate::checks::css_scan::split_top_level(selector, |c| c == ',')
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    !parts.is_empty() && parts.iter().all(|p| selector_part_is_data_mark_or_legend(p))
+}
+
+fn attr_value_ci(tag_attrs: &str, name: &str) -> Option<String> {
+    let lower = tag_attrs.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut s = 0usize;
+    while let Some(rel) = lower[s..].find(name) {
+        let i = s + rel;
+        let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        let after = i + name.len();
+        if prev_ok && after < bytes.len() {
+            let mut j = after;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                let raw = &tag_attrs[j..];
+                if let Some(q) = raw.as_bytes().first().copied().filter(|&b| b == b'"' || b == b'\'') {
+                    if let Some(end) = raw[1..].find(q as char) {
+                        return Some(raw[1..1 + end].to_string());
+                    }
+                } else {
+                    let end = raw.find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/').unwrap_or(raw.len());
+                    return Some(raw[..end].to_string());
+                }
+            }
+        }
+        s = i + 1;
+    }
+    None
+}
+
+fn html_tag_is_data_mark_container(tag_name: &str, attrs: &str) -> bool {
+    if matches!(tag_name, "progress" | "meter") {
+        return true;
+    }
+    if let Some(role) = attr_value_ci(attrs, "role") {
+        let rl = role.trim().to_ascii_lowercase();
+        if matches!(rl.as_str(), "progressbar" | "meter" | "graphics-document") {
+            return true;
+        }
+        if rl == "img" && tag_name == "figure" {
+            return true;
+        }
+    }
+    if attr_value_ci(attrs, "aria-valuenow").is_some() {
+        return true;
+    }
+    for attr in ["class", "id", "aria-label"] {
+        if let Some(v) = attr_value_ci(attrs, attr) {
+            let vl = v.to_ascii_lowercase();
+            if ["progressbar", "progress-bar", "meter-bar", "chart-bar", "chart-bars", "bar-chart", "legend", "swatch", "map-key", "chart-key"]
+                .iter()
+                .any(|tok| has_ident_token(&vl, tok))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extract simple rightmost class (`.foo`) or id (`#foo`) target tokens for
+/// every selector branch not already proven by [`selector_part_is_data_mark_or_legend`].
+/// Returns `None` if any unchecked branch lacks a simple class/id target (e.g.
+/// `.fill, section`), so a mixed rule with decorative targets is never skipped.
+fn simple_selector_targets(selector: &str) -> Option<Vec<(bool, String)>> {
+    let parts: Vec<&str> = crate::checks::css_scan::split_top_level(selector, |c| c == ',')
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for p in parts {
+        if selector_part_is_data_mark_or_legend(p) {
+            continue;
+        }
+        let cleaned = strip_negation_pseudos(p);
+        let last_seg = cleaned
+            .trim()
+            .rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            .next()
+            .unwrap_or("")
+            .trim();
+        let base = last_seg.split(':').next().unwrap_or("").split('[').next().unwrap_or("");
+        if let Some(dot) = base.rfind('.') {
+            let cls = &base[dot + 1..];
+            if !cls.is_empty() && cls.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                out.push((false, cls.to_ascii_lowercase()));
+                continue;
+            }
+        } else if let Some(hash) = base.rfind('#') {
+            let id = &base[hash + 1..];
+            if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                out.push((true, id.to_ascii_lowercase()));
+                continue;
+            }
+        }
+        // Unchecked branch with no simple class/id target (e.g. bare `section`):
+        // cannot prove it only targets data marks.
+        return None;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// In static HTML, check whether every element matching `selector` sits inside
+/// a progress/meter/chart/legend data-mark container (within 2 ancestors).
+fn html_elements_for_selector_are_data_marks(html: &str, selector: &str) -> bool {
+    let Some(targets) = simple_selector_targets(selector) else {
+        return false;
+    };
+    if html.is_empty() {
+        return false;
+    }
+    const VOID_TAGS: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    ];
+    let mut stack: Vec<(String, bool)> = Vec::new();
+    let mut matched_any = false;
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel;
+        if html[i..].starts_with("<!--") {
+            match html[i + 4..].find("-->") {
+                Some(end) => {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let Some(gt_rel) = html[i..].find('>') else { break };
+        let tag_body = html[i + 1..i + gt_rel].trim();
+        i += gt_rel + 1;
+        if tag_body.is_empty() || tag_body.starts_with('!') || tag_body.starts_with('?') {
+            continue;
+        }
+        if let Some(close) = tag_body.strip_prefix('/') {
+            let cname = close.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if let Some(pos) = stack.iter().rposition(|(t, _)| *t == cname) {
+                stack.truncate(pos);
+            }
+            continue;
+        }
+        let self_closing = tag_body.ends_with('/');
+        let name_end = tag_body
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(tag_body.len());
+        let tag_name = tag_body[..name_end].to_ascii_lowercase();
+        let attrs = &tag_body[name_end..];
+        // Skip raw text inside `<style>` / `<script>` blocks.
+        if matches!(tag_name.as_str(), "style" | "script") && !self_closing {
+            let closer = format!("</{tag_name}");
+            let lower_tail = html[i..].to_ascii_lowercase();
+            if let Some(end) = lower_tail.find(&closer) {
+                i += end;
+            }
+            continue;
+        }
+        let is_dm = html_tag_is_data_mark_container(&tag_name, attrs);
+        let hits_target = targets.iter().any(|(is_id, tok)| {
+            if *is_id {
+                attr_value_ci(attrs, "id").is_some_and(|v| v.trim().eq_ignore_ascii_case(tok))
+            } else {
+                attr_value_ci(attrs, "class")
+                    .is_some_and(|v| v.split_whitespace().any(|c| c.eq_ignore_ascii_case(tok)))
+            }
+        });
+        if hits_target {
+            matched_any = true;
+            let ancestor_dm = stack.iter().rev().take(2).any(|(_, dm)| *dm);
+            if !is_dm && !ancestor_dm {
+                return false;
+            }
+        }
+        if !self_closing && !VOID_TAGS.contains(&tag_name.as_str()) {
+            stack.push((tag_name, is_dm));
+        }
+    }
+    matched_any
+}
+
+fn extract_gradient_colors(args: &str, custom_props: &crate::checks::css_scan::CustomProps) -> Vec<crate::color::Rgba> {
+    let mut out = Vec::new();
+    for stop in crate::checks::css_scan::split_top_level(args, |c| c == ',') {
+        for tok in crate::checks::css_scan::split_top_level(stop, char::is_whitespace) {
+            let resolved = crate::checks::css_scan::resolve_var_refs(tok, custom_props);
+            if let Some(c) = crate::color::parse_any_color(Some(&resolved)) {
+                if c.alpha_or_one() > 0.05 {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rgb_close(a: crate::color::Rgba, b: crate::color::Rgba) -> bool {
+    (a.r - b.r).abs() <= 10.0 && (a.g - b.g).abs() <= 10.0 && (a.b - b.b).abs() <= 10.0
+}
+
+fn color_chroma(c: crate::color::Rgba) -> f64 {
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
+}
+
+fn normalize_gradient_args(s: &str) -> String {
+    crate::checks::css_scan::split_top_level(s, |c| c == ',')
+        .into_iter()
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// For a repeating gradient written in an inline `style="..."` attribute (no
+/// CSS selector), check whether every HTML element whose `style` carries that
+/// gradient sits inside a progress/meter/chart/legend data-mark container
+/// (within 2 ancestors).
+fn html_inline_gradient_elements_are_data_marks(html: &str, grad_args: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let my_norm = normalize_gradient_args(grad_args);
+    if my_norm.is_empty() {
+        return false;
+    }
+    const VOID_TAGS: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    ];
+    let mut stack: Vec<(String, bool)> = Vec::new();
+    let mut matched_any = false;
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel;
+        if html[i..].starts_with("<!--") {
+            match html[i + 4..].find("-->") {
+                Some(end) => {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let Some(gt_rel) = html[i..].find('>') else { break };
+        let tag_body = html[i + 1..i + gt_rel].trim();
+        i += gt_rel + 1;
+        if tag_body.is_empty() || tag_body.starts_with('!') || tag_body.starts_with('?') {
+            continue;
+        }
+        if let Some(close) = tag_body.strip_prefix('/') {
+            let cname = close.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if let Some(pos) = stack.iter().rposition(|(t, _)| *t == cname) {
+                stack.truncate(pos);
+            }
+            continue;
+        }
+        let self_closing = tag_body.ends_with('/');
+        let name_end = tag_body
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(tag_body.len());
+        let tag_name = tag_body[..name_end].to_ascii_lowercase();
+        let attrs = &tag_body[name_end..];
+        if matches!(tag_name.as_str(), "style" | "script") && !self_closing {
+            let closer = format!("</{tag_name}");
+            let lower_tail = html[i..].to_ascii_lowercase();
+            if let Some(end) = lower_tail.find(&closer) {
+                i += end;
+            }
+            continue;
+        }
+        let is_dm = html_tag_is_data_mark_container(&tag_name, attrs);
+        if let Some(style_val) = attr_value_ci(attrs, "style") {
+            let has_matching_grad = REPEATING_GRADIENT_RE
+                .find_iter(&style_val)
+                .any(|m| normalize_gradient_args(&style_val[m.end()..]) == my_norm);
+            if has_matching_grad {
+                matched_any = true;
+                let ancestor_dm = stack.iter().rev().take(2).any(|(_, dm)| *dm);
+                if !is_dm && !ancestor_dm {
+                    return false;
+                }
+            }
+        }
+        if !self_closing && !VOID_TAGS.contains(&tag_name.as_str()) {
+            stack.push((tag_name, is_dm));
+        }
+    }
+    matched_any
+}
+
+/// Whether the repeating-gradient starting at `grad_start` in `style_text`
+/// repeats a hatched pattern already used in a page key/legend (either via a
+/// legend CSS rule with the same normalized gradient, or via an SVG `<pattern>`
+/// / small hatched `<svg>` key swatch sharing the hatch's stroke/ground colors).
+fn repeating_gradient_matches_legend_pattern(
+    html: &str,
+    style_text: &str,
+    grad_start: usize,
+    grad_args: &str,
+) -> bool {
+    // 1. CSS-to-CSS: another legend/key/swatch rule carries the same normalized gradient.
+    let my_norm = normalize_gradient_args(grad_args);
+    for m in REPEATING_GRADIENT_RE.find_iter(style_text) {
+        if m.start() == grad_start {
+            continue;
+        }
+        if let Some(other_sel) = enclosing_css_selector(style_text, m.start()) {
+            let ol = strip_negation_pseudos(&other_sel);
+            if (has_ident_token(&ol, "legend") || has_ident_token(&ol, "swatch") || has_ident_token(&ol, "key"))
+                && normalize_gradient_args(&style_text[m.end()..]) == my_norm
+            {
+                return true;
+            }
+        }
+    }
+    if html.is_empty() {
+        return false;
+    }
+
+    // 2. CSS-to-SVG `<pattern>` or compact legend `<svg>` swatch with matching hatch colors.
+    let custom_props = crate::checks::css_scan::collect_css_custom_props(style_text);
+    let stripe_colors = extract_gradient_colors(grad_args, &custom_props);
+    if stripe_colors.is_empty() {
+        return false;
+    }
+    // Also read any solid base color in the same declaration before the gradient
+    // (e.g. `background: var(--frame) repeating-linear-gradient(...)`).
+    let decl_start = style_text[..grad_start].rfind([';', '{']).map_or(0, |p| p + 1);
+    let decl_prefix = &style_text[decl_start..grad_start];
+    let decl_val = decl_prefix.split_once(':').map_or(decl_prefix, |(_, v)| v);
+    let base_colors: Vec<crate::color::Rgba> = crate::checks::css_scan::split_top_level(decl_val, char::is_whitespace)
+        .into_iter()
+        .filter_map(|tok| {
+            let resolved = crate::checks::css_scan::resolve_var_refs(tok, &custom_props);
+            crate::color::parse_any_color(Some(&resolved)).filter(|c| c.alpha_or_one() > 0.05)
+        })
+        .collect();
+
+    let lower_html = html.to_ascii_lowercase();
+    let mut scan = 0usize;
+    while let Some(rel) = lower_html[scan..].find("<pattern") {
+        let start = scan + rel;
+        let after = start + "<pattern".len();
+        // Skip literal `<pattern>` prose/comments (valid SVG `<pattern id="...">`
+        // always has whitespace before its attributes) so a comment never eats
+        // through to a later real `</pattern>`.
+        if !lower_html.as_bytes().get(after).is_some_and(u8::is_ascii_whitespace) {
+            scan = after;
+            continue;
+        }
+        let Some(open_rel) = lower_html[after..].find('>') else { break };
+        let open_end = after + open_rel;
+        let pat_id = attr_value_ci(&html[after..open_end], "id").unwrap_or_default();
+        if pat_id.is_empty() || !html.contains(&format!("#{pat_id}")) {
+            scan = after;
+            continue;
+        }
+        let Some(end_rel) = lower_html[open_end..].find("</pattern>") else { break };
+        let block = &html[start..open_end + end_rel + "</pattern>".len()];
+        scan = open_end + end_rel + "</pattern>".len();
+
+        if !block.to_ascii_lowercase().contains("<path") && !block.to_ascii_lowercase().contains("<line") {
+            continue;
+        }
+        // Extract stroke & fill attribute colors inside `<pattern>`.
+        let mut pat_strokes = Vec::new();
+        let mut pat_fills = Vec::new();
+        let mut p = open_end - start;
+        while let Some(trel) = block[p..].find('<') {
+            p += trel;
+            let Some(gt) = block[p..].find('>') else { break };
+            let inner = &block[p + 1..p + gt];
+            p += gt + 1;
+            if let Some(st) = attr_value_ci(inner, "stroke") {
+                if let Some(c) = crate::color::parse_any_color(Some(&st)) {
+                    pat_strokes.push(c);
+                }
+            }
+            if let Some(fl) = attr_value_ci(inner, "fill") {
+                if let Some(c) = crate::color::parse_any_color(Some(&fl)) {
+                    pat_fills.push(c);
+                }
+            }
+        }
+        let stroke_hit = stripe_colors
+            .iter()
+            .any(|&sc| pat_strokes.iter().any(|&ps| rgb_close(sc, ps)));
+        // When the SVG `<pattern>` defines a ground `<rect fill="...">`, require
+        // the CSS hatch to carry the same ground color too so a single shared
+        // stroke hue never silences an unrelated decorative surface.
+        let ground_hit = if pat_fills.is_empty() {
+            stripe_colors
+                .iter()
+                .any(|&sc| color_chroma(sc) >= 20.0 && pat_strokes.iter().any(|&ps| rgb_close(sc, ps)))
+        } else {
+            base_colors
+                .iter()
+                .chain(stripe_colors.iter())
+                .any(|&gc| pat_fills.iter().any(|&pf| rgb_close(gc, pf)))
+        };
+        if stroke_hit && ground_hit {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn repeating_gradient_is_exempt(
+    html: &str,
+    style_text: &str,
+    grad_start: usize,
+    grad_args: &str,
+    selector: Option<&str>,
+) -> bool {
+    if let Some(sel) = selector {
+        if selector_is_data_mark_or_legend(sel) {
+            return true;
+        }
+        if html_elements_for_selector_are_data_marks(html, sel) {
+            return true;
+        }
+    } else if html_inline_gradient_elements_are_data_marks(html, grad_args) {
+        return true;
+    }
+    repeating_gradient_matches_legend_pattern(html, style_text, grad_start, grad_args)
+}
+
 /// The words that make "X theater" the dismissive idiom: a practice called a
 /// performance of itself ("security theater", "growth theater"). Any other
 /// word before "theater" names a building, a stage or a war zone ("the
@@ -926,16 +1483,21 @@ pub fn check_html_patterns_picking(
     findings.extend(
         REPEATING_GRADIENT_RE
             .find_iter(style_text)
-            .filter(|m| {
-                let radial = js::to_lower_case(m.as_str()).contains("radial");
-                repeating_gradient_repeats(&style_text[m.end()..], radial)
-            })
-            .map(|sm| {
-                pf(
+            .filter_map(|sm| {
+                let radial = js::to_lower_case(sm.as_str()).contains("radial");
+                let args = &style_text[sm.end()..];
+                if !repeating_gradient_repeats(args, radial) {
+                    return None;
+                }
+                let sel = enclosing_css_selector(style_text, sm.start());
+                if repeating_gradient_is_exempt(html, style_text, sm.start(), args, sel.as_deref()) {
+                    return None;
+                }
+                Some(pf(
                     "repeating-stripes-gradient",
                     "repeating-gradient decorative stripes".to_string(),
-                    enclosing_css_selector(style_text, sm.start()),
-                )
+                    sel,
+                ))
             })
             .take(PICK_MAX_CANDIDATES)
             .find(|f| stands(f)),
@@ -1107,6 +1669,101 @@ mod tests {
         assert!(!ids(once).contains(&"repeating-stripes-gradient".to_string()));
         // A later gradient that tiles still reports.
         assert!(ids(&format!("{once}{tiles}")).contains(&"repeating-stripes-gradient".to_string()));
+    }
+
+    /// REN-2880: hatched data marks (progress/meter fills, chart bars, legend
+    /// swatches) and patterns repeated in a page key/legend encode material or
+    /// data rather than decorative stripes, while ornament still reports.
+    #[test]
+    fn repeating_gradient_exempts_data_marks_and_legend_patterns() {
+        let has_stripes = |html: &str| -> bool {
+            check_html_patterns(html, None)
+                .into_iter()
+                .any(|f| f.id == "repeating-stripes-gradient")
+        };
+
+        // 1. Town-plan progress-bar fill inside `role="progressbar"`.
+        assert!(!has_stripes(
+            r#"<style>:root{--frame:#edcb5f}.fill{background:var(--frame) repeating-linear-gradient(135deg,transparent 0 5px,rgba(125,95,12,.55) 5px 6px)}</style>
+               <div class="track" role="progressbar" aria-valuenow="60"><div class="fill"></div></div>"#
+        ));
+
+        // 2. Native progress pseudo-element / meter selector.
+        assert!(!has_stripes(
+            r#"<style>progress::-webkit-progress-value{background:repeating-linear-gradient(135deg,transparent 0 4px,rgba(0,0,0,.3) 4px 6px)}</style><progress value="60" max="100"></progress>"#
+        ));
+
+        // 3. Chart bar inside a `<figure role="img">`.
+        assert!(!has_stripes(
+            r#"<style>.projected{background:#e2e8f0 repeating-linear-gradient(45deg,transparent 0 4px,rgba(51,65,85,.35) 4px 6px)}</style>
+               <figure role="img" aria-label="Revenue chart"><div class="projected"></div></figure>"#
+        ));
+
+        // 4. Legend swatch + matching series bar sharing the same repeating gradient.
+        assert!(!has_stripes(
+            r#"<style>
+                 .legend-swatch{background:#ccfbf1 repeating-linear-gradient(135deg,transparent 0 4px,rgba(15,118,110,.45) 4px 5px)}
+                 .series-bar{background:#ccfbf1 repeating-linear-gradient(135deg,transparent 0 4px,rgba(15,118,110,.45) 4px 5px)}
+               </style>
+               <div class="legend"><span class="legend-swatch"></span></div><div class="series-bar"></div>"#
+        ));
+
+        // 5. Pattern repeated from an SVG `<pattern>` referenced in a map key
+        // (even when an earlier comment literally mentions `<pattern>`).
+        assert!(!has_stripes(
+            r##"<style>/* SVG <pattern> hatch */ :root{--frame:#edcb5f}.chip{background:var(--frame) repeating-linear-gradient(135deg,transparent 0 5px,rgba(125,95,12,.55) 5px 6px)}</style>
+               <svg><defs><pattern id="framing" width="10" height="10"><rect width="10" height="10" fill="#edcb5f"/><path d="M0 10L10 0" stroke="#7d5f0c"/></pattern></defs><rect fill="url(#framing)" width="34" height="22"/></svg>
+               <div class="chip">Framed</div>"##
+        ));
+
+        // Decorative stripes on a non-data hero/card still fire!
+        assert!(has_stripes(
+            r#"<style>.hero{background:#fef9ec repeating-linear-gradient(45deg,transparent 0 8px,rgba(180,120,20,.16) 8px 16px)}</style>
+               <section class="hero"><h1>Launch</h1></section>"#
+        ));
+        // A decorative hero on a page that ALSO has an exempt progress bar still fires!
+        assert!(has_stripes(
+            r#"<style>
+                 .fill{background:#edcb5f repeating-linear-gradient(135deg,transparent 0 5px,rgba(125,95,12,.55) 5px 6px)}
+                 .hero{background:#eef2ff repeating-linear-gradient(-45deg,rgba(59,130,246,.14) 0 6px,transparent 6px 12px)}
+               </style>
+               <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>
+               <section class="hero"><h1>Launch</h1></section>"#
+        ));
+        // Mixed selector `.fill, section` must NOT be exempted when `section` is decorative.
+        assert!(has_stripes(
+            r#"<style>.fill, section { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>
+               <section><h1>Launch</h1></section>"#
+        ));
+        // Negated legend selector `section:not(.legend)` must NOT be exempted.
+        assert!(has_stripes(
+            r#"<style>section:not(.legend) { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <section><h1>Launch</h1></section>"#
+        ));
+        // Non-ASCII selector (e.g. `.café`) must never panic in `:not(...)` stripping.
+        assert!(has_stripes(
+            r#"<style>.café:not(.legend) { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <section class="café"><h1>Launch</h1></section>"#
+        ));
+        // Selector ending in `:not(...)` on a data-mark fill (`.fill:not(.disabled)`) stays exempt.
+        assert!(!has_stripes(
+            r#"<style>.fill:not(.disabled) { background: #edcb5f repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px) }</style>
+               <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>"#
+        ));
+        // Inline `style="..."` on a progressbar fill is exempt, while inline `style` on a decorative section still fires.
+        assert!(!has_stripes(
+            r##"<div role="progressbar" aria-valuenow="60"><div style="background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)"></div></div>"##
+        ));
+        assert!(has_stripes(
+            r##"<section style="background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)"><h1>Launch</h1></section>"##
+        ));
+        // A referenced SVG `<pattern>` with a different ground color does NOT silence an unrelated decorative hero sharing only the stroke hue.
+        assert!(has_stripes(
+            r##"<style>.hero { background: #ffffff repeating-linear-gradient(45deg, transparent 0 8px, #2563eb 8px 16px) }</style>
+               <svg><defs><pattern id="water" width="10" height="10"><rect width="10" height="10" fill="#edcb5f"/><path d="M0 10L10 0" stroke="#2563eb"/></pattern></defs><rect fill="url(#water)" width="34" height="22"/></svg>
+               <section class="hero"><h1>Launch</h1></section>"##
+        ));
     }
 
     /// auradeballet.com's "official theater" and globaltimes.cn's "Southern

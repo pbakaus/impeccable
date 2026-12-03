@@ -272,6 +272,61 @@ function Thumb({ url }: { url?: string }) {
 `),
       args: ['--no-config', '--json', 'city-painting.html'],
     },
+    // REN-2880: hatched progress/meter fills, chart bars, legend swatches, and
+    // key-repeated SVG patterns are exempt from repeating-stripes-gradient,
+    // while decorative surface stripes still fire.
+    {
+      id: 'detect-repeating-stripes-data-marks', verb: 'detect',
+      setup: (ws) => {
+        fs.writeFileSync(path.join(ws, 'exempt-only.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { --frame: #edcb5f; }
+  .fill {
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px);
+  }
+  .legend-swatch {
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77,124,15,.45) 4px 5px);
+  }
+  .series-bar {
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77,124,15,.45) 4px 5px);
+  }
+  .key-chip {
+    padding: 8px 12px;
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px);
+  }
+</style>
+</head>
+<body>
+  <svg width="40" height="24"><defs><pattern id="framing" width="10" height="10"><rect width="10" height="10" fill="#edcb5f"/><path d="M0 10L10 0" stroke="#7d5f0c"/></pattern></defs><rect fill="url(#framing)" width="34" height="22"/></svg>
+  <div role="progressbar" aria-valuenow="60"><div class="fill" style="width:60%"></div></div>
+  <div class="legend"><span class="legend-swatch"></span></div>
+  <div class="series-bar"></div>
+  <div class="key-chip">Framed</div>
+</body>
+</html>
+`);
+        fs.writeFileSync(path.join(ws, 'decorative.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  .hero-stripes {
+    padding: 16px;
+    background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px);
+  }
+</style>
+</head>
+<body>
+  <section class="hero-stripes"><h1>Launch</h1></section>
+</body>
+</html>
+`);
+      },
+      args: ['--no-config', '--json', '.'],
+    },
 
     // Flag surface and errors
     { id: 'detect-help', verb: 'detect', args: ['--help'] },
