@@ -10,8 +10,8 @@ name: release
 # without the `release` approval whatever secrets the repository holds, and
 # only an explicit dispatch with dry_run false reaches it. dry_run (the
 # default) runs the gates and builds for real and prints the publish plan.
-# A real run stops at the first publish step until it is wired; until then
-# releases go through scripts/release.mjs (CLAUDE.md "Releases").
+# Wired so far: publish-engine and publish-skill. A real run stops at pro until
+# it is wired; until then the rest goes by hand (REN-2844, the beta pointer).
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
@@ -230,8 +230,8 @@ jobs:
   # so nothing can publish without that approval whatever secrets the
   # repository holds, and a dry run never reaches it. It runs on Windows
   # because signing needs Windows, and each further job on a protected
-  # environment would ask for another approval. Steps after the engine refuse
-  # until each is wired (REN-2842 build order).
+  # environment would ask for another approval. Steps after publish-skill
+  # refuse until each is wired (REN-2842 build order).
   #
   # Rerun this job, not the workflow, after a failure: an engine release that
   # already exists is reused (downloaded and verified), never re-signed or
@@ -367,7 +367,107 @@ jobs:
           path: skill/scripts/engine-checksums.txt
           if-no-files-found: error
 
-      - name: publish-skill
+      # publish-skill: the Linux-built bundle and npm package, with the recorded
+      # checksums patched in place (every other byte and mode as built), signed,
+      # released as prereleases, and the shim on npm's beta tag.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skill-unsigned
+          path: skill-dist
+      - name: Patch the engine checksums into the bundle and the npm package
         run: |
-          echo "::error title=publish-skill is not wired yet::Engine ${ENGINE} is released and its platform packages are on npm (checksums are this run's engine-checksums artifact). Finish ${VERSION} with scripts/release.mjs skill and cli (CLAUDE.md Releases); REN-2842 wires the rest next."
+          set -euo pipefail
+          node scripts/release-publish-skill.mjs patch --checksums skill/scripts/engine-checksums.txt \
+            --zip skill-dist/universal.zip --tgz "skill-dist/impeccable-${VERSION}.tgz"
+      - name: Does skill-v${{ env.VERSION }} already exist?
+        id: skill
+        run: |
+          state="$(gh release view "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          echo "skill-v${VERSION}: ${state}"
+      # A draft holding a locally signed pair (the key stayed in 1Password):
+      # publish exactly what was signed, after checking it is this run's bundle.
+      - name: Verify the locally signed bundle
+        if: steps.skill.outputs.state == 'draft'
+        run: |
+          set -euo pipefail
+          mkdir -p signed
+          gh release download "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir signed --pattern universal.zip --pattern universal.zip.sig.json
+          node -e 'const f=require("fs"); process.exit(f.readFileSync(process.argv[1]).equals(f.readFileSync(process.argv[2])) ? 0 : 1)' signed/universal.zip skill-dist/universal.zip \
+            || { echo "::error::the draft's universal.zip is not this run's bundle"; exit 1; }
+          node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
+          # The draft's tag must be this run's commit, so the release's source is
+          # what built the download. An existing tag has to resolve to $SHA; a
+          # draft with no tag yet gets $SHA as its target when it is published.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
+          fi
+      - name: Sign the bundle
+        if: steps.skill.outputs.state == 'none'
+        id: sign
+        env:
+          # Only if Paul moves the key into this environment (his decision);
+          # without it the job stops here for local signing.
+          SKILL_SIGNING_KEY: ${{ secrets.SKILL_SIGNING_KEY }}
+        run: |
+          set +e
+          node scripts/release-publish-skill.mjs sign --version "$VERSION" --zip skill-dist/universal.zip
+          code=$?
+          echo "needs_local=$([ "$code" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+      - name: Hand the bundle over for local signing
+        if: steps.sign.outputs.needs_local == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universal-zip-to-sign
+          path: skill-dist/universal.zip
+          if-no-files-found: error
+      - name: Stop for local signing
+        if: steps.sign.outputs.needs_local == 'true'
+        run: |
+          {
+            echo "## Sign ${VERSION} locally, then rerun this job"
+            echo
+            echo "1. Download the \`universal-zip-to-sign\` artifact from this run."
+            echo "2. \`node scripts/sign-bundle.mjs ${VERSION} universal.zip\` (1Password)."
+            echo "3. \`gh release create skill-v${VERSION} --draft --target ${SHA} universal.zip universal.zip.sig.json\`"
+            echo "4. Rerun this job: it checks the draft holds this run's bundle and a valid signature, then publishes."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::No signing key in the release environment; the summary lists the local signing steps."
+          exit 1
+      - name: Publish skill-v${{ env.VERSION }} as a prerelease
+        if: steps.skill.outputs.state != 'published'
+        run: |
+          set -euo pipefail
+          notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
+          if [ "${{ steps.skill.outputs.state }}" = draft ]; then
+            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
+          else
+            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" \
+              --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
+          fi
+      - name: Publish cli-v${{ env.VERSION }} as a prerelease
+        run: |
+          set -euo pipefail
+          if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists"; exit 0; fi
+          gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "CLI ${VERSION} (beta)" \
+            --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
+            --prerelease --latest=false
+      - name: Publish the npm shim to the beta tag
+        run: |
+          set -euo pipefail
+          if npm view "impeccable@${VERSION}" version > /dev/null 2>&1; then
+            echo "impeccable@${VERSION} is on npm"
+          else
+            npm publish "skill-dist/impeccable-${VERSION}.tgz" --access public --provenance --tag beta
+          fi
+          beta="$(npm view impeccable@beta version)"
+          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}"; exit 1; }
+          latest="$(npm view impeccable@latest version)"
+          [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
+
+      - name: pro
+        run: |
+          echo "::error title=pro is not wired yet::Engine ${ENGINE}, skill-v${VERSION} and cli-v${VERSION} are prereleases and impeccable@beta is ${VERSION}. Dispatch pristine's Pro release by hand (REN-2844), then move the beta pointer (skill:publish-pointer ${VERSION} --channel beta). REN-2842 wires pro next."
           exit 1
