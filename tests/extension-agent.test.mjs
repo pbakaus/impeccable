@@ -113,11 +113,13 @@ describe('agent session', () => {
     'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 50 ? { nodeName: 'INPUT', attributes: ['type', 'password'] } : { nodeName: 'BUTTON', attributes: [] } }),
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
-    'Page.getLayoutMetrics': () => ({ cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } }),
+    'Page.getLayoutMetrics': () => metrics,
   };
   // The offscreen core and the agent's tab, as `browser_look align` and `view` reach them (service-worker.js): what
   // each was asked, and what it answers (as each test says).
   const core = { asked: [], answer: () => ({}) };
+  // Where the tab is scrolled and zoomed, as each test says.
+  let metrics = { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, cssVisualViewport: { offsetX: 0, offsetY: 0, scale: 1 } };
   const page = { asked: [], answer: () => undefined };
   let visibleCaptures = 0;
   globalThis.self = { location: { origin: 'chrome-extension://ext' } };
@@ -350,6 +352,14 @@ describe('agent session', () => {
     page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 120, w: 800, h: 600 } } : undefined);
     const moved = await call('browser_look', { kind: 'view', view: 'guides' });
     assert.deepEqual([moved.isError, said(moved)], [true, 'The page moved while it was measured. Look again once it is still.']);
+    // Pinch-zoomed: a layout view can't place its marks; a pixel view still draws the picture.
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 0, w: 800, h: 600 } } : undefined);
+    const plain = metrics;
+    metrics = { ...plain, cssVisualViewport: { offsetX: 40, offsetY: 0, scale: 2 } };
+    const zoomed = await call('browser_look', { kind: 'view', view: 'boxes' });
+    assert.deepEqual([zoomed.isError, said(zoomed)], [true, 'The page is zoomed in. Views need it at its own size.']);
+    assert.equal((await call('browser_look', { kind: 'view', view: 'squint' })).isError, undefined);
+    metrics = plain;
     core.answer = () => ({});
     page.answer = () => undefined;
   });

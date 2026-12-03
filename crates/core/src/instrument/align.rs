@@ -2378,12 +2378,41 @@ fn shape_of(dom: &dyn Dom, el: ElId) -> String {
     }
 }
 
+/// A password, card or one-time-code field (the extension's walks' `secret`): its words are never a label (REN-2053:
+/// the person's own agent reads these findings).
+fn is_secret(dom: &dyn Dom, el: ElId) -> bool {
+    let attr = |name: &str| dom.attr(el, name).unwrap_or_default().to_ascii_lowercase();
+    (dom.tag_name(el).eq_ignore_ascii_case("input") && attr("type") == "password")
+        || dom.attr(el, "data-impeccable-secret-field").is_some()
+        || dom.attr(el, "data-impeccable-secret-maybe").is_some()
+        || attr("autocomplete").split_whitespace().any(|t| t == "current-password" || t == "new-password" || t == "one-time-code" || t.starts_with("cc-"))
+}
+
+/// `el`'s text as `textContent` reads it, but for any secret field's inside it.
+fn open_text(dom: &dyn Dom, el: ElId, out: &mut String) {
+    for child in dom.child_nodes(el) {
+        match child {
+            DomChild::Text(t) => out.push_str(&t),
+            DomChild::Element(c) if !is_secret(dom, c) => open_text(dom, c, out),
+            DomChild::Element(_) => out.push(' '),
+        }
+    }
+}
+
 fn label_of(dom: &dyn Dom, el: ElId) -> String {
+    // A secret field, or anything inside one, is named by its tag alone, whatever its aria-label or alt says.
+    if std::iter::successors(Some(el), |&e| dom.parent(e)).any(|e| is_secret(dom, e)) {
+        return dom.tag_name(el).to_ascii_lowercase();
+    }
     let raw = dom
         .attr(el, "aria-label")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dom.attr(el, "alt").filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| dom.text_content(el));
+        .unwrap_or_else(|| {
+            let mut text = String::new();
+            open_text(dom, el, &mut text);
+            text
+        });
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() {
         return dom.tag_name(el).to_ascii_lowercase();

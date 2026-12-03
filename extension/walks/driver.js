@@ -1960,15 +1960,24 @@ export const ops = {
       if (!measured?.ok) throw fail('Error', UNMEASURED);
       return { value: measured.measurement };
     }
-    const { cssLayoutViewport: before } = await cmd('Page.getLayoutMetrics');
+    // Where the picture was taken: the same scroll and viewport just before it and just after; for a layout view, at no
+    // pinch zoom (it draws the layout viewport whole, at the picture's scale).
+    const layout = ['guides', 'boxes', 'gaps'].includes(String(view));
+    const where = async () => {
+      const { cssLayoutViewport: l, cssVisualViewport: v } = await cmd('Page.getLayoutMetrics');
+      if (layout && v && (Math.abs((v.scale ?? 1) - 1) > 0.01 || Math.abs(v.offsetX ?? 0) > 1 || Math.abs(v.offsetY ?? 0) > 1)) throw fail('Error', 'The page is zoomed in. Views need it at its own size.');
+      return { x: l.pageX, y: l.pageY, w: l.clientWidth, h: l.clientHeight };
+    };
+    const same = (a, b) => ['x', 'y', 'w', 'h'].every((k) => Math.abs(Number(a?.[k]) - Number(b?.[k])) <= 1);
+    const moved = () => fail('Error', 'The page moved while it was measured. Look again once it is still.');
+    const before = await where();
     const { value: { data } } = await screenshotOnce({ format: 'png' });
+    if (!same(before, await where())) throw moved();
     const drawn = await looks.view(tabId, String(view), `data:image/png;base64,${data}`).catch(() => null);
     if (!drawn?.ok) throw fail('Error', UNMEASURED);
-    const same = (a, b) => Math.abs(Number(a) - Number(b)) <= 1;
-    const layout = ['guides', 'boxes', 'gaps'].includes(String(view));
-    if (layout && !(drawn.at && same(drawn.at.x, before.pageX) && same(drawn.at.y, before.pageY) && same(drawn.at.w, before.clientWidth) && same(drawn.at.h, before.clientHeight))) {
-      throw fail('Error', 'The page moved while it was measured. Look again once it is still.');
-    }
+    // A layout view only over a capture of that same screen. What changed without moving (a list that grew in place)
+    // is drawn as the capture found it.
+    if (layout && !same(drawn.at, before)) throw moved();
     return { value: { data: drawn.data } };
   },
 

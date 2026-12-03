@@ -317,14 +317,8 @@
   // synchronous run so nothing scrolls between them, measured by the
   // offscreen core. Its own capture: a running scan's stays untouched.
   // The capture's caps (30,000 elements, 48 MB: snapshot.js) hold for both.
-  // A password, card or one-time-code field (the walks' `secret`, page-helpers.js): its text is never an element's in
-  // the capture, so no finding is labelled by it (REN-2053: an agent reads these findings).
-  const SECRET_KEYS = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
-  const isSecret = (el) => (el.tagName === 'INPUT' && (el.getAttribute('type') ?? '').toLowerCase() === 'password')
-    || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
-    || SECRET_KEYS.test(el.getAttribute('autocomplete') ?? '');
   function captureLayout() {
-    const cap = snapshot.capture({ exclude: isOwn, secret: isSecret });
+    const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     const facts = snapshot.instrumentFacts(cap);
     if (facts.error) throw new Error(facts.error);

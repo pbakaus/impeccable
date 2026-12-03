@@ -781,10 +781,7 @@ const __impeccableSnapshot = {
   // Serialize the page. `options.maxElements` / `options.maxBytes` are the
   // guards (defaults 30k elements / 48 MB); `options.exclude(el)` skips a
   // subtree (the extension passes its own overlay nodes, exactly the nodes
-  // the rules skip through their `.impeccable-*` selectors anyway);
-  // `options.secret(el)` keeps a field's text out of the elements: under it
-  // every non-blank text node is captured as one bullet, so no finding is
-  // labelled by it (`html` and `bodyInnerText` stay whole for the rules).
+  // the rules skip through their `.impeccable-*` selectors anyway).
   capture(options = {}) {
     const t0 = performance.now();
     const maxElements = options.maxElements || __SNAP_DEFAULT_MAX_ELEMENTS;
@@ -857,12 +854,9 @@ const __impeccableSnapshot = {
     const states = __snapStates(ids, shadowRoots);
     const animated = __snapRunningAnimations(ids, shadowRoots);
     const els = new Array(elements.length - 1);
-    const hushed = new Set();
     for (let id = 1; id < elements.length; id++) {
       const el = elements[id];
       const rec = { t: el.tagName };
-      const hush = !!options.secret && (hushed.has(ids.get(el.parentElement)) || options.secret(el));
-      if (hush) hushed.add(id);
       const tag = rec.t;
       const nsUri = el.namespaceURI || '';
       const ns = __SNAP_NS[nsUri];
@@ -884,13 +878,13 @@ const __impeccableSnapshot = {
           if (cid) c.push(cid);
         } else if (n.nodeType === 3) {
           const data = n.textContent || '';
-          c.push(hush && data.trim() ? '•' : data);
+          c.push(data);
           if (rec.ts === undefined && data.trim() && n.assignedSlot) {
             const slotId = ids.get(n.assignedSlot);
             if (slotId) rec.ts = slotId;
           }
         } else if (n.nodeType === 4) {
-          c.push([hush ? '' : n.textContent || '']);
+          c.push([n.textContent || '']);
         }
       }
       rec.c = c;
