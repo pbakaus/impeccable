@@ -4844,6 +4844,26 @@ fn card_layered(dom: &dyn Dom, e: ElId) -> bool {
     !matches!(dom.style(e, "position").as_str(), "static" | "") || card_opens_context(dom, e)
 }
 
+/// Whether `top`'s background paints after an in-flow sibling's text under
+/// CSS 2.1 Appendix E / Flexbox / Grid paint order: a positioned or
+/// stacking-context card, a flex or grid item, a float, or an atomic
+/// inline-level box. Ordinary static block siblings paint all backgrounds in
+/// step 4 before any in-flow text paints in step 7, so a later static block
+/// card's background does not hide an earlier card's words.
+fn card_paints_bg_over_inflow_text(dom: &dyn Dom, parent: ElId, top: ElId) -> bool {
+    card_layered(dom, top)
+        || matches!(
+            dom.style(parent, "display").as_str(),
+            "flex" | "inline-flex" | "grid" | "inline-grid"
+        )
+        || matches!(
+            dom.style(top, "display").as_str(),
+            "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
+        )
+        || !matches!(dom.style(top, "cssFloat").as_str(), "" | "none")
+        || !matches!(dom.style(top, "float").as_str(), "" | "none")
+}
+
 /// Which of two sibling cards paints on top, `a` coming first in tree order.
 /// A higher `z-index` wins where it applies (a positioned box, or a flex or
 /// grid item); on one level a box that paints as a layer of its own (a
@@ -5617,6 +5637,9 @@ pub fn check_text_occlusion_dom(dom: &dyn Dom) -> Vec<ElFinding> {
             } else {
                 (a.el, b.el)
             };
+            if !card_paints_bg_over_inflow_text(dom, parent, top) {
+                continue;
+            }
             if effective_opacity_dom(dom, top) <= 0.02 {
                 continue;
             }
@@ -8870,17 +8893,18 @@ mod tests {
     /// its painted shape unknown, so the overlap is not counted.
     #[test]
     fn text_occlusion_sibling_cards_follow_layers_and_skip_clipped_covers() {
-        let run = |first: &[(&str, &str)], second: &[(&str, &str)]| {
+        let run_in = |parent_display: &str, first: &[(&str, &str)], second: &[(&str, &str)]| {
             let mut d = FakeDom::new();
             let (_h, body) = d.with_page();
             let row = d.add(Some(body), "div");
             d.set_styles(row, OCCLUSION_BASE);
+            d.set_styles(row, &[("display", parent_display)]);
             d.set_rect(row, 0.0, 0.0, 600.0, 200.0);
             let mut quotes = Vec::new();
             for (x, extra) in [(0.0, first), (200.0, second)] {
                 let c = d.add(Some(row), "article");
                 d.set_styles(c, OCCLUSION_BASE);
-                d.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
+                d.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px"), ("order", "0")]);
                 d.set_styles(c, extra);
                 d.set_rect(c, x, 0.0, 260.0, 100.0);
                 let p = d.add(Some(c), "p");
@@ -8894,13 +8918,15 @@ mod tests {
             mark_body_descendants(&mut d);
             (check_text_occlusion_dom(&d).iter().map(|f| f.el).collect::<Vec<_>>(), quotes)
         };
+        let run = |first: &[(&str, &str)], second: &[(&str, &str)]| run_in("flex", first, second);
         let (hits, quotes) = run(&[], &[]);
         assert_eq!(hits, vec![Some(quotes[0])], "the later card covers the first");
         let (hits, quotes) = run(&[("transform", "matrix(1, 0, 0, 1, 0, 0)")], &[]);
         assert_eq!(hits, vec![Some(quotes[1])], "a transformed first card paints over the second");
-        // A static card's `z-index` is not read, transform or not: a later
-        // positioned card at z-index 1 still paints over it.
-        let (hits, quotes) = run(
+        // A static block card's `z-index` is not read, transform or not: a
+        // later positioned card at z-index 1 still paints over it.
+        let (hits, quotes) = run_in(
+            "block",
             &[("transform", "matrix(1, 0, 0, 1, 0, 0)"), ("zIndex", "10")],
             &[("position", "relative"), ("zIndex", "1")],
         );
@@ -8938,13 +8964,13 @@ mod tests {
         let (_h, body) = d.with_page();
         let row = d.add(Some(body), "div");
         d.set_styles(row, OCCLUSION_BASE);
-        d.set_styles(row, &[("opacity", "0.6")]);
+        d.set_styles(row, &[("display", "flex"), ("opacity", "0.6")]);
         d.set_rect(row, 0.0, 0.0, 600.0, 200.0);
         let mut group_quotes = Vec::new();
         for x in [0.0, 200.0] {
             let c = d.add(Some(row), "article");
             d.set_styles(c, OCCLUSION_BASE);
-            d.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
+            d.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px"), ("order", "0")]);
             d.set_rect(c, x, 0.0, 260.0, 100.0);
             let p = d.add(Some(c), "p");
             d.add_text(p, "A quote that runs the width of its card");
@@ -8957,6 +8983,39 @@ mod tests {
         mark_body_descendants(&mut d);
         let group_hits: Vec<_> = check_text_occlusion_dom(&d).iter().map(|f| f.el).collect();
         assert_eq!(group_hits, vec![Some(group_quotes[0])], "opaque cards inside opacity: 0.6 parent still flag");
+
+        // Ordinary static block cards outside flex/grid paint all backgrounds
+        // in CSS 2.1 step 4 before in-flow text paints in step 7, so a later
+        // static block card's background does not hide the earlier card's words.
+        // Overlap the last 12px of a 4-line paragraph (under pass (i)'s 30%
+        // threshold so pass (iv) is what gets exercised).
+        let mut bd = FakeDom::new();
+        let (_h, body) = bd.with_page();
+        let stack = bd.add(Some(body), "div");
+        bd.set_styles(stack, OCCLUSION_BASE);
+        bd.set_rect(stack, 0.0, 0.0, 300.0, 220.0);
+        for (i, y) in [(0, 0.0), (1, 78.0)] {
+            let c = bd.add(Some(stack), "article");
+            bd.set_styles(c, OCCLUSION_BASE);
+            bd.set_styles(c, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
+            bd.set_rect(c, 0.0, y, 260.0, 100.0);
+            if i == 0 {
+                let p = bd.add(Some(c), "p");
+                bd.add_text(p, "A four line quote that runs near the bottom of its static block card");
+                bd.set_styles(p, OCCLUSION_BASE);
+                bd.set_styles(p, &[("fontSize", "14px"), ("lineHeight", "20px")]);
+                bd.set_rect(p, 10.0, 10.0, 240.0, 80.0);
+                bd.el_mut(p).text_line_rects = Some(vec![
+                    Rect::from_xywh(10.0, 10.0, 240.0, 20.0),
+                    Rect::from_xywh(10.0, 30.0, 240.0, 20.0),
+                    Rect::from_xywh(10.0, 50.0, 240.0, 20.0),
+                    Rect::from_xywh(10.0, 70.0, 240.0, 20.0),
+                ]);
+            }
+        }
+        mark_body_descendants(&mut bd);
+        let block_hits = check_text_occlusion_dom(&bd);
+        assert!(block_hits.is_empty(), "static block sibling cards do not hide earlier in-flow text: {block_hits:?}");
     }
 
     /// A static card opens no stacking context, so a quote inside it at
@@ -8971,6 +9030,7 @@ mod tests {
             let (_h, body) = d.with_page();
             let row = d.add(Some(body), "div");
             d.set_styles(row, OCCLUSION_BASE);
+            d.set_styles(row, &[("display", "flex")]);
             d.set_rect(row, 0.0, 0.0, 600.0, 200.0);
             let mut quotes = Vec::new();
             for (x, extra) in [(0.0, first), (200.0, &[("position", "relative"), ("zIndex", "1")][..])] {
@@ -9016,7 +9076,7 @@ mod tests {
             d.set_rect(row, 0.0, 0.0, 600.0, 300.0);
             let first = d.add(Some(row), "article");
             d.set_styles(first, OCCLUSION_BASE);
-            d.set_styles(first, &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
+            d.set_styles(first, &[("position", "absolute"), ("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px")]);
             d.set_rect(first, 0.0, 0.0, 260.0, 100.0);
             let p = d.add(Some(first), "p");
             d.add_text(p, "A quote that ends short of the corner");
@@ -9028,7 +9088,7 @@ mod tests {
             d.set_styles(second, OCCLUSION_BASE);
             d.set_styles(
                 second,
-                &[("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px"), ("borderRadius", radius)],
+                &[("position", "absolute"), ("backgroundColor", "rgb(255, 255, 255)"), ("borderTopWidth", "1px"), ("borderRadius", radius)],
             );
             d.set_rect(second, 200.0, 0.0, 260.0, 200.0);
             mark_body_descendants(&mut d);
