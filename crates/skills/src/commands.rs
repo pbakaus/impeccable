@@ -334,12 +334,18 @@ fn prompt_for_providers(prompt: &mut Prompt, io: &mut Io, defaults: &[&Detection
             return Ok(unique_providers(defaults));
         }
         let (providers, invalid) = parse_provider_list(&answer);
+        if !providers.is_empty() && invalid.is_empty() {
+            return Ok(providers);
+        }
+        // No terminal and no more answers (an agent's shell, a script, CI): asking again would loop forever.
+        if prompt.stdin_exhausted() {
+            return Err(Flow::Throw(
+                "No harness chosen and no more input to read. Run npx impeccable install -y, or name them with --providers=claude,codex.".into(),
+            ));
+        }
         if !invalid.is_empty() {
             out(io, &format!("Unknown provider(s): {}", invalid.join(", ")));
             continue;
-        }
-        if !providers.is_empty() {
-            return Ok(providers);
         }
         out(io, "Choose at least one provider.");
     }
