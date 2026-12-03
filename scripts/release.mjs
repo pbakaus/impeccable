@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
 import { readEngineVersion } from './fetch-engine.mjs';
 import { signReleaseBundle } from './sign-bundle.mjs';
+import { lockGate, proKeyringGate } from './release-gates.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -548,21 +549,12 @@ async function releaseEngine() {
 
   // The release binary is built from this tree; a lock the version bump left
   // behind makes every `cargo build --locked` refuse (the 0.1.35 bump did).
-  // (A tree without the workspace, such as most release-test fixtures, has no lock to check.)
+  // Skipped where there is no workspace, as in most release-test fixtures.
   if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
     step('Checking Cargo.lock matches the workspace manifests');
-    try {
-      execSync('cargo metadata --locked --format-version 1', { cwd: repoRoot, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
-    } catch (error) {
-      const said = String(error.stderr ?? error.message ?? '').trim();
-      // Only cargo's own refusal to rewrite the lock means stale; anything else
-      // (no cargo, a registry or toolchain failure) is shown as cargo said it.
-      if (/--locked was passed/.test(said)) {
-        fail('Cargo.lock does not match the workspace manifests. Run `cargo update -w --offline`, commit Cargo.lock, then retry.');
-      }
-      fail(`Could not check Cargo.lock (cargo metadata --locked failed):\n${said || 'no output'}`);
-    }
-    ok('Cargo.lock is current');
+    const lock = lockGate(repoRoot);
+    if (!lock.ok) fail(lock.detail.replace(/^could not/, 'Could not'));
+    ok(lock.detail);
   }
 
   // The engine compiles in scripts/cli-pro-release-keys.json (crates/account
@@ -570,18 +562,9 @@ async function releaseEngine() {
   // check and every user falls back to the open rules, and only another engine
   // release fixes it, so refuse to tag one.
   step('Checking a Pro release key is compiled in');
-  let releaseKeys = {};
-  try {
-    releaseKeys = JSON.parse(readFileSync(path.join(repoRoot, 'scripts/cli-pro-release-keys.json'), 'utf8'));
-  } catch {}
-  // The engine rejects the whole file if any entry is malformed, so every entry
-  // must be valid, not just one.
-  const entries = releaseKeys && typeof releaseKeys === 'object' && !Array.isArray(releaseKeys) ? Object.entries(releaseKeys) : [];
-  const bad = entries.filter(([id, hex]) => !id || typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex));
-  if (!entries.length || bad.length) {
-    fail(`scripts/cli-pro-release-keys.json holds no Pro release key the engine can use (each id must map to 64 lowercase hex${bad.length ? `; invalid: ${bad.map(([id]) => JSON.stringify(id)).join(', ')}` : ''}). The engine refuses the whole file when any entry is malformed, so this engine would ship with Pro dispatch off for everyone.`);
-  }
-  ok(`${entries.length} Pro release key(s)`);
+  const keyring = proKeyringGate(repoRoot);
+  if (!keyring.ok) fail(keyring.detail);
+  ok(keyring.detail);
 
   const tag = `${cfg.tagPrefix}${version}`;
 

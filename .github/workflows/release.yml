@@ -1,0 +1,251 @@
+name: release
+# One run and one approval releases engine, skill and CLI to beta (REN-2842).
+# Dispatch it on the release/… branch the cut produced; every job builds and
+# publishes that one commit. Stable promotion is a separate workflow (REN-2843).
+#
+#   gates -> build -> publish (environment `release`: Paul's one approval):
+#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums-to-main
+#
+# Every publishing step lives in the one `publish` job, so nothing publishes
+# without the `release` approval whatever secrets the repository holds, and
+# only an explicit dispatch with dry_run false reaches it. dry_run (the
+# default) runs the gates and builds for real and prints the publish plan.
+# A real run stops at the first publish step until it is wired; until then
+# releases go through scripts/release.mjs (CLAUDE.md "Releases").
+#
+# Runners come from repository variables, so a sandbox copy without Namespace
+# runners can prove the workflow on GitHub-hosted ones. Third-party actions are
+# pinned to commit SHAs.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, X.Y.Z (the skill and CLI version; from 4.14.0 the engine too)
+        required: true
+        type: string
+      engine_version:
+        description: Before 4.14.0 only, the engine version (two-version mode, said loudly in the gates)
+        required: false
+        type: string
+      channel:
+        description: Every release goes to beta first
+        required: true
+        type: choice
+        default: beta
+        options: [beta]
+      dry_run:
+        description: Run the gates and build, then print the publish plan instead of publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the inputs and pin the commit
+        id: pin
+        env:
+          VERSION: ${{ inputs.version }}
+          ENGINE: ${{ inputs.engine_version }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          [ -z "$ENGINE" ] || [[ "$ENGINE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::engine_version must be X.Y.Z"; exit 1; }
+          # Anywhere but the real repository (a sandbox copy), only a dry run.
+          if [ "$DRY" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+            echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the pinned toolchain
+        run: rustup show
+      # The changelog lives in the private impeccable-site repo. Its entry merges
+      # and deploys before the release, so the gate reads the public page and
+      # this job needs no credentials.
+      # A failed download is not a failure here: the changelog gate then
+      # reports "no changelog found" with the other gates, so a dry run during
+      # a site outage still shows every other result.
+      - name: Fetch the published changelog
+        run: |
+          if ! curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html; then
+            rm -f changelog.html
+            echo "::warning::Could not fetch https://impeccable.style/changelog/; the changelog gate will report it."
+          fi
+      - name: Run every release gate
+        # A dry run reports failing gates without stopping, so the rest of the
+        # shape can still be proven; a real run stops here.
+        continue-on-error: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          ENGINE: ${{ inputs.engine_version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -uo pipefail
+          args=(--version "$VERSION" --channel "$CHANNEL" --changelog changelog.html --json)
+          [ -z "$ENGINE" ] || args+=(--engine-version "$ENGINE")
+          node scripts/release-gates.mjs "${args[@]}" > gates.json
+          status=$?
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("gates.json", "utf8"));
+            const rows = r.gates.map((g) => `| ${g.ok ? "pass" : "FAIL"} | ${g.id} | ${g.detail.replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
+            console.log([`## Release gates for ${r.version} (${r.channel})`, "", "| | gate | detail |", "|---|---|---|", ...rows].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gates
+          path: gates.json
+          if-no-files-found: ignore
+
+  build-engine:
+    needs: gates
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin, short: darwin-arm64 }
+          - { os: macos-15, target: x86_64-apple-darwin, short: darwin-x64 }
+          - { os: linux, target: x86_64-unknown-linux-musl, short: linux-x64 }
+          - { os: linux, target: aarch64-unknown-linux-musl, short: linux-arm64, cross: true }
+          - { os: windows, target: x86_64-pc-windows-msvc, short: windows-x64 }
+    runs-on: ${{ matrix.os == 'linux' && (vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable') || matrix.os == 'windows' && (vars.RELEASE_RUNNER_WINDOWS || 'namespace-profile-impeccable-windows') || matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show && rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: matrix.cross
+        run: cargo install cross --locked
+      - name: Build, locked
+        shell: bash
+        env: { IMPECCABLE_RELEASE_BUILD: "1" }
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked -p impeccable --target ${{ matrix.target }}
+      - name: The binary reports the engine version
+        if: ${{ !matrix.cross }}
+        shell: bash
+        env:
+          WANT: ${{ inputs.engine_version || inputs.version }}
+        run: |
+          set -e
+          got="$(target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }} engine-probe)"
+          [ "$got" = "impeccable-engine $WANT" ] || { echo "::error::engine-probe printed '$got', want 'impeccable-engine $WANT'"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Unsigned: Windows signing runs after the approval, in publish-engine.
+          name: ${{ matrix.short == 'windows-x64' && 'unsigned-windows-x64' || format('impeccable-{0}', matrix.short) }}
+          path: target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  build-skill:
+    needs: gates
+    runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Build the release output
+        run: bun run build:release
+      - name: Pack the npm shim
+        run: npm pack --pack-destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Unsigned: the bundle is signed after the approval, once the engine checksums are recorded.
+          name: skill-unsigned
+          path: |
+            dist/universal.zip
+            dist/impeccable-*.tgz
+          if-no-files-found: error
+      - name: The committed copies match the build
+        # As in gates: a dry run reports drift without stopping.
+        continue-on-error: ${{ inputs.dry_run }}
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::build:release changed committed files; the release branch's copies are not synced:"
+            git status --porcelain | head -40
+            exit 1
+          fi
+
+  # The dry-run path: the approval page's text and every publish step's plan,
+  # printed. It runs no publishing code and is the only path a dry run takes.
+  publish-plan:
+    needs: [gates, build-engine, build-skill]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: What the approval would release, and each publish step's plan
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dry run: approve ${VERSION} to beta"
+            echo
+            echo "- Commit: \`${SHA}\` on \`${GITHUB_REF_NAME}\`"
+            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
+            echo "- Gates and artifacts: ${RUN}"
+            echo
+            echo "### Publish plan"
+            echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
+            echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
+            echo "3. pro: dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; cli-pro-release.yml engine=${ENGINE} staging, then production; require /cli/v1/manifest for all five targets"
+            echo "4. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
+            echo "5. checksums-to-main: bot PR recording ${ENGINE}'s engine-checksums.txt on main, auto-merged only if that file is the whole diff"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The real path, and the one approval: Paul approves this job's deployment
+  # to the `release` environment. Every publishing step lives in this job, so
+  # nothing can publish without that approval, whatever secrets the repository
+  # holds, and a dry run never reaches it. The steps refuse until each is wired
+  # (REN-2842 build order), so nothing half-publishes.
+  publish:
+    needs: [gates, build-engine, build-skill]
+    # Only an explicit dispatch with dry_run false: an empty input (another
+    # trigger added later) is never a real run.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+    steps:
+      - name: Only pbakaus/impeccable publishes
+        run: |
+          [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
+      - name: publish-engine
+        run: |
+          echo "::error title=publish-engine is not wired yet::REN-2842 wires the publish steps one at a time. Release ${VERSION} with scripts/release.mjs (CLAUDE.md Releases) until then."
+          exit 1
