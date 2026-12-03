@@ -86,6 +86,8 @@ export const SUITES = {
           'tests/release-publish-engine.test.mjs',
           'tests/release-publish-skill.test.mjs',
           'tests/archive-patch.test.mjs',
+          'tests/release-pro.test.mjs',
+          'tests/release-finish.test.mjs',
           'tests/github-sheriff.test.mjs',
           'tests/hook-build.test.mjs',
           'tests/hook-build-windows.test.mjs',

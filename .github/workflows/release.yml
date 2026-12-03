@@ -4,14 +4,15 @@ name: release
 # publishes that one commit. Stable promotion is a separate workflow (REN-2843).
 #
 #   gates -> build -> publish (environment `release`: Paul's one approval):
-#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums-to-main
+#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums
 #
 # Every publishing step lives in the one `publish` job, so nothing publishes
 # without the `release` approval whatever secrets the repository holds, and
 # only an explicit dispatch with dry_run false reaches it. dry_run (the
 # default) runs the gates and builds for real and prints the publish plan.
-# Wired so far: publish-engine and publish-skill. A real run stops at pro until
-# it is wired; until then the rest goes by hand (REN-2844, the beta pointer).
+# Every step is wired. A real run needs the release environment, the Azure
+# credential, npm trusted publishing and the impeccable-release app (one setup
+# card for Paul); it refuses to publish until the environment exists.
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
@@ -26,6 +27,10 @@ on:
       engine_version:
         description: Before 4.14.0 only, the engine version (two-version mode, said loudly in the gates)
         required: false
+        type: string
+      ticket:
+        description: The REN ticket carrying Paul's release decision; pristine and the site name it in their bot PRs (decision-trace, REN-2151)
+        required: true
         type: string
       channel:
         description: Every release goes to beta first
@@ -61,11 +66,13 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           ENGINE: ${{ inputs.engine_version }}
+          TICKET: ${{ inputs.ticket }}
           DRY: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
           [ -z "$ENGINE" ] || [[ "$ENGINE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::engine_version must be X.Y.Z"; exit 1; }
+          [[ "$TICKET" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must be a REN id, like REN-2897"; exit 1; }
           # Anywhere but the real repository (a sandbox copy), only a dry run.
           if [ "$DRY" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
             echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
@@ -222,7 +229,7 @@ jobs:
             echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
             echo "3. pro: dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; cli-pro-release.yml engine=${ENGINE} staging, then production; require /cli/v1/manifest for all five targets"
             echo "4. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
-            echo "5. checksums-to-main: bot PR recording ${ENGINE}'s engine-checksums.txt on main, auto-merged only if that file is the whole diff"
+            echo "5. checksums: commit ${ENGINE}'s recorded engine-checksums.txt to ${GITHUB_REF_NAME} (the promote PR brings it to main)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The real path, and the one approval: Paul approves this job's deployment
@@ -230,8 +237,7 @@ jobs:
   # so nothing can publish without that approval whatever secrets the
   # repository holds, and a dry run never reaches it. It runs on Windows
   # because signing needs Windows, and each further job on a protected
-  # environment would ask for another approval. Steps after publish-skill
-  # refuse until each is wired (REN-2842 build order).
+  # environment would ask for another approval.
   #
   # Rerun this job, not the workflow, after a failure: an engine release that
   # already exists is reused (downloaded and verified), never re-signed or
@@ -253,6 +259,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       ENGINE: ${{ inputs.engine_version || inputs.version }}
       SHA: ${{ needs.gates.outputs.sha }}
+      TICKET: ${{ inputs.ticket }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Only pbakaus/impeccable publishes, and only from a protected environment
@@ -467,7 +474,56 @@ jobs:
           latest="$(npm view impeccable@latest version)"
           [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
 
-      - name: pro
+      # pro (REN-2844): pristine pins the engine commit, then its Pro build is
+      # published to staging, then production, before the beta pointer moves.
+      # The cross-repository steps mint their own impeccable-release app tokens,
+      # one repository each, and renew them: an installation token lives an
+      # hour and these steps can wait longer (scripts/lib/app-token.mjs).
+      - name: Pin the engine in pristine and publish its Pro build
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
-          echo "::error title=pro is not wired yet::Engine ${ENGINE}, skill-v${VERSION} and cli-v${VERSION} are prereleases and impeccable@beta is ${VERSION}. Dispatch pristine's Pro release by hand (REN-2844), then move the beta pointer (skill:publish-pointer ${VERSION} --channel beta). REN-2842 wires pro next."
-          exit 1
+          set +e
+          node scripts/release-pro.mjs --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
+          code=$?
+          if [ "$code" = 4 ]; then
+            {
+              echo "## Pro needs a person"
+              echo
+              echo "pristine's engine bump PR can't be merged by the run (see the error above): read it, merge it (or fix it), then rerun this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+
+      # beta-pointer: only after Pro, so nobody is offered a version whose Pro build 404s.
+      - name: Move the beta pointer
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          beta="$(npm view impeccable@beta version)"
+          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}: the pointer and the npm tag move together"; exit 1; }
+          zip=skill-dist/universal.zip
+          [ -f signed/universal.zip ] && zip=signed/universal.zip
+          sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
+          node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
+
+      # checksums: onto the release branch, which merges only at promotion
+      # (REN-2843); main keeps the checksums for the engine it pins.
+      - name: Record the engine checksums on the release branch
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: node scripts/release-finish.mjs checksums --branch "$GITHUB_REF_NAME" --file skill/scripts/engine-checksums.txt
+      - name: Released to beta
+        run: |
+          {
+            echo "## ${VERSION} is on beta"
+            echo
+            echo "- Engine ${ENGINE}: engine-v${ENGINE}, the platform packages, and its Pro build (staging and production)"
+            echo "- skill-v${VERSION} and cli-v${VERSION} prereleases; impeccable@beta is ${VERSION}"
+            echo "- The beta pointer serves ${VERSION}; ${GITHUB_REF_NAME} carries the recorded checksums"
+            echo "- Stable moves only by promotion (REN-2843)"
+          } >> "$GITHUB_STEP_SUMMARY"
