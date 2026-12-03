@@ -40,6 +40,13 @@ fn consent(env: &HashMap<String, String>) {
     impeccable_account::uploads::seed(&account, &impeccable_account::uploads::Kind::ALL);
 }
 
+/// The critiques switch on, as `impeccable uploads on critiques` (or `critiques on`) at the person's terminal saves
+/// it: no command turns it on without a person there.
+fn critiques_on(env: &HashMap<String, String>) {
+    let account = impeccable_account::config::Account::from_env(env).unwrap();
+    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Critiques]);
+}
+
 /// `extra`: `--force` for a second sign-in to an account already signed in.
 fn login_with(env: &HashMap<String, String>, extra: &[&str]) {
     // The person's yes to every upload kind (REN-2530), saved before the sign-in so its scan may go too.
@@ -103,14 +110,12 @@ fn only_new_reports_upload_and_explicit_off_wins() {
     let first = write(&env, root);
     assert!(first.status.success());
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    // Off, a save says so instead of sending nothing in silence (pristine-critic's alpha walk).
+    assert!(String::from_utf8_lossy(&first.stderr).contains("critiques is off"), "{}", String::from_utf8_lossy(&first.stderr));
+    critiques_on(&env);
     let next = write(&env, root);
     assert!(next.status.success());
-    assert_eq!(next.stderr, first.stderr);
+    assert!(!String::from_utf8_lossy(&next.stderr).contains("critiques is off"));
     let bodies = fake.record.lock().unwrap().critiques.clone();
     assert_eq!(bodies.len(), 1);
     let b = &bodies[0];
@@ -152,11 +157,7 @@ Crowded header.
 fn gates_and_service_failures_preserve_the_saved_report() {
     let (fake, env) = setup("critique-gates");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    critiques_on(&env);
     let mut ci = env.clone();
     ci.insert("CI".into(), "1".into());
     assert_eq!(said(&write(&ci, root)), "");
@@ -206,11 +207,7 @@ fn sign_in_requests_only_advertised_scopes_and_a_declined_scope_sends_nothing() 
     login(&env);
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::write(root.join("report.md"), "Report").unwrap();
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    critiques_on(&env);
     write(&env, root);
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
     assert_eq!(
@@ -226,11 +223,7 @@ fn sign_in_requests_only_advertised_scopes_and_a_declined_scope_sends_nothing() 
 fn native_reports_use_the_same_repo_key_from_subdirectories() {
     let (fake, env) = setup("critique-native");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    critiques_on(&env);
     for args in [
         vec!["init", "-q"],
         vec!["remote", "add", "origin", "git@GitHub.com:acme/native.git"],
@@ -271,11 +264,7 @@ ios
 fn a_single_na_index_survives_the_saved_frontmatter_parser() {
     let (fake, env) = setup("critique-single-na");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    critiques_on(&env);
     let out = impeccable(&env, root, &["critique-storage", "write", "pricing", "report.md"])
         .env("IMPECCABLE_CRITIQUE_META", r#"{"target":"Pricing","total_score":24,"max_score":36,"na_heuristics":"7","p0_count":0,"p1_count":0}"#).output().unwrap();
     assert!(out.status.success());
@@ -288,11 +277,7 @@ fn a_single_na_index_survives_the_saved_frontmatter_parser() {
 fn review_numeric_target_keeps_its_original_spelling() {
     let (fake, env) = setup("critique-numeric-target");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    assert!(impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    critiques_on(&env);
     let meta = META.replace("Pricing", "00404");
     let out = impeccable(
         &env,
@@ -351,9 +336,7 @@ fn optional_metadata_is_cleaned_without_losing_the_upload() {
 fn unsafe_or_oversized_inputs_are_not_saved_or_uploaded() {
     let (fake, env) = setup("critique-input-boundary");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     std::fs::write(root.join("report.md"), vec![b'x'; 65537]).unwrap();
     assert!(!write(&env, root).status.success());
     #[cfg(unix)]
@@ -388,9 +371,7 @@ fn unsafe_or_oversized_inputs_are_not_saved_or_uploaded() {
 fn multiline_metadata_never_becomes_report_body() {
     let (fake, env) = setup("critique-multiline");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();
     meta["notes"] = "Internal notes\n---\nprivate context".into();
     meta["list_notes"] = serde_json::json!(["one\n---\nprivate", "two"]);
@@ -430,9 +411,7 @@ fn multiline_metadata_never_becomes_report_body() {
 fn encoded_requests_over_the_server_limit_are_skipped() {
     let (fake, env) = setup("critique-json-size");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     std::fs::write(root.join("report.md"), "\\".repeat(50000)).unwrap();
     assert!(write(&env, root).status.success());
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
@@ -442,9 +421,7 @@ fn encoded_requests_over_the_server_limit_are_skipped() {
 fn forget_404_leaves_sync_off_and_reports_unconfirmed_deletion() {
     let (fake, env) = setup("critique-forget-unconfirmed");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     fake.knobs.lock().unwrap().critiques = false;
     let out = impeccable(&env, root, &["critiques", "forget"])
         .output()
@@ -462,9 +439,7 @@ fn off_and_forget_wait_for_an_admitted_upload_to_finish() {
     for choice in ["off", "forget"] {
         let (fake, env) = setup(&format!("critique-{choice}-lock"));
         let root = Path::new(&env["IMPECCABLE_HOME"]);
-        impeccable(&env, root, &["critiques", "on"])
-            .output()
-            .unwrap();
+        critiques_on(&env);
         let gate = fake.hold("/cli/v1/critiques");
         let mut upload = impeccable(
             &env,
@@ -506,9 +481,7 @@ fn expired_tokens_are_renewed_without_abandoning_rotation() {
     login(&env);
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::write(root.join("report.md"), "Report").unwrap();
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     fake.knobs.lock().unwrap().access_ttl = 900;
     let before = fake.hits("/oauth/token");
     let gate = fake.hold("/oauth/token");
@@ -540,9 +513,7 @@ fn quick_renewal_uploads_the_same_report_and_a_busy_lifecycle_lock_skips_it() {
     login(&env);
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::write(root.join("report.md"), "Report").unwrap();
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     fake.knobs.lock().unwrap().access_ttl = 900;
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     let store = impeccable_account::store::Store::new(&account);
@@ -562,9 +533,7 @@ fn quick_renewal_uploads_the_same_report_and_a_busy_lifecycle_lock_skips_it() {
 fn a_busy_admission_lock_is_bounded_and_never_claims_an_optout() {
     let (fake, env) = setup("critique-busy-admission");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    impeccable(&env, root, &["critiques", "on"])
-        .output()
-        .unwrap();
+    critiques_on(&env);
     let held = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -581,7 +550,7 @@ fn a_busy_admission_lock_is_bounded_and_never_claims_an_optout() {
         .unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("couldn't save the setting"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("lock unavailable"));
     drop(held);
     assert!(write(&env, root).status.success());
     assert_eq!(fake.hits("/cli/v1/critiques"), 1);
@@ -594,9 +563,7 @@ fn invalid_service_settings_never_prevent_local_optout() {
     let mut invalid = env.clone();
     invalid.insert("IMPECCABLE_ACCOUNT_URL".into(), "not an origin".into());
     for choice in ["off", "forget"] {
-        impeccable(&env, root, &["critiques", "on"])
-            .output()
-            .unwrap();
+        critiques_on(&env);
         let out = impeccable(&invalid, root, &["critiques", choice])
             .output()
             .unwrap();
@@ -607,10 +574,11 @@ fn invalid_service_settings_never_prevent_local_optout() {
             assert!(String::from_utf8_lossy(&out.stderr)
                 .contains("deleting your history couldn't be confirmed"));
         }
-        let status = impeccable(&env, root, &["critiques", "status"])
+        // Switches are per account service: under settings naming none, nothing can upload, so it reads off.
+        let status = impeccable(&invalid, root, &["critiques", "status"])
             .output()
             .unwrap();
-        assert_eq!(status.stdout, b"Critique sync: off.\n");
+        assert!(status.stdout.starts_with(b"Critique uploads: off."));
     }
 }
 
@@ -642,9 +610,7 @@ fn repo_labels_use_the_remote_or_folder_name_and_are_omitted_when_invalid() {
                 .unwrap()
                 .success());
         }
-        impeccable(&env, root, &["critiques", "on"])
-            .output()
-            .unwrap();
+        critiques_on(&env);
         assert!(write(&env, root).status.success());
         let record = fake.record.lock().unwrap();
         assert_eq!(record.critiques.len(), 1);
@@ -812,7 +778,7 @@ fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&status.stdout),
-        "Critique sync: on.\n"
+        "Critique uploads: on.\n"
     );
     assert!(fake.hits(metadata) > before);
     {
@@ -859,7 +825,7 @@ fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
     for (args, expected) in [
         (
             vec!["critiques", "status"],
-            "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n",
+            "Critique uploads: on, but this sign-in can't save yet. Run npx impeccable login.\n",
         ),
         (
             vec!["setup", "status"],
@@ -933,7 +899,7 @@ fn unavailable_metadata_keeps_plain_status_and_leaves_notice_owed() {
     let out = impeccable(&env, root, &["critiques", "status"])
         .output()
         .unwrap();
-    assert_eq!(out.stdout, b"Critique sync: on.\n");
+    assert_eq!(out.stdout, b"Critique uploads: on.\n");
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     let state = impeccable_account::store::Store::new(&account)
         .state()
@@ -950,7 +916,7 @@ fn unavailable_metadata_keeps_plain_status_and_leaves_notice_owed() {
 fn a_saved_audit_uploads_marked_as_an_audit() {
     let (fake, env) = setup("audit-upload");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
-    assert!(impeccable(&env, root, &["critiques", "on"]).output().unwrap().status.success());
+    critiques_on(&env);
     let audit = |meta: &str| {
         impeccable(&env, root, &["audit-storage", "write", ".", "report.md"])
             .env("IMPECCABLE_REPORT_META", meta)
@@ -1019,11 +985,11 @@ fn an_accepted_variant_records_the_prototype_once_and_never_when_opted_out() {
     assert_eq!(keys, ["createdAt", "prototypeId", "target", "variants"]);
     // The replay keeps the first accept's time.
     assert_eq!(sent[0]["createdAt"], sent[1]["createdAt"]);
-    impeccable(&env, root, &["critiques", "off"]).output().unwrap();
+    impeccable(&env, root, &["uploads", "off", "prototypes"]).output().unwrap();
     assert!(accept().status.success());
     assert_eq!(fake.hits("/cli/v1/prototypes"), 2);
     // An accept older than the service's one-day window sends nothing.
-    impeccable(&env, root, &["critiques", "on"]).output().unwrap();
+    critiques_on(&env);
     let receipt = root.join(format!(".impeccable/live/accept-receipts/{id}.json"));
     let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
     r["completedAt"] = "2026-01-01T00:00:00.000Z".into();
@@ -1249,7 +1215,7 @@ fn a_critique_names_the_branch_commit_and_pull_request_it_ran_on() {
     git(&["checkout", "-q", "-b", "ada/fix-nav"]);
     git(&["commit", "-q", "--allow-empty", "-m", "nav"]);
     let sha = git(&["rev-parse", "HEAD"]);
-    impeccable(&env, root, &["critiques", "on"]).output().unwrap();
+    critiques_on(&env);
     let mut meta: serde_json::Value = serde_json::from_str(META).unwrap();
     meta["pr"] = "#134".into();
     let out = impeccable(&env, root, &["critique-storage", "write", "pricing", "report.md"])

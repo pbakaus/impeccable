@@ -11,12 +11,11 @@ export default [
   { id: 'critiques-status', verb: 'critiques', args: ['status'], env },
   {
     id: 'critiques-on-signed-out', verb: 'critiques', env,
+    // One switch (REN-2530): `critiques on` is `uploads on critiques`, which needs the person at their terminal.
     steps: [{ args: ['on'] }, { args: ['status'] }],
-    files: ['.oracle-home/.impeccable/critiques.json'],
   },
   {
     id: 'critiques-off-signed-out', verb: 'critiques', env,
     steps: [{ args: ['on'] }, { args: ['off'] }, { args: ['status'] }],
-    files: ['.oracle-home/.impeccable/critiques.json'],
   },
 ];

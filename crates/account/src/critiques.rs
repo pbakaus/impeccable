@@ -1,5 +1,5 @@
 //! Uploads of newly saved critique reports. No retries or hook integration.
-use crate::config::{impeccable_home, Account};
+use crate::config::Account;
 use crate::http::Client;
 use crate::session::{Session, SessionError};
 use impeccable_common::Io;
@@ -7,21 +7,6 @@ use impeccable_context::critique_storage::SavedReport;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub const CRITIQUE_SYNC_DEFAULT_ON: bool = true;
-
-fn enabled(io: &Io) -> bool {
-    let Some(home) = impeccable_home(&io.env) else {
-        return false;
-    };
-    match std::fs::read(home.join("critiques.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("sync").and_then(Value::as_bool))
-            .unwrap_or(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => CRITIQUE_SYNC_DEFAULT_ON,
-        Err(_) => false,
-    }
-}
 
 /// Uses only saved metadata. Missing heuristic detail stays null, never inferred from prose.
 /// What a saved report is: a critique (ten heuristics out of 40) or an audit
@@ -245,9 +230,7 @@ pub(crate) enum Stop {
 /// The opt-outs and the sign-in an upload needs before it builds a body:
 /// sync on, not CI, no telemetry opt-out (here or at `root`), signed in.
 pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account, crate::store::State), Stop> {
-    if !enabled(io)
-        || io.env.get("CI").is_some_and(|v| !v.is_empty())
-    {
+    if io.env.get("CI").is_some_and(|v| !v.is_empty()) {
         return Err(Stop::Silent);
     }
     if impeccable_context::telemetry::opt_out_reason(&io.env, &io.cwd.to_string_lossy()).is_some() {
@@ -309,7 +292,7 @@ pub(crate) fn send(
                 let _ = crate::store::write_private(&offered_mark, b"offered");
                 true
             });
-        let say = offered && enabled(io);
+        let say = offered && crate::uploads::allowed(io, crate::uploads::Kind::Critiques, None);
         // A quiet save prints nothing, so the shared notice stays owed.
         if say && !quiet {
             crate::stale_grant::mark_shown(&account, state.login);
@@ -338,7 +321,7 @@ pub(crate) fn send(
         return Err(Stop::Busy);
     };
     // Under the lock `uploads off critiques` waits for, so a save never starts after it returns.
-    if !enabled(io) || !crate::uploads::allowed(io, kind, None) {
+    if !crate::uploads::allowed(io, kind, None) {
         return Err(Stop::Silent);
     }
     if !has_scope(&session.state) {
@@ -469,73 +452,55 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     }
 }
 
+/// `impeccable critiques status|on|off|forget`. Uploads have one switch, `impeccable uploads on|off critiques`
+/// (REN-2530): `on` and `off` here are that switch by another name, so a person who turns either finds the other
+/// agrees, and turning it on still asks them in their own terminal.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     let choice = args.first().map(String::as_str).unwrap_or("status");
     if args.len() > 1 || !["status", "on", "off", "forget"].contains(&choice) {
         io.err("Usage: impeccable critiques status|on|off|forget\n");
         return 1;
     }
-    if choice == "status" {
-        io.out(if enabled(io) {
-            if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
-                "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n"
+    let kind = crate::uploads::Kind::Critiques;
+    match choice {
+        "status" => {
+            let on = Account::from_env(&io.env).is_ok_and(|a| crate::uploads::on(&a).contains(&kind));
+            io.out(if !on {
+                "Critique uploads: off. To turn them on, in your own terminal: impeccable uploads on critiques\n"
+            } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
+                "Critique uploads: on, but this sign-in can't save yet. Run npx impeccable login.\n"
             } else {
-                "Critique sync: on.\n"
-            }
-        } else {
-            "Critique sync: off.\n"
-        });
-        if enabled(io) {
-            if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Critiques) { io.out(&line); }
-        }
-        return 0;
-    }
-    let admission = impeccable_home(&io.env).and_then(|home| {
-        crate::store::Store::critique_lock_for(&home, Duration::from_secs(3)).ok()
-    });
-    let Some(_admission) = admission else {
-        io.err("Critique sync: couldn't save the setting.\n");
-        return 1;
-    };
-    let save = impeccable_home(&io.env)
-        .ok_or_else(|| "no home directory; set IMPECCABLE_HOME".to_string())
-        .and_then(|home| {
-            std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-            crate::store::write_private(
-                &home.join("critiques.json"),
-                json!({"sync": choice == "on"}).to_string().as_bytes(),
-            )
-        });
-    if save.is_err() {
-        io.err("Critique sync: couldn't save the setting.\n");
-        return 1;
-    }
-    if choice != "forget" {
-        io.out(if choice == "on" {
-            "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off\n"
-        } else {
-            "Critique sync: off.\n"
-        });
-        if choice == "on" {
-            if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Critiques) { io.out(&line); }
-        }
-        return 0;
-    }
-    let result = Account::from_env(&io.env)
-        .map_err(SessionError::Local)
-        .and_then(|account| {
-            let url = format!("{}/cli/v1/critiques/forget", account.issuer);
-            Session::load(&account)
-                .and_then(|mut s| s.call(|c, token| c.post_json(&url, token, json!({}))))
-        });
-    match result {
-        Ok(ref answer) if answer.get("forgot").and_then(Value::as_u64).is_some() => {
-            io.out("Critique history deleted; sync is off.\n");
+                "Critique uploads: on.\n"
+            });
             0
         }
+        // Settings that name no account service upload nothing, so off is already true there.
+        "off" if Account::from_env(&io.env).is_err() => {
+            io.out("Critique uploads: off.\n");
+            0
+        }
+        "on" | "off" => crate::uploads::run(&[choice.to_string(), kind.id().to_string()], io),
         _ => {
-            io.err("Critique sync is off, but deleting your history couldn't be confirmed. Run impeccable critiques forget again.\n");
-            1
+            if Account::from_env(&io.env).is_ok() && crate::uploads::run(&["off".to_string(), kind.id().to_string()], io) != 0 {
+                return 1;
+            }
+            let result = Account::from_env(&io.env)
+                .map_err(SessionError::Local)
+                .and_then(|account| {
+                    let url = format!("{}/cli/v1/critiques/forget", account.issuer);
+                    Session::load(&account)
+                        .and_then(|mut s| s.call(|c, token| c.post_json(&url, token, json!({}))))
+                });
+            match result {
+                Ok(ref answer) if answer.get("forgot").and_then(Value::as_u64).is_some() => {
+                    io.out("Critique history deleted.\n");
+                    0
+                }
+                _ => {
+                    io.err("Critique uploads are off, but deleting your history couldn't be confirmed. Run impeccable critiques forget again.\n");
+                    1
+                }
+            }
         }
     }
 }
@@ -588,22 +553,6 @@ mod preference_tests {
         assert!(out["counts"]["p3"].is_null());
     }
 
-    #[test]
-    fn critique_default_is_on_and_explicit_off_wins() {
-        let home =
-            std::env::temp_dir().join(format!("critique-default-{}", crate::oauth::random_b64(12)));
-        let env = [(
-            "IMPECCABLE_HOME".into(),
-            home.to_string_lossy().into_owned(),
-        )]
-        .into();
-        let (io, _) = Io::captured("", home.clone(), env);
-        assert!(enabled(&io));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("critiques.json"), br#"{"sync":false}"#).unwrap();
-        assert!(!enabled(&io));
-        std::fs::remove_dir_all(home).unwrap();
-    }
 }
 
 /// Credentials for the detached frame job: the sign-in the critique uploaded
@@ -636,7 +585,7 @@ pub fn frame_request<R>(
     let account = session.account();
     let _admission = crate::store::Store::critique_lock_for(&account.home, Duration::ZERO).ok()?;
     // Under the lock `uploads off screenshots` also takes: a switch turned off while this job waited stops it here.
-    if !enabled(io) || !crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, None) {
+    if !crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, None) {
         return None;
     }
     Some(send(&Client::with_deadline(account, wait), session.existing_access_token()?))

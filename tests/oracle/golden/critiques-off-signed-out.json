@@ -1,25 +1,23 @@
 {
   "steps": [
     {
-      "stdout": "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off\n",
+      "stdout": "",
+      "stderr": "Turning uploads on needs you: run impeccable uploads on <kind> in your own terminal.\n",
+      "exit": 2,
+      "signal": null
+    },
+    {
+      "stdout": "Off: critiques. Nothing of it is sent from this machine.\n",
       "stderr": "",
       "exit": 0,
       "signal": null
     },
     {
-      "stdout": "Critique sync: off.\n",
-      "stderr": "",
-      "exit": 0,
-      "signal": null
-    },
-    {
-      "stdout": "Critique sync: off.\n",
+      "stdout": "Critique uploads: off. To turn them on, in your own terminal: impeccable uploads on critiques\n",
       "stderr": "",
       "exit": 0,
       "signal": null
     }
   ],
-  "files": {
-    ".oracle-home/.impeccable/critiques.json": "{\"sync\":false}"
-  }
+  "files": {}
 }

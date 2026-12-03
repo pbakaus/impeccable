@@ -1,5 +1,5 @@
 {
-  "stdout": "Critique sync: on.\n",
+  "stdout": "Critique uploads: off. To turn them on, in your own terminal: impeccable uploads on critiques\n",
   "stderr": "",
   "exit": 0,
   "signal": null,
