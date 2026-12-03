@@ -328,7 +328,8 @@ test('the popup is the detector alone, with no account', async () => {
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
-async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' } } = {}) {
+// `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' } } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -398,7 +399,8 @@ async function sidePanel({ view, status, signIn = { ok: false }, firstRunSeen = 
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close };
+  const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -1401,6 +1403,29 @@ test('signed out, the side panel shows the page it is on, Scan, and one line on 
   assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Sign in with Pro/);
   await h.press('sign-in');
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));
+});
+
+// Catches Scan alone for good after a reload: the panel's first status came before a cold server answered, and the
+// panel took "not heard" as "no sign-in" and never asked again.
+test('the side panel shows Scan while sign-in is not known, asks again by itself, and then offers Sign in with Pro', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const status = { ok: true, available: false, undecided: true };
+  const h = await sidePanel({ view: STUBS['signed-out'], status });
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  assert.equal(h.body.dataset.screen, 'terminal');
+  assert.equal(h.acts().includes('sign-in'), false, 'no sign-in without the server’s yes');
+  await wait(2000);
+  assert.equal(h.body.dataset.screen, 'terminal', 'still not heard: Scan alone');
+  Object.assign(status, { available: true, signedIn: false, undecided: false });
+  await wait(4000);
+  assert.equal(h.body.dataset.screen, 'signed-out', 'asked again with no focus, and the server said yes');
+  assert.ok(h.acts().includes('sign-in'));
+  Object.assign(status, { available: false, undecided: true });
+  await h.focus();
+  assert.equal(h.body.dataset.screen, 'signed-out', 'an answer that decides nothing keeps the offer');
+  Object.assign(status, { undecided: false });
+  await wait(2000);
+  assert.equal(h.body.dataset.screen, 'terminal', 'asked again, and the server saying no is Scan alone');
 });
 
 for (const [label, status] of [['no account', { ok: true, available: false }], ['no Pro', { ok: true, available: true, signedIn: true, pro: false }]]) {

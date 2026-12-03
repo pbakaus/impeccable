@@ -1425,7 +1425,7 @@ async function signIn(control) {
   const answer = await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
   pre.signingIn = false;
   signInFailed = answer?.ok !== true;
-  if (!signInFailed) account = answer.available === true ? answer : null;
+  if (!signInFailed) take(answer);
   if (account?.signedIn === true) void loadPersonas();
   // History that couldn't be read for want of a sign-in is asked again too.
   if (account?.signedIn === true && pre.history === null) void loadHistory();
@@ -1597,6 +1597,21 @@ async function look() {
   hereUrl = tab?.url ?? '';
 }
 
+/**
+ * The worker's word on the account. One that decides nothing (no answer, or the server not heard in time: `undecided`)
+ * keeps what the panel had, Scan alone at first, and is asked again, later each time, until one does: a cold server
+ * after a reload still gets its Sign in with Pro.
+ */
+let againMs = 0;
+let againTimer = null;
+function take(answer) {
+  if (answer?.ok === true && answer.undecided !== true) { account = answer.available === true ? answer : null; againMs = 0; return; }
+  if (account === undefined) account = null;
+  if (againTimer) return;
+  againMs = Math.min(againMs * 2 || 2000, 30_000);
+  againTimer = setTimeout(() => { againTimer = null; void knowAccount(); }, againMs);
+}
+
 /** `taken`: whether to take this answer; every answer, but for Get Pro's rechecks. */
 async function knowAccount(taken = () => true) {
   const answer = await chrome.runtime.sendMessage({ account: 'status' }).catch(() => null);
@@ -1604,7 +1619,7 @@ async function knowAccount(taken = () => true) {
   // Pro come just now (Get Pro paid for) counts as just signed in: no personas were asked for without it.
   const was = account?.signedIn === true && account.pro !== false;
   const before = screen();
-  account = answer?.ok === true && answer.available === true ? answer : null;
+  take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
   // Drawn again only when the screen changes: a redraw would take the task box from under the person's typing.
   if (screen() !== before) render();
