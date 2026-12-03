@@ -5,7 +5,7 @@
 // version for their coding agent. The look is the app's and Loop's (pristine brand.css, design-system/DESIGN.md), light
 // or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
 // its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
-// A classic script for the content world, loaded after sanitize, edits, capture, render and checks; adds `pill`.
+// A classic script for the content world, loaded after sanitize, edits, capture and render; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
@@ -22,8 +22,6 @@
     ['delight', 'Delight', '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],
     ['overdrive', 'Overdrive', '<path d="M13 3L5 13h5l-1 8 9-12h-6z"/>'],
   ];
-  /** The check's reasons (checks.js `verdict`) as the redraw's words. */
-  const REASONS = [[/box inside another box/, 'nested-box'], [/border or container/, 'border']];
   const LINES = {
     'not-pro': 'Live needs Impeccable Pro.',
     scope: 'Sign in again to use Live.',
@@ -147,8 +145,8 @@
    * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels), ready
    * (the versions), and kept (the line after Keep, while the next pick may start).
    */
-  const S = { mode: 'off', hover: null, el: null, pick: null, counts: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, pending: 0, line: '', snap: null, fresh: 0, draw: 0 };
+  const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
+    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0 };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -171,7 +169,7 @@
       port.onMessage.addListener(heard);
       port.onDisconnect.addListener(() => {
         port = null;
-        if (S.mode === 'working' || S.streaming) { S.streaming = false; S.pending = 0; fail('failed'); }
+        if (S.mode === 'working' || S.streaming) { S.streaming = false; fail('failed'); }
       });
     }
     port.postMessage(message);
@@ -182,62 +180,51 @@
     if ('snap' in message) { snapped?.(message.snap); return; }
     // Events of a draw since stopped or replaced are not this one's.
     if (message.draw !== S.draw) return;
-    if (message.redraw !== undefined) {
-      // A redraw ends once, at its terminal event, whether a variant came before it or not.
-      if (message.variant) check(message.variant, true);
-      else if (message.failed || message.done) { S.pending = Math.max(0, S.pending - 1); settle(); }
-      return;
-    }
-    if (message.variant) check(message.variant, false);
+    if (message.variant) check(message.variant);
     else if (message.failed) { S.streaming = false; if (S.versions.length) settle(); else fail(message.failed); }
     else if (message.done) { S.streaming = false; settle(); }
   }
 
-  /* ------------------------------ drawing and checks ------------------------------ */
+  /* ------------------------------ drawing versions ------------------------------ */
 
   /** Where an insert's versions go against the pick, in Loop's insert mode; else they replace it. */
   const inserting = () => (LP?.mode === 'insert' ? LP.place ?? 'after' : undefined);
 
-  /** Shows the version on view again, or the element itself: after a check drew another one out of sight. */
+  /** Shows the version on view again, or the element itself: after trying another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
     if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     else L.render.restore();
   }
 
-  /** Draws a variant, counts its boxes against the original's and shows what was on view again, all in one task: nothing paints between. */
-  function check(raw, redrawn) {
+  /** Renders a variant and shows what was on view again, all in one task: nothing paints between. */
+  function check(raw) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
-    const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-    let reasons = [];
+    let v;
     try {
-      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
-      reasons = L.checks.verdict(S.action, S.counts, L.checks.count(wrapper));
+      v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
+      L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     } catch {
-      reasons = null;
+      v = null;
     }
     showCurrent();
-    if (reasons?.length === 0) {
+    if (v) {
       S.versions.push(v);
       S.fresh = S.versions.length;
       if (S.mode === 'working') { S.mode = 'ready'; S.cur = 1; showCurrent(); }
-    } else if (reasons && !redrawn) {
-      S.pending++;
-      const words = [...new Set(reasons.map((r) => REASONS.find(([re]) => re.test(r))?.[1]).filter(Boolean))];
-      send({ redraw: { id: S.draw, variant: v.index, reasons: words, previous: raw.edits ? { edits: raw.edits, css: raw.css } : { html: raw.html, css: raw.css } } });
     }
     settle();
   }
 
-  /** Every draw and redraw over: none that passed is a failed draw; otherwise the light stops. */
+  /** Once the stream ends, a draw with no rendered versions has failed. */
   function settle() {
-    if (!S.streaming && !S.pending && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
+    if (!S.streaming && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
     draw();
   }
 
   function fail(why) {
     if (port) send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0;
+    S.draw++; S.streaming = false;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
@@ -266,7 +253,7 @@
   async function go(action, said) {
     const ask = said ?? $.pa.querySelector('.inp')?.value.trim() ?? '';
     if (!action && !ask) return;
-    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0;
+    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false;
     S.streaming = true;
     set('working');
     const draw = ++S.draw;
@@ -280,7 +267,7 @@
     // Instant's request stops whoever owns the tab; the designer's draw is Loop's to cancel.
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0;
+    S.draw++; S.streaming = false;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
@@ -306,7 +293,6 @@
     if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
-    S.counts = L.checks.count(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
     // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
@@ -359,7 +345,7 @@
     if (!v || LP) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0; S.line = ''; S.cmp = false;
+    S.draw++; S.streaming = false; S.line = ''; S.cmp = false;
     // Written while the press still counts as the person's: the clipboard takes nothing later.
     const copied = copy(instruction(v));
     L.render.restore();
@@ -436,7 +422,7 @@
   function draw() {
     if (!host) return;
     const { pa } = $;
-    const busy = S.streaming || S.pending > 0;
+    const busy = S.streaming;
     let h = '';
     if (S.mode === 'asking') {
       // The field and Go, then every action as a key in one recessed palette: a press draws at once with what is typed.
@@ -458,7 +444,7 @@
     } else if (S.mode === 'kept') {
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
-    // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
+    // Only a new mode or new versions refresh the pill: typing and focus stay where they are.
     const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
@@ -622,7 +608,7 @@
     // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
-      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
       L.render.restore();
       set(S.el ? 'asking' : 'picking');
     }
@@ -642,7 +628,7 @@
     // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
     // comes back where the person can ask again.
     if (designer || S.mode === 'working' || S.mode === 'ready') {
-      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
       L.render.restore();
       set(S.el ? 'asking' : 'picking');
       return;
@@ -655,7 +641,7 @@
     if (!S.el || !S.pick) return 'stale';
     dropDraw();
     LP.drewWith = 'designer';
-    S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
+    S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
     set('working');
     const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
@@ -840,7 +826,7 @@
       clearInterval(leaseTimer);
       LP = null;
     }
-    if (S.streaming || S.pending) send({ stop: true });
+    if (S.streaming) send({ stop: true });
     L.render.restore();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
@@ -850,7 +836,7 @@
     host = null;
     port?.disconnect();
     port = null;
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, pending: 0, line: '', snap: null, draw: S.draw + 1 });
+    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1 });
   }
 
   function start() {

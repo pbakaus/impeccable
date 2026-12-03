@@ -503,7 +503,7 @@ describe('Live via Loop: the worker and the pill together', () => {
       window.chrome = { runtime: { id: 'ext', onMessage: { addListener(f) { listener = f; } }, sendMessage: (m) => window.__toWorker(m.liveLoop) } };
       window.__fromWorker = (liveLoop) => new Promise((resolve) => listener({ liveLoop }, { id: 'ext' }, resolve));
     });
-    await page.addScriptTag({ content: ['sanitize', 'edits', 'capture', 'render', 'checks', 'outbound', 'pill'].map(src).join('\n') });
+    await page.addScriptTag({ content: ['sanitize', 'edits', 'capture', 'render', 'outbound', 'pill'].map(src).join('\n') });
     // The worker's tabs.sendMessage reaches the pill's listener.
     w.pill.answer = async (m) => { const r = await direct(m); replies.push([m, r]); return r; };
     await serve(w);

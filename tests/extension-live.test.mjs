@@ -2,14 +2,14 @@
 // that runs, loads, submits a form or covers the page; the person's own element changing when passed through unchanged
 // (an SVG text ring, a gradient, a texture, a chosen value, page CSS by id, a table row) or after a preview (a radio
 // choice, an !important display); a secret on the page reaching the model; patch edits escaping the element; and the
-// post-check letting through the clutter the person named.
+// pill showing every streamed version in order.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isLocalApp } from '../extension/walks/guard.js';
 
 const source = (file) => readFileSync(new URL(`../extension/${file}`, import.meta.url), 'utf8');
-const LIVE = ['sanitize', 'edits', 'capture', 'render', 'checks'].map((f) => source(`account/live/${f}.js`)).join('\n');
+const LIVE = ['sanitize', 'edits', 'capture', 'render'].map((f) => source(`account/live/${f}.js`)).join('\n');
 
 const TEXTURE = 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%278%27 height=%278%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23c33%27/%3E%3C/svg%3E';
 const PAGE = `<!doctype html><html><head><style>
@@ -249,34 +249,10 @@ describe('Live fixed code', () => {
     assert.equal(out.skipped, 2);
     assert.match(out.html, /<h1 class="big">Built to be <em>opened<\/em>\.?<\/h1>/);
   });
-
-  it('fails polish that adds a border, in any colour syntax, and any variant that nests a box, but lets bolder add one', async () => {
-    const out = await page.evaluate(() => {
-      const el = document.getElementById('hero');
-      const { count, verdict } = ImpeccableLive.checks;
-      const original = count(el);
-      const variant = (html) => {
-        const v = count(ImpeccableLive.render.show(el, { html, css: '' }, 'check', new Set()));
-        ImpeccableLive.render.restore();
-        return v;
-      };
-      const framed = variant('<section class="hero v-root"><div class="card"><h1>Made to be opened.</h1></div></section>');
-      const p3 = variant('<section class="hero v-root"><div style="border: 2px solid color(display-p3 1 0 0); padding: 8px"><h1>Made</h1></div></section>');
-      const nested = variant('<section class="hero v-root"><div class="card"><div class="card"><h1>Made</h1></div></div></section>');
-      return {
-        polish: verdict('polish', original, framed), p3: verdict('polish', original, p3), bolder: verdict('bolder', original, framed),
-        nested: verdict('bolder', original, nested),
-      };
-    });
-    assert.deepEqual(out, {
-      polish: ['polish adds a border or container'], p3: ['polish adds a border or container'], bolder: [],
-      nested: ['adds a box inside another box'],
-    });
-  });
 });
 
-// The pill (REN-2536) on a page of its own, its port standing in for the worker's: the real drawVariants and
-// redrawVariant (account/live/worker.js) read the server's NDJSON from an intercepted route.
+// The pill (REN-2536) on a page of its own, its port standing in for the worker's: the real drawVariants
+// (account/live/worker.js) reads the server's NDJSON from an intercepted route.
 const PILL_PAGE = `<!doctype html><html><head><style>
   body { margin: 0; font: 16px/1.4 sans-serif; background: #f6f5ef; }
   .hero { width: 560px; margin: 80px auto 0; padding: 32px; background: #0b3a26; color: #f3efe2; border-radius: 20px; }
@@ -297,32 +273,23 @@ const NDJSON = [
   { variant: 3, receipt: 'r3', html: NESTED, css: '' },
   { done: true },
 ].map((line) => JSON.stringify(line)).join('\n');
-// Variant 1 comes back from its redraw without the nested box; variant 3's redraw is refused, so it is dropped.
-const REDRAWN = [{ variant: 1, receipt: 'r1b', html: '<section class="hero v-root"><h1>Redrawn, calmer.</h1></section>', css: '' }, { done: true }]
-  .map((line) => JSON.stringify(line)).join('\n');
-
 const FAKE_PORT = `
-  const { drawVariants, redrawVariant, contextOf } = await import('/live-worker.js');
+  const { drawVariants, contextOf } = await import('/live-worker.js');
   const request = (path, body, signal) => fetch('/extension/v1' + path, { method: 'POST', body: JSON.stringify(body), signal });
-  const heard = [], runs = new Set(), receipts = new Map(), directions = new Map();
-  let pick = null, context = null;
+  const heard = [], runs = new Set();
   const post = (m) => heard.forEach((f) => f(m));
   async function handle(m) {
     if (m.snap) return post({ snap: null });
     if (m.stop) { runs.forEach((c) => c.abort()); return; }
     const c = new AbortController();
     runs.add(c);
-    const tag = m.draw ? { draw: m.draw.id } : { draw: m.redraw.id, redraw: m.redraw.variant };
-    if (m.draw) context = contextOf(m.draw);
-    const stream = m.draw ? drawVariants({ context, pick: m.draw.pick }, { request, signal: c.signal })
-      : redrawVariant({ pick, variant: m.redraw.variant, receipt: receipts.get(m.redraw.variant), reasons: m.redraw.reasons, previous: m.redraw.previous,
-        direction: directions.get(m.redraw.variant), context }, { request, signal: c.signal });
+    const tag = { draw: m.draw.id };
+    const context = contextOf(m.draw);
+    const stream = drawVariants({ context, pick: m.draw.pick }, { request, signal: c.signal });
     for await (const e of stream) {
       if (c.signal.aborted) return;
-      if (e.pick) pick = e.pick;
-      if (e.direction) directions.set(e.direction.index, e.direction.text);
-      if (e.variant) receipts.set(e.variant.index, e.variant.receipt);
-      post({ ...tag, ...e });
+      const { receipt: _receipt, ...variant } = e.variant ?? {};
+      post({ ...tag, ...e, ...(e.variant ? { variant } : {}) });
     }
   }
   // What Keep copies for the person's coding agent.
@@ -363,11 +330,9 @@ describe('Live pill', () => {
       if (url.pathname === '/live-worker.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('account/live/worker.js') });
       if (url.pathname === '/walks/guard.js') return r.respond({ status: 200, contentType: 'text/javascript', body: source('walks/guard.js') });
       if (url.pathname === '/extension/v1/live/variants') { posted.push(['variants', JSON.parse(r.postData())]); return r.respond({ status: 200, contentType: 'application/x-ndjson', body: NDJSON }); }
-      if (url.pathname === '/extension/v1/live/redraw') {
-        const body = JSON.parse(r.postData());
-        posted.push(['redraw', body]);
-        return body.variant === 1 ? r.respond({ status: 200, contentType: 'application/x-ndjson', body: REDRAWN })
-          : r.respond({ status: 429, contentType: 'application/json', body: '{"error":"too-many"}' });
+      if (url.pathname.startsWith('/extension/v1/live/')) {
+        posted.push([url.pathname, JSON.parse(r.postData())]);
+        return r.abort();
       }
       if (url.hostname === 'app.test') return r.respond({ status: 200, contentType: 'text/html', body: PILL_PAGE });
       return r.abort();
@@ -399,35 +364,33 @@ describe('Live pill', () => {
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 
-  it('draws the variants that pass the check, redraws each that fails once, and flips them with the arrow keys', async () => {
+  it('shows every streamed version, including nested boxes, in order and flips them with the arrow keys', async () => {
     const before = await pageState();
     await drawWith('bolder');
-    await versionsShown(4);
+    await versionsShown(5);
     const [, body] = posted[0];
     assert.deepEqual({ action: body.action, label: body.label, url: body.url }, { action: 'bolder', label: 'Hero', url: 'http://app.test/pill' });
     assert.match(body.html, /Close your books/);
-    // A redraw sends what the route's receipt and context checks need: the variant's direction and the pick as asked.
-    const redraws = posted.filter(([kind]) => kind === 'redraw').map(([, r]) => [r.pick, r.variant, r.receipt, r.reasons, r.direction, r.context?.action, r.context?.html === body.html]).sort();
-    assert.deepEqual(redraws, [['pk_1', 1, 'r1', ['nested-box'], 'Calm', 'bolder', true], ['pk_1', 3, 'r3', ['nested-box'], 'Boxed', 'bolder', true]]);
-    // Variant 3 was dropped after its one redraw: three versions, numbered as they came, never "3 of 4".
-    assert.deepEqual((await ui()).versions, ['Original', '1*', '2', '3']);
-    const heading = () => pill(() => document.querySelector('[data-live-variant] h1')?.textContent ?? document.querySelector('#hero h1').textContent);
-    // The redraw and the stream race, so versions 2 and 3 come in either order.
-    const seen = [await heading()];
+    assert.deepEqual(posted.map(([kind]) => kind), ['variants'], 'only the variants endpoint may be called');
+    assert.deepEqual((await ui()).versions, ['Original', '1*', '2', '3', '4']);
+    const content = () => pill(() => document.querySelector('[data-live-variant]')?.textContent.trim() ?? document.querySelector('#hero').textContent.trim());
+    assert.equal(await content(), 'Books closed by lunch.');
     await pillPage.keyboard.press('ArrowRight');
-    assert.deepEqual((await ui()).versions, ['Original', '1', '2*', '3']);
-    seen.push(await heading());
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2*', '3', '4']);
+    assert.equal(await content(), 'Boxed');
     // A press on a number shows that version too.
     await press('[data-v="3"]');
-    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3*']);
-    seen.push(await heading());
-    assert.equal(seen[0], 'Books closed by lunch.');
-    assert.deepEqual(seen.slice(1).sort(), ['Month-end, done.', 'Redrawn, calmer.']);
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3*', '4']);
+    assert.match(await content(), /^Month-end, done\./);
     await pillPage.keyboard.press('ArrowRight');
-    assert.equal(await heading(), 'Close your books in an afternoon.');
-    assert.deepEqual((await ui()).versions, ['Original*', '1', '2', '3']);
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3', '4*']);
+    assert.equal(await content(), 'Boxed');
+    await pillPage.keyboard.press('ArrowRight');
+    assert.match(await content(), /^Close your books in an afternoon\./);
+    assert.deepEqual((await ui()).versions, ['Original*', '1', '2', '3', '4']);
     await pillPage.keyboard.press('ArrowLeft');
-    assert.equal(await heading(), seen[2]);
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3', '4*']);
+    assert.equal(await content(), 'Boxed');
     // Esc discards: the page is exactly as it was.
     await pillPage.keyboard.press('Escape');
     assert.deepEqual(await pageState(), before);
@@ -437,24 +400,24 @@ describe('Live pill', () => {
   it('keeps on Enter, not while a button has focus, copies it for the coding agent, and leaves the page exactly as it was', async () => {
     const before = await pageState();
     await drawWith('polish');
-    await versionsShown(4);
+    await versionsShown(5);
     // Enter on a focused Discard presses Discard.
     await pill(() => ImpeccableLive.pill.root().querySelector('[data-a="discard"]').focus());
     await pillPage.keyboard.press('Enter');
     assert.deepEqual((await ui()).versions, []);
     assert.deepEqual(await pageState(), before);
     await drawWith('polish');
-    await versionsShown(4);
+    await versionsShown(5);
     await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
     // The page can't keep a version for the person: a made-up Enter does nothing.
     await pill(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    assert.equal((await ui()).versions.length, 4);
+    assert.equal((await ui()).versions.length, 5);
     assert.equal(await pill(() => window.copied), undefined);
     // Without the async clipboard (plain http off this machine) nothing is copied, and the versions stay.
     await pill(() => { window.clipboard = navigator.clipboard; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }); });
     await pillPage.keyboard.press('Enter');
     await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copy works on localhost or https.')`);
-    assert.equal((await ui()).versions.length, 4);
+    assert.equal((await ui()).versions.length, 5);
     await pill(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: window.clipboard }));
     await pillPage.keyboard.press('Enter');
     await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copied for your coding agent')`);
@@ -468,7 +431,7 @@ describe('Live pill', () => {
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await drawWith('polish');
-    await versionsShown(4);
+    await versionsShown(5);
     const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     try {
       await pillPage.setViewport({ width: 320, height: 700 });
