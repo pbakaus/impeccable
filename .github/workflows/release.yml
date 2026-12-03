@@ -10,8 +10,8 @@ name: release
 # without the `release` approval whatever secrets the repository holds, and
 # only an explicit dispatch with dry_run false reaches it. dry_run (the
 # default) runs the gates and builds for real and prints the publish plan.
-# Wired so far: publish-engine and publish-skill. A real run stops at pro until
-# it is wired; until then the rest goes by hand (REN-2844, the beta pointer).
+# Wired so far: publish-engine, publish-skill and pro. A real run stops at the
+# beta pointer until it is wired; until then that goes by hand.
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
@@ -230,7 +230,7 @@ jobs:
   # so nothing can publish without that approval whatever secrets the
   # repository holds, and a dry run never reaches it. It runs on Windows
   # because signing needs Windows, and each further job on a protected
-  # environment would ask for another approval. Steps after publish-skill
+  # environment would ask for another approval. Steps after pro
   # refuse until each is wired (REN-2842 build order).
   #
   # Rerun this job, not the workflow, after a failure: an engine release that
@@ -467,7 +467,36 @@ jobs:
           latest="$(npm view impeccable@latest version)"
           [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
 
-      - name: pro
+      # pro (REN-2844): pristine pins the engine commit, then its Pro build is
+      # published to staging, then production, before the beta pointer moves.
+      - name: Token for pristine (impeccable-release app)
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: renaissance-geek-inc
+          repositories: pristine
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Pin the engine in pristine and publish its Pro build
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          echo "::error title=pro is not wired yet::Engine ${ENGINE}, skill-v${VERSION} and cli-v${VERSION} are prereleases and impeccable@beta is ${VERSION}. Dispatch pristine's Pro release by hand (REN-2844), then move the beta pointer (skill:publish-pointer ${VERSION} --channel beta). REN-2842 wires pro next."
+          set +e
+          node scripts/release-pro.mjs --engine "$ENGINE" --sha "$SHA"
+          code=$?
+          if [ "$code" = 4 ]; then
+            {
+              echo "## Pro needs a person"
+              echo
+              echo "pristine's engine bump PR can't be merged by the run (see the error above): read it, merge it (or fix it), then rerun this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+
+      - name: beta-pointer
+        run: |
+          echo "::error title=beta-pointer is not wired yet::Engine ${ENGINE}, its Pro build, skill-v${VERSION}, cli-v${VERSION} and impeccable@beta are out. Move the beta pointer by hand: in impeccable-site, bun run skill:publish-pointer ${VERSION} --channel beta. REN-2842 wires it next."
           exit 1

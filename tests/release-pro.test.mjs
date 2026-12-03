@@ -1,0 +1,107 @@
+/**
+ * scripts/release-pro.mjs against an in-memory GitHub: the pin step merges
+ * only a ready bump PR that pins the commit, touches only engine:bump's files
+ * and passed its checks; the Pro builds go staging, then production, each
+ * waited on. Nothing here touches the network.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { releasePro, pinEngine, NeedsPerson, BUMP_FILES } from '../scripts/release-pro.mjs';
+
+const SHA = 'a'.repeat(40);
+const OLD = 'b'.repeat(40);
+const enc = (s) => Buffer.from(s).toString('base64');
+const manifest = (sha) => ({ content: enc(`impeccable = { git = "https://github.com/pbakaus/impeccable", rev = "${sha}" }\n`) });
+
+/** A fake pristine. `opts` shape the bump PR, its checks and the Pro runs. */
+function fakePristine({ mainPins = OLD, draft = false, files = ['rules/Cargo.toml', 'rules/Cargo.lock', 'src/engine/pkg/engine_bg.wasm'], checks = 'success', pro = { staging: 'success', production: 'success' } } = {}) {
+  const state = { main: mainPins, pr: null, calls: [], runs: [], nextRun: 100 };
+  const api = async (method, route, body) => {
+    state.calls.push(`${method} ${route.split('?')[0]}`);
+    const contents = route.match(/\/contents\/(.+)\?ref=(.+)$/);
+    if (method === 'GET' && contents) {
+      const ref = decodeURIComponent(contents[2]);
+      if (ref === 'main') return manifest(state.main);
+      if (state.pr && ref === state.pr.head.sha) return manifest(SHA);
+      const e = new Error('404'); e.status = 404; throw e;
+    }
+    if (method === 'POST' && route.endsWith('/engine-bump.yml/dispatches')) {
+      assert.equal(body.inputs.rev, SHA);
+      state.pr = { number: 42, draft, head: { sha: 'c'.repeat(40) } };
+      return null;
+    }
+    if (method === 'GET' && route.includes('/pulls?')) return state.pr ? [state.pr] : [];
+    if (method === 'GET' && route.endsWith('/pulls/42/files?per_page=100')) return files.map((filename) => ({ filename }));
+    if (method === 'GET' && route.includes('/check-runs')) return { check_runs: [{ name: 'test', status: 'completed', conclusion: checks }] };
+    if (method === 'PUT' && route.endsWith('/pulls/42/merge')) {
+      assert.equal(body.merge_method, 'merge');
+      state.merged = true;
+      state.main = SHA;
+      return { merged: true };
+    }
+    if (method === 'GET' && route.includes('/cli-pro-release.yml/runs')) return { workflow_runs: state.runs.map((r) => ({ id: r.id })) };
+    if (method === 'POST' && route.endsWith('/cli-pro-release.yml/dispatches')) {
+      // Production refuses unless main pins the engine commit (pristine's own check).
+      const conclusion = body.inputs.target === 'production' && state.main !== SHA ? 'failure' : pro[body.inputs.target];
+      state.runs.push({ id: state.nextRun++, target: body.inputs.target, conclusion });
+      return null;
+    }
+    const run = route.match(/\/actions\/runs\/(\d+)$/);
+    if (method === 'GET' && run) {
+      const r = state.runs.find((x) => x.id === Number(run[1]));
+      return { status: 'completed', conclusion: r.conclusion, html_url: `run/${r.id}/${r.target}` };
+    }
+    throw new Error(`unexpected ${method} ${route}`);
+  };
+  return { api, state };
+}
+
+let t = 0;
+const quick = { log: () => {}, sleep: async () => { t += 60_000; }, now: () => t };
+
+describe('release pro step', () => {
+  it('merges a clean bump PR, then builds staging before production', async () => {
+    const { api, state } = fakePristine();
+    await releasePro(api, { engine: '4.14.0', sha: SHA, ...quick });
+    assert.equal(state.merged, true);
+    assert.deepEqual(state.runs.map((r) => r.target), ['staging', 'production']);
+    const order = state.calls.filter((c) => /dispatches|merge/.test(c));
+    assert.deepEqual(order, [
+      'POST /repos/renaissance-geek-inc/pristine/actions/workflows/engine-bump.yml/dispatches',
+      'PUT /repos/renaissance-geek-inc/pristine/pulls/42/merge',
+      'POST /repos/renaissance-geek-inc/pristine/actions/workflows/cli-pro-release.yml/dispatches',
+      'POST /repos/renaissance-geek-inc/pristine/actions/workflows/cli-pro-release.yml/dispatches',
+    ]);
+  });
+
+  it('skips the bump when pristine main already pins the commit', async () => {
+    const { api, state } = fakePristine({ mainPins: SHA });
+    await releasePro(api, { engine: '4.14.0', sha: SHA, ...quick });
+    assert.equal(state.calls.some((c) => c.includes('engine-bump')), false);
+    assert.equal(state.runs.length, 2);
+  });
+
+  it('stops for a person on a draft, a file engine:bump never writes, or failed checks, and never merges', async () => {
+    for (const [opts, why] of [
+      [{ draft: true }, /draft: the rule registry moved/],
+      [{ files: ['rules/Cargo.toml', '.github/workflows/deploy.yml'] }, /never writes: \.github\/workflows\/deploy\.yml/],
+      [{ checks: 'failure' }, /checks failed: test \(failure\)/],
+    ]) {
+      const { api, state } = fakePristine(opts);
+      await assert.rejects(pinEngine(api, SHA, quick), (e) => e instanceof NeedsPerson && why.test(e.message));
+      assert.equal(state.merged, undefined);
+      assert.equal(state.runs.length, 0);
+    }
+  });
+
+  it('a failed staging build stops before production', async () => {
+    const { api, state } = fakePristine({ mainPins: SHA, pro: { staging: 'failure', production: 'success' } });
+    await assert.rejects(releasePro(api, { engine: '4.14.0', sha: SHA, ...quick }), /staging Pro release failed/);
+    assert.deepEqual(state.runs.map((r) => r.target), ['staging']);
+  });
+
+  it('the bump file pattern matches what engine:bump writes, and nothing else', () => {
+    for (const f of ['rules/Cargo.toml', 'rules/pro-cli/Cargo.lock', 'src/engine/pkg/impeccable_bg.wasm', 'src/engine/BUILD-INFO.json', 'src/assets/antipatterns.json', 'test/engine-workerd.spec.ts']) assert.ok(BUMP_FILES.test(f), f);
+    for (const f of ['src/engine/pkg/sub/x.js', 'rules/src/lib.rs', 'package.json', 'src/assets/other.json']) assert.ok(!BUMP_FILES.test(f), f);
+  });
+});
