@@ -157,7 +157,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       type: 'state', conn: conn.n, origin, tabId, docId, selGen, rev, ownerGen, tabLabel, mode, ...(pick ? { pick } : {}),
       // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
       ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : snap.working ? { drawing: { drawId: snap.working, engine: 'instant' } } : {}),
-      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : null, engine, designerConnected: true,
+      // No note is `false`, never null: every Loop to date reads noteOn as a plain Bool, and a null fails its whole state.
+      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine, designerConnected: true,
       capabilities: { instant: true, voice: false, designer: true, notes: true },
     });
   }

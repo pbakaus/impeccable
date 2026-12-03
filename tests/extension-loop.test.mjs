@@ -565,7 +565,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     const pickHero = async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.click(box.x + 10, box.y + 10); await tick(100); };
     await cmd('mode', { mode: 'note' });
     await tick(50);
-    assert.deepEqual([ack(), w.lastState().mode], ['done', 'note']);
+    assert.deepEqual([ack(), w.lastState().mode, w.lastState().noteOn], ['done', 'note', false], 'no note yet is false, never null');
     const before = draws();
     await pickHero();
     assert.equal(draws(), before, 'a note only picks: no draw');
@@ -579,7 +579,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     await cmd('noteRead', { noteId: noteOn.noteId, captureId: 'an-older-capture', offset: 0, length: 512 });
     assert.equal(ack(), 'stale');
     await cmd('transferred', { noteId: noteOn.noteId });
-    assert.equal(w.lastState().noteOn, null, 'sent: the picture is let go');
+    assert.equal(w.lastState().noteOn, false, 'sent: the picture is let go, as false (Loop reads a Bool)');
     // Remove: the click picks, Loop's Delete removes, and the element is dashed until the designer answers.
     await cmd('mode', { mode: 'remove' });
     await tick(50);
