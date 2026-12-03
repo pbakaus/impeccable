@@ -61,5 +61,29 @@ describe('workflow execution boundaries', () => {
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
   });
+
+  // REN-2843: promotion moves stable only through the release environment,
+  // shares release.yml's concurrency group, and only the approval-gated job
+  // names a secret.
+  test('promote.yml promotes only from the release-environment job, and only on an explicit real dispatch', () => {
+    const promote = workflows['promote.yml'];
+    expect(promote.permissions).toEqual({ contents: 'read' });
+    expect(Object.keys(promote.on)).toEqual(['workflow_dispatch']);
+    expect(promote.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
+    expect(promote.concurrency.group).toBe(workflows['release.yml'].concurrency.group);
+    const job = promote.jobs.promote;
+    expect(job.environment).toBe('release');
+    expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(job.if).toContain('inputs.dry_run == false');
+    expect(JSON.stringify(job.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
+    for (const [name, j] of Object.entries(promote.jobs)) {
+      expect(j.permissions, name).toBeUndefined();
+      if (name !== 'promote') {
+        expect(JSON.stringify(j), name).not.toMatch(/secrets\./);
+        expect(j.environment, name).toBeUndefined();
+      }
+    }
+    expect(promote.jobs.plan.if).toContain('inputs.dry_run == false');
+  });
 });
 

@@ -68,46 +68,60 @@ export async function checksumsToReleaseBranch(api, { branch, text, log = consol
   return true;
 }
 
-/** The pointer JSON exactly as the site's skill:publish-pointer writes it. */
-export const pointerJson = (version, sha256) => `${JSON.stringify({ skills: version, sha256 }, null, 2)}\n`;
+/** The pointer JSON exactly as the site's skill:publish-pointer writes it (`--quiet` adds quiet). */
+export const pointerJson = (version, sha256, { quiet = false } = {}) => `${JSON.stringify({ skills: version, sha256, ...(quiet ? { quiet: true } : {}) }, null, 2)}\n`;
 
-const cmp = (a, b) => {
+export const STABLE_POINTER = 'published-skill.json';
+
+export const cmp = (a, b) => {
   const [x, y] = [a, b].map((v) => v.split('.').map(Number));
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
   return 0;
 };
 
-/** Opens, checks and merges the beta pointer PR, then waits for the live site to serve it. */
-export async function moveBetaPointer(api, { version, sha256, ticket, log = console.log, sleep, now, minutes = 1, served = liveBeta }) {
+/**
+ * Opens, checks and merges a site PR whose whole diff is one pointer file,
+ * then waits for the live site to serve it. `channel` is beta (the release
+ * run) or stable (promotion, REN-2843; `quiet` promotes without a notice).
+ * Neither pointer may name a version older than stable.
+ */
+export async function movePointer(api, { channel, version, sha256, quiet = false, ticket, log = console.log, sleep, now, minutes = 1, served = liveVersion }) {
+  if (!['beta', 'stable'].includes(channel)) throw new Error(`unknown channel ${channel}`);
+  if (quiet && channel !== 'stable') throw new Error('only a stable promotion can be quiet');
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('sha256 must be the bundle digest, 64 hex');
-  const body = pointerJson(version, sha256);
-  const stable = await fileAt(api, SITE, 'published-skill.json', 'main');
+  const file = channel === 'beta' ? POINTER : STABLE_POINTER;
+  const body = pointerJson(version, sha256, { quiet });
+  const stable = await fileAt(api, SITE, STABLE_POINTER, 'main');
   const stableVersion = stable && JSON.parse(stable.text).skills;
-  if (stableVersion && cmp(version, stableVersion) < 0) throw new NeedsPerson(`beta ${version} is older than stable ${stableVersion}`);
+  if (stableVersion && cmp(version, stableVersion) < 0) throw new NeedsPerson(`${channel} ${version} is older than stable ${stableVersion}`);
   const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
-  const onMain = await fileAt(api, SITE, POINTER, 'main');
+  const title = `${channel === 'beta' ? 'Beta' : 'Stable'} pointer: ${version}${quiet ? ' (quiet)' : ''}`;
+  const onMain = await fileAt(api, SITE, file, 'main');
   if (onMain?.text !== body) {
-    const branch = `bot/beta-pointer-${version}`;
+    const branch = `bot/${channel}-pointer-${version}${quiet ? '-quiet' : ''}`;
     const { object } = await api('GET', `/repos/${SITE}/git/ref/heads/main`);
     try {
       await api('POST', `/repos/${SITE}/git/refs`, { ref: `refs/heads/${branch}`, sha: object.sha });
     } catch (e) {
       if (e.status !== 422) throw e; // the branch exists from an earlier attempt
     }
-    const onBranch = await fileAt(api, SITE, POINTER, branch);
+    const onBranch = await fileAt(api, SITE, file, branch);
     if (onBranch?.text !== body) {
-      await api('PUT', `/repos/${SITE}/contents/${POINTER}`, { message: `Beta pointer: ${version}`, content: b64(body), branch, ...(onBranch ? { sha: onBranch.sha } : {}) });
+      await api('PUT', `/repos/${SITE}/contents/${file}`, { message: title, content: b64(body), branch, ...(onBranch ? { sha: onBranch.sha } : {}) });
     }
     const open = await api('GET', `/repos/${SITE}/pulls?state=open&head=${encodeURIComponent(`renaissance-geek-inc:${branch}`)}`);
+    const what = channel === 'beta'
+      ? 'after the release and its Pro build'
+      : `at promotion${quiet ? ', without an update notice (engines that know the quiet field skip UPDATE_AVAILABLE for this version)' : ''}`;
     const pr = open[0] ?? await api('POST', `/repos/${SITE}/pulls`, {
-      title: `Beta pointer: ${version}`,
+      title,
       head: branch,
       base: 'main',
-      body: `${ticket ? `${ticket}: ` : ''}Moves the beta pointer to ${version} (universal.zip sha256 ${sha256}). Opened by impeccable's release workflow after the release and its Pro build; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${POINTER} and every check passed.`,
+      body: `${ticket ? `${ticket}: ` : ''}Moves the ${channel} pointer to ${version} (universal.zip sha256 ${sha256}). Opened by impeccable's release workflow ${what}; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${file} and every check passed.`,
     });
     const files = await api('GET', `/repos/${SITE}/pulls/${pr.number}/files?per_page=100`);
-    if (files.length !== 1 || files[0].filename !== POINTER || files[0].previous_filename) {
-      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${POINTER}: ${files.map((f) => f.filename).join(', ')}`);
+    if (files.length !== 1 || files[0].filename !== file || files[0].previous_filename) {
+      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${file}: ${files.map((f) => f.filename).join(', ')}`);
     }
     const current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
     const head = current.head.sha;
@@ -120,16 +134,26 @@ export async function moveBetaPointer(api, { version, sha256, ticket, log = cons
     if (state !== 'success') throw new NeedsPerson(`impeccable-site#${pr.number}: ${state}`);
     await mergeOrEnqueue(api, SITE, current, { log, sleep, now, minutes });
   } else {
-    log(`✓ impeccable-site main already points beta at ${version}`);
+    log(`✓ impeccable-site main already points ${channel} at ${version}`);
   }
-  await until(`impeccable.style to serve beta ${version}`, async () => (await served()) === version, opts(45));
-  log(`✓ https://impeccable.style/api/version serves beta ${version}`);
+  // Live: stable is `skills` (and `quiet` names it when quiet); beta is `beta`.
+  const live = (v) => (channel === 'beta' ? v?.beta === version : v?.skills === version && (v?.quiet === version) === quiet);
+  await until(`impeccable.style to serve ${channel} ${version}`, async () => live(await served()), opts(45));
+  log(`✓ https://impeccable.style/api/version serves ${channel} ${version}${quiet ? ' (quiet)' : ''}`);
 }
 
-async function liveBeta() {
+/** The release run's beta pointer (REN-2842). */
+export const moveBetaPointer = (api, { served, ...opts }) => movePointer(api, {
+  ...opts,
+  channel: 'beta',
+  // Tests and older callers pass `served` as the beta version alone.
+  ...(served ? { served: async () => { const v = await served(); return typeof v === 'object' ? v : { beta: v }; } } : {}),
+});
+
+export async function liveVersion() {
   try {
-    const res = await fetch('https://impeccable.style/api/version', { headers: { 'cache-control': 'no-cache' } });
-    return res.ok ? (await res.json()).beta : undefined;
+    const res = await fetch(`https://impeccable.style/api/version?t=${Date.now()}`, { headers: { 'cache-control': 'no-cache' } });
+    return res.ok ? await res.json() : undefined;
   } catch {
     return undefined;
   }
