@@ -440,7 +440,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     if !fresh_groups.is_empty() && harness != "antigravity" {
         let scan = &scans[&fresh_groups[0].file_path];
-        let short = footer_mode_short(&mut cache, &session_state, &session_id);
+        let short = claim_footer_mode_short(rt, &mut cache, &mut session_state, &session_id);
         let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &session_id);
         let rendered = render_grouped_template_with_shown(
             rt,
@@ -1013,7 +1013,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let display_cwd = if emitting.len() == 1 { lead_cwd.clone() } else { session_cwd.clone() };
     let config = passes[lead].config.clone();
     let scan = passes[lead].scans[&fresh_groups[0].file_path].clone();
-    let short = footer_mode_short(&mut passes[lead].cache, &session_state, &session_id);
+    let short = claim_footer_mode_short(rt, &mut passes[lead].cache, &mut session_state, &session_id);
     let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &session_id);
     let rendered = render_grouped_template_with_shown(
         rt,

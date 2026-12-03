@@ -321,6 +321,58 @@ fn atomic_write_json(session_dir: &Path, target: &Path, temp_tag: &str, body: &s
     true
 }
 
+/// Once-per-session notice flags atomically claimed under the shared session
+/// flags lock so parallel edits in the same session never emit the same notice
+/// twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlag {
+    DesignNoteShown,
+    FooterShown,
+}
+
+/// Atomically checks and claims `flag` under the session-flags OS lock.
+/// Returns `true` if THIS invocation won the right to emit the notice (or for
+/// unnamed sessions / fail-open I/O), and `false` if another invocation in the
+/// same session already claimed it.
+pub fn claim_session_flag(rt: &Runtime, session: &str, flag: SessionFlag) -> bool {
+    if session.is_empty() || session == "unknown" {
+        return true;
+    }
+    let Some(base) = index_dir(rt) else { return true };
+    let session_name = sha256_hex(session);
+    let Some(base) = safe_user_dir(base) else { return true };
+    let session_dir = base.join(&session_name);
+    let Some(created) = ensure_safe_dir(&session_dir) else { return true };
+    if created {
+        sweep_expired(&base, &session_name);
+    }
+    let lock_path = session_flags_lock_file(&session_dir);
+    let Some(_lock_guard) = open_lock_file(&lock_path) else { return true };
+    let target = session_flags_file(&session_dir);
+    let can_write = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => meta.is_file(),
+        Err(_) => true,
+    };
+    if !can_write {
+        return true;
+    }
+    let mut flags = read_session_flags(&target);
+    let slot = match flag {
+        SessionFlag::DesignNoteShown => &mut flags.design_note_shown,
+        SessionFlag::FooterShown => &mut flags.footer_shown,
+    };
+    if *slot {
+        return false;
+    }
+    *slot = true;
+    if atomic_write_json(&session_dir, &target, "session-flags", &flags.to_json()) {
+        if let Ok(dir) = std::fs::File::open(&session_dir) {
+            let _ = dir.set_modified(SystemTime::now());
+        }
+    }
+    true
+}
+
 /// Loads per-session state for `roots` in a named session (`session` non-empty
 /// and not `"unknown"`). Returns default state on missing files or any I/O error.
 pub fn load_session_state<S: AsRef<str>>(rt: &Runtime, session: &str, roots: &[S]) -> SessionState {

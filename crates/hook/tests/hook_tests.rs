@@ -4279,6 +4279,7 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         ("tests/fixtures/bad.css", ".bad { color: #ff00aa; }\n"),
         ("src/server/handler.ts", "export function handler(): Promise<Article> { return fetchArticle({ color: '#ff00aa' }); }\n"),
         ("src/server/types.ts", "export type Row = Array<Table> | Map<string, Header>; export const bg = '#ff00aa';\n"),
+        ("src/server/generic.ts", "export const map: Record<string, Box> = { a: make<Card>('#ff00aa') };\n"),
         ("vite.config.ts", "export default { theme: '#ff00aa' };\n"),
     ];
     for (rel, body) in non_ui {
@@ -4297,6 +4298,11 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         ("src/components/Global.styles.ts", "export const Global = createGlobalStyle<Theme>`body { color: #ff00aa; }`;\n"),
         ("src/components/Inject.styles.ts", "export const reset = injectGlobal`body { color: #ff00aa; }`;\n"),
         ("src/render/badge.ts", "export const badge = () => `<span style=\"color: #ff00aa\">New</span>`;\n"),
+        ("src/components/BoxCard.js", "export const Card = () => <Box style={{ color: '#ff00aa' }} />;\n"),
+        ("src/components/ModalHeader.js", "export const H = () => <Modal.Header>Hi</Modal.Header>;\n"),
+        ("src/components/Action.js", "export const A = () => <Button onClick={() => go()} style={{ color: '#ff00aa' }} />;\n"),
+        ("src/components/Spread.js", "export const S = (p) => <Card {...p}>Hi</Card>;\n"),
+        ("src/components/Frag.js", "export const F = () => <>Hi</>;\n"),
     ];
     for (rel, body) in ui {
         let p = t.write(rel, body);
@@ -4304,7 +4310,8 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         assert!(scan.design_system.is_some(), "expected design-system active for {rel}");
     }
 
-    // End-to-end hook run on a styles-only .ts file with typed `css<Props>\`...\``.
+    // End-to-end hook run on a styles-only .ts file with typed `css<Props>\`...\``
+    // and on a plain `.js` React component using only custom uppercase JSX tags.
     t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
     let typed_css_file = t.write(
         "src/components/Chip.styles.ts",
@@ -4315,6 +4322,16 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         typed_out.stdout.contains("[design-system-color]"),
         "typed css<Props> styles-only .ts should fire design-system-color: {}",
         typed_out.stdout
+    );
+    let custom_jsx_file = t.write(
+        "src/components/CustomBox.js",
+        "export const CustomBox = () => <Box style={{ color: '#ff00aa' }} />;\n",
+    );
+    let custom_jsx_out = hook::run_hook(&r, &edit_event(&cwd, &custom_jsx_file, "s-custom-jsx"));
+    assert!(
+        custom_jsx_out.stdout.contains("[design-system-color]"),
+        "plain .js file with custom uppercase JSX component should fire design-system-color: {}",
+        custom_jsx_out.stdout
     );
 
     // Non-UI package (no UI framework dependency): plain .ts skipped even with HTML string.
@@ -4438,6 +4455,61 @@ fn ren_2921_parallel_session_state_saves_do_not_lose_history() {
     assert_eq!(loaded.reported_for(&cwd).len(), workers, "all parallel finding keys preserved");
     assert!(loaded.design_note_shown, "design_note_shown preserved");
     assert!(loaded.footer_shown, "footer_shown preserved");
+}
+
+#[test]
+fn ren_2921_parallel_edits_do_not_repeat_full_footer_or_sidecar_notice() {
+    // Concurrent PostToolUse edits in the same session atomically claim
+    // FooterShown and DesignNoteShown under the shared session-flags lock so
+    // only one parallel worker emits each once-per-session notice.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let sidecar = t.write(".impeccable/design.json", "{}");
+    set_mtime(&sidecar, 1_600_000_000_000);
+
+    let workers = 4usize;
+    let files: Vec<String> = (0..workers)
+        .map(|i| t.write(&format!("src/p{i}.css"), &format!(".p{i} {{ color: #ff00aa; }}\n")))
+        .collect();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+    let outputs: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = files
+            .iter()
+            .map(|f| {
+                let cwd = cwd.clone();
+                let e = e.clone();
+                let f = f.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                s.spawn(move || {
+                    let r = rt_with(&cwd, e);
+                    let ev = edit_event(&cwd, &f, "parallel-notice-sess");
+                    barrier.wait();
+                    hook::run_hook(&r, &ev).stdout
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    for (i, out) in outputs.iter().enumerate() {
+        assert!(out.contains("[design-system-color]"), "worker {i} should emit finding: {out}");
+    }
+    let stale_count = outputs.iter().filter(|o| o.contains("DESIGN.md is newer")).count();
+    let full_footer_count = outputs
+        .iter()
+        .filter(|o| o.contains("ask before `ignore-file`/`ignore-rule`"))
+        .count();
+    let short_footer_count = outputs
+        .iter()
+        .filter(|o| o.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."))
+        .count();
+    assert_eq!(stale_count, 1, "stale sidecar notice emitted once across parallel edits: {outputs:?}");
+    assert_eq!(full_footer_count, 1, "full triage footer emitted once across parallel edits: {outputs:?}");
+    assert_eq!(short_footer_count, workers - 1, "remaining parallel edits get short footer: {outputs:?}");
 }
 
 #[test]

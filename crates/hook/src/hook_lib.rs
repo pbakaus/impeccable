@@ -1942,11 +1942,13 @@ const NON_UI_DIR_SEGMENTS: &[&str] = &[
 
 // Matches lowercase HTML/SVG markup tags (not preceded by an identifier char,
 // so TypeScript generics like `Promise<Article>` or `Array<Header>` do not
-// match), React/JSX runtime element builders, CSS-in-JS template tags, or DOM
-// creation/HTML-injection APIs.
+// match), custom uppercase JSX component tags (self-closing `<Box ... />`,
+// JSX attributes `<Card title=...>`, spread `<Box {...p}>`, closing `</Box>`,
+// or fragments `</>`), React/JSX runtime element builders, CSS-in-JS template
+// tags, or DOM creation/HTML-injection APIs.
 re!(
     RENDERED_MARKUP_OR_UI_STYLE_RE,
-    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>))|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\b(?:createGlobalStyle|injectGlobal|css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
+    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>)|[A-Z][A-Za-z0-9_$.]*(?:[^>]*/>|\s+(?:[A-Za-z_$][A-Za-z0-9_$-]*\s*=|\{\s*\.\.\.)))|</(?:[A-Z][A-Za-z0-9_$.]*\s*)?>|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\b(?:createGlobalStyle|injectGlobal|css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
 );
 
 re!(
@@ -2206,6 +2208,14 @@ pub fn append_design_system_note_once(
         session_state.design_note_shown = true;
         return text.to_string();
     }
+    if !crate::hook_sessions::claim_session_flag(
+        rt,
+        session_id,
+        crate::hook_sessions::SessionFlag::DesignNoteShown,
+    ) {
+        session_state.design_note_shown = true;
+        return text.to_string();
+    }
     session_state.design_note_shown = true;
     append_design_system_note(rt, text, scan)
 }
@@ -2237,6 +2247,27 @@ pub fn footer_mode_short(
 ) -> bool {
     session_state.footer_shown
         || truthy_value(ensure_session(cache, session_id).get("footerShown"))
+}
+
+/// Like [`footer_mode_short`], but when the full footer has not yet been shown,
+/// atomically claims `FooterShown` under the shared session-flags lock so
+/// concurrent edits in the same session never both emit the full footer.
+pub fn claim_footer_mode_short(
+    rt: &Runtime,
+    cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
+    session_id: &str,
+) -> bool {
+    if footer_mode_short(cache, session_state, session_id) {
+        return true;
+    }
+    let won = crate::hook_sessions::claim_session_flag(
+        rt,
+        session_id,
+        crate::hook_sessions::SessionFlag::FooterShown,
+    );
+    session_state.footer_shown = true;
+    !won
 }
 
 /// JS: commitFooterShown(cache, sessionId, text)
