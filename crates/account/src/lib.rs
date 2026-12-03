@@ -83,7 +83,13 @@ pub fn login(
         .wait(&account.issuer, timeout)
         .map_err(|e| e.to_string())?;
     let tokens = oauth::exchange(&client, &account, &meta.token_endpoint, &pending, &code)
-        .map_err(|e| format!("the account service did not accept the sign-in: {e}"))?;
+        .map_err(|e| match e {
+            http::ApiError::Status { code: Some(c), .. } if c == "invalid_grant" => {
+                "this sign-in expired or was already used".to_string()
+            }
+            // No answer, a refusal, or an answer it couldn't use: one plain line for all of them.
+            _ => "Impeccable couldn't finish this sign-in".to_string(),
+        })?;
     let (replaced, heir, login) = {
         let lock = store.lock()?;
         // As recorded: a keychain sign-in this build can't use is still signed in, so

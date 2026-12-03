@@ -111,6 +111,10 @@ test('popup copies all active-tab findings with its URL and says it did', async 
   assert.match(h.writes[0], /URL: https:\/\/example.test\/page\n/);
   assert.match(h.writes[0], /Total findings: 2/);
   assert.match(h.writes[0], /## Advisories \(1\)/);
+  // Each rule's page once, on its name where it first appears (REN-2889).
+  const pages = [...h.writes[0].matchAll(/\]\((https:\/\/impeccable\.style\/slop\/[a-z0-9-]+\/)\)/g)].map((m) => m[1]);
+  assert.equal(pages.length, new Set(pages).size, 'no rule is linked twice');
+  assert.ok(pages.length > 0);
   assert.equal(h.node('copy-label').textContent, 'Copied');
 });
 
@@ -1048,21 +1052,21 @@ test('Scan’s Alignment lens checks again on another page, clears old marks fir
   assert.equal(aligns().at(-1), 'align-clear', 'closing the panel takes the marks off the page');
 });
 
-// The Views lens (REN-2750, Paul's pick A): the five views of what is on screen, one laid over the page on hover, and
+// The Views lens (REN-2750, Paul's pick A): the three views of what is on screen, one laid over the page on hover, and
 // nothing left on the page once the lens is left.
-test('Scan’s Views lens draws the five views of the front tab, lays one over the page on hover, and clears on Design', async () => {
-  const drawn = ['squint', 'gray', 'notan', 'weight', 'mirror'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
+test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Design', async () => {
+  const drawn = ['squint', 'notan', 'weight'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
   await h.press('scan');
   const asks = () => h.sent.filter((m) => String(m.action).startsWith('views')).map(({ action, tabId, dataUrl }) => ({ action, tabId, dataUrl }));
   assert.deepEqual(asks(), [], 'Design first: nothing is drawn before Views is picked');
   await h.press('lens-views');
-  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page five ways.');
+  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page three ways.');
   const tiles = h.app.querySelectorAll('li');
   assert.deepEqual(tiles.map((tile) => [tile.children[1].textContent, tile.children[2].textContent]),
-    [['Squint', 'What stands out first'], ['Gray', 'Contrast without color'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands'], ['Mirror', 'Balance, flipped']]);
-  for (const listener of tiles[2].listeners.mouseenter) listener({});
-  for (const listener of tiles[2].listeners.mouseleave) listener({});
+    [['Squint', 'What stands out first'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands']]);
+  for (const listener of tiles[1].listeners.mouseenter) listener({});
+  for (const listener of tiles[1].listeners.mouseleave) listener({});
   await h.press('lens-design');
   assert.deepEqual(asks(), [
     { action: 'views', tabId: 1, dataUrl: undefined },
@@ -1075,7 +1079,7 @@ test('Scan’s Views lens draws the five views of the front tab, lays one over t
 
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
 test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
-  const drawn = [{ kind: 'gray', dataUrl: 'data:image/webp;base64,gray' }];
+  const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
   await h.press('scan');
   await h.press('lens-views');
@@ -1228,6 +1232,9 @@ test('the findings list: one row per rule, AI tells first, opening to its elemen
   assert.deepEqual(JSON.parse(JSON.stringify(h.messages.filter((m) => ['highlight', 'reveal', 'unhighlight'].includes(m.action)))),
     [{ action: 'highlight', tabId: 7, selector: '.hero h1' }, { action: 'reveal', tabId: 7, selector: '.hero h1' }, { action: 'unhighlight', tabId: 7 }]);
   assert.equal(page.tagName, 'DIV', 'a page-wide finding has nothing to point at');
+  // REN-2889: the rule's page on impeccable.style, opened in a tab of its own.
+  const learn = [...under(elements)].find((n) => n.className === 'fl-learn');
+  assert.deepEqual([learn.textContent, learn.attributes.href, learn.attributes.target], ['What this is', 'https://impeccable.style/slop/gradient-text/', '_blank']);
   // Opened rules stay open as the scan's results update.
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop, pageWide]) });
   const again = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
@@ -1252,6 +1259,12 @@ test('the findings list keeps keyboard focus on the same row when results update
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
   assert.equal(h.document.activeElement, rows()[1]);
   assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
+  // The rule's page link too (REN-2889): focus on it survives an update.
+  rows()[0].listeners.click();
+  const learn = () => [...under(h.node('findings-list'))].find((n) => n.className === 'fl-learn');
+  learn().focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.equal(h.document.activeElement, learn());
 });
 
 // Catches a results update replaying an element row's outline on the page as focus comes back to it (Greptile, #1711).

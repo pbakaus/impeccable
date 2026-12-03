@@ -284,7 +284,7 @@ async function alignStep(msg) {
   return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
 }
 
-// The Views lens (REN-2750): the five pixel views of what the tab shows, drawn by the core in the offscreen document
+// The Views lens (REN-2750): the three pixel views of what the tab shows, drawn by the core in the offscreen document
 // from a capture taken with the detector's outlines stepped aside; then one view at a time over the page on a hover.
 async function viewsOf(tabId) {
   if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };

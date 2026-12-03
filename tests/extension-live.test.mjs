@@ -342,14 +342,16 @@ describe('Live pill', () => {
     return {
       tag: root?.querySelector('.tag:not([hidden])')?.textContent ?? null,
       pill: pa && !pa.hidden ? [...pa.querySelectorAll('input, button, span, div:not(:has(*))')].map((n) => n.textContent.trim() || n.getAttribute('aria-label') || n.placeholder).filter(Boolean).join(' ') : '',
-      versions: [...(pa?.querySelectorAll('.seg button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
+      versions: [...(pa?.querySelectorAll('.strip button') ?? [])].map((b) => `${b.textContent}${b.getAttribute('aria-pressed') === 'true' ? '*' : ''}`),
     };
   });
   // A real click: the pill acts only on the person's own input.
   const press = async (selector) => (await pillPage.evaluateHandle((sel) => ImpeccableLive.pill.root().querySelector(sel), selector)).asElement().click();
+  // Every action is a key under the field; a press draws at once.
+  const drawWith = (action) => press(`[data-go="${action}"]`);
   const pageState = () => pill(() => [document.body.innerHTML, document.head.innerHTML]);
   const waitFor = (fn) => pillPage.waitForFunction(fn, { timeout: 5000 });
-  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.seg button').length === ${n}
+  const versionsShown = (n) => waitFor(`ImpeccableLive.pill?.root().querySelectorAll('.strip button').length === ${n}
     && !ImpeccableLive.pill.root().querySelector('.pill[aria-busy="true"]')`);
 
   before(async () => {
@@ -385,21 +387,21 @@ describe('Live pill', () => {
     await pillPage.mouse.move(cta.x + 8, cta.y + 8);
     assert.equal((await ui()).tag, 'a');
     await pillPage.mouse.click(cta.x + 8, cta.y + 8);
-    assert.match((await ui()).pill, /Polish/);
+    assert.match((await ui()).pill, /Describe a change Go Bolder/);
     // Esc lets go of the link, and the hero is picked instead.
     await pillPage.keyboard.press('Escape');
     const hero = await (await pillPage.$('#hero')).boundingBox();
     await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
     await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
-    const shown = await ui();
-    assert.equal(shown.tag, 'Hero');
-    assert.match(shown.pill, /Polish Bolder Quieter Distill Colorize Layout Delight Typeset Overdrive/);
+    assert.equal((await ui()).tag, 'Hero');
+    assert.deepEqual(await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('[data-go]')].map((b) => b.textContent)),
+      ['Bolder', 'Quieter', 'Distill', 'Polish', 'Typeset', 'Colorize', 'Layout', 'Delight', 'Overdrive']);
     assert.equal(navigated, false, 'a picking click opened the link');
   });
 
   it('draws the variants that pass the check, redraws each that fails once, and flips them with the arrow keys', async () => {
     const before = await pageState();
-    await press('[data-go="bolder"]');
+    await drawWith('bolder');
     await versionsShown(4);
     const [, body] = posted[0];
     assert.deepEqual({ action: body.action, label: body.label, url: body.url }, { action: 'bolder', label: 'Hero', url: 'http://app.test/pill' });
@@ -415,12 +417,15 @@ describe('Live pill', () => {
     await pillPage.keyboard.press('ArrowRight');
     assert.deepEqual((await ui()).versions, ['Original', '1', '2*', '3']);
     seen.push(await heading());
-    await pillPage.keyboard.press('ArrowRight');
+    // A press on a number shows that version too.
+    await press('[data-v="3"]');
+    assert.deepEqual((await ui()).versions, ['Original', '1', '2', '3*']);
     seen.push(await heading());
     assert.equal(seen[0], 'Books closed by lunch.');
     assert.deepEqual(seen.slice(1).sort(), ['Month-end, done.', 'Redrawn, calmer.']);
     await pillPage.keyboard.press('ArrowRight');
     assert.equal(await heading(), 'Close your books in an afternoon.');
+    assert.deepEqual((await ui()).versions, ['Original*', '1', '2', '3']);
     await pillPage.keyboard.press('ArrowLeft');
     assert.equal(await heading(), seen[2]);
     // Esc discards: the page is exactly as it was.
@@ -431,14 +436,14 @@ describe('Live pill', () => {
 
   it('keeps on Enter, not while a button has focus, copies it for the coding agent, and leaves the page exactly as it was', async () => {
     const before = await pageState();
-    await press('[data-go="polish"]');
+    await drawWith('polish');
     await versionsShown(4);
     // Enter on a focused Discard presses Discard.
     await pill(() => ImpeccableLive.pill.root().querySelector('[data-a="discard"]').focus());
     await pillPage.keyboard.press('Enter');
     assert.deepEqual((await ui()).versions, []);
     assert.deepEqual(await pageState(), before);
-    await press('[data-go="polish"]');
+    await drawWith('polish');
     await versionsShown(4);
     await pill(() => ImpeccableLive.pill.root().activeElement?.blur());
     // The page can't keep a version for the person: a made-up Enter does nothing.
@@ -456,6 +461,30 @@ describe('Live pill', () => {
     assert.deepEqual(await pageState(), before);
     const copied = await pill(() => window.copied);
     assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px \}\n\nApply this design to the source of this element\.$/);
+  });
+
+  it('keeps the bar inside the window: wrapped in a narrow one, and held on screen when its element scrolls away', async () => {
+    const hero = await (await pillPage.$('#hero')).boundingBox();
+    await pillPage.mouse.move(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await pillPage.mouse.click(hero.x + hero.width - 10, hero.y + hero.height - 10);
+    await drawWith('polish');
+    await versionsShown(4);
+    const frames = () => pill(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    try {
+      await pillPage.setViewport({ width: 320, height: 700 });
+      await frames();
+      const outside = await pill(() => [...ImpeccableLive.pill.root().querySelectorAll('.pa button')]
+        .map((b) => [b.dataset.a ?? b.dataset.v, b.getBoundingClientRect()]).filter(([, r]) => r.left < 0 || r.right > innerWidth).map(([name]) => name));
+      assert.deepEqual(outside, []);
+      await pill(() => { document.body.style.height = '4000px'; scrollTo(0, 3000); });
+      await frames();
+      const bar = await pill(() => { const r = ImpeccableLive.pill.root().querySelector('.pa').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight }; });
+      assert.ok(bar.top >= 0 && bar.bottom <= bar.height, `the bar sits at ${bar.top}..${bar.bottom} in a window ${bar.height} high`);
+    } finally {
+      await pill(() => { scrollTo(0, 0); document.body.style.height = ''; });
+      await pillPage.setViewport({ width: 1024, height: 700 });
+      await pillPage.keyboard.press('Escape');
+    }
   });
 
   it('starts only on a local app', () => {

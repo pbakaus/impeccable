@@ -1,4 +1,4 @@
-//! `impeccable journeys`: one of an app's personas takes a saved workflow,
+//! `impeccable journeys`: one of an app's personas takes a saved journey,
 //! or a goal given for the occasion, through the app at an address, and the
 //! command reports each step, the issues they hit and where to watch it again.
 //!
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 const JOURNEYS: &str = "/cli/v1/journeys";
 const WORKFLOWS: &str = "/cli/v1/workflows";
+const PERSONAS: &str = "/cli/v1/personas";
 
 /// The states the service names, and the three a journey ends in. They are
 /// the service's wire words; none reaches the person.
@@ -51,12 +52,14 @@ const BROWSER_WAIT: Duration = Duration::from_secs(2 * 60);
 const MISSES: u32 = 5;
 
 const USAGE: &str = "Usage:
-  impeccable journeys <workflow | \"a goal in plain words\"> (--url <address> | --pr <n>) [options]
-      one of your app's personas takes the saved workflow, or the goal,
+  impeccable journeys <saved journey | \"a goal in plain words\"> (--url <address> | --pr <n>) [options]
+      one of your app's personas takes the saved journey, or the goal,
       through your app and reports each step, the issues they hit and a
       link to watch it again
-  impeccable journeys workflows [--repo <owner/name>] [--app <key>] [--json]
-      list the app's saved workflows
+  impeccable journeys saved [--repo <owner/name>] [--app <key>] [--json]
+      list the app's saved journeys
+  impeccable journeys personas [--repo <owner/name>] [--app <key>] [--json]
+      list the app's personas: who can take a journey, by name and role
   impeccable journeys status <id> [--wait <seconds>] [--json]
       where a journey stands; with --wait, follow it for at most that long first
   impeccable journeys stop <id> [--json]
@@ -71,7 +74,7 @@ Options:
                        device); several, such as phone,tablet, run one after
                        another
   --cloud              run it in Impeccable's browser instead of your Chrome
-  --save <name>        save the goal as a workflow called <name>, then run it
+  --save <name>        save the goal as a journey called <name>, then run it
   --detach             exit once the journey has started, printing its id and
                        page; it goes on, and `journeys status <id>` says how it went
   --wait <seconds>     journeys status: follow the journey for at most that long
@@ -142,10 +145,12 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{}/<key>).",
             repo.split('/').nth(1).unwrap_or("")
         ),
+        // The cast couldn't be read just now (503): never an empty list.
+        "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
         "no-persona" => format!("{app} has no persona called {}. Leave out --as, or pick one of its personas.", or(&c.persona)),
-        "no-errand" => format!("{app} has no workflow called {}. Run `impeccable journeys workflows` to see the saved ones.", or(&c.workflow)),
-        "slug-taken" => format!("{app} already has a workflow called {}. Save this one under another name.", or(&c.save)),
+        "no-errand" => format!("{app} has no saved journey called {}. Run `impeccable journeys saved` to see them.", or(&c.workflow)),
+        "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         "no-browser" => "No Chrome with the Impeccable extension is connected. Open Chrome with the extension, or add --cloud to run the journey in Impeccable's browser.".into(),
         "bad-url" => format!("Impeccable can't open {} for a journey. Check the address and try again.", or(&c.url)),
         "no-preview" => format!("Pull request #{} has no preview yet. Wait for it, or give --url.", c.pr.unwrap_or(0)),
@@ -470,6 +475,23 @@ struct Status {
     error: Option<String>,
     device: Option<String>,
     page: Option<String>,
+    /// Who is taking it: name, and role when the persona has one.
+    persona: Option<(String, Option<String>)>,
+}
+
+/// A journey answer's persona, `{slug, name, role}`: name, and role when it
+/// has one. Null (a preset walk, a cast not read yet) is none.
+fn persona_of(v: &Value) -> Option<(String, Option<String>)> {
+    let p = v.get("persona")?;
+    Some((plain(p["name"].as_str()?), p["role"].as_str().map(plain)))
+}
+
+/// "Mira (Returning shopper)", or "Mira" with no role.
+fn named(name: &str, role: Option<&str>) -> String {
+    match role {
+        Some(role) => format!("{name} ({role})"),
+        None => name.to_string(),
+    }
 }
 
 fn outcome_shape(v: &Value) -> bool {
@@ -527,6 +549,7 @@ impl Status {
             error,
             device,
             page: v["page"].as_str().and_then(|p| own_page(issuer, p)),
+            persona: persona_of(v),
         })
     }
 
@@ -810,10 +833,12 @@ fn journey(
         .ok_or(Stop::Outdated)?;
     ctx.page = Some(page.clone());
 
-    let who = if persona == ANYONE {
-        "one of the app's personas"
-    } else {
-        persona
+    // The persona the service named, the one it picked included; else the slug asked for.
+    let picked = persona_of(&started).map(|(name, role)| named(&name, role.as_deref()));
+    let who = match &picked {
+        Some(n) => n.as_str(),
+        None if persona == ANYONE => "one of the app's personas",
+        None => persona,
     };
     let what = match goal["errand"].as_str() {
         Some(workflow) => workflow.to_string(),
@@ -1147,13 +1172,19 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     };
     // The first step the person said No to, as the journey's page names it.
     let said_no = status.steps.iter().find(|s| s.said_no).map(|s| s.n);
+    let issues = outcome["issues"].as_array().cloned().unwrap_or_default();
+    let who = status.persona.as_ref().map(|(name, _)| name.as_str());
     say.out(io, "");
     let headline = match (code, status.state.as_str(), said_no) {
-        (0, _, _) => say.green(&format!("Made it{on}: {took}.")),
-        (_, "done", Some(n)) => format!("You said No at step {n}, so it didn't get done{on}: {took}."),
-        (_, "done", None) => format!("Didn't get there{on}: {took}."),
-        (_, "cancelled", _) => format!("The journey{on} was cancelled after {steps}."),
-        _ => format!("The journey{on} stopped partway: {took}."),
+        // The web's words for how a journey ended (walk-outcome.ts), after the name of who took it.
+        (0, _, _) if issues.is_empty() => say.green(&ended(who, "Got through", &format!("{on}: {took}."))),
+        (0, _, _) => ended(who, "With friction", &format!("{on}: {took}.")),
+        (_, "done", Some(n)) => ended(who, "Got partway", &format!("{on}: you said No at step {n}. {took}.")),
+        (_, "done", None) => ended(who, "Got partway", &format!("{on}: {took}.")),
+        // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
+        // so these name who took it and say what happened to the run.
+        (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
+        _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
     };
     say.out(io, &say.bold(&headline));
     if let Some(failure) = &failure {
@@ -1167,7 +1198,6 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    let issues = outcome["issues"].as_array().cloned().unwrap_or_default();
     if issues.is_empty() {
         say.out(io, "No issues.");
     } else {
@@ -1185,6 +1215,21 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         say.out(io, &format!("Watch it again: {}", plain(replay)));
     }
     done
+}
+
+/// "Mira's journey", or "The journey" when the service named no one.
+fn journey_of(who: Option<&str>) -> String {
+    who.map_or("The journey".into(), |name| format!("{name}'s journey"))
+}
+
+/// How a journey ended, in the web's words: "Got through", or after a name
+/// "Mira got through" ("Mira got through with friction" for With friction).
+fn ended(who: Option<&str>, words: &str, rest: &str) -> String {
+    match who {
+        None => format!("{words}{rest}"),
+        Some(name) if words == "With friction" => format!("{name} got through with friction{rest}"),
+        Some(name) => format!("{name} {}{rest}", words.to_lowercase()),
+    }
 }
 
 /// A journey that has not ended, as `journeys status` answers it: exit 3,
@@ -1251,8 +1296,39 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
     Ok(0)
 }
 
-/// `journeys workflows`: the app's saved workflows.
-fn workflows(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+/// `journeys personas`: who can take a journey in the app, by name and role.
+fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("repo", &ctx.repo)
+        .append_pair("app", &ctx.app)
+        .finish();
+    let answer = door.get(&format!("{PERSONAS}?{query}"))?;
+    let list = answer["personas"]
+        .as_array()
+        .filter(|list| list.iter().all(|p| p["slug"].is_string() && p["name"].is_string() && (p["role"].is_null() || p["role"].is_string())))
+        .ok_or(Stop::Outdated)?;
+    if say.json {
+        say.out(io, &answer.to_string());
+        return Ok(0);
+    }
+    if list.is_empty() {
+        let app = if ctx.app == "main" { String::new() } else { format!(" ({})", ctx.app) };
+        say.out(io, &format!("{}{app} has no personas yet. Add them in Impeccable first.", ctx.repo));
+        return Ok(0);
+    }
+    let text = |p: &Value, k: &str| plain(p[k].as_str().unwrap_or(""));
+    let width = list.iter().map(|p| text(p, "slug").len()).max().unwrap_or(0);
+    for p in list {
+        let slug = say.bold(&format!("{:width$}", text(p, "slug")));
+        let role = p["role"].as_str().map_or(String::new(), |r| format!(", {}", plain(r)));
+        say.out(io, &format!("  {slug}  {}{role}", text(p, "name")));
+    }
+    say.out(io, &say.dim("Pick one with --as <slug>."));
+    Ok(0)
+}
+
+/// `journeys saved`: the app's saved journeys.
+fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     let query: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("repo", &ctx.repo)
         .append_pair("app", &ctx.app)
@@ -1278,7 +1354,7 @@ fn workflows(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, 
         } else {
             format!(" ({})", ctx.app)
         };
-        say.out(io, &format!("No saved workflows for {}{app} yet. Save one with `impeccable journeys \"what to try\" --url <address> --save <name>`.", ctx.repo));
+        say.out(io, &format!("No saved journeys for {}{app} yet. Save one with `impeccable journeys \"what to try\" --url <address> --save <name>`.", ctx.repo));
         return Ok(0);
     }
     let text = |e: &Value, k: &str| plain(e[k].as_str().unwrap_or(""));
@@ -1311,7 +1387,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "workflows"))
+        Some(s @ ("status" | "stop" | "saved" | "personas"))
             if a.url.is_none() && a.pr.is_none() =>
         {
             Some(s)
@@ -1403,7 +1479,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
                 u.starts_with("http://") || u.starts_with("https://")
             };
             let line = if target.is_empty() {
-                Some("Name a workflow, or say what to try in quotes.".to_string())
+                Some("Name a saved journey, or say what to try in quotes.".to_string())
             } else if a.url.is_some() == a.pr.is_some() {
                 Some("Give exactly one of --url <address> or --pr <number>.".into())
             } else if pr == Some(None) {
@@ -1411,13 +1487,13 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             } else if a.url.as_deref().is_some_and(|u| !http(u)) {
                 Some("--url needs a full address, such as http://localhost:5173/todos.".into())
             } else if slug_shape(&target) && !is_slug(&target) {
-                Some(format!("A workflow's name is at most {MAX_SLUG} characters."))
+                Some(format!("A saved journey's name is at most {MAX_SLUG} characters."))
             } else if target.chars().count() > MAX_GOAL {
                 Some(format!("Say what to try in at most {MAX_GOAL} characters."))
             } else if a.url.as_deref().is_some_and(|u| u.len() > MAX_URL) {
                 Some(format!("--url is at most {MAX_URL} characters."))
             } else if a.save.is_some() && is_slug(&target) {
-                Some("--save goes with a goal in plain words, not a saved workflow.".into())
+                Some("--save goes with a goal in plain words, not a saved journey.".into())
             } else if a.save.as_deref().is_some_and(|s| !is_slug(s)) {
                 Some(format!("--save needs a name of at most {MAX_SLUG} characters, in lowercase words joined by -, such as add-a-todo."))
             } else if a.persona.as_deref().is_some_and(|p| !is_slug(p)) {
@@ -1452,8 +1528,10 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         None => checkout_repo(io).ok_or(Stop::NoRepo)?,
     };
     let mut door = Door::open(io)?;
-    if sub.is_some() {
-        return workflows(&mut door, ctx, say, io);
+    match sub {
+        Some("personas") => return personas(&mut door, ctx, say, io),
+        Some(_) => return saved(&mut door, ctx, say, io),
+        None => {}
     }
     watch_ctrl_c();
     journeys(&target, &devices, a, &mut door, ctx, say, io)
