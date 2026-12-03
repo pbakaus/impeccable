@@ -289,6 +289,8 @@
     S.counts = L.checks.count(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
+    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after.
+    if (LP) { loopDraw(null); return; }
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
 

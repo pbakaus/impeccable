@@ -173,8 +173,11 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(await w.pill({ draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: '' } }), { ok: false }, 'not owned yet');
     await w.say({ type: 'own', ownerGen: 1, rev: 0 });
     await w.pill({ state: { selGen: 1, rev: 1, mode: 'pick', pick: { name: 'Hero' }, versions: [] } });
+    const first = await w.pill({ draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: null } });
+    assert.equal(first.ok, true);
+    assert.equal(w.toLoop.find((m) => m.type === 'draw').steer, null, 'a pick draws with no steer');
     const answer = await w.pill({ draw: { element: { name: 'Hero', html: '<p>x</p>', css: 'p { color: red }' }, steer: 'warmer' } });
-    const draw = w.toLoop.find((m) => m.type === 'draw');
+    const draw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
     assert.deepEqual(answer, { ok: true, drawId: draw.drawId });
     assert.deepEqual([draw.docId, draw.selGen, draw.origin, draw.element.name, draw.steer], ['doc-7', 1, 'http://localhost:5173', 'Hero', 'warmer']);
     assert.equal(await w.pill({ draw: { element: { name: 'Hero', html: 'x'.repeat(300 * 1024), css: '' }, steer: '' } }).then((a) => a.why), 'too-big');
@@ -185,7 +188,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(w.toPill.find(([, m]) => m.versions)[1].versions, { drawId: draw.drawId, variants: [{ id: 'v1', n: 1, html: '<p>1</p>', css: '' }, { id: 'v2', n: 2, html: '<p>2</p>', css: '' }] });
     // A new draw cancels the last one at Loop.
     await w.pill({ draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: 'cooler' } });
-    assert.deepEqual(w.toLoop.filter((m) => m.type === 'cancel'), [{ type: 'cancel', drawId: draw.drawId }]);
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'cancel').at(-1), { type: 'cancel', drawId: draw.drawId });
   });
 
   it('hears no page and no other site', async () => {
@@ -285,10 +288,12 @@ describe('Live via Loop: the pill', () => {
     assert.equal(await barHidden(), true, 'the asking card is Loop’s line now');
     const state = (await sent()).filter((m) => m.state).at(-1).state;
     assert.deepEqual([state.selGen, state.pick.name, state.versions], [1, 'Hero', []]);
+    // The pick itself asks for versions; a steer asks again with its words.
+    assert.deepEqual((await sent()).filter((m) => m.draw).map((m) => m.draw.steer), [null]);
     assert.deepEqual(await worker({ cmd: { kind: 'steer', text: 'warmer' }, selGen: 0 }), { outcome: 'stale' }, 'an older pick');
     assert.deepEqual(await worker({ cmd: { kind: 'steer', text: 'warmer' }, selGen: 1 }), { outcome: 'done' });
-    const draw = (await sent()).find((m) => m.draw).draw;
-    assert.equal(draw.steer, 'warmer');
+    assert.deepEqual((await sent()).filter((m) => m.draw).map((m) => m.draw.steer), [null, 'warmer']);
+    const draw = (await sent()).filter((m) => m.draw).at(-1).draw;
     assert.ok(draw.element.html.includes('<h1>Plans</h1>') && !draw.element.html.includes('hunter2') && !draw.element.html.includes('ref=abc'), draw.element.html);
     await tick();
     await worker({ versions: { drawId: 'd1', variants: [{ id: 'v1', n: 1, html: '<section class="hero"><h1>One</h1><script>window.ran=1</script></section>', css: '' }, { id: 'v2', n: 2, html: '<section class="hero"><h1>Two</h1></section>', css: '' }] } });

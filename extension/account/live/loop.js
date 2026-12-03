@@ -187,7 +187,7 @@ export function serveLoop({ session, chosen, issuer, ready, inject, now = () => 
     if (!owns(tabId, docId)) { reply({ ok: false }); return false; }
     if (m.draw) {
       const d = m.draw;
-      const draw = { type: 'draw', txId: id(), drawId: id(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: String(d.steer ?? '').slice(0, 2000) };
+      const draw = { type: 'draw', txId: id(), drawId: id(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000) };
       if (JSON.stringify(draw).length > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
       if (drawing && conn) post({ type: 'cancel', drawId: drawing.drawId });
       drawing = { drawId: draw.drawId, docId, selGen: snap.selGen, tabId };
