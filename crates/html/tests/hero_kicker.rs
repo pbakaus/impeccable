@@ -33,3 +33,40 @@ fn an_eyebrow_over_the_page_h1_is_a_kicker() {
         ["Field notes for the season", "Grow the whole year", "Plant once, save forever", "Seeds that come back"]
     );
 }
+
+#[test]
+fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
+    let root = std::env::var("IMPECCABLE_PUBLIC_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let path = root.join("tests/fixtures/antipatterns/hero-eyebrow-sentence-pill.html");
+    if !path.is_file() {
+        eprintln!("fixture not found; skipping");
+        return;
+    }
+    let src = std::fs::read_to_string(&path).unwrap();
+    let findings = detect_html_source(&src, &path, &DetectHtmlOptions::default());
+    let mut headings: Vec<String> = findings
+        .iter()
+        .filter(|f| f.antipattern == "hero-eyebrow-chip")
+        .filter_map(|f| f.snippet.split(" above h1 \"").nth(1).map(|h| h.trim_end_matches('"').to_string()))
+        .collect();
+    headings.sort_unstable();
+    assert_eq!(
+        headings,
+        [
+            "Build your data infrastructure with confidence",
+            "Deploy every service from a single manifest",
+            "Knowledge that compounds across every review",
+            "Reproducible builds that finish before your tests start",
+            "Ship deterministic release artifacts anywhere",
+        ],
+        "unexpected hero-eyebrow-chip findings: {findings:#?}"
+    );
+    let kickers: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.antipattern == "kicker-above-heading")
+        .map(|f| f.snippet.as_str())
+        .collect();
+    assert!(kickers.is_empty(), "no duplicate kicker findings expected: {kickers:?}");
+}

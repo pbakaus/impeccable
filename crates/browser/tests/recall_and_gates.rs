@@ -314,3 +314,31 @@ fn an_eyebrow_over_the_page_h1_is_a_kicker() {
         "{f:#?}"
     );
 }
+
+#[test]
+fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
+    let Some(engine) = engine() else { return };
+    let port = serve();
+    let f = scan(&engine, port, "hero-eyebrow-sentence-pill.html");
+    let mut headings: Vec<&str> = of(&f, "hero-eyebrow-chip")
+        .iter()
+        .filter_map(|h| h.snippet.split(" above h1 \"").nth(1))
+        .map(|h| h.trim_end_matches('"'))
+        .collect();
+    headings.sort_unstable();
+    assert_eq!(
+        headings,
+        [
+            "Build your data infrastructure with confidence",
+            "Deploy every service from a single manifest",
+            "Knowledge that compounds across every review",
+            "Reproducible builds that finish before your tests start",
+            "Ship deterministic release artifacts anywhere",
+        ],
+        "{f:#?}"
+    );
+    assert!(
+        of(&f, "kicker-above-heading").is_empty(),
+        "no kicker-above-heading duplicates expected: {f:#?}"
+    );
+}

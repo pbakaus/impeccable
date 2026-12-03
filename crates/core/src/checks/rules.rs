@@ -1957,6 +1957,29 @@ pub fn resolve_hero_heading_size_px(value: Option<&str>) -> f64 {
     0.0
 }
 
+// Announcement / changelog prefixes on a pill above a hero ("New: X",
+// "Introducing: X", "v2.0: X"): release banners, not decorative eyebrows.
+re!(
+    HERO_PILL_ANNOUNCEMENT_RE,
+    r"(?i)^(?:new|introducing|announcing|just launched|v[0-9]+(?:\.[0-9]+)*)\s*[:·•|\-—]"
+);
+
+// Breadcrumb / path separators and trailing/inline link-arrow cues inside a
+// pill ("Docs / Guides", "New: X →", "X -> Y").
+re!(
+    HERO_PILL_NAV_OR_ARROW_RE,
+    r"[→↗›»]|->|\s[/›»>]\s"
+);
+
+/// Whether `text` inside an icon pill carries announcement, arrow-CTA,
+/// breadcrumb-path, dated-meta, or legal/document-numbering cues.
+fn is_pill_excluded_text(text: &str) -> bool {
+    HERO_PILL_ANNOUNCEMENT_RE.is_match(text)
+        || HERO_PILL_NAV_OR_ARROW_RE.is_match(text)
+        || crate::checks::text_rules::KICKER_META_YEAR_RE.is_match(text)
+        || crate::checks::text_rules::KICKER_DOC_NUMBERING_RE.is_match(text)
+}
+
 /// JS: checks.mjs#checkHeroEyebrow
 pub fn check_hero_eyebrow(opts: &HeroEyebrowOpts) -> Vec<RuleHit> {
     if opts.heading_tag != "h1" {
@@ -1965,7 +1988,9 @@ pub fn check_hero_eyebrow(opts: &HeroEyebrowOpts) -> Vec<RuleHit> {
     if opts.heading_in_application_context {
         return Vec::new();
     }
-    if !(opts.heading_font_size >= 48.0) {
+    let is_hero_display = opts.heading_font_size >= 48.0;
+    let is_hero_pill_scale = opts.heading_font_size >= HERO_PILL_MIN_HEADING_PX;
+    if !is_hero_display && !(opts.sibling_is_icon_pill && is_hero_pill_scale) {
         return Vec::new();
     }
     let sibling_tag = match opts.sibling_tag.as_deref() {
@@ -1993,7 +2018,8 @@ pub fn check_hero_eyebrow(opts: &HeroEyebrowOpts) -> Vec<RuleHit> {
     let em_floor_only = opts.sibling_letter_spacing < HERO_EYEBROW_TRACKING_PX;
     let dated_meta = em_floor_only
         && (opts.sibling_holds_time || crate::checks::text_rules::KICKER_META_YEAR_RE.is_match(text));
-    let is_classic_tracked = is_uppercased
+    let is_classic_tracked = is_hero_display
+        && is_uppercased
         && !dated_meta
         && hero_eyebrow_tracked(
             opts.sibling_letter_spacing,
@@ -2012,10 +2038,16 @@ pub fn check_hero_eyebrow(opts: &HeroEyebrowOpts) -> Vec<RuleHit> {
             400.0
         }
     };
-    let is_accent_bold =
-        weight >= 700.0 && is_accent_color(opts.sibling_color.as_deref().unwrap_or(""));
-    let is_dash_prefixed = opts.sibling_has_accent_dash_pseudo;
-    if !is_classic_tracked && !is_accent_bold && !is_dash_prefixed {
+    let is_accent_bold = is_hero_display
+        && weight >= 700.0
+        && is_accent_color(opts.sibling_color.as_deref().unwrap_or(""));
+    let is_dash_prefixed = is_hero_display && opts.sibling_has_accent_dash_pseudo;
+    let is_icon_pill = is_hero_pill_scale
+        && opts.sibling_is_icon_pill
+        && matches!(sibling_tag, "div" | "span" | "p" | "small")
+        && !opts.sibling_holds_time
+        && !is_pill_excluded_text(text);
+    if !is_classic_tracked && !is_accent_bold && !is_dash_prefixed && !is_icon_pill {
         return Vec::new();
     }
     let heading_text_snippet =
@@ -2025,8 +2057,10 @@ pub fn check_hero_eyebrow(opts: &HeroEyebrowOpts) -> Vec<RuleHit> {
         "tracked-caps"
     } else if is_accent_bold {
         "accent-bold"
-    } else {
+    } else if is_dash_prefixed {
         "dash-prefix"
+    } else {
+        "pill-chip"
     };
     vec![RuleHit::new(
         "hero-eyebrow-chip",
@@ -2704,7 +2738,43 @@ mod tests {
             sibling_has_accent_dash_pseudo: false,
             sibling_tracking_floor_em: Some(HERO_EYEBROW_TRACKING_EM),
             sibling_holds_time: tag == "time",
+            sibling_is_icon_pill: false,
         }
+    }
+
+    #[test]
+    fn hero_eyebrow_sentence_case_icon_pill_flags_h45_and_skips_announcements() {
+        let pill_opts = |text: &str, tag: &str, h_fs: f64| HeroEyebrowOpts {
+            heading_tag: "h1".to_string(),
+            heading_text: Some("Reproducible builds that finish before your tests start".to_string()),
+            heading_font_size: h_fs,
+            heading_in_application_context: false,
+            sibling_tag: Some(tag.to_string()),
+            sibling_text: Some(text.to_string()),
+            sibling_text_transform: Some("none".to_string()),
+            sibling_font_size: 12.0,
+            sibling_letter_spacing: 0.0,
+            sibling_font_weight: Some("500".to_string()),
+            sibling_color: Some("rgb(75, 85, 99)".to_string()),
+            sibling_has_accent_dash_pseudo: false,
+            sibling_tracking_floor_em: Some(HERO_EYEBROW_TRACKING_EM),
+            sibling_holds_time: tag == "time",
+            sibling_is_icon_pill: true,
+        };
+        let hit = check_hero_eyebrow(&pill_opts("Built for modern platform teams", "div", 42.0));
+        assert_eq!(hit.len(), 1);
+        assert!(hit[0].snippet.contains("(pill-chip)"), "{}", hit[0].snippet);
+        // Mobile hero scale (32px) also flags; compact body h1 (24px) does not.
+        assert_eq!(check_hero_eyebrow(&pill_opts("Now in public beta", "span", 32.0)).len(), 1);
+        assert!(check_hero_eyebrow(&pill_opts("Workspace settings", "div", 24.0)).is_empty());
+        // Interactive links, announcement prefixes, arrow cues, breadcrumbs, and dates pass.
+        assert!(check_hero_eyebrow(&pill_opts("Built for modern platform teams", "a", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("New: Managed runners 2.0", "div", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("New · AI SDR included", "span", 60.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("Read the changelog →", "div", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("Docs / Build Cache", "div", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("September 2026 · Release", "div", 48.0)).is_empty());
+        assert!(check_hero_eyebrow(&pill_opts("Sep 2", "time", 48.0)).is_empty());
     }
 
     /// copperhead.sh: "Engineering/2 September 2026" at 0.1em over a post's

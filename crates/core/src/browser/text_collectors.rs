@@ -280,12 +280,11 @@ pub fn collect_kicker_candidates_with_elements(dom: &dyn Dom) -> Vec<(ElId, Kick
         }) {
             continue;
         }
-        // The hero rule takes a label over a display h1 only where it
-        // reports it: that rule reads case from text-transform and typed
-        // capitals (not small-caps), stops at 14px and passes over a dated
-        // meta line, so a label it leaves is kept here.
+        // The hero rule takes a label over an h1 wherever it reports it: that
+        // rule reads case from text-transform and typed capitals (not
+        // small-caps), stops at 14px, passes over a dated meta line, and owns
+        // sentence-case icon pills, so a label it leaves is kept here.
         if heading_tag == "h1"
-            && heading_font_size >= 48.0
             && !super::element_checks::check_element_hero_eyebrow_dom(dom, heading).is_empty()
         {
             continue;
