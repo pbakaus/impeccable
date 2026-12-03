@@ -315,6 +315,10 @@ describe('agent session', () => {
     const f = { check: 'align.left', summary: `Move ${long} 2px left`, why: 'stacked', fix: { px: 2, direction: 'left' }, subject: { selector: long, label: long }, anchor: { selector: long, label: 'Pricing' } };
     const answer = alignAnswer({ schema: 1, findings: Array.from({ length: 30 }, () => f) });
     assert.ok(JSON.stringify(answer).length < 9_000, `${JSON.stringify(answer).length} chars`);
+    // A selector is never cut: one too long to show is counted, not shown broken.
+    assert.ok(answer.findings.every((x) => !x.subject.selector.includes('…') && !x.anchor.selector.includes('…')));
+    const ok = { ...f, subject: { selector: '.b', label: 'Plans' }, anchor: { selector: '.a', label: 'Pricing' } };
+    assert.deepEqual(alignAnswer({ schema: 1, findings: [f, ok] }).findings.map((x) => x.subject.selector), ['.b']);
     assert.equal(answer.findings.length + answer.more['align.left'], 30, 'every finding shown or counted');
   });
 

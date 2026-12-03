@@ -341,7 +341,9 @@ export function alignAnswer(m) {
   const findings = Array.isArray(m?.findings) ? m.findings : [];
   // Every string bounded, and the whole: a page's ids and classes are its own, however long.
   const clip = (s) => (typeof s === 'string' && s.length > ALIGN_CHARS ? `${s.slice(0, ALIGN_CHARS - 1)}…` : s);
-  const who = (s) => (s ? { selector: clip(s.selector), label: clip(s.label) } : undefined);
+  // A selector is never cut: a cut one names nothing. A finding whose selector is too long is counted instead.
+  const who = (s) => (s ? { selector: s.selector, label: clip(s.label) } : undefined);
+  const whole = (f) => [f.subject, f.anchor].every((x) => !x || typeof x.selector !== 'string' || x.selector.length <= ALIGN_CHARS);
   const shown = [];
   let size = 0;
   const more = {};
@@ -352,7 +354,7 @@ export function alignAnswer(m) {
       subject: who(f.subject), anchor: who(f.anchor), why: clip(f.why),
     };
     const cost = JSON.stringify(one).length;
-    if (shown.length < ALIGN_FINDINGS && size + cost <= ALIGN_BUDGET) { shown.push(one); size += cost; } else more[clip(f.check)] = (more[clip(f.check)] ?? 0) + 1;
+    if (whole(f) && shown.length < ALIGN_FINDINGS && size + cost <= ALIGN_BUDGET) { shown.push(one); size += cost; } else more[clip(f.check)] = (more[clip(f.check)] ?? 0) + 1;
   }
   return { schema: m?.schema, instrument: 'align', findings: shown, ...(Object.keys(more).length ? { more } : {}) };
 }
