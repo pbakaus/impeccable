@@ -2666,23 +2666,309 @@ pub fn parse_tailwind_color_spec(spec: &str) -> Option<Rgba> {
     Some(color)
 }
 
-fn parse_color_with_rules(raw: &str, rules: &[CssRuleSpan]) -> Option<Rgba> {
-    if let Some(c) = parse_color_or_var_fallback(raw) {
+fn split_tailwind_color_alpha(spec: &str) -> (&str, Option<f64>) {
+    if spec.starts_with('[') {
+        if let Some(close) = spec.rfind(']') {
+            let base = &spec[..=close];
+            let alpha = spec[close + 1..]
+                .strip_prefix('/')
+                .and_then(|a| a.parse::<f64>().ok().map(|p| (p / 100.0).clamp(0.0, 1.0)));
+            return (base, alpha);
+        }
+        return (spec, None);
+    }
+    match spec.split_once('/') {
+        Some((b, a)) => (b, a.parse::<f64>().ok().map(|p| (p / 100.0).clamp(0.0, 1.0))),
+        None => (spec, None),
+    }
+}
+
+/// Resolve a Tailwind color utility token (`indigo-400`, `[#E5B962]`, `[hsl(var(--primary))]`,
+/// or a theme token such as `primary` backed by `.text-primary { color: hsl(var(--primary)); }`)
+/// against `rules`.
+pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -> Option<Rgba> {
+    if let Some(c) = parse_tailwind_color_spec(spec) {
         return Some(c);
     }
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
-        let var_name = inner.split(',').next().unwrap_or("").trim();
-        if var_name.starts_with("--") {
-            for r in rules {
-                for d in &r.decls {
-                    if d.prop_lower == var_name {
-                        if let Some(c) = parse_color_or_var_fallback(&d.value_raw) {
-                            return Some(c);
-                        }
+    let (base, alpha_opt) = split_tailwind_color_alpha(spec);
+    let mut color = if let Some(arb) = base.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        parse_color_with_rules(&arb.replace('_', " "), rules)?
+    } else if !rules.is_empty() && !base.is_empty() {
+        let target_cls = format!(".text-{base}");
+        let mut resolved: Option<Rgba> = None;
+        for r in rules {
+            let matches_cls = split_top_level_commas(&r.selector)
+                .iter()
+                .any(|part| part.trim() == target_cls);
+            if !matches_cls {
+                continue;
+            }
+            for d in r.decls.iter().rev() {
+                if d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw) {
+                    if let Some(c) = parse_color_with_rule_context(&d.value_raw, Some(r), rules) {
+                        resolved = Some(c);
+                        break;
                     }
                 }
             }
+            if resolved.is_some() {
+                break;
+            }
+        }
+        resolved?
+    } else {
+        return None;
+    };
+    if let Some(a) = alpha_opt {
+        color.a = Some(a);
+    }
+    Some(color)
+}
+
+fn is_theme_var_selector(sel: &str) -> bool {
+    let lower = sel.to_ascii_lowercase();
+    lower.contains(".dark")
+        || lower.contains(".light")
+        || lower.contains("[data-theme")
+        || lower.contains("[data-mode")
+        || lower.contains("[data-color-scheme")
+        || lower.contains(".theme-dark")
+        || lower.contains(".theme-light")
+        || lower.contains(".dark-theme")
+        || lower.contains(".light-theme")
+}
+
+fn is_global_var_selector(sel: &str) -> bool {
+    split_top_level_commas(sel).iter().any(|part| {
+        let p = part.trim().to_ascii_lowercase();
+        matches!(p.as_str(), ":root" | "html" | "body" | ":host" | "*")
+            || p.starts_with(":root[")
+            || p.starts_with("html[")
+            || p.starts_with("html.")
+            || is_theme_var_selector(&p)
+    })
+}
+
+fn normalize_css_var_value(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+enum CustomPropLookup<'a> {
+    Resolved(&'a str),
+    Ambiguous,
+    NotFound,
+}
+
+fn lookup_custom_prop_raw<'a>(
+    var_name: &str,
+    local_rule: Option<&'a CssRuleSpan>,
+    rules: &'a [CssRuleSpan],
+) -> CustomPropLookup<'a> {
+    if let Some(local) = local_rule {
+        if let Some(d) = local.decls.iter().rev().find(|d| d.prop_lower == var_name) {
+            let trimmed = d.value_raw.trim();
+            if !trimmed.is_empty() {
+                return CustomPropLookup::Resolved(trimmed);
+            }
+        }
+    }
+    let mut global_val: Option<(&'a str, String)> = None;
+    let mut global_ambiguous = false;
+    for r in rules {
+        if !is_global_var_selector(&r.selector) {
+            continue;
+        }
+        for d in &r.decls {
+            if d.prop_lower != var_name {
+                continue;
+            }
+            let trimmed = d.value_raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_css_var_value(trimmed);
+            match &global_val {
+                None => global_val = Some((trimmed, norm)),
+                Some((_, prev_norm)) if *prev_norm != norm => {
+                    global_ambiguous = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if global_ambiguous {
+        return CustomPropLookup::Ambiguous;
+    }
+    if let Some((val, _)) = global_val {
+        return CustomPropLookup::Resolved(val);
+    }
+
+    let mut scoped_val: Option<(&'a str, String)> = None;
+    for r in rules {
+        for d in &r.decls {
+            if d.prop_lower != var_name {
+                continue;
+            }
+            let trimmed = d.value_raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_css_var_value(trimmed);
+            match &scoped_val {
+                None => scoped_val = Some((trimmed, norm)),
+                Some((_, prev_norm)) if *prev_norm != norm => {
+                    return CustomPropLookup::Ambiguous;
+                }
+                _ => {}
+            }
+        }
+    }
+    match scoped_val {
+        Some((val, _)) => CustomPropLookup::Resolved(val),
+        None => CustomPropLookup::NotFound,
+    }
+}
+
+fn expand_css_vars_inner(
+    raw: &str,
+    local_rule: Option<&CssRuleSpan>,
+    rules: &[CssRuleSpan],
+    depth: usize,
+    visiting: &mut Vec<String>,
+) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("var(") {
+        return Some(raw.to_string());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let rem_lower = &lower[cursor..];
+        let Some(rel_start) = rem_lower.find("var(") else {
+            out.push_str(&raw[cursor..]);
+            break;
+        };
+        let var_start = cursor + rel_start;
+        // Make sure `var(` is not part of a longer identifier like `myvar(`.
+        if var_start > cursor {
+            let prev_ch = raw[..var_start].chars().next_back().unwrap_or(' ');
+            if prev_ch.is_ascii_alphanumeric() || prev_ch == '-' || prev_ch == '_' {
+                out.push_str(&raw[cursor..var_start + 4]);
+                cursor = var_start + 4;
+                continue;
+            }
+        }
+        out.push_str(&raw[cursor..var_start]);
+        let content_start = var_start + 4;
+        let rest = &raw[content_start..];
+        let mut paren_depth = 1usize;
+        let mut comma_pos = None;
+        let mut close_rel = None;
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '(' => paren_depth += 1,
+                ')' => {
+                    paren_depth -= 1;
+                    if paren_depth == 0 {
+                        close_rel = Some(i);
+                        break;
+                    }
+                }
+                ',' if paren_depth == 1 && comma_pos.is_none() => {
+                    comma_pos = Some(i);
+                }
+                _ => {}
+            }
+        }
+        let close_rel = close_rel?;
+        let (name_slice, fallback_slice) = match comma_pos {
+            Some(cp) => (&rest[..cp], Some(rest[cp + 1..close_rel].trim())),
+            None => (&rest[..close_rel], None),
+        };
+        let var_name = name_slice.trim().to_ascii_lowercase();
+        if !var_name.starts_with("--") || visiting.iter().any(|v| v == &var_name) {
+            return None;
+        }
+        let expanded = match lookup_custom_prop_raw(&var_name, local_rule, rules) {
+            CustomPropLookup::Resolved(val) => {
+                visiting.push(var_name);
+                let res = expand_css_vars_inner(val, local_rule, rules, depth + 1, visiting);
+                visiting.pop();
+                res?
+            }
+            CustomPropLookup::Ambiguous => {
+                // Multi-theme or conflicting definitions: the browser will resolve one
+                // of those definitions (not the var() fallback), so refuse to guess.
+                return None;
+            }
+            CustomPropLookup::NotFound => {
+                let fb = fallback_slice?;
+                if fb.is_empty() {
+                    return None;
+                }
+                expand_css_vars_inner(fb, local_rule, rules, depth + 1, visiting)?
+            }
+        };
+        out.push_str(&expanded);
+        cursor = content_start + close_rel + 1;
+    }
+    Some(out)
+}
+
+fn expand_css_vars_in_value(
+    raw: &str,
+    local_rule: Option<&CssRuleSpan>,
+    rules: &[CssRuleSpan],
+) -> Option<String> {
+    let mut visiting = Vec::new();
+    expand_css_vars_inner(raw.trim(), local_rule, rules, 0, &mut visiting)
+}
+
+fn parse_color_with_rule_context(
+    raw: &str,
+    local_rule: Option<&CssRuleSpan>,
+    rules: &[CssRuleSpan],
+) -> Option<Rgba> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(c) = parse_any_color(Some(trimmed)) {
+        return Some(c);
+    }
+    if trimmed.to_ascii_lowercase().contains("var(") {
+        if let Some(expanded) = expand_css_vars_in_value(trimmed, local_rule, rules) {
+            if let Some(c) = parse_any_color(Some(&expanded)) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+fn parse_color_with_rules(raw: &str, rules: &[CssRuleSpan]) -> Option<Rgba> {
+    parse_color_with_rule_context(raw, None, rules)
+}
+
+fn resolve_gradient_decl_value<'a>(
+    raw: &'a str,
+    rule: &CssRuleSpan,
+    rules: &[CssRuleSpan],
+) -> Option<std::borrow::Cow<'a, str>> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("gradient(") {
+        return Some(std::borrow::Cow::Borrowed(raw));
+    }
+    if lower.contains("var(") {
+        let expanded = expand_css_vars_in_value(raw, Some(rule), rules)?;
+        if expanded.to_ascii_lowercase().contains("gradient(") {
+            return Some(std::borrow::Cow::Owned(expanded));
         }
     }
     None
@@ -2845,30 +3131,150 @@ fn element_own_bg_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option
     }
 }
 
+fn is_fullbleed_backdrop_sibling(sib: &StaticElement<'_>, rules: &[CssRuleSpan]) -> bool {
+    if !sib.children().is_empty() || !sib.text_content().trim().is_empty() {
+        return false;
+    }
+    let Some(cls) = sib.get_attribute("class") else {
+        return false;
+    };
+    let lower = cls.to_ascii_lowercase();
+    if lower.contains("grid") {
+        return false;
+    }
+    let mut has_abs = false;
+    let mut has_inset0 = false;
+    let mut has_opaque_backdrop_bg = false;
+    for tok in cls.split_whitespace() {
+        if tok == "absolute" || tok == "fixed" {
+            has_abs = true;
+        } else if tok == "inset-0" {
+            has_inset0 = true;
+        } else if tok.starts_with("opacity-0")
+            || tok.starts_with("opacity-5")
+            || tok.starts_with("opacity-10")
+            || tok.starts_with("opacity-15")
+            || tok.starts_with("opacity-20")
+            || tok.starts_with("opacity-[0.0")
+            || tok.starts_with("opacity-[0.1")
+            || tok.starts_with("opacity-[0.2")
+        {
+            return false;
+        } else if !tok.contains(':')
+            && (tok.starts_with("bg-gradient-to-")
+                || tok.starts_with("bg-linear-to-")
+                || tok.starts_with("bg-[linear-gradient(")
+                || tok.starts_with("bg-[radial-gradient(")
+                || tok.starts_with("bg-[url("))
+        {
+            has_opaque_backdrop_bg = true;
+        } else if let Some(spec) = tok.strip_prefix("bg-") {
+            if !tok.contains(':')
+                && !is_non_color_tw_bg_utility(spec)
+                && parse_tailwind_color_spec_with_rules(spec, rules)
+                    .is_some_and(|c| c.alpha_or_one() >= 0.6)
+            {
+                has_opaque_backdrop_bg = true;
+            }
+        }
+    }
+    has_abs && has_inset0 && has_opaque_backdrop_bg
+}
+
+/// Explicitly authored text color on `el` via Tailwind `text-*` class or inline
+/// `style="color: ..."` (ignoring UA default computed `rgb(0, 0, 0)`).
+fn element_authored_text_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option<Rgba> {
+    if let Some(style_attr) = el.get_attribute("style") {
+        for d in crate::css_spans::parse_inline_decls_spanned(style_attr, 0) {
+            if d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw) {
+                if let Some(c) = parse_color_with_rules(&d.value_raw, rules) {
+                    if c.alpha_or_one() >= 0.5 {
+                        return Some(c);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cls) = el.get_attribute("class") {
+        for tok in cls.split_whitespace() {
+            if tok.contains(':') {
+                continue;
+            }
+            if let Some(spec) = tok.strip_prefix("text-") {
+                if !matches!(
+                    spec,
+                    "transparent" | "current" | "inherit" | "left" | "center" | "right" | "justify"
+                        | "xs" | "sm" | "base" | "lg" | "xl" | "2xl" | "3xl" | "4xl" | "5xl" | "6xl" | "7xl" | "8xl" | "9xl"
+                        | "wrap" | "nowrap" | "balance" | "pretty" | "ellipsis" | "clip"
+                ) {
+                    if let Some(c) = parse_tailwind_color_spec_with_rules(spec, rules) {
+                        if c.alpha_or_one() >= 0.5 {
+                            return Some(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Resolve a **proven** opaque background color behind `el` for text readability checks.
-/// Returns `None` whenever an ancestor paints a gradient/image/unresolvable custom color
+/// Returns `None` whenever an ancestor paints a gradient/image/unresolvable custom color,
+/// an ancestor contains a full-bleed positioned backdrop sibling, the resolved background
+/// contradicts an explicitly authored ancestor ink color (e.g. `text-white` on `#ffffff`),
 /// or the background cannot be resolved (R8 #37: skip rather than guess).
 pub fn resolve_bg_for_text(
     el: &StaticElement<'_>,
     rules: &[CssRuleSpan],
 ) -> Option<Rgba> {
+    let mut resolved: Option<Rgba> = None;
+    let mut child_id = el.id();
     let mut cur = el.parent_element();
     while let Some(anc) = cur {
+        if anc
+            .children()
+            .iter()
+            .any(|sib| sib.id() != child_id && is_fullbleed_backdrop_sibling(sib, rules))
+        {
+            return None;
+        }
         match element_own_bg_probe(&anc, rules) {
-            AncBg::Solid(c) => return Some(c),
+            AncBg::Solid(c) => {
+                resolved = Some(c);
+                break;
+            }
             AncBg::Unresolved => return None,
             AncBg::None => {}
         }
+        child_id = anc.id();
         cur = anc.parent_element();
     }
-    let Some(parent) = el.parent_element() else {
-        return None;
+    let bg = match resolved {
+        Some(c) => c,
+        None => {
+            let parent = el.parent_element()?;
+            let info = resolve_background_info(&parent, None);
+            if info.unresolved {
+                return None;
+            }
+            info.color?
+        }
     };
-    let info = resolve_background_info(&parent, None);
-    if info.unresolved {
-        return None;
+    // Sanity check: if an explicitly authored ancestor ink color (e.g. `h2.text-white`)
+    // would be virtually invisible against `bg` (< 2.0:1), a non-ancestor backdrop layer
+    // is painting behind this section, so `bg` is not the true visual surface.
+    let mut anc_cur = el.parent_element();
+    while let Some(anc) = anc_cur {
+        if let Some(ink) = element_authored_text_color(&anc, rules) {
+            if contrast_ratio(&ink, &bg) < 2.0 {
+                return None;
+            }
+            break;
+        }
+        anc_cur = anc.parent_element();
     }
-    info.color
+    Some(bg)
 }
 
 fn element_explicit_text_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> Option<Rgba> {
@@ -3035,21 +3441,10 @@ fn extract_css_gradient_stops(
             if tok.eq_ignore_ascii_case("transparent") {
                 continue;
             }
-            if let Some(c) = parse_color_or_var_fallback(tok) {
+            if let Some(c) = parse_color_with_rule_context(tok, Some(rule), ctx.stylesheet_rules) {
                 if c.alpha_or_one() >= 0.5 {
                     out.push(c);
                     break;
-                }
-            }
-            if let Some(inner_var) = tok.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
-                let var_name = inner_var.split(',').next().unwrap_or("").trim();
-                if var_name.starts_with("--") {
-                    if let Some(resolved) = lookup_custom_prop_color(var_name, ctx) {
-                        if resolved.alpha_or_one() >= 0.5 {
-                            out.push(resolved);
-                            break;
-                        }
-                    }
                 }
             }
         }
@@ -3063,7 +3458,9 @@ fn extract_css_gradient_stops(
                 "--tw-gradient-from" | "--tw-gradient-via" | "--tw-gradient-to"
             ) {
                 for tok in split_shadow_tokens(d.value_raw.trim()) {
-                    if let Some(c) = parse_color_with_rules(tok, ctx.stylesheet_rules) {
+                    if let Some(c) =
+                        parse_color_with_rule_context(tok, Some(rule), ctx.stylesheet_rules)
+                    {
                         if c.alpha_or_one() >= 0.5 {
                             out.push(c);
                             break;
@@ -3074,19 +3471,6 @@ fn extract_css_gradient_stops(
         }
     }
     out
-}
-
-fn lookup_custom_prop_color(var_name: &str, ctx: &CssRewriteCtx<'_>) -> Option<Rgba> {
-    for r in ctx.stylesheet_rules {
-        for d in &r.decls {
-            if d.prop_lower == var_name {
-                if let Some(c) = parse_color_or_var_fallback(&d.value_raw) {
-                    return Some(c);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Choose the gradient stop with the **best** WCAG contrast against `bg` meeting
@@ -3172,7 +3556,7 @@ fn decide_css_gradient_fallback_color(
         .rev()
         .find(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw))
     {
-        if let Some(c) = parse_color_with_rules(&existing.value_raw, ctx.stylesheet_rules) {
+        if let Some(c) = parse_color_with_rule_context(&existing.value_raw, Some(rule), ctx.stylesheet_rules) {
             if c.alpha_or_one() >= 0.85
                 && resolved_bgs
                     .iter()
@@ -3186,13 +3570,13 @@ fn decide_css_gradient_fallback_color(
     let grad_val = rule
         .decls
         .iter()
-        .find(|d| {
+        .find_map(|d| {
             matches!(d.prop_lower.as_str(), "background" | "background-image")
-                && d.value_raw.to_ascii_lowercase().contains("gradient(")
+                .then(|| resolve_gradient_decl_value(&d.value_raw, rule, ctx.stylesheet_rules))
+                .flatten()
         })
-        .map(|d| d.value_raw.as_str())
-        .unwrap_or("");
-    let stops = extract_css_gradient_stops(rule, grad_val, ctx);
+        .unwrap_or_default();
+    let stops = extract_css_gradient_stops(rule, &grad_val, ctx);
 
     // Pick the gradient stop with the highest worst-case contrast across all matched
     // elements (meeting every element's contrast threshold) (#42, #57, R8 #37, #39).
@@ -3274,7 +3658,7 @@ fn another_rule_overrides_gradient_bg(
         }
         let sets_grad = other.decls.iter().any(|d| {
             matches!(d.prop_lower.as_str(), "background" | "background-image")
-                && d.value_raw.to_ascii_lowercase().contains("gradient(")
+                && resolve_gradient_decl_value(&d.value_raw, other, ctx.stylesheet_rules).is_some()
         });
         if !sets_grad {
             continue;
@@ -3312,9 +3696,16 @@ fn check_rule_gradient_text(
         return;
     }
     let has_grad = rule.decls.iter().any(|d| {
-        matches!(d.prop_lower.as_str(), "background" | "background-image")
-            && d.value_raw.to_ascii_lowercase().contains("gradient(")
-            && !gradient_stops_are_one_colour(&d.value_raw)
+        if !matches!(d.prop_lower.as_str(), "background" | "background-image") {
+            return false;
+        }
+        let Some(resolved) = resolve_gradient_decl_value(&d.value_raw, rule, ctx.stylesheet_rules)
+        else {
+            return false;
+        };
+        let expanded = expand_css_vars_in_value(&resolved, Some(rule), ctx.stylesheet_rules);
+        let check_str = expanded.as_deref().unwrap_or(resolved.as_ref());
+        !gradient_stops_are_one_colour(check_str)
     });
     if !has_grad {
         return;
@@ -3602,7 +3993,8 @@ fn check_rule_gradient_text(
                 }
             }
             "background" | "background-image"
-                if d.value_raw.to_ascii_lowercase().contains("gradient(") =>
+                if resolve_gradient_decl_value(&d.value_raw, rule, ctx.stylesheet_rules)
+                    .is_some() =>
             {
                 push_decl_delete(
                     ctx.file_source,
@@ -5046,9 +5438,132 @@ fn state_rule_would_equal_base(
     false
 }
 
+fn is_state_flag_class(clean_lower: &str) -> bool {
+    if clean_lower.starts_with("state-") {
+        return true;
+    }
+    if let Some(suffix) = clean_lower.strip_prefix("is-") {
+        return matches!(
+            suffix,
+            "active"
+                | "selected"
+                | "open"
+                | "opened"
+                | "expanded"
+                | "expand"
+                | "checked"
+                | "pressed"
+                | "focused"
+                | "focus"
+                | "current"
+                | "hovered"
+                | "hover"
+                | "dragging"
+                | "dragged"
+                | "target"
+                | "on"
+                | "enabled"
+                | "disabled"
+                | "highlight"
+                | "highlighted"
+                | "featured"
+                | "glow"
+                | "glowing"
+                | "lit"
+                | "hot"
+                | "live"
+                | "playing"
+                | "recording"
+                | "ghost"
+                | "pulse"
+                | "pulsing"
+                | "unread"
+                | "new"
+                | "error"
+                | "invalid"
+                | "warning"
+                | "warn"
+                | "success"
+                | "valid"
+                | "danger"
+                | "alert"
+                | "pending"
+                | "loading"
+        );
+    }
+    if let Some(suffix) = clean_lower.strip_prefix("has-") {
+        return matches!(
+            suffix,
+            "error"
+                | "errors"
+                | "invalid"
+                | "warning"
+                | "warn"
+                | "success"
+                | "focus"
+                | "focused"
+                | "active"
+                | "selected"
+                | "open"
+                | "glow"
+                | "highlight"
+                | "highlighted"
+                | "alert"
+                | "notification"
+                | "unread"
+        );
+    }
+    false
+}
+
+fn is_camelcase_state_modifier_suffix(suffix: &str) -> bool {
+    matches!(
+        suffix.to_ascii_lowercase().as_str(),
+        "ghost"
+            | "glow"
+            | "glowing"
+            | "neon"
+            | "active"
+            | "selected"
+            | "focus"
+            | "focused"
+            | "hover"
+            | "hovered"
+            | "open"
+            | "opened"
+            | "expanded"
+            | "checked"
+            | "pressed"
+            | "current"
+            | "highlight"
+            | "highlighted"
+            | "featured"
+            | "lit"
+            | "hot"
+            | "live"
+            | "on"
+            | "error"
+            | "invalid"
+            | "warning"
+            | "warn"
+            | "success"
+            | "danger"
+            | "disabled"
+            | "enabled"
+            | "dragging"
+            | "playing"
+            | "recording"
+            | "unread"
+            | "new"
+            | "pulse"
+            | "pulsing"
+            | "variant"
+    )
+}
+
 /// Returns `true` if `rule` is a state-flag, variant, or modifier selector (e.g.
-/// `[data-state="active"]`, `[data-variant=...]`, `[aria-selected="true"]`, `.is-*`,
-/// `.has-*`, BEM `--glow`/`--active`/`--ghost`, or a camelCase state modifier like
+/// `[data-state="active"]`, `[data-variant=...]`, `[aria-selected="true"]`, `.is-active`,
+/// `.has-error`, `.state-*`, BEM `--glow`/`--active`/`--ghost`, or a camelCase state modifier like
 /// `.panelInputGhost` overriding base `.panelInput` in the same stylesheet, R2 #1).
 fn selector_is_state_flag_or_variant(
     rule: &CssRuleSpan,
@@ -5080,15 +5595,12 @@ fn selector_is_state_flag_or_variant(
             .filter(|s| !s.is_empty())
             .collect();
         // Check EVERY segment (including ancestor qualifiers like `.menu.is-open .entry`)
-        // for `.is-*`, `.has-*`, `.state-*`, and BEM `--*` state/variant flags.
+        // for curated `.is-*` / `.has-*` / `.state-*` state flags and BEM `--*` variants.
         for seg in &segments {
             for cls in seg.split('.').skip(1) {
                 let clean = cls.split([':', '[']).next().unwrap_or("");
                 let clean_lower = clean.to_ascii_lowercase();
-                if clean_lower.starts_with("is-")
-                    || clean_lower.starts_with("has-")
-                    || clean_lower.starts_with("state-")
-                {
+                if is_state_flag_class(&clean_lower) {
                     return Some("state-flag class selector");
                 }
                 if let Some((_, modifier)) = clean_lower.split_once("--") {
@@ -5117,7 +5629,9 @@ fn selector_is_state_flag_or_variant(
             let clean = cls.split([':', '[']).next().unwrap_or("");
             // CamelCase state/modifier class overriding a base prefix class in the same
             // stylesheet (e.g. `.panelInputGhost` overriding `.panelInput` with only
-            // border/color/shadow declarations, R2 #1).
+            // border/color/shadow declarations, R2 #1). Require the suffix to be an
+            // actual state/variant modifier so child elements like `.heroTitle` over
+            // `.hero` are not falsely treated as state modifiers.
             let only_visual_overrides = !rule.decls.is_empty()
                 && rule.decls.iter().all(|d| {
                     matches!(
@@ -5149,6 +5663,7 @@ fn selector_is_state_flag_or_variant(
                                 && clean.len() > oc_clean.len()
                                 && clean.starts_with(oc_clean)
                                 && clean.as_bytes()[oc_clean.len()].is_ascii_uppercase()
+                                && is_camelcase_state_modifier_suffix(&clean[oc_clean.len()..])
                         })
                     })
                 };

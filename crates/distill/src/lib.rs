@@ -3580,4 +3580,149 @@ body { background: #ffffff; color: #111827; }
             "12px caption inside h1 must NOT receive <4.5:1 fallback color on white: {sc_out}"
         );
     }
+
+    #[test]
+    fn var_gradient_stops_and_narrowed_state_flag_scope() {
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+
+        // 1. Functional color wrappers (`hsl(var(--primary))`, `rgb(var(--c))`), chained vars,
+        //    and top-level gradient custom properties (`background-image: var(--hero-grad)`).
+        let var_grad_html = r#"<!doctype html><html><head><style>
+:root {
+  --background: 240 10% 4%;
+  --foreground: 220 20% 92%;
+  --brand-hue: 32 95% 55%;
+  --primary: var(--brand-hue);
+  --accent: 280 60% 60%;
+  --rgb-stop: 56 189 248;
+  --hero-grad: linear-gradient(135deg, rgb(var(--rgb-stop)), #6366f1);
+}
+body { background-color: hsl(var(--background)); color: hsl(var(--foreground)); }
+.text-gradient-warm {
+  background-clip: text;
+  color: transparent;
+  background-image: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--accent)));
+}
+.hero-var-grad {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  background-image: var(--hero-grad);
+}
+</style></head><body>
+  <h2>Not another <span class="text-gradient-warm">travel app</span></h2>
+  <h1><span class="hero-var-grad">Launch faster</span></h1>
+</body></html>"#;
+        let (vg_out, vg_res) = process_source(var_grad_html, "var-grad.html", "html", Some(&grad_only));
+        assert!(vg_res.changed, "var() gradients should resolve and repaint: {:?}", vg_res.skipped);
+        assert!(
+            !vg_out.contains("background-clip: text") && !vg_out.contains("var(--hero-grad)"),
+            "both var() gradient rules should be stripped cleanly: {vg_out}"
+        );
+        assert!(
+            vg_out.contains("color: #f9941f;") && vg_out.contains("color: #38bdf8;"),
+            "should repaint with contrast-checked resolved stops (#f9941f and #38bdf8): {vg_out}"
+        );
+
+        // 2. Theme-conflicted custom properties (`:root` vs `.dark`) must NOT guess a theme
+        //    and bake one theme's hex into dual-theme CSS.
+        let dual_theme_html = r#"<!doctype html><html><head><style>
+:root { --background: 0 0% 100%; --primary: 221 83% 53%; --accent: 280 60% 50%; }
+.dark { --background: 240 10% 4%; --primary: 32 95% 55%; --accent: 280 60% 70%; }
+body { background-color: #09090b; color: #f8fafc; }
+.dual-grad {
+  background-clip: text;
+  color: transparent;
+  background-image: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--accent)));
+}
+</style></head><body><h2><span class="dual-grad">Dual theme</span></h2></body></html>"#;
+        let (dt_out, dt_res) = process_source(dual_theme_html, "dual-theme.html", "html", Some(&grad_only));
+        assert!(
+            !dt_res.changed,
+            "dual-theme conflicted var() gradient must stay skipped instead of baking one theme's hex: {dt_out}"
+        );
+
+        // 3. Tailwind arbitrary `from-[hsl(var(--primary))]` and theme token `from-primary`
+        //    backed by `.text-primary { color: hsl(var(--primary)); }`.
+        let tw_var_html = r#"<!doctype html><html><head><style>
+:root { --primary: 32 95% 55%; --accent: 280 60% 60%; }
+body { background-color: #09090b; color: #f8fafc; }
+.text-primary { color: hsl(var(--primary)); }
+.text-accent { color: hsl(var(--accent)); }
+</style></head><body>
+  <h1><span class="bg-gradient-to-r from-primary to-accent bg-clip-text text-transparent">Theme token</span></h1>
+  <h2><span class="bg-gradient-to-r from-[hsl(var(--primary))] to-[hsl(var(--accent))] bg-clip-text text-transparent">Arbitrary var</span></h2>
+</body></html>"#;
+        let (tw_out, tw_res) = process_source(tw_var_html, "tw-var.html", "html", Some(&grad_only));
+        assert!(tw_res.changed, "Tailwind var() gradients should resolve and repaint: {:?}", tw_res.skipped);
+        assert!(
+            tw_out.contains("class=\"text-primary\"")
+                && tw_out.contains("class=\"text-[hsl(var(--primary))]\""),
+            "Tailwind var() gradients should select highest-contrast primary stop: {tw_out}"
+        );
+
+        // 4. Narrowed state-flag scope: structural/layout/lifecycle `.has-*`/`.is-*` classes
+        //    and non-state camelCase child parts (`.heroTitle` over `.hero`) must NOT be skipped,
+        //    while genuine interactive/emphasis state flags (`.is-highlight`, `.has-error`,
+        //    `.state-active`, `.panelInputGhost`) remain protected.
+        let narrow_flags_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.hero { background: #0d1117; }
+.heroTitle { color: #f8fafc; text-shadow: 0 0 26px rgba(56, 189, 248, 0.75); }
+.card.has-icon { border: 1px solid #30363d; box-shadow: 0 0 26px rgba(56, 189, 248, 0.65); }
+.panel.is-loaded { border: 1px solid #30363d; box-shadow: 0 0 26px rgba(168, 85, 247, 0.65); }
+.field.has-error { border: 1px solid #ef4444; box-shadow: 0 0 22px rgba(239, 68, 68, 0.65); }
+.tile.is-highlight { color: #ffe500; box-shadow: 0 0 28px rgba(255, 229, 0, 0.5); }
+.item.state-active { border: 1px solid #38bdf8; box-shadow: 0 0 24px rgba(56, 189, 248, 0.6); }
+</style></head><body>
+  <section class="hero"><h1 class="heroTitle">Title</h1></section>
+  <div class="card has-icon">Card</div>
+  <div class="panel is-loaded">Panel</div>
+  <div class="field has-error">Error</div>
+  <div class="tile is-highlight">12</div>
+  <div class="item state-active">Active</div>
+</body></html>"#;
+        let (nf_out, nf_res) = process_source(narrow_flags_html, "narrow-flags.html", "html", Some(&glow_only));
+        assert!(nf_res.changed, "non-state .has-icon/.is-loaded/.heroTitle glows should strip: {:?}", nf_res.skipped);
+        assert!(
+            !nf_out.contains("text-shadow: 0 0 26px rgba(56, 189, 248, 0.75)"),
+            ".heroTitle over .hero must NOT be misclassified as a state modifier: {nf_out}"
+        );
+        assert!(
+            !nf_out.contains("box-shadow: 0 0 26px rgba(56, 189, 248, 0.65)"),
+            ".card.has-icon must NOT be skipped as a state flag: {nf_out}"
+        );
+        assert!(
+            !nf_out.contains("box-shadow: 0 0 26px rgba(168, 85, 247, 0.65)"),
+            ".panel.is-loaded must NOT be skipped as a state flag: {nf_out}"
+        );
+        assert!(
+            nf_out.contains("box-shadow: 0 0 22px rgba(239, 68, 68, 0.65)")
+                && nf_out.contains("box-shadow: 0 0 28px rgba(255, 229, 0, 0.5)")
+                && nf_out.contains("box-shadow: 0 0 24px rgba(56, 189, 248, 0.6)"),
+            ".has-error, .is-highlight, and .state-active must remain protected: {nf_out}"
+        );
+
+        // 5. Full-bleed positioned dark backdrop sibling (`<div class="absolute inset-0 bg-gradient-to-br ...">`)
+        //    under a white `body` with `h2.text-white` must NOT resolve background to white and pick dark blue
+        //    `text-primary` on a dark section (`arbiproseller-app.vercel.app` regression).
+        let backdrop_html = r#"<!doctype html><html><head><style>
+:root { --background: 0 0% 100%; --primary: 221.2 83.2% 53.3%; }
+body { background-color: hsl(var(--background)); }
+.text-primary { color: hsl(var(--primary)); }
+</style></head><body>
+  <section class="relative overflow-hidden">
+    <div class="absolute inset-0 bg-gradient-to-br from-[#020617] to-[#1e1b4b]"></div>
+    <div class="relative z-10">
+      <h2 class="text-3xl font-bold text-white">What <span class="bg-gradient-to-r from-primary to-purple-400 bg-clip-text text-transparent">S.P.R.I.N.T.</span> Stands For</h2>
+    </div>
+  </section>
+</body></html>"#;
+        let (bd_out, bd_res) = process_source(backdrop_html, "backdrop.html", "html", Some(&grad_only));
+        assert!(
+            !bd_res.changed,
+            "full-bleed sibling backdrop contradicting body bg must skip instead of picking dark-on-dark text-primary: {bd_out}"
+        );
+    }
 }
