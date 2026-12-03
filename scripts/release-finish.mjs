@@ -3,9 +3,13 @@
  * The release workflow's last two steps (REN-2842), after pro.
  *
  *   node scripts/release-finish.mjs checksums --branch release/X.Y.Z --file skill/scripts/engine-checksums.txt
- *     GH_TOKEN: the impeccable-release app for pbakaus/impeccable (contents: write)
  *   node scripts/release-finish.mjs beta-pointer --version X.Y.Z --sha256 <universal.zip sha256>
- *     GH_TOKEN: the impeccable-release app for renaissance-geek-inc/impeccable-site (contents, pull requests: write)
+ *
+ * Both mint renewing impeccable-release app tokens from RELEASE_APP_ID and
+ * RELEASE_APP_PRIVATE_KEY (scripts/lib/app-token.mjs), scoped to the one
+ * repository each writes: pbakaus/impeccable (contents: write) for checksums,
+ * renaissance-geek-inc/impeccable-site (contents, pull requests: write;
+ * checks: read) for the pointer. A fixed GH_TOKEN works for short runs.
  *
  * checksums     commits this run's recorded engine-checksums.txt to the release
  *               branch, which never merges before promotion (REN-2897). Main
@@ -25,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
+import { releaseToken } from './lib/app-token.mjs';
 
 export const IMPECCABLE = 'pbakaus/impeccable';
 export const SITE = 'renaissance-geek-inc/impeccable-site';
@@ -136,11 +141,11 @@ async function main(argv) {
     const i = rest.indexOf(name);
     return i === -1 ? undefined : rest[i + 1];
   };
-  if (!process.env.GH_TOKEN) throw new Error('GH_TOKEN must be the impeccable-release app token');
-  const api = github(process.env.GH_TOKEN);
   if (command === 'checksums') {
+    const api = github(releaseToken(IMPECCABLE, { contents: 'write' }));
     await checksumsToReleaseBranch(api, { branch: value('--branch') ?? '', text: fs.readFileSync(value('--file'), 'utf8') });
   } else if (command === 'beta-pointer') {
+    const api = github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' }));
     const version = value('--version');
     if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('--version X.Y.Z');
     await moveBetaPointer(api, { version, sha256: value('--sha256') ?? '', ticket: value('--ticket') });

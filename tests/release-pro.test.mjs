@@ -6,7 +6,9 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { releasePro, pinEngine, NeedsPerson, BUMP_FILES } from '../scripts/release-pro.mjs';
+import { generateKeyPairSync, createVerify } from 'node:crypto';
+import { releasePro, pinEngine, proRelease, github, NeedsPerson, BUMP_FILES } from '../scripts/release-pro.mjs';
+import { appTokenSource } from '../scripts/lib/app-token.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -14,8 +16,8 @@ const enc = (s) => Buffer.from(s).toString('base64');
 const manifest = (sha) => ({ content: enc(`impeccable = { git = "https://github.com/pbakaus/impeccable", rev = "${sha}" }\n`) });
 
 /** A fake pristine. `opts` shape the bump PR, its checks and the Pro runs. */
-function fakePristine({ mergeQueue = false, publishJob = 'success', mainPins = OLD, draft = false, files = ['rules/Cargo.toml', 'rules/Cargo.lock', 'src/engine/pkg/engine_bg.wasm'], checks = 'success', pro = { staging: 'success', production: 'success' } } = {}) {
-  const state = { main: mainPins, pr: null, calls: [], runs: [], nextRun: 100 };
+function fakePristine({ runId = true, pushDuringQueue = false, mergeQueue = false, publishJob = 'success', mainPins = OLD, draft = false, files = ['rules/Cargo.toml', 'rules/Cargo.lock', 'src/engine/pkg/engine_bg.wasm'], checks = 'success', pro = { staging: 'success', production: 'success' } } = {}) {
+  const state = { main: mainPins, pr: null, calls: [], runs: [], others: [], nextRun: 100 };
   const api = async (method, route, body) => {
     state.calls.push(`${method} ${route.split('?')[0]}`);
     const contents = route.match(/\/contents\/(.+)\?ref=(.+)$/);
@@ -34,7 +36,14 @@ function fakePristine({ mergeQueue = false, publishJob = 'success', mainPins = O
     if (method === 'GET' && route.endsWith('/pulls/42')) return { ...state.pr, state: state.merged ? 'closed' : 'open', merged: !!state.merged };
     if (method === 'POST' && route === '/graphql') {
       assert.equal(body.variables.id, 'PR_42');
+      assert.match(body.query, /expectedHeadOid: \$head/);
+      state.enqueuedHead = body.variables.head;
       state.enqueued = true;
+      if (pushDuringQueue) {
+        // Someone pushed to engine-bump after the checks: the queue must not take it.
+        state.pr = { ...state.pr, head: { sha: 'd'.repeat(40) } };
+        return { data: {} };
+      }
       state.merged = true;
       state.main = SHA;
       return { data: {} };
@@ -57,14 +66,17 @@ function fakePristine({ mergeQueue = false, publishJob = 'success', mainPins = O
     if (method === 'POST' && route.endsWith('/cli-pro-release.yml/dispatches')) {
       // Production refuses unless main pins the engine commit (pristine's own check).
       const conclusion = body.inputs.target === 'production' && state.main !== SHA ? 'failure' : pro[body.inputs.target];
-      state.runs.push({ id: state.nextRun++, target: body.inputs.target, conclusion });
-      return null;
+      // Someone else's run on pristine main lands first, with a lower id.
+      state.others.push({ id: state.nextRun++, target: 'other', conclusion: 'success' });
+      const id = state.nextRun++;
+      state.runs.push({ id, target: body.inputs.target, conclusion });
+      return runId ? { workflow_run_id: id, run_url: `api/run/${id}`, html_url: `run/${id}` } : null;
     }
     const jobs = route.match(/\/actions\/runs\/(\d+)\/jobs/);
     if (method === 'GET' && jobs) return { jobs: [{ name: 'resolve', conclusion: 'success' }, { name: 'publish', conclusion: publishJob }] };
     const run = route.match(/\/actions\/runs\/(\d+)$/);
     if (method === 'GET' && run) {
-      const r = state.runs.find((x) => x.id === Number(run[1]));
+      const r = [...state.runs, ...state.others].find((x) => x.id === Number(run[1]));
       return { status: 'completed', conclusion: r.conclusion, html_url: `run/${r.id}/${r.target}` };
     }
     throw new Error(`unexpected ${method} ${route}`);
@@ -122,6 +134,50 @@ describe('release pro step', () => {
     assert.equal(state.enqueued, true);
     assert.equal(state.bumpInputs.ticket, 'REN-2897');
     assert.deepEqual(state.runs.map((r) => r.target), ['staging', 'production']);
+  });
+
+  it('gates on the run its own dispatch started, not an earlier foreign one', async () => {
+    const { api, state } = fakePristine({ mainPins: SHA, pro: { staging: 'failure', production: 'success' } });
+    await assert.rejects(releasePro(api, { engine: '4.14.0', sha: SHA, ...quick }), /staging Pro release failed/);
+    assert.ok(state.calls.every((c) => !c.endsWith(`/actions/runs/${state.others[0].id}`)), 'never reads the foreign run');
+  });
+
+  it('a dispatch that names no run stops for a person', async () => {
+    const { api } = fakePristine({ mainPins: SHA, runId: false });
+    await assert.rejects(proRelease(api, '4.14.0', 'staging', quick), (e) => e instanceof NeedsPerson && /no run id/.test(e.message));
+  });
+
+  it('the merge queue takes only the checked head, and a later push stops for a person', async () => {
+    const { api, state } = fakePristine({ mergeQueue: true, pushDuringQueue: true });
+    await assert.rejects(pinEngine(api, SHA, quick), (e) => e instanceof NeedsPerson && /changed after it was checked/.test(e.message));
+    assert.equal(state.enqueuedHead, 'c'.repeat(40));
+  });
+
+  it('renews the app token before it expires, and signs the JWT with the app key', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    let clock = Date.parse('2026-12-02T00:00:00Z');
+    const minted = [];
+    const request = async (url, init) => {
+      const jwt = init.headers.authorization.replace('Bearer ', '');
+      const [h, p, sig] = jwt.split('.');
+      assert.ok(createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(sig, 'base64url')));
+      assert.equal(JSON.parse(Buffer.from(p, 'base64url')).iss, '123');
+      if (url.endsWith('/repos/renaissance-geek-inc/pristine/installation')) return new Response(JSON.stringify({ id: 9 }));
+      assert.ok(url.endsWith('/app/installations/9/access_tokens'));
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body, { repositories: ['pristine'], permissions: { checks: 'read' } });
+      minted.push(`tok${minted.length}`);
+      return new Response(JSON.stringify({ token: minted.at(-1), expires_at: new Date(clock + 3_600_000).toISOString() }));
+    };
+    const token = appTokenSource({ appId: 123, privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }), repo: 'renaissance-geek-inc/pristine', permissions: { checks: 'read' }, request, now: () => clock });
+    const seen = [];
+    const api = github(token, { request: async (_url, init) => { seen.push(init.headers.authorization); return new Response('{}'); } });
+    await api('GET', '/x');
+    clock += 30 * 60_000;
+    await api('GET', '/x');
+    clock += 25 * 60_000;
+    await api('GET', '/x');
+    assert.deepEqual(seen, ['Bearer tok0', 'Bearer tok0', 'Bearer tok1']);
   });
 
   it('a successful run without a successful publish job does not count', async () => {

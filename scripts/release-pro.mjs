@@ -5,8 +5,12 @@
  *
  *   node scripts/release-pro.mjs --engine X.Y.Z --sha <engine-v commit>
  *
- * GH_TOKEN is the impeccable-release GitHub App's token for
- * renaissance-geek-inc/pristine (actions, contents, pull requests: write).
+ * RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY: the impeccable-release GitHub
+ * App, from which the script mints its own installation tokens for
+ * renaissance-geek-inc/pristine (actions, contents, pull requests: write;
+ * checks: read) and renews them, since the waits below outlast the one hour a
+ * token lives (scripts/lib/app-token.mjs). A fixed GH_TOKEN works for runs
+ * shorter than that.
  *
  * 1. Pin: unless pristine main already pins the commit, dispatch pristine's
  *    engine-bump.yml with rev=<commit>; it opens (or updates) the bump PR on
@@ -26,6 +30,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseToken } from './lib/app-token.mjs';
 
 export const PRISTINE = 'renaissance-geek-inc/pristine';
 export const BUMP_BRANCH = 'engine-bump';
@@ -35,12 +40,18 @@ const PIN_FILES = ['rules/Cargo.toml', 'rules/pro-cli/Cargo.toml'];
 
 export class NeedsPerson extends Error {}
 
-/** A GitHub REST client over fetch; `request` is injectable for tests. */
+export const PRISTINE_PERMISSIONS = { actions: 'write', contents: 'write', pull_requests: 'write', checks: 'read' };
+
+/**
+ * A GitHub REST client over fetch. `token` is a string or a function that
+ * returns one (a renewing app token); `request` is injectable for tests.
+ */
 export function github(token, { request = fetch, base = 'https://api.github.com' } = {}) {
   return async (method, route, body) => {
+    const bearer = typeof token === 'function' ? await token() : token;
     const res = await request(`${base}${route}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'impeccable-release' },
+      headers: { authorization: `Bearer ${bearer}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'impeccable-release' },
       body: body ? JSON.stringify(body) : undefined,
     });
     if (res.status === 204) return null;
@@ -102,12 +113,15 @@ export async function mergeOrEnqueue(api, repo, pr, { log = console.log, sleep, 
   } catch (e) {
     if (e.status !== 405 && e.status !== 422) throw e;
     if (!/merge queue/i.test(e.message)) throw new NeedsPerson(`${repo}#${pr.number} can't be merged by the release app: ${e.message}`);
-    const res = await api('POST', '/graphql', { query: 'mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }', variables: { id: pr.node_id } });
+    // expectedHeadOid: the queue takes exactly the head that was checked; a
+    // push to the branch since then makes GitHub refuse the entry.
+    const res = await api('POST', '/graphql', { query: 'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } } }', variables: { id: pr.node_id, head: pr.head.sha } });
     if (res?.errors?.length) throw new NeedsPerson(`${repo}#${pr.number} couldn't join the merge queue: ${res.errors.map((x) => x.message).join('; ')}`);
     log(`→ ${repo}#${pr.number} is in the merge queue`);
   }
   await until(`${repo}#${pr.number} to merge`, async () => {
     const cur = await api('GET', `/repos/${repo}/pulls/${pr.number}`);
+    if (cur.head?.sha && cur.head.sha !== pr.head.sha) throw new NeedsPerson(`${repo}#${pr.number} changed after it was checked (head ${cur.head.sha}, checked ${pr.head.sha})`);
     if (cur.state === 'closed' && !cur.merged) throw new NeedsPerson(`${repo}#${pr.number} was closed without merging`);
     return cur.merged;
   }, { timeoutMs: 90 * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
@@ -155,16 +169,14 @@ export async function pinEngine(api, sha, { ticket, log = console.log, sleep, no
 
 /** Step 2: one cli-pro-release run for `target`, dispatched and waited on. */
 export async function proRelease(api, engine, target, { log = console.log, sleep, now = Date.now, minutes = 1 } = {}) {
-  const runsRoute = `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/runs?event=workflow_dispatch&branch=main&per_page=20`;
-  // The run this dispatch starts is the one that did not exist before it.
-  const before = new Set((await api('GET', runsRoute)).workflow_runs.map((r) => r.id));
-  await api('POST', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/dispatches`, { ref: 'main', inputs: { mode: 'release', engine, target } });
-  log(`→ dispatched pristine cli-pro-release.yml engine=${engine} target=${target}`);
+  // The dispatch answers with the id of the run it started, so the gate below
+  // reads this run and no other (a run someone else dispatched meanwhile can
+  // name another engine or target). No id means it can't tell: a person checks.
+  const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/dispatches`, { ref: 'main', inputs: { mode: 'release', engine, target } });
+  const id = started?.workflow_run_id;
+  if (!Number.isInteger(id)) throw new NeedsPerson(`pristine's cli-pro-release.yml dispatch for ${target} returned no run id, so the release can't tell which run is its own: check the run on pristine, then rerun this job`);
+  log(`→ dispatched pristine cli-pro-release.yml engine=${engine} target=${target}: ${started.html_url ?? id}`);
   const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
-  const id = await until(`the ${target} Pro release run to start`, async () => {
-    const fresh = (await api('GET', runsRoute)).workflow_runs.filter((r) => !before.has(r.id));
-    return fresh.length ? Math.min(...fresh.map((r) => r.id)) : null;
-  }, opts(10));
   const run = await until(`the ${target} Pro release run to finish`, async () => {
     const r = await api('GET', `/repos/${PRISTINE}/actions/runs/${id}`);
     return r.status === 'completed' ? r : null;
@@ -195,8 +207,7 @@ async function main(argv) {
   const ticket = value('--ticket');
   if (ticket !== undefined && !/^REN-\d+$/.test(ticket)) throw new Error('--ticket must be a REN id');
   if (!/^\d+\.\d+\.\d+$/.test(engine ?? '') || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('usage: release-pro.mjs --engine X.Y.Z --sha <40-hex commit>');
-  if (!process.env.GH_TOKEN) throw new Error('GH_TOKEN must be the impeccable-release app token for renaissance-geek-inc/pristine');
-  await releasePro(github(process.env.GH_TOKEN), { engine, sha, ticket });
+  await releasePro(github(releaseToken(PRISTINE, PRISTINE_PERMISSIONS)), { engine, sha, ticket });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

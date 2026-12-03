@@ -476,20 +476,13 @@ jobs:
 
       # pro (REN-2844): pristine pins the engine commit, then its Pro build is
       # published to staging, then production, before the beta pointer moves.
-      - name: Token for pristine (impeccable-release app)
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: renaissance-geek-inc
-          repositories: pristine
-          permission-actions: write
-          permission-contents: write
-          permission-pull-requests: write
+      # The cross-repository steps mint their own impeccable-release app tokens,
+      # one repository each, and renew them: an installation token lives an
+      # hour and these steps can wait longer (scripts/lib/app-token.mjs).
       - name: Pin the engine in pristine and publish its Pro build
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set +e
           node scripts/release-pro.mjs --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
@@ -504,19 +497,10 @@ jobs:
           exit "$code"
 
       # beta-pointer: only after Pro, so nobody is offered a version whose Pro build 404s.
-      - name: Token for impeccable-site (impeccable-release app)
-        id: site
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: renaissance-geek-inc
-          repositories: impeccable-site
-          permission-contents: write
-          permission-pull-requests: write
       - name: Move the beta pointer
         env:
-          GH_TOKEN: ${{ steps.site.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           beta="$(npm view impeccable@beta version)"
@@ -528,18 +512,10 @@ jobs:
 
       # checksums: onto the release branch, which merges only at promotion
       # (REN-2843); main keeps the checksums for the engine it pins.
-      - name: Token for this repository (impeccable-release app)
-        id: self
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: pbakaus
-          repositories: impeccable
-          permission-contents: write
       - name: Record the engine checksums on the release branch
         env:
-          GH_TOKEN: ${{ steps.self.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: node scripts/release-finish.mjs checksums --branch "$GITHUB_REF_NAME" --file skill/scripts/engine-checksums.txt
       - name: Released to beta
         run: |
