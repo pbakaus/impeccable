@@ -525,6 +525,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.equal(await shown(), 'One');
     assert.equal(await page.evaluate(() => window.ran), undefined, 'rendered through the sanitizer');
     assert.deepEqual(w.lastState().versions, [{ id: 'v1', n: 1 }, { id: 'v2', n: 2 }]);
+    assert.equal(w.lastState().drawing, undefined, 'the draw is done: Loop leaves working');
     const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 1, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
     await cmd('version', { variantId: 'v2' });
     await tick(50);

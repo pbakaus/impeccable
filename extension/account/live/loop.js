@@ -124,7 +124,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     const ownerGen = owner?.tabId === tabId && owner.docId === docId ? owner.ownerGen : null;
     post({
       type: 'state', conn: conn.n, origin, tabId, docId, selGen, rev, ownerGen, tabLabel, mode, ...(pick ? { pick } : {}),
-      ...(drawing && drawing.docId === docId ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : {}),
+      // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
+      ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : {}),
       versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: false, engine: 'designer', designerConnected: true,
       capabilities: { instant: false, voice: false, designer: true, notes: false },
     });
@@ -204,7 +205,11 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       if (!at || m.drawId !== at.drawId || !owns(at.tabId, at.docId) || snap?.selGen !== at.selGen) return;
       const variants = Array.isArray(m.variants) ? m.variants.slice(0, VARIANTS_MAX) : [];
       const ok = variants.filter((v) => str(v?.id, 64) && Number.isInteger(v.n) && str(v.html, VARIANT_MAX) && (v.css === undefined || str(v.css, VARIANT_MAX)));
-      if (ok.length) await toPill(at.tabId, at.docId, owner.ownerGen, { versions: { drawId: at.drawId, variants: ok.map(({ id, n: vn, html, css }) => ({ id, n: vn, html, css: css ?? '' })) } });
+      if (!ok.length) return;
+      // The draw is done: the next state says so (no drawing), with the versions the pill reports.
+      at.done = true;
+      await toPill(at.tabId, at.docId, owner.ownerGen, { versions: { drawId: at.drawId, variants: ok.map(({ id, n: vn, html, css }) => ({ id, n: vn, html, css: css ?? '' })) } });
+      sendState();
       return;
     }
     if (m.type === 'drawRefused') {
