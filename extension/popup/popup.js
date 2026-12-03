@@ -203,6 +203,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.action === 'scan-failed') {
     clearScan();
     failed = true;
+    tooBig = msg.tooBig === true;
     btnScan.disabled = false;
     showLine(msg.message || 'Couldn’t scan this page.');
     show();

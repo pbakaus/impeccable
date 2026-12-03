@@ -158,6 +158,11 @@
         const inner = walk(rule.cssRules, hidden);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
+      } else if (globalThis.CSSLayerBlockRule && rule instanceof CSSLayerBlockRule) {
+        // A cascade layer (Tailwind v4 puts everything in one) keeps its styles: its name only when it is a plain one.
+        if (rule.name && !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(rule.name)) continue;
+        const inner = walk(rule.cssRules, hidden);
+        if (inner.length) out.push(`@layer${rule.name ? ` ${rule.name}` : ''} { ${inner.join('\n')} }`);
       }
       // Everything else (@import, @font-face, @layer statements, keyframes…) stays behind.
     }

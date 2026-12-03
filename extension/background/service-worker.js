@@ -194,7 +194,7 @@ function reportScanFailure(tabId, raw, scanId) {
   const message = tooBig ? TOO_BIG_LINE : raw;
   Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message, scanTooBig: tooBig });
   updateBadge(tabId);
-  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message }).catch(() => {});
+  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
 async function sendScanToTab(tabId) {

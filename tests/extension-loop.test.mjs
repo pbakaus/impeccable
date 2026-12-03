@@ -444,9 +444,10 @@ describe('Live via Loop: what leaves the extension', () => {
       .icon { background-image: url("data:image/png;base64,${'A'.repeat(100)}"); }
       .big { background-image: url("data:image/png;base64,${'A'.repeat(9000)}"); }
       .js { background: url("javascript:alert(1)"); }
-      @media (max-width: 600px) { .hero { padding: 8px; } }`));
+      @media (max-width: 600px) { .hero { padding: 8px; } }
+      @layer utilities { .p-4 { padding: 16px; } }`));
     for (const gone of ['evil.test', 'sig=123', '#f', 'hunter2', 'u-881', 'javascript']) assert.ok(!css.includes(gone), `${gone} left: ${css}`);
-    for (const kept of ['https://cdn.test/bg.png', 'color: rgb(20, 20, 20)', '.name { font-weight: 600; }', 'data:image/png;base64,AAAA', '@media (max-width: 600px)']) assert.ok(css.includes(kept), `${kept} missing: ${css}`);
+    for (const kept of ['https://cdn.test/bg.png', 'color: rgb(20, 20, 20)', '.name { font-weight: 600; }', 'data:image/png;base64,AAAA', '@media (max-width: 600px)', '@layer utilities { .p-4 { padding-top: 16px']) assert.ok(css.includes(kept), `${kept} missing: ${css}`);
     assert.ok(!css.includes('A'.repeat(9000)), 'a data: image past 8 KB is dropped');
   });
 
@@ -590,6 +591,9 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['remove', null, null]);
     assert.ok(keep.element.html.includes('<h1>Plans</h1>') && !keep.element.html.includes('hunter2'), keep.element.html);
     const hero = () => page.evaluate(() => [ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm'), getComputedStyle(document.querySelector('#hero')).display]);
+    assert.deepEqual(await hero(), [true, 'block']);
+    // An answer carrying another pick's selection hides nothing.
+    await direct({ ownerGen: 2, keepAck: { op: 'remove', selGen: w.lastState().selGen - 1, outcome: 'sent' } });
     assert.deepEqual(await hero(), [true, 'block']);
     await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'sent' });
     await tick(50);

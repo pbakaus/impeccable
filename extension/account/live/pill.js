@@ -277,7 +277,9 @@
   }
 
   function stop() {
-    if (LP) dropDraw(); else send({ stop: true });
+    // Instant's request stops whoever owns the tab; the designer's draw is Loop's to cancel.
+    if (LP) dropDraw();
+    if (port || !LP) send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
@@ -590,7 +592,7 @@
       versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
       // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
-      ...(LP?.engine === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
+      ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
     };
   }
 
@@ -604,7 +606,7 @@
   }
 
   /** The versions' ids as Loop knows them: the designer's own, or Instant's, named by its draw and number. */
-  const ids = () => (LP?.engine === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
+  const ids = () => (LP?.drewWith === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
 
   /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
   function dropDraw() {
@@ -636,6 +638,7 @@
     clearInterval(leaseTimer);
     const designer = LP.drawId || LP.ids.length;
     LP = null;
+    if (port && (S.mode === 'working' || S.streaming)) send({ stop: true });
     // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
     // comes back where the person can ask again.
     if (designer || S.mode === 'working' || S.mode === 'ready') {
@@ -651,6 +654,7 @@
   function loopDraw(steer) {
     if (!S.el || !S.pick) return 'stale';
     dropDraw();
+    LP.drewWith = 'designer';
     S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
     set('working');
@@ -678,8 +682,9 @@
   }
 
   /** The destination's answer to a removal: refused, the element stays as it was; else it collapses, and the line says where it went. */
-  function removed(outcome) {
-    if (!LP?.removing || !S.el) return;
+  function removed(outcome, atGen) {
+    // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
+    if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
     LP.removing = false;
     if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
     draw();
@@ -709,18 +714,20 @@
       if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
       // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
       const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
-      LP.removing = true;
+      LP.removing = selGen;
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
     if (cmd.kind === 'steer' && LP.engine === 'instant') {
       if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
+      LP.drewWith = 'instant';
       void go(null, String(cmd.text).trim());
       return { outcome: 'done' };
     }
     if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
     if (cmd.kind === 'letGo') {
       dropDraw();
+      if (port) send({ stop: true });
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
       L.render.restore();
       set('picking');
@@ -735,12 +742,12 @@
       draw();
       return { outcome: 'done' };
     }
-    if (cmd.kind === 'keep' && LP.engine === 'instant') {
+    if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
       // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
       if (!at || S.mode !== 'ready') return { outcome: 'stale' };
       S.cur = at; showCurrent();
       const v = S.versions[at - 1];
-      const out = O().element(v.raw.html, v.raw.css, { secret: inSecret(), hidden: secretNames() });
+      const out = O().element(v.html, v.css, { secret: inSecret(), hidden: secretNames() });
       S.line = 'Sent to your designer';
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
@@ -772,7 +779,7 @@
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
-    else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome); reply({}); }
+    else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
     else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
     else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
     else reply({});

@@ -47,8 +47,11 @@ export function hostFor(issuer) {
 export async function cropShot(shot, rect, viewport) {
   const bitmap = await createImageBitmap(await (await fetch(shot)).blob());
   const scale = bitmap.width / viewport.w;
-  const x = Math.max(0, Math.floor(rect.x * scale)), y = Math.max(0, Math.floor(rect.y * scale));
-  const w = Math.min(bitmap.width - x, Math.ceil(rect.w * scale)), h = Math.min(bitmap.height - y, Math.ceil(rect.h * scale));
+  // Only the part of the element on screen: one scrolled half out is cropped to its visible half.
+  const left = Math.max(0, rect.x), top = Math.max(0, rect.y);
+  const right = Math.min(viewport.w, rect.x + rect.w), bottom = Math.min(viewport.h, rect.y + rect.h);
+  const x = Math.floor(left * scale), y = Math.floor(top * scale);
+  const w = Math.min(bitmap.width - x, Math.ceil((right - left) * scale)), h = Math.min(bitmap.height - y, Math.ceil((bottom - top) * scale));
   if (w <= 0 || h <= 0) return null;
   const canvas = new OffscreenCanvas(w, h);
   canvas.getContext('2d').drawImage(bitmap, x, y, w, h, 0, 0, w, h);
@@ -236,7 +239,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       const at = drawing;
       if (!at || m.drawId !== at.drawId || !owns(at.tabId, at.docId) || snap?.selGen !== at.selGen) return;
       const variants = Array.isArray(m.variants) ? m.variants.slice(0, VARIANTS_MAX) : [];
-      const ok = variants.filter((v) => str(v?.id, 64) && Number.isInteger(v.n) && str(v.html, VARIANT_MAX) && (v.css === undefined || str(v.css, VARIANT_MAX)));
+      const ok = variants.filter((v) => str(v?.id, 64) && Number.isInteger(v.n) && typeof v.html === 'string' && (v.css === undefined || typeof v.css === 'string') && bytes({ html: v.html, css: v.css ?? '' }) <= VARIANT_MAX);
       if (!ok.length) return;
       // The draw is done: the next state says so (no drawing), with the versions the pill reports.
       at.done = true;
@@ -254,7 +257,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       if (!kept || !['sent', 'applied', 'refused'].includes(m.outcome)) return;
       if (m.outcome !== 'sent') keeps.delete(m.txId);
       // Only to the ownership and draw it was sent under: a Keep of another ownership says nothing to this one.
-      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, ...(kept.op ? { op: kept.op } : {}), outcome: m.outcome } });
+      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, ...(kept.op ? { op: kept.op } : {}), ...(kept.selGen !== undefined ? { selGen: kept.selGen } : {}), outcome: m.outcome } });
     }
   }
 
@@ -305,7 +308,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
         const element = answer.element;
         if (!element || typeof element.html !== 'string' || bytes(element) > DRAW_MAX) return 'refused';
         const txId = uuid();
-        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'remove' });
+        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'remove', selGen: snap.selGen });
         const source = snap.pick?.source ?? null;
         queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, op: 'remove', drawId: null, variantId: null, element: { name: String(element.name ?? '').slice(0, 120), html: element.html, css: String(element.css ?? '') }, source }); });
       }
