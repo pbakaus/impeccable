@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "stdout": "",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[impeccable@1] Design hook findings requiring review in src/a.css (1 issue(s)):\\n- L1 [design-system-color] Color outside DESIGN.md. A literal color is outside the DESIGN.md palette and sidecar tonal ramps. This may be legitimate, but it should be an intentional design-system addition rather than drift. If intentional: `ignore-value design-system-color '#ff00aa'`.\\n\\nFix real issues. For false positives or intentional exceptions, run `<HOOK_ADMIN_CMD> ignore-value <rule> \\\"<value>\\\" --reason \\\"<why>\\\"` (use `\\\"*\\\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.\\n\\n[impeccable@1] DESIGN.md is newer than .impeccable/design.json. Run /impeccable document to refresh the design-system sidecar.\"}}",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[impeccable@1] Design hook findings requiring review in src/b.css (1 issue(s)):\\n- L1 [design-system-color] Color outside DESIGN.md. A literal color is outside the DESIGN.md palette and sidecar tonal ramps. This may be legitimate, but it should be an intentional design-system addition rather than drift. If intentional: `ignore-value design-system-color '#ee11bb'`.\\n\\nFix real issues, suppress false positives via `ignore-value`, or note why left.\"}}",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    }
+  ],
+  "files": {
+    ".impeccable/config.json": "{\"detector\":{\"advisoryRules\":\"include\"}}\n",
+    ".impeccable/design.json": "{}\n",
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/pipeline/token-pairing.ts\":{\"editCount\":1,\"findings\":[]},\"<WS>/tests/hillclimb.test.ts\":{\"editCount\":1,\"findings\":[]},\"<WS>/src/a.css\":{\"editCount\":1,\"findings\":[\"design-system-color:#ff00aa#1\"]},\"<WS>/src/b.css\":{\"editCount\":1,\"findings\":[\"design-system-color:#ee11bb#1\"]}},\"designNoteShown\":true,\"footerShown\":true,\"reportedFindings\":[\"6e140b0fb31dda07e0e19896d37c45b68087d0e7cc9ad46dc26b08627cf1f53f\",\"6ca95c7c8f2aeb197f18970211995a9c95c03768b79b0b4b5de6bdd6bae3d33a\"]}}}"
+  }
+}

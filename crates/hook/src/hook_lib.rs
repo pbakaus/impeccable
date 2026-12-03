@@ -385,7 +385,7 @@ pub fn resolve_stop_cwd(rt: &Runtime, session_cwd: &str, session_id: &str) -> St
     let mut dir = session_cwd.to_string();
     let home = rt.resolve(&[&rt.homedir()]);
     while dir != home {
-        if !touched_files(&read_cache(&dir), session_id).is_empty() {
+        if !edited_files(&read_cache(&dir), session_id).is_empty() {
             return dir;
         }
         let parent = jsp::dirname(&dir);
@@ -943,9 +943,42 @@ pub fn touched_files(cache: &Cache, session_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Files THIS session actually edited (excluding companion stylesheets only
+/// co-scanned alongside another file's edit).
+pub fn edited_files(cache: &Cache, session_id: &str) -> Vec<String> {
+    sessions(cache)
+        .and_then(|s| s.get(session_id))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("files"))
+        .and_then(Value::as_object)
+        .map(|f| {
+            f.iter()
+                .filter(|(_, entry)| {
+                    !entry
+                        .as_object()
+                        .and_then(|o| o.get("coScanned"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Marks a companion file that was co-scanned during another file's edit.
+/// Never overwrites a file this session has already edited directly.
+pub fn mark_co_scanned(cache: &mut Cache, session_id: &str, file_path: &str) {
+    let entry = ensure_file(cache, session_id, file_path);
+    if entry.get("editCount").and_then(Value::as_f64).unwrap_or(0.0) == 0.0 {
+        entry.insert("coScanned".into(), Value::Bool(true));
+    }
+}
+
 /// JS: bumpEditCount(cache, sessionId, filePath)
 pub fn bump_edit_count(cache: &mut Cache, session_id: &str, file_path: &str) -> f64 {
     let entry = ensure_file(cache, session_id, file_path);
+    entry.remove("coScanned");
     let count = entry
         .get("editCount")
         .and_then(Value::as_f64)
@@ -1147,6 +1180,84 @@ pub fn remember_findings(
         Value::Array(unique.into_iter().map(Value::String).collect()),
     );
     ensure_session(cache, session_id).insert("updatedAt".into(), now_value());
+}
+
+/// Stable per-session finding identity: `(project_relative_file, rule, normalized_snippet)`
+/// hashed with SHA-256 so a given finding is reported at most once per session
+/// without leaking source snippets into cache files, while remaining
+/// deterministic across checkouts and temp workspaces.
+pub fn reported_finding_key(rt: &Runtime, project_cwd: &str, file_path: &str, f: &Finding) -> String {
+    use sha2::{Digest, Sha256};
+    let rel = relativize(rt, file_path, project_cwd);
+    let rule = normalize_ignore_rule(&f.antipattern);
+    let (uncounted, _) = impeccable_core::checks::rules::split_more_count(&f.snippet);
+    let snippet = collapse_ws(js::trim(&uncounted));
+    let mut h = Sha256::new();
+    h.update(rel.as_bytes());
+    h.update(b"\0");
+    h.update(rule.as_bytes());
+    h.update(b"\0");
+    h.update(snippet.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+/// Findings already reported in `session_id` (append-only for the session).
+pub fn reported_findings(cache: &Cache, session_id: &str) -> Vec<String> {
+    sessions(cache)
+        .and_then(|s| s.get(session_id))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("reportedFindings"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().map(js_string).collect())
+        .unwrap_or_default()
+}
+
+/// Appends newly reported finding keys to `cache.sessions[session_id].reportedFindings`.
+pub fn record_reported_findings(cache: &mut Cache, session_id: &str, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let session = ensure_session(cache, session_id);
+    let mut list: Vec<String> = match session.get("reportedFindings") {
+        Some(Value::Array(arr)) => arr.iter().map(js_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut changed = false;
+    for k in keys {
+        if !k.is_empty() && !list.contains(k) {
+            list.push(k.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        session.insert(
+            "reportedFindings".into(),
+            Value::Array(list.into_iter().map(Value::String).collect()),
+        );
+        session.insert("updatedAt".into(), now_value());
+    }
+}
+
+/// Keeps only findings whose `(file, rule, snippet)` key is not in
+/// `already_reported` (and deduplicates identical findings within this batch).
+pub fn filter_unreported_findings(
+    rt: &Runtime,
+    project_cwd: &str,
+    file_path: &str,
+    findings: &[Finding],
+    already_reported: &[String],
+) -> Vec<(Finding, String)> {
+    let mut batch_seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for f in findings {
+        let key = reported_finding_key(rt, project_cwd, file_path, f);
+        if already_reported.iter().any(|k| k == &key) || batch_seen.contains(&key) {
+            continue;
+        }
+        batch_seen.push(key.clone());
+        out.push((f.clone(), key));
+    }
+    out
 }
 
 // ── rendering ─────────────────────────────────────────────────────────────
@@ -1367,16 +1478,12 @@ fn format_deduped_finding_line(rt: &Runtime, f: &Finding, seen_rules: &mut Vec<S
 /// JS: directiveFooter({ mode })
 pub fn directive_footer(rt: &Runtime, short: bool) -> String {
     if short {
-        return "Triage per the session policy: fix real problems; persist confident false-positive or sanctioned-exception ignores via `impeccable hooks ignore-value` and disclose them in your reply; unsure, leave it with a reason.".to_string();
+        return "Fix real issues, suppress false positives via `ignore-value`, or note why left.".to_string();
     }
-    [
-        "Triage each finding, then state in your reply what you fixed, what you suppressed, and what you left standing:".to_string(),
-        "- Real design problem: fix it. Keep intentional design as designed.".to_string(),
-        format!("- Confident false positive or sanctioned exception (an intentional demo or fixture, documentation of bad design, literal or domain-appropriate motion, a choice the user confirmed): persist the narrowest ignore yourself and disclose it. Run `{} ignore-value <rule> \"<value>\" --reason \"<who decided: evidence>\"` with the pair shown on the finding line, or value \"*\" plus `--file <path>` when the line shows none. Write \"user confirmed\" in a reason only when the user did.", rt.hook_admin_command),
-        "- Unsure: leave it as is and give the reason in one line. Ask the user only when you genuinely cannot decide.".to_string(),
-        format!("Self-serve ends at ignore-value: `ignore-file` and `ignore-rule` need the user's explicit approval, and never add an ignore to push a blocked write through. Full suppression ladder: {} hooks.", rt.impeccable_command),
-    ]
-    .join("\n")
+    format!(
+        "Fix real issues. For false positives or intentional exceptions, run `{} ignore-value <rule> \"<value>\" --reason \"<why>\"` (use `\"*\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.",
+        rt.hook_admin_command
+    )
 }
 
 /// Render options (JS `opts`).
@@ -1758,11 +1865,127 @@ pub fn stop_design_inputs(rt: &Runtime, root: &str) -> Vec<String> {
     out
 }
 
+const NON_UI_DIR_SEGMENTS: &[&str] = &[
+    "test", "tests", "__test__", "__tests__", "spec", "specs", "e2e", "playwright", "cypress",
+    "fixture", "fixtures", "__fixtures__", "mock", "mocks", "__mocks__",
+    "testdata", "test-data", "stubs", "snapshots", "__snapshots__", "golden", "goldens", "oracle",
+    "script", "scripts", "bin", "tools", "tooling", "migrations", "seeds", "tasks", "xtask",
+    "bench", "benchmarks", "evals",
+];
+
+// Matches lowercase HTML/SVG markup tags (not preceded by an identifier char,
+// so TypeScript generics like `Promise<Article>` or `Array<Header>` do not
+// match), React/JSX runtime element builders, CSS-in-JS template tags, or DOM
+// creation/HTML-injection APIs.
+re!(
+    RENDERED_MARKUP_OR_UI_STYLE_RE,
+    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>))|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\bcreateGlobalStyle\s*`|\b(?:css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
+);
+
+fn is_non_ui_path(rel_posix: &str) -> bool {
+    let lower = rel_posix.to_ascii_lowercase();
+    let mut parts = lower.split('/').peekable();
+    let mut base = "";
+    while let Some(seg) = parts.next() {
+        if parts.peek().is_none() {
+            base = seg;
+        } else if NON_UI_DIR_SEGMENTS.contains(&seg) {
+            return true;
+        }
+    }
+    if base.contains(".test.")
+        || base.contains(".spec.")
+        || base.contains(".e2e.")
+        || base.contains("_test.")
+        || base.contains("_spec.")
+        || base.contains(".fixture.")
+        || base.contains(".mock.")
+        || base.contains(".stub.")
+        || base.contains(".snap.")
+        || base.starts_with("test_")
+        || base.starts_with("spec_")
+        || base.starts_with("conftest.")
+        || base.starts_with("setuptests.")
+        || base.starts_with("test-utils.")
+        || base.starts_with("testutils.")
+        || base.starts_with("test-helpers.")
+        || base.starts_with("testhelpers.")
+        || base.starts_with("gruntfile.")
+        || base.starts_with("gulpfile.")
+        || base.ends_with(".config.js")
+        || base.ends_with(".config.ts")
+        || base.ends_with(".config.mjs")
+        || base.ends_with(".config.cjs")
+    {
+        return true;
+    }
+    false
+}
+
+/// Whether `file_path` is a UI file eligible for `design-system-*` rules.
+/// Skips tests, scripts, fixtures, native packages, non-UI packages, and plain
+/// `.ts`/`.js` files that contain no rendered markup or CSS-in-JS. Reuses
+/// `impeccable_context::context::package_ui_kind` for native and UI-framework
+/// detection.
+pub fn is_ui_file_for_design_system(
+    rt: &Runtime,
+    project_cwd: &str,
+    repo_root: &str,
+    file_path: &str,
+    content: Option<&str>,
+) -> bool {
+    let rel = relativize(rt, file_path, project_cwd);
+    if is_non_ui_path(&rel) {
+        return false;
+    }
+    let ext = js::to_lower_case(&jsp::extname(file_path));
+    if matches!(
+        ext.as_str(),
+        ".html" | ".htm" | ".vue" | ".svelte" | ".astro" | ".css" | ".scss" | ".sass" | ".less"
+    ) {
+        return true;
+    }
+    if matches!(ext.as_str(), ".tsx" | ".jsx") {
+        let kind = impeccable_context::context::package_ui_kind(file_path, repo_root);
+        return kind != impeccable_context::context::PackageUiKind::Native;
+    }
+    if matches!(ext.as_str(), ".ts" | ".js" | ".mjs" | ".cjs") {
+        let kind = impeccable_context::context::package_ui_kind(file_path, repo_root);
+        if matches!(
+            kind,
+            impeccable_context::context::PackageUiKind::Native
+                | impeccable_context::context::PackageUiKind::NonUi
+        ) {
+            return false;
+        }
+        let owned;
+        let text = match content {
+            Some(c) => c,
+            None => {
+                owned = safe_read(file_path).unwrap_or_default();
+                owned.as_str()
+            }
+        };
+        return RENDERED_MARKUP_OR_UI_STYLE_RE.is_match(text);
+    }
+    true
+}
+
 pub fn design_system_options_for_file(
     rt: &Runtime,
     config: &HookConfig,
     project_cwd: &str,
     file_path: &str,
+) -> HookScanOptions {
+    design_system_options_for_file_content(rt, config, project_cwd, file_path, None)
+}
+
+pub fn design_system_options_for_file_content(
+    rt: &Runtime,
+    config: &HookConfig,
+    project_cwd: &str,
+    file_path: &str,
+    content: Option<&str>,
 ) -> HookScanOptions {
     let ignored_linked_stylesheet: Option<Rc<dyn Fn(&str) -> bool>> = {
         let (proc_cwd, globs, cwd) =
@@ -1779,6 +2002,9 @@ pub fn design_system_options_for_file(
         },
         &rt.env,
     );
+    if !is_ui_file_for_design_system(rt, project_cwd, &project.repo_root, file_path, content) {
+        return HookScanOptions { rule_pack: rt.rule_pack, ignored_linked_stylesheet, ..HookScanOptions::default() };
+    }
     // A local DESIGN.md owns the scope even if it has no usable frontmatter.
     // Fall back only when the app has no document, never to a sibling app.
     let root = if resolve_design_md_path(&project.project_root).is_some() {
@@ -1849,10 +2075,14 @@ pub fn append_design_system_note_once(
     text: &str,
     scan: &HookScanOptions,
     cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
     session_id: &str,
     config: &HookConfig,
 ) -> String {
     if text.is_empty() || !scan.md_newer_than_json() {
+        return text.to_string();
+    }
+    if session_state.design_note_shown {
         return text.to_string();
     }
     let mc = config.limits.max_chars;
@@ -1867,8 +2097,10 @@ pub fn append_design_system_note_once(
         return text.to_string();
     }
     if !consume_session_notice_flag(cache, session_id, "designNoteShown") {
+        session_state.design_note_shown = true;
         return text.to_string();
     }
+    session_state.design_note_shown = true;
     append_design_system_note(rt, text, scan)
 }
 
@@ -1877,27 +2109,45 @@ pub fn design_note_reserve(
     rt: &Runtime,
     scan: &HookScanOptions,
     cache: &mut Cache,
+    session_state: &crate::hook_sessions::SessionState,
     session_id: &str,
 ) -> f64 {
     if !scan.md_newer_than_json() {
         return 0.0;
     }
-    if truthy_value(ensure_session(cache, session_id).get("designNoteShown")) {
+    if session_state.design_note_shown
+        || truthy_value(ensure_session(cache, session_id).get("designNoteShown"))
+    {
         return 0.0;
     }
     (utf16_len(&design_stale_note(rt)) + 2) as f64
 }
 
 /// JS: footerModeForSession(cache, sessionId) — true when the short footer applies.
-pub fn footer_mode_short(cache: &mut Cache, session_id: &str) -> bool {
-    truthy_value(ensure_session(cache, session_id).get("footerShown"))
+pub fn footer_mode_short(
+    cache: &mut Cache,
+    session_state: &crate::hook_sessions::SessionState,
+    session_id: &str,
+) -> bool {
+    session_state.footer_shown
+        || truthy_value(ensure_session(cache, session_id).get("footerShown"))
 }
 
 /// JS: commitFooterShown(cache, sessionId, text)
-pub fn commit_footer_shown(rt: &Runtime, cache: &mut Cache, session_id: &str, text: &str) {
-    if text.is_empty() || !text.contains(&directive_footer(rt, false)) {
+pub fn commit_footer_shown(
+    rt: &Runtime,
+    cache: &mut Cache,
+    session_state: &mut crate::hook_sessions::SessionState,
+    session_id: &str,
+    text: &str,
+) {
+    if text.is_empty()
+        || (!text.contains(&directive_footer(rt, false))
+            && !text.contains(&directive_footer(rt, true)))
+    {
         return;
     }
+    session_state.footer_shown = true;
     let session = ensure_session(cache, session_id);
     if truthy_value(session.get("footerShown")) {
         return;

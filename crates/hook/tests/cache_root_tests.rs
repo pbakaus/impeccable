@@ -208,9 +208,11 @@ fn run_hook_persists_and_dedupes_through_the_redirect() {
     assert!(std::path::Path::new(&get_cache_path(&cwd)).exists());
     assert!(!project.0.join(".impeccable").exists());
 
-    // The remembered finding dedupes the second identical edit into pending.
+    // The remembered finding dedupes the second identical edit silently
+    // (each finding is reported at most once per session).
     let two = hook::run_hook(&r, &edit_event(&cwd, &css, "s1"));
-    assert!(two.stdout.contains("flagged earlier this session"), "{}", two.stdout);
+    assert_eq!(two.stdout, "", "{}", two.stdout);
+    assert_eq!(two.audit.get("skipped").and_then(|v| v.as_str()), Some("already-reported"));
 
     // A clean edit still persists its editCount bump: the redirected cache
     // file is the opt-in marker even though `.impeccable/` never appears.

@@ -30,9 +30,12 @@
 //! [`SWEEP_REMOVE_LIMIT`] dirs. It removes only `<64 hex>` dirs, and in them
 //! only `<64 hex>` regular files, then the dir if that left it empty.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+use serde_json::{json, Value};
 
 use crate::hook_claim::{private_file_mode, ensure_safe_dir, is_claim_name, is_safe_dir, safe_user_dir, sha256_hex, user_dir};
 use crate::hook_lib::Runtime;
@@ -51,101 +54,200 @@ pub const SWEEP_REMOVE_LIMIT: usize = 16;
 pub const MAX_ROOTS: usize = 16;
 /// A recorded path longer than this is not ours.
 const MAX_ENTRY_BYTES: u64 = 4096;
+/// Max bytes for per-session state JSON.
+const MAX_STATE_BYTES: u64 = 256 * 1024;
+const MAX_REPORTED_FINDINGS: usize = 2048;
+const MAX_EDITED_FILES_PER_ROOT: usize = 256;
 
-fn index_dir(rt: &Runtime) -> Option<PathBuf> {
-    user_dir(rt, OVERRIDE_ENV, DIR_NAME)
+/// Per-session hook state stored outside the shared project `hook.cache.json`,
+/// so concurrent sessions in a shared checkout cannot evict or clobber this
+/// session's reported findings, edited files, or once-per-session notices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionState {
+    pub reported: BTreeMap<String, Vec<String>>,
+    pub design_note_shown: bool,
+    pub footer_shown: bool,
+    pub edited_files: BTreeMap<String, Vec<String>>,
 }
 
-/// The Stop marker, a `<64 hex>` file so `sweep_expired` removes it with its
-/// session dir. Its mtime is when the session's last Stop pass began; its
-/// content, the start of the pass before (ms, or empty), which never hashes
-/// back to the name, so `recorded_roots` never reads it as a root.
-fn stop_marker(base: &Path, session_name: &str) -> PathBuf {
-    base.join(session_name).join(sha256_hex("stop"))
-}
-
-/// A marker younger than this was written by a sibling copy of the same Stop
-/// (a plugin hook next to a project hook).
-const SIBLING_MS: u64 = 5_000;
-
-fn ms(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// When the session's previous Stop pass began, in ms, for a pass starting
-/// at `started`. A sibling copy that already wrote the marker for this pass
-/// left the earlier start in it, so both copies get one window.
-pub fn last_stop_ms(rt: &Runtime, session: &str, started: SystemTime) -> Option<u64> {
-    if session.is_empty() {
-        return None;
+impl SessionState {
+    pub fn reported_for(&self, root: &str) -> &[String] {
+        self.reported.get(root).map(Vec::as_slice).unwrap_or(&[])
     }
-    let base = index_dir(rt)?;
+
+    pub fn record_reported(&mut self, root: &str, key: &str) -> bool {
+        if root.is_empty() || key.is_empty() {
+            return false;
+        }
+        let list = self.reported.entry(root.to_string()).or_default();
+        if list.iter().any(|k| k == key) {
+            return false;
+        }
+        if list.len() < MAX_REPORTED_FINDINGS {
+            list.push(key.to_string());
+        }
+        true
+    }
+
+    pub fn record_edited_file(&mut self, root: &str, file: &str) -> bool {
+        if root.is_empty() || file.is_empty() {
+            return false;
+        }
+        let list = self.edited_files.entry(root.to_string()).or_default();
+        if list.iter().any(|f| f == file) {
+            return false;
+        }
+        if list.len() < MAX_EDITED_FILES_PER_ROOT {
+            list.push(file.to_string());
+        }
+        true
+    }
+
+    pub fn merge_from(&mut self, other: &SessionState) {
+        for (root, keys) in &other.reported {
+            for k in keys {
+                self.record_reported(root, k);
+            }
+        }
+        self.design_note_shown |= other.design_note_shown;
+        self.footer_shown |= other.footer_shown;
+        for (root, files) in &other.edited_files {
+            for file in files {
+                self.record_edited_file(root, file);
+            }
+        }
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let obj = v.as_object()?;
+        if obj.get("version").and_then(Value::as_u64) != Some(1) {
+            return None;
+        }
+        let mut out = SessionState {
+            design_note_shown: obj.get("designNoteShown").and_then(Value::as_bool).unwrap_or(false),
+            footer_shown: obj.get("footerShown").and_then(Value::as_bool).unwrap_or(false),
+            ..SessionState::default()
+        };
+        if let Some(map) = obj.get("reported").and_then(Value::as_object) {
+            for (root, keys) in map {
+                if let Some(arr) = keys.as_array() {
+                    for item in arr.iter().filter_map(Value::as_str) {
+                        out.record_reported(root, item);
+                    }
+                }
+            }
+        }
+        if let Some(map) = obj.get("editedFiles").and_then(Value::as_object) {
+            for (root, files) in map {
+                if let Some(arr) = files.as_array() {
+                    for file in arr.iter().filter_map(Value::as_str) {
+                        out.record_edited_file(root, file);
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn to_json(&self) -> String {
+        json!({
+            "version": 1,
+            "reported": self.reported,
+            "designNoteShown": self.design_note_shown,
+            "footerShown": self.footer_shown,
+            "editedFiles": self.edited_files,
+        })
+        .to_string()
+    }
+}
+
+fn state_file(base: &Path, session_name: &str) -> PathBuf {
+    base.join(session_name).join(sha256_hex("session-state"))
+}
+
+fn read_limited(path: &Path, limit: u64) -> Option<String> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    f.take(limit + 1).read_to_string(&mut buf).ok()?;
+    (!buf.is_empty() && buf.len() as u64 <= limit).then_some(buf)
+}
+
+/// Loads per-session state for a named session (`session` non-empty and not
+/// `"unknown"`). Returns default state on missing file or any I/O error.
+pub fn load_session_state(rt: &Runtime, session: &str) -> SessionState {
+    if session.is_empty() || session == "unknown" {
+        return SessionState::default();
+    }
+    let Some(base) = index_dir(rt) else {
+        return SessionState::default();
+    };
     let session_name = sha256_hex(session);
     for d in [base.clone(), base.join(&session_name)] {
         match std::fs::symlink_metadata(&d) {
             Ok(meta) if is_safe_dir(&meta) => {}
-            _ => return None,
+            _ => return SessionState::default(),
         }
     }
-    let marker = stop_marker(&base, &session_name);
-    let meta = std::fs::symlink_metadata(&marker).ok()?;
+    let path = state_file(&base, &session_name);
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return SessionState::default();
+    };
     if !meta.is_file() {
-        return None;
+        return SessionState::default();
     }
-    let last = ms(meta.modified().ok()?);
-    if last + SIBLING_MS <= ms(started) {
-        return Some(last);
-    }
-    read_entry(&marker)?.trim().parse().ok()
+    read_limited(&path, MAX_STATE_BYTES)
+        .and_then(|s| SessionState::from_json(&s))
+        .unwrap_or_default()
 }
 
-/// Marks that a Stop pass of `session` began at `started`, keeping the
-/// previous start for a sibling copy. A no-op on any failure.
-pub fn record_stop(rt: &Runtime, session: &str, started: SystemTime) {
-    if session.is_empty() {
+/// Monotonically merges `delta` into the per-session state file and publishes
+/// it atomically. A no-op for unnamed sessions or on any I/O failure.
+pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
+    if session.is_empty() || session == "unknown" {
         return;
     }
     let Some(base) = index_dir(rt) else { return };
     let session_name = sha256_hex(session);
     let Some(base) = safe_user_dir(base) else { return };
-    let Some(created) = ensure_safe_dir(&base.join(&session_name)) else { return };
+    let session_dir = base.join(&session_name);
+    let Some(created) = ensure_safe_dir(&session_dir) else { return };
     if created {
         sweep_expired(&base, &session_name);
     }
-    let marker = stop_marker(&base, &session_name);
-    let previous = match std::fs::symlink_metadata(&marker) {
-        Ok(meta) if meta.is_file() => {
-            let Ok(last) = meta.modified().map(ms) else { return };
-            if last + SIBLING_MS > ms(started) {
-                return; // a sibling copy recorded this pass
-            }
-            last.to_string()
-        }
+    let target = state_file(&base, &session_name);
+    let mut merged = match std::fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() => read_limited(&target, MAX_STATE_BYTES)
+            .and_then(|s| SessionState::from_json(&s))
+            .unwrap_or_default(),
         Ok(_) => return,
-        Err(_) => String::new(),
+        Err(_) => SessionState::default(),
     };
-    // Written beside it and renamed over it, so a sibling never reads a
-    // half-written marker. The temp name is `<64 hex>` too, for the sweep.
-    let temp = base.join(&session_name).join(sha256_hex("stop.tmp"));
+    merged.merge_from(delta);
+    let body = merged.to_json();
+    let temp = session_dir.join(sha256_hex(&format!("session-state.tmp.{}", std::process::id())));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     private_file_mode(&mut opts);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
     let Ok(mut file) = opts.open(&temp) else { return };
-    if file.write_all(previous.as_bytes()).is_err() || file.set_modified(started).is_err() {
+    if file.write_all(body.as_bytes()).is_err() {
         drop(file);
         let _ = std::fs::remove_file(&temp);
         return;
     }
     drop(file);
-    if std::fs::rename(&temp, &marker).is_err() {
+    if std::fs::rename(&temp, &target).is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    // The sweep dates a session by its dir: a session still stopping is live.
-    if let Ok(dir) = std::fs::File::open(base.join(&session_name)) {
-        let _ = dir.set_modified(started);
+    if let Ok(dir) = std::fs::File::open(&session_dir) {
+        let _ = dir.set_modified(SystemTime::now());
     }
+}
+
+fn index_dir(rt: &Runtime) -> Option<PathBuf> {
+    user_dir(rt, OVERRIDE_ENV, DIR_NAME)
 }
 
 /// Records that `session`'s per-edit pass wrote the hook cache under `root`.
