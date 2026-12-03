@@ -1,0 +1,7 @@
+{
+  "stdout": "refused: not-your-server: 127.attacker.example isn't this machine\n",
+  "stderr": "",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

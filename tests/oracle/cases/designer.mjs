@@ -4,6 +4,8 @@ const NORM = [['outside /\\S+', 'g', 'outside <WS>']];
 export default [
   // Refused: the origin isn't this machine.
   { id: 'designer-refuse-remote', verb: 'designer', args: ['check-origin', 'https://example.com'] },
+  // Refused: a remote name that merely starts like a loopback address (floor read, finding 3).
+  { id: 'designer-refuse-lookalike', verb: 'designer', args: ['check-origin', 'http://127.attacker.example:3000'] },
   // Refused: nothing of this user's listens there.
   { id: 'designer-refuse-unserved', verb: 'designer', args: ['check-origin', 'http://localhost:1'] },
   // Accepted: the listener is the engine's own live-server, started in the workspace.

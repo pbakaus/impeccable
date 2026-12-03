@@ -6,9 +6,13 @@
 //! them one at a time with `designer next`, replies with `designer answer <drawId> <file>`, and
 //! reports `designer applied <txId>` once a kept version is in the source.
 //!
-//! Before a draw or a keep reaches the agent, serve checks that the process listening on the
-//! origin's port runs inside this repository. Anything else is refused as `not-your-server`, so a
-//! page served by someone else's process never steers this agent (captain-4's port-ownership rule).
+//! Before a draw or a keep reaches the agent, serve checks who serves the origin's port: every
+//! listener this user can see must be this user's own process with its working directory inside the
+//! repository, and no loopback address may answer that a visible listener doesn't cover. Anything
+//! else is refused as `not-your-server` (captain-4's port-ownership rule). It is a snapshot, taken
+//! when the request arrives and again when it is handed to the agent: a working directory doesn't
+//! prove what a process serves, so it keeps someone else's server out, not a hostile process of the
+//! person's own.
 //!
 //! Wire to Loop: newline-delimited JSON, one object per line, at most [`LINE_MAX`] bytes.
 
@@ -29,10 +33,10 @@ Lets Impeccable Loop ask your coding agent for versions of what you pick in your
   impeccable designer stop         stop for this repository
 ";
 
-/// One version's HTML or CSS, each.
+/// One version, its HTML and CSS together.
 const VERSION_MAX: usize = 64 * 1024;
-/// One wire line.
-const LINE_MAX: usize = 256 * 1024;
+/// One wire line: room for three full versions after JSON escaping.
+const LINE_MAX: usize = 1024 * 1024;
 /// How long `next` waits before answering `idle`, under an agent's usual two-minute tool limit.
 const NEXT_WAIT_SECS: u64 = 90;
 
@@ -99,7 +103,7 @@ fn worktree(io: &Io) -> Result<PathBuf, String> {
     std::fs::canonicalize(&top).map_err(|e| format!("Couldn't read {top}: {e}"))
 }
 
-/// `answer`'s file: exactly three `{html, css}`, each part within [`VERSION_MAX`].
+/// `answer`'s file: exactly three `{html, css}`, each version within [`VERSION_MAX`].
 fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
     let path = io.cwd.join(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read {file}: {e}"))?;
@@ -115,8 +119,8 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
         if html.trim().is_empty() {
             return Err(format!("Version {} has no html.", i + 1));
         }
-        if html.len() > VERSION_MAX || css.len() > VERSION_MAX {
-            return Err(format!("Version {} is over 64 KB of html or css.", i + 1));
+        if html.len() + css.len() > VERSION_MAX {
+            return Err(format!("Version {} is over 64 KB of html and css together.", i + 1));
         }
         out.push(json!({ "variantId": (i + 1).to_string(), "html": html, "css": css }));
     }
@@ -125,46 +129,117 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
 
 /// Who serves an origin: captain-4's rule that a draw is only for pages this repository serves.
 pub mod owner {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::time::Duration;
 
-    /// Ok when the origin is on this machine and every process listening on its port runs inside
-    /// `worktree` (its working directory is the worktree or below). The reason otherwise, which
-    /// starts `not-your-server`.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Listener {
+        pid: u32,
+        uid: u32,
+        v6: bool,
+        /// lsof's name for the bound address: `127.0.0.1:5173`, `[::1]:5173`, `*:5173`.
+        addr: String,
+    }
+
+    impl Listener {
+        /// Whether this listener takes connections to the loopback address of its family.
+        fn covers_loopback(&self, v6: bool) -> bool {
+            self.v6 == v6 && (self.addr.starts_with("*:") || if v6 { self.addr.starts_with("[::1]:") } else { self.addr.starts_with("127.") })
+        }
+    }
+
+    /// Ok when the origin is on this machine and everything listening on its port is this user's own
+    /// process running inside `worktree`. The reason otherwise, which starts `not-your-server`.
     pub fn check(origin: &str, worktree: &Path) -> Result<(), String> {
-        let url = url::Url::parse(origin).map_err(|_| format!("not-your-server: {origin} isn't an address"))?;
-        let host = url.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-        let local = host == "localhost" || host.ends_with(".localhost") || host == "::1" || host.starts_with("127.");
-        if !local {
-            return Err(format!("not-your-server: {host} isn't this machine"));
+        fn refuse<T>(why: String) -> Result<T, String> {
+            Err(format!("not-your-server: {why}"))
         }
-        let port = url.port_or_known_default().ok_or_else(|| format!("not-your-server: {origin} names no port"))?;
-        let pids = listeners(port);
-        if pids.is_empty() {
-            return Err(format!("not-your-server: nothing of yours is listening on port {port}"));
-        }
-        for pid in pids {
-            let Some(cwd) = cwd_of(pid) else {
-                return Err(format!("not-your-server: port {port} is served by a process this user can't read (pid {pid})"));
-            };
-            let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            if !cwd.starts_with(worktree) {
-                return Err(format!("not-your-server: port {port} is served from {}, outside {}", cwd.display(), worktree.display()));
+        let Ok(url) = url::Url::parse(origin) else { return refuse(format!("{origin} isn't an address")) };
+        let local = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(d)) => {
+                let d = d.to_ascii_lowercase();
+                d == "localhost" || d.ends_with(".localhost")
             }
+            None => false,
+        };
+        if !local {
+            return refuse(format!("{} isn't this machine", url.host_str().unwrap_or(origin)));
+        }
+        let Some(port) = url.port_or_known_default() else { return refuse(format!("{origin} names no port")) };
+        let first = listeners(port).or_else(refuse)?;
+        if first.is_empty() {
+            return refuse(format!("nothing of yours is listening on port {port}"));
+        }
+        // What lsof shows must account for every loopback address that answers: a listener it can't
+        // see (another user's) would otherwise hide behind one of ours on the other family.
+        for (v6, ip) in [(false, IpAddr::V4(Ipv4Addr::LOCALHOST)), (true, IpAddr::V6(Ipv6Addr::LOCALHOST))] {
+            let answers = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(300)).is_ok();
+            if answers && !first.iter().any(|l| l.covers_loopback(v6)) {
+                return refuse(format!("something you can't see also listens on {ip} port {port}"));
+            }
+        }
+        let me = unsafe { libc::getuid() } as u32;
+        for l in &first {
+            if l.uid != me {
+                return refuse(format!("port {port} is served by another user's process (pid {})", l.pid));
+            }
+            let Some(cwd) = cwd_of(l.pid) else {
+                return refuse(format!("couldn't read where pid {} runs", l.pid));
+            };
+            let Ok(cwd) = std::fs::canonicalize(&cwd) else {
+                return refuse(format!("couldn't resolve where pid {} runs", l.pid));
+            };
+            if !cwd.starts_with(worktree) {
+                return refuse(format!("port {port} is served from {}, outside {}", cwd.display(), worktree.display()));
+            }
+        }
+        // The same processes still hold the port: a pid that exited and was reused mid-check fails here.
+        if listeners(port).or_else(refuse)? != first {
+            return refuse(format!("what listens on port {port} changed while it was checked"));
         }
         Ok(())
     }
 
-    /// Pids listening on a TCP port, any address. `lsof` sees only this user's processes, which
-    /// is the point: someone else's server never counts as ours.
-    fn listeners(port: u16) -> Vec<u32> {
-        let out = Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"]).output();
-        let mut pids: Vec<u32> = out
-            .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect())
-            .unwrap_or_default();
-        pids.sort_unstable();
-        pids.dedup();
-        pids
+    /// Listening sockets on a TCP port, any address, from `lsof -F`: complete or an error, never a
+    /// partial answer read as whole.
+    fn listeners(port: u16) -> Result<Vec<Listener>, String> {
+        let out = Command::new("lsof")
+            .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-F", "putn"])
+            .output()
+            .map_err(|_| "lsof isn't available to tell who listens".to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // lsof exits 1 both for "none found" and for failures; only an empty answer means none.
+        if !out.status.success() {
+            return if text.trim().is_empty() && out.status.code() == Some(1) { Ok(Vec::new()) } else { Err(format!("couldn't list who listens on port {port}")) };
+        }
+        let (mut pid, mut uid, mut v6) = (None, None, false);
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let (tag, value) = line.split_at(line.len().min(1));
+            match tag {
+                "p" => {
+                    pid = value.parse().ok();
+                    uid = None;
+                }
+                "u" => uid = value.parse().ok(),
+                "t" => v6 = value == "IPv6",
+                "n" => {
+                    let (Some(pid), Some(uid)) = (pid, uid) else { return Err(format!("couldn't read lsof's answer for port {port}")) };
+                    found.push(Listener { pid, uid, v6, addr: value.to_string() });
+                }
+                _ => {}
+            }
+        }
+        if found.is_empty() {
+            return Err(format!("couldn't read lsof's answer for port {port}"));
+        }
+        found.sort_by(|a, b| (a.pid, a.v6, &a.addr).cmp(&(b.pid, b.v6, &b.addr)));
+        found.dedup();
+        Ok(found)
     }
 
     fn cwd_of(pid: u32) -> Option<PathBuf> {
@@ -172,6 +247,9 @@ pub mod owner {
             return Some(p);
         }
         let out = Command::new("lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
         String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
     }
 }
@@ -190,15 +268,6 @@ fn loop_socket(io: &Io) -> Option<PathBuf> {
         "prod"
     };
     Some(io.home()?.join("Library/Application Support/Impeccable Loop").join(channel).join("designer.sock"))
-}
-
-/// This repository's designer folder: the serve socket, its token and its pid.
-fn session_dir(io: &Io, worktree: &Path) -> Option<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let home = impeccable_account::config::impeccable_home(&io.env)?;
-    let key = Sha256::digest(worktree.to_string_lossy().as_bytes());
-    let hex: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Some(home.join("designer").join(hex))
 }
 
 #[cfg(not(unix))]
@@ -224,13 +293,13 @@ mod imp {
     use super::*;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    fn alive(pid: u32) -> bool {
-        pid > 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+    fn my_uid() -> u32 {
+        unsafe { libc::getuid() as u32 }
     }
 
     /// The peer runs as this user: Loop and the designer are one person's processes.
@@ -238,27 +307,57 @@ mod imp {
         use std::os::unix::io::AsRawFd;
         let (mut uid, mut gid) = (0 as libc::uid_t, 0 as libc::gid_t);
         let ok = unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } == 0;
-        ok && uid == unsafe { libc::getuid() }
+        ok && uid as u32 == my_uid()
     }
 
+    /// A folder this user owns, not a link, that no one else may enter. Created 0700 when missing.
+    fn private_dir(dir: &Path) -> Result<(), String> {
+        match std::fs::symlink_metadata(dir) {
+            Err(_) => std::fs::DirBuilder::new().mode(0o700).create(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?,
+            Ok(_) => {}
+        }
+        let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("Couldn't read {}: {e}", dir.display()))?;
+        if !meta.file_type().is_dir() || meta.uid() != my_uid() || meta.mode() & 0o077 != 0 {
+            return Err(format!("{} isn't a private folder of yours; remove it and run impeccable designer again.", dir.display()));
+        }
+        Ok(())
+    }
+
+    /// This repository's designer folder, checked private at every level Impeccable makes.
+    fn session_dir(io: &Io, worktree: &Path) -> Result<PathBuf, String> {
+        use sha2::{Digest, Sha256};
+        let home = impeccable_account::config::impeccable_home(&io.env).ok_or("HOME is not set.")?;
+        std::fs::create_dir_all(&home).map_err(|e| format!("Couldn't create {}: {e}", home.display()))?;
+        let root = home.join("designer");
+        private_dir(&root)?;
+        let key = Sha256::digest(worktree.to_string_lossy().as_bytes());
+        let dir = root.join(key.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
+        private_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// Written whole or not at all, 0600, in a folder [`private_dir`] vouched for.
     fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         let tmp = path.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(text.as_bytes())?;
         std::fs::rename(tmp, path)
     }
-    use std::os::unix::fs::OpenOptionsExt;
 
-    fn token() -> String {
+    fn token() -> Result<String, String> {
         let mut b = [0u8; 24];
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut b);
-        }
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut b))
+            .map_err(|_| "Couldn't make the designer's token.".to_string())?;
+        Ok(b.iter().map(|x| format!("{x:02x}")).collect())
     }
 
     fn send_line(s: &mut UnixStream, v: &Value) -> std::io::Result<()> {
         let mut line = serde_json::to_string(v).unwrap_or_default();
+        if line.len() > LINE_MAX {
+            return Err(std::io::Error::other("too large"));
+        }
         line.push('\n');
         s.write_all(line.as_bytes())
     }
@@ -273,6 +372,13 @@ mod imp {
         serde_json::from_slice(&buf).ok()
     }
 
+    /// A process as `ps` names it: its pid and start time, so a reused pid isn't taken for it.
+    fn started(pid: u32) -> Option<String> {
+        let out = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    }
+
     /// The agent process this designer lives as long as: the harness above us, else our parent.
     fn agent() -> (u32, String) {
         let me = std::process::id();
@@ -284,37 +390,54 @@ mod imp {
         (unsafe { libc::getppid() } as u32, "agent".into())
     }
 
+    /// One authenticated request to this repository's serve: its socket must be this user's, and it
+    /// must answer to the token. `None` when no designer answers.
+    fn ask(dir: &Path, req: &Value) -> Option<Value> {
+        let secret = std::fs::read_to_string(dir.join("token")).ok()?;
+        let mut conn = UnixStream::connect(dir.join("serve.sock")).ok().filter(same_user)?;
+        let mut req = req.clone();
+        req["token"] = Value::String(secret.trim().to_string());
+        send_line(&mut conn, &req).ok()?;
+        read_line(&mut BufReader::new(conn))
+    }
+
     pub fn start(io: &mut Io) -> i32 {
-        let tree = match worktree(io) {
-            Ok(t) => t,
+        let prepared = worktree(io).and_then(|t| session_dir(io, &t).map(|d| (t, d)));
+        let (tree, dir) = match prepared {
+            Ok(p) => p,
             Err(e) => {
                 io.err(&format!("{e}\n"));
                 return 1;
             }
         };
-        let Some(dir) = session_dir(io, &tree) else {
-            io.err("HOME is not set.\n");
+        let repo = tree.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // One start at a time per repository.
+        let lock = std::fs::OpenOptions::new().write(true).create(true).mode(0o600).open(dir.join("start.lock"));
+        let Ok(lock) = lock else {
+            io.err("Couldn't start the designer.\n");
             return 1;
         };
-        let repo = tree.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(pid) = std::fs::read_to_string(dir.join("serve.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
-            if alive(pid) {
-                io.out(&format!("Already designing for {repo}. Run impeccable designer next to take Loop's next request.\n"));
-                return 0;
-            }
+        use std::os::unix::io::AsRawFd;
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        if ask(&dir, &json!({ "op": "ping" })).is_some_and(|r| r["ok"] == true) {
+            io.out(&format!("Already designing for {repo}. Run impeccable designer next to take Loop's next request.\n"));
+            return 0;
         }
         let (agent_pid, agent_name) = agent();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        let _ = std::fs::remove_file(dir.join("ready"));
-        let _ = std::fs::remove_file(dir.join("error"));
+        let Some(agent_start) = started(agent_pid) else {
+            io.err("Couldn't find the agent process the designer should live with.\n");
+            return 1;
+        };
+        for f in ["ready", "error"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
         let Ok(exe) = std::env::current_exe() else {
             io.err("Couldn't find the impeccable binary to start the designer.\n");
             return 1;
         };
-        let log = std::fs::File::create(dir.join("serve.log")).ok();
+        let log = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dir.join("serve.log")).ok();
         let mut cmd = std::process::Command::new(exe);
-        cmd.args(["designer", "serve", "--parent", &agent_pid.to_string(), "--agent", &agent_name])
+        cmd.args(["designer", "serve", "--parent", &agent_pid.to_string(), "--parent-start", &agent_start, "--agent", &agent_name])
             .current_dir(&tree)
             .env_clear()
             .envs(io.env.iter())
@@ -341,15 +464,14 @@ mod imp {
                 io.err(&e);
                 return 1;
             }
-            if dir.join("ready").exists() {
-                let loop_state = std::fs::read_to_string(dir.join("ready")).unwrap_or_default();
+            if let Ok(state) = std::fs::read_to_string(dir.join("ready")) {
                 io.out(&format!(
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
                      Now loop: run impeccable designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
                      - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run impeccable designer answer <drawId> <file>. Follow steer if it has one.\n\
                      - keep: put that version into the source at element.source, then run impeccable designer applied <txId>.\n\
                      - idle: run impeccable designer next again.\n",
-                    if loop_state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
+                    if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
                 ));
                 return 0;
             }
@@ -359,31 +481,59 @@ mod imp {
         1
     }
 
+    /// A draw's life here. A cancel leaves a tombstone, so nothing about that draw moves again.
+    enum Draw {
+        /// Handed to the agent (or queued for it).
+        Open { tx: String, asked: Value },
+        /// The agent's answer is on its way to Loop.
+        Answering,
+        /// Sent: the versions this designer proposed, the only ones a keep may apply.
+        Proposed { asked: Value, versions: Value },
+        Cancelled,
+    }
+
     #[derive(Default)]
     struct State {
         queue: VecDeque<Value>,
-        /// Draws handed to the agent and not yet answered: drawId -> (txId, the draw).
-        draws: HashMap<String, (String, Value)>,
-        /// What the agent proposed per draw: the designer's own record of its versions.
-        proposed: HashMap<String, Value>,
-        /// Keeps handed to the agent: txId, deduplicated per session generation.
+        draws: HashMap<String, Draw>,
+        /// Keeps handed to the agent, one per transaction.
         keeps: HashSet<String>,
-        loop_conn: Option<UnixStream>,
+        bound: bool,
         stop: bool,
+    }
+
+    impl State {
+        /// Unbound: nothing waiting or open may reach the agent until Loop sends it again.
+        fn forget(&mut self) {
+            self.queue.clear();
+            self.draws.clear();
+            self.keeps.clear();
+            self.bound = false;
+        }
     }
 
     struct Shared {
         state: Mutex<State>,
         wake: Condvar,
+        /// Loop's connection, apart from the state: a stalled write never holds the state's lock.
+        writer: Mutex<Option<UnixStream>>,
+        tree: PathBuf,
     }
 
     impl Shared {
         fn to_loop(&self, v: &Value) -> bool {
-            let mut st = self.state.lock().unwrap();
-            match st.loop_conn.as_mut() {
-                Some(c) => send_line(c, v).is_ok(),
+            let conn = self.writer.lock().unwrap().as_ref().and_then(|c| c.try_clone().ok());
+            match conn {
+                Some(mut c) => send_line(&mut c, v).is_ok(),
                 None => false,
             }
+        }
+
+        fn stop(&self) {
+            let mut st = self.state.lock().unwrap();
+            st.forget();
+            st.stop = true;
+            self.wake.notify_all();
         }
     }
 
@@ -391,21 +541,26 @@ mod imp {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
     }
 
+    /// The origin a queued request is for: a draw's own, a keep's from the draw it applies.
+    fn origin_of(item: &Value) -> String {
+        if item["t"] == "keep" { item["element"]["origin"].as_str() } else { item["origin"].as_str() }.unwrap_or("").to_string()
+    }
+
     pub fn serve(args: &[String], io: &mut Io) -> i32 {
-        let tree = match worktree(io) {
-            Ok(t) => t,
-            Err(e) => {
-                io.err(&format!("{e}\n"));
-                return 1;
-            }
-        };
-        let Some(dir) = session_dir(io, &tree) else { return 1 };
+        let prepared = worktree(io).and_then(|t| session_dir(io, &t).map(|d| (t, d)));
+        let Ok((tree, dir)) = prepared else { return 1 };
         let parent: u32 = arg(args, "--parent").and_then(|p| p.parse().ok()).unwrap_or(0);
+        let parent_start = arg(args, "--parent-start").unwrap_or_default();
         let agent_name = arg(args, "--agent").unwrap_or_else(|| "agent".into());
         let fail = |why: &str| {
             let _ = write_private(&dir.join("error"), &format!("{why}\n"));
             1
         };
+        let secret = match token() {
+            Ok(t) => t,
+            Err(e) => return fail(&e),
+        };
+        // The folder is 0700 and ours, so the socket is reachable by no one else even before its chmod.
         let sock = dir.join("serve.sock");
         let _ = std::fs::remove_file(&sock);
         let listener = match UnixListener::bind(&sock) {
@@ -413,24 +568,21 @@ mod imp {
             Err(e) => return fail(&format!("Couldn't open the designer's socket: {e}")),
         };
         let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
-        let secret = token();
-        if write_private(&dir.join("token"), &secret).is_err() || write_private(&dir.join("serve.pid"), &std::process::id().to_string()).is_err() {
+        if write_private(&dir.join("token"), &secret).is_err() {
             return fail("Couldn't write the designer's token.");
         }
         let session_gen = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let session_id = secret[..16].to_string();
         let register = json!({
-            "t": "register", "proto": 1, "sessionId": session_id, "sessionGen": session_gen,
+            "t": "register", "proto": 1, "sessionId": secret[..16], "sessionGen": session_gen,
             "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
             "agentName": agent_name, "pid": parent,
         });
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new() });
+        let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(None), tree: tree.clone() });
         let loop_path = loop_socket(io);
 
         // Loop: connect, register, and read requests; reconnect while Loop is closed or restarts.
         {
             let shared = shared.clone();
-            let tree = tree.clone();
             let dir = dir.clone();
             std::thread::spawn(move || {
                 let mut said_ready = false;
@@ -444,6 +596,7 @@ mod imp {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     };
+                    let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
                     if send_line(&mut conn, &register).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
@@ -454,8 +607,7 @@ mod imp {
                         Some(v) if v["t"] == "refused" => {
                             let why = v["reason"].as_str().unwrap_or("Loop refused this designer").to_string();
                             let _ = write_private(&dir.join("error"), &format!("Loop refused the designer: {why}\n"));
-                            shared.state.lock().unwrap().stop = true;
-                            shared.wake.notify_all();
+                            shared.stop();
                             return;
                         }
                         _ => {
@@ -463,7 +615,8 @@ mod imp {
                             continue;
                         }
                     }
-                    shared.state.lock().unwrap().loop_conn = Some(conn);
+                    *shared.writer.lock().unwrap() = Some(conn);
+                    shared.state.lock().unwrap().bound = true;
                     if !said_ready {
                         let _ = write_private(&dir.join("ready"), "connected");
                         said_ready = true;
@@ -473,26 +626,28 @@ mod imp {
                         if msg["t"] == "refused" && msg.get("txId").is_none() {
                             let why = msg["reason"].as_str().unwrap_or("stopped").to_string();
                             let _ = write_private(&dir.join("error"), &format!("Loop let this designer go: {why}\n"));
-                            shared.state.lock().unwrap().stop = true;
-                            shared.wake.notify_all();
+                            *shared.writer.lock().unwrap() = None;
+                            shared.stop();
                             return;
                         }
-                        handle_from_loop(&shared, &tree, msg);
+                        handle_from_loop(&shared, msg);
                     }
-                    shared.state.lock().unwrap().loop_conn = None;
+                    // Lost: whatever Loop asked for is void until it asks again on a new binding.
+                    *shared.writer.lock().unwrap() = None;
+                    shared.state.lock().unwrap().forget();
                     std::thread::sleep(Duration::from_secs(1));
                 }
             });
         }
 
-        // The agent's lifetime is ours.
+        // The agent's lifetime is ours: the same process, start time and all, not just its pid.
         {
             let shared = shared.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(1));
-                if parent != 0 && !alive(parent) {
-                    shared.state.lock().unwrap().stop = true;
-                    shared.wake.notify_all();
+                if parent != 0 && started(parent).as_deref() != Some(parent_start.as_str()) {
+                    shared.stop();
+                    return;
                 }
             });
         }
@@ -504,6 +659,7 @@ mod imp {
             }
             match listener.accept() {
                 Ok((conn, _)) => {
+                    let _ = conn.set_nonblocking(false);
                     if !same_user(&conn) {
                         continue;
                     }
@@ -514,59 +670,162 @@ mod imp {
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }
-        for f in ["serve.sock", "token", "serve.pid", "ready"] {
+        for f in ["serve.sock", "token", "ready"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
         0
     }
 
-    fn handle_from_loop(shared: &Shared, tree: &Path, msg: Value) {
-        let kind = msg["t"].as_str().unwrap_or("");
+    fn handle_from_loop(shared: &Shared, msg: Value) {
+        let kind = msg["t"].as_str().unwrap_or("").to_string();
+        let kind = kind.as_str();
+        let draw = msg["drawId"].as_str().unwrap_or("").to_string();
+        if draw.is_empty() {
+            return;
+        }
         if kind == "cancel" {
-            // A newer draw, a let go or lapsed ownership superseded it: forget it, queued or open.
-            let draw = msg["drawId"].as_str().unwrap_or("");
+            // A newer draw, a let go or lapsed ownership superseded it: forget it, queued, open or proposed.
             let mut st = shared.state.lock().unwrap();
-            st.draws.remove(draw);
-            st.queue.retain(|q| q["drawId"].as_str() != Some(draw));
+            st.draws.insert(draw.clone(), Draw::Cancelled);
+            st.queue.retain(|q| q["drawId"].as_str() != Some(draw.as_str()));
             return;
         }
         if kind != "draw" && kind != "keep" {
             return;
         }
         let tx = msg["txId"].as_str().unwrap_or("").to_string();
-        let draw = msg["drawId"].as_str().unwrap_or("").to_string();
-        if tx.is_empty() || draw.is_empty() {
+        if tx.is_empty() {
             return;
         }
-        let origin = if kind == "draw" {
-            msg["origin"].as_str().unwrap_or("").to_string()
-        } else {
-            shared.state.lock().unwrap().proposed.get(&draw).and_then(|p| p["origin"].as_str()).unwrap_or("").to_string()
+        let item = {
+            let st = shared.state.lock().unwrap();
+            if kind == "draw" {
+                if st.draws.contains_key(&draw) {
+                    return;
+                }
+                msg
+            } else {
+                // A keep applies a version this designer itself proposed for that draw, once per transaction.
+                let variant = msg["variantId"].as_str().unwrap_or("").to_string();
+                let found = match st.draws.get(&draw) {
+                    Some(Draw::Proposed { asked, versions }) => {
+                        versions.as_array().and_then(|vs| vs.iter().find(|v| v["variantId"] == variant.as_str())).map(|v| (asked.clone(), v.clone()))
+                    }
+                    _ => None,
+                };
+                let Some((asked, version)) = found else {
+                    drop(st);
+                    let _ = shared.to_loop(&json!({ "t": "refused", "txId": tx, "drawId": draw, "reason": "unknown-version" }));
+                    return;
+                };
+                if st.keeps.contains(&tx) {
+                    return;
+                }
+                let mut element = asked["element"].clone();
+                element["origin"] = asked["origin"].clone();
+                json!({ "t": "keep", "txId": tx, "drawId": draw, "variantId": variant, "element": element, "version": version })
+            }
         };
-        if let Err(reason) = owner::check(&origin, tree) {
+        if let Err(reason) = owner::check(&origin_of(&item), &shared.tree) {
             let _ = shared.to_loop(&json!({ "t": "refused", "txId": tx, "drawId": draw, "reason": "not-your-server", "detail": reason }));
             return;
         }
         let mut st = shared.state.lock().unwrap();
-        let item = if kind == "draw" {
-            st.draws.insert(draw.clone(), (tx, msg.clone()));
-            msg
-        } else {
-            // A keep applies a version this designer wrote itself, once per transaction.
-            let variant = msg["variantId"].as_str().unwrap_or("").to_string();
-            let Some(version) = st.proposed.get(&draw).and_then(|p| p["versions"].as_array()).and_then(|vs| vs.iter().find(|v| v["variantId"] == variant.as_str())).cloned() else {
-                drop(st);
-                let _ = shared.to_loop(&json!({ "t": "refused", "txId": tx, "drawId": draw, "reason": "unknown-version" }));
-                return;
-            };
-            if !st.keeps.insert(tx.clone()) {
-                return;
-            }
-            let element = st.proposed.get(&draw).map(|p| p["element"].clone()).unwrap_or(Value::Null);
-            json!({ "t": "keep", "txId": tx, "drawId": draw, "variantId": variant, "element": element, "version": version })
-        };
+        if !st.bound || st.stop || matches!(st.draws.get(&draw), Some(Draw::Cancelled)) {
+            return;
+        }
+        if kind == "draw" {
+            st.draws.insert(draw, Draw::Open { tx, asked: item.clone() });
+        } else if !st.keeps.insert(tx) {
+            return;
+        }
         st.queue.push_back(item);
         shared.wake.notify_all();
+    }
+
+    /// The next request for the agent, checked again as it is handed over: the port's owner may have
+    /// changed while it waited.
+    fn next_item(shared: &Shared) -> Value {
+        let until = Instant::now() + Duration::from_secs(NEXT_WAIT_SECS);
+        loop {
+            let item = {
+                let mut st = shared.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return json!({ "t": "stopped" });
+                    }
+                    if !st.bound {
+                        st.queue.clear();
+                    }
+                    if let Some(item) = st.queue.pop_front() {
+                        break item;
+                    }
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return json!({ "t": "idle", "loop": if st.bound { "connected" } else { "waiting" } });
+                    }
+                    st = shared.wake.wait_timeout(st, left).unwrap().0;
+                }
+            };
+            let draw = item["drawId"].as_str().unwrap_or("").to_string();
+            let tx = item["txId"].as_str().unwrap_or("").to_string();
+            match owner::check(&origin_of(&item), &shared.tree) {
+                Ok(()) => {
+                    let st = shared.state.lock().unwrap();
+                    let live = st.bound && !st.stop && !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None);
+                    if live {
+                        return item;
+                    }
+                }
+                Err(reason) => {
+                    {
+                        let mut st = shared.state.lock().unwrap();
+                        if item["t"] == "draw" {
+                            st.draws.remove(&draw);
+                        }
+                    }
+                    let _ = shared.to_loop(&json!({ "t": "refused", "txId": tx, "drawId": draw, "reason": "not-your-server", "detail": reason }));
+                }
+            }
+        }
+    }
+
+    fn answer(shared: &Shared, req: &Value) -> Value {
+        let draw = req["drawId"].as_str().unwrap_or("").to_string();
+        let versions = req["versions"].clone();
+        let (tx, asked) = {
+            let mut st = shared.state.lock().unwrap();
+            match st.draws.remove(&draw) {
+                Some(Draw::Open { tx, asked }) => {
+                    st.draws.insert(draw.clone(), Draw::Answering);
+                    (tx, asked)
+                }
+                other => {
+                    if let Some(d) = other {
+                        st.draws.insert(draw.clone(), d);
+                    }
+                    return json!({ "error": format!("Draw {draw} isn't open: it was answered, or Loop moved on to a newer one. Run impeccable designer next.") });
+                }
+            }
+        };
+        let frame = json!({ "t": "answer", "txId": tx, "drawId": draw, "versions": versions });
+        if serde_json::to_string(&frame).map(|s| s.len()).unwrap_or(usize::MAX) > LINE_MAX {
+            shared.state.lock().unwrap().draws.insert(draw, Draw::Open { tx, asked });
+            return json!({ "error": "These versions are too large to send together; make them smaller." });
+        }
+        let sent = shared.to_loop(&frame);
+        let mut st = shared.state.lock().unwrap();
+        // A cancel that arrived meanwhile wins: its tombstone stays, and no keep can apply these.
+        if matches!(st.draws.get(&draw), Some(Draw::Cancelled)) {
+            return json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run impeccable designer next.") });
+        }
+        if sent {
+            st.draws.insert(draw, Draw::Proposed { asked, versions });
+            json!({ "ok": true, "said": "Sent three versions to Loop." })
+        } else {
+            st.draws.insert(draw, Draw::Open { tx, asked });
+            json!({ "error": "Loop isn't connected; nothing was sent. Run it again once Loop is open." })
+        }
     }
 
     fn handle_agent(shared: &Shared, secret: &str, mut conn: UnixStream) {
@@ -577,43 +836,13 @@ mod imp {
             return;
         }
         let reply = match req["op"].as_str().unwrap_or("") {
-            "next" => {
-                let until = Instant::now() + Duration::from_secs(NEXT_WAIT_SECS);
-                let mut st = shared.state.lock().unwrap();
-                loop {
-                    if let Some(item) = st.queue.pop_front() {
-                        break item;
-                    }
-                    if st.stop {
-                        break json!({ "t": "stopped" });
-                    }
-                    let left = until.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break json!({ "t": "idle", "loop": if st.loop_conn.is_some() { "connected" } else { "waiting" } });
-                    }
-                    st = shared.wake.wait_timeout(st, left).unwrap().0;
-                }
-            }
-            "answer" => {
-                let draw = req["drawId"].as_str().unwrap_or("").to_string();
-                let tx = shared.state.lock().unwrap().draws.remove(&draw);
-                match tx {
-                    None => json!({ "error": format!("Draw {draw} isn't open: it was answered, or Loop moved on to a newer one. Run impeccable designer next.") }),
-                    Some((tx, asked)) => {
-                        let sent = shared.to_loop(&json!({ "t": "answer", "txId": tx, "drawId": draw, "versions": req["versions"] }));
-                        if sent {
-                            shared.state.lock().unwrap().proposed.insert(draw.clone(), json!({ "versions": req["versions"], "origin": asked["origin"], "element": asked["element"] }));
-                            json!({ "ok": true, "said": "Sent three versions to Loop." })
-                        } else {
-                            shared.state.lock().unwrap().draws.insert(draw, (tx, asked));
-                            json!({ "error": "Loop isn't connected; nothing was sent. Run it again once Loop is open." })
-                        }
-                    }
-                }
-            }
+            "ping" => json!({ "ok": true }),
+            "next" => next_item(shared),
+            "answer" => answer(shared, &req),
             "applied" => {
                 let tx = req["txId"].as_str().unwrap_or("").to_string();
-                if !shared.state.lock().unwrap().keeps.contains(&tx) {
+                let known = shared.state.lock().unwrap().keeps.contains(&tx);
+                if !known {
                     json!({ "error": format!("No keep {tx} was handed to this designer.") })
                 } else if shared.to_loop(&json!({ "t": "applied", "txId": tx })) {
                     json!({ "ok": true, "said": "Told Loop it's applied." })
@@ -622,8 +851,7 @@ mod imp {
                 }
             }
             "stop" => {
-                shared.state.lock().unwrap().stop = true;
-                shared.wake.notify_all();
+                shared.stop();
                 json!({ "ok": true, "said": "Stopped designing for this repository." })
             }
             _ => json!({ "error": "Unknown request." }),
@@ -632,29 +860,16 @@ mod imp {
     }
 
     /// `next`, `answer`, `applied` and `stop`: one request to this repository's serve.
-    pub fn client(io: &mut Io, mut req: Value) -> i32 {
-        let tree = match worktree(io) {
-            Ok(t) => t,
+    pub fn client(io: &mut Io, req: Value) -> i32 {
+        let dir = match worktree(io).and_then(|t| session_dir(io, &t)) {
+            Ok(d) => d,
             Err(e) => {
                 io.err(&format!("{e}\n"));
                 return 1;
             }
         };
-        let Some(dir) = session_dir(io, &tree) else { return 1 };
-        let secret = std::fs::read_to_string(dir.join("token")).unwrap_or_default();
-        let conn = UnixStream::connect(dir.join("serve.sock")).ok().filter(|_| !secret.is_empty());
-        let Some(mut conn) = conn else {
+        let Some(reply) = ask(&dir, &req) else {
             io.err("No designer is running for this repository. Run impeccable designer first.\n");
-            return 1;
-        };
-        req["token"] = Value::String(secret.trim().to_string());
-        if send_line(&mut conn, &req).is_err() {
-            io.err("The designer stopped. Run impeccable designer again.\n");
-            return 1;
-        }
-        let mut reader = BufReader::new(conn);
-        let Some(reply) = read_line(&mut reader) else {
-            io.err("The designer stopped. Run impeccable designer again.\n");
             return 1;
         };
         if let Some(e) = reply["error"].as_str() {
