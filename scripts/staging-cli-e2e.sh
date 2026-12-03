@@ -341,8 +341,14 @@ if [ $artifacts = 1 ]; then
     tool artifact.delete "$(jq -cn --arg id "$art" '{id:$id}')" > "$H/art-delete.out"
     check "artifacts: delete removes it" '! grep -qi "error\|refused" "$H/art-delete.out"'
   fi
-  exec 7>&- 8<&-
-  kill "$mcp_pid" 2>/dev/null; wait "$mcp_pid" 2>/dev/null
+  # End it as a session does, by closing its stdin, so it clears its presence record under running/; a kill would
+  # leave the record, and `loop connect` below then waits on a session that isn't there. A kill only after 10 s.
+  exec 7>&-
+  for _ in $(seq 1 50); do kill -0 "$mcp_pid" 2>/dev/null || break; sleep 0.2; done
+  kill -0 "$mcp_pid" 2>/dev/null && { info "artifacts: the local MCP didn't end on EOF; killed"; kill "$mcp_pid"; }
+  wait "$mcp_pid" 2>/dev/null
+  exec 8<&-
+  check "artifacts: the local MCP left no running session behind" '[ -z "$(ls -A "$IMPECCABLE_HOME/running" 2>/dev/null)" ]'
 fi
 
 # 6. Sign out (A). That revokes the grant, so B's next refresh must fail too.
