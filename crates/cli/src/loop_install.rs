@@ -17,8 +17,15 @@ const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Off macOS, while sign-in is offered: what the agents keep without the app (REN-2886).
-const MCP_ONLY: &str = "Your agents can still ask you questions here, and you answer them on the Loop page in Impeccable's web app: `npx impeccable loop connect --mcp-only`.";
+/// Off macOS, while sign-in is offered: what the agents keep without the app (REN-2886). The Loop page's address is
+/// built from the account's own app (production and staging have one); else it is named.
+fn mcp_only(io: &Io) -> String {
+    let page = impeccable_account::config::Account::from_env(&io.env)
+        .ok()
+        .and_then(|a| impeccable_account::receipt::page(&a, "loop", None))
+        .map_or("the Loop page in Impeccable's web app".to_string(), |url| format!("your Loop page ({url})"));
+    format!("Your agents can still ask you questions here, and you answer them on {page}: `npx impeccable loop connect --mcp-only`.")
+}
 
 fn check_platform(os: &str) -> Result<()> {
     if os == "macos" {
@@ -721,7 +728,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     // The way on without the app, only while sign-in is offered (the day's cached answer: no network here).
     check_platform(os).map_err(|e| {
         if impeccable_account::sign_in_offered_at_boot(io) {
-            format!("{e}\n{MCP_ONLY}")
+            format!("{e}\n{}", mcp_only(io))
         } else {
             e
         }
