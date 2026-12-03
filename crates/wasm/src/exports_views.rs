@@ -45,10 +45,6 @@ pub fn layout_view(kind: &str, width: u32, height: u32, rgba: Vec<u8>, facts_jso
     with_snapshot_mut(|dom| {
         let Some(dom) = dom else { return Vec::new() };
         dom.attach_instrument_facts(facts);
-        // The picture is the viewport wherever the page is scrolled: `guides` places its `measure align` callouts in
-        // the viewport's own coordinates, as the CLI's shot (taken at the top of the page) does.
-        dom.snap.scroll_x = 0.0;
-        dom.snap.scroll_y = 0.0;
         let scale = if dom.snap.inner_width > 0.0 { base.width as f64 / dom.snap.inner_width } else { 1.0 };
         let drawn = match kind {
             "boxes" => impeccable_shot::render_boxes(&*dom, base.width, base.height, scale),
@@ -97,6 +93,12 @@ mod tests {
 
     /// Three filled bars on a 400 x 300 viewport, the third 2 px right of the others: one `measure align` miss.
     fn snapshot(scroll_y: f64) -> String {
+        snapshot_at(scroll_y, 0.0)
+    }
+
+    /// The same bars `dy` px further down the viewport (up, when negative).
+    fn snapshot_at(scroll_y: f64, dy: f64) -> String {
+        let (a, b, c) = (20.0 + dy, 80.0 + dy, 140.0 + dy);
         format!(
             r#"{{
               "v": 1, "innerWidth": 400, "innerHeight": 300, "scrollX": 0, "scrollY": {scroll_y},
@@ -105,9 +107,9 @@ mod tests {
               "els": [
                 {{"t":"HTML","c":[2],"s":[0,2],"r":[0,0,400,300]}},
                 {{"t":"BODY","p":1,"c":[3,4,5],"s":[0,2],"r":[0,0,400,300]}},
-                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[100,20,200,40]}},
-                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[100,80,150,40]}},
-                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[102,140,180,40]}}
+                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[100,{a},200,40]}},
+                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[100,{b},150,40]}},
+                {{"t":"DIV","p":2,"c":[],"s":[0,1],"r":[102,{c},180,40]}}
               ]
             }}"#
         )
@@ -140,7 +142,7 @@ mod tests {
         snapshot_clear();
     }
 
-    /// The agent's tab is rarely at the top: `guides` draws its align callouts where the elements are in the picture,
+    /// The agent’s tab is rarely at the top: `guides` (impeccable-shot) draws its align callouts where the elements are in the picture,
     /// however far the page is scrolled.
     #[test]
     fn guides_draw_the_same_picture_wherever_the_page_is_scrolled() {
@@ -148,5 +150,10 @@ mod tests {
         let red = top.chunks_exact(4).filter(|p| p[0] > 180 && p[1] < 70 && p[2] < 70).count();
         assert!(red > 50, "the miss is called out ({red} red px)");
         assert!(drawn("guides", &snapshot(900.0), 400, 300) == top, "scrolled 900 px, the same picture");
+        // Scrolled so the two bars it should meet are above the picture and the one that's off is at its top: still
+        // called out where it is.
+        let past = drawn("guides", &snapshot_at(1000.0, -140.0), 400, 300);
+        let red = past.chunks_exact(4).filter(|p| p[0] > 180 && p[1] < 70 && p[2] < 70).count();
+        assert!(red > 50, "the miss is called out with its anchors scrolled away ({red} red px)");
     }
 }
