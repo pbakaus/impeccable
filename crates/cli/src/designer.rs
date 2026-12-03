@@ -40,6 +40,16 @@ const LINE_MAX: usize = 1024 * 1024;
 /// How long `next` waits before answering `idle`, under an agent's usual two-minute tool limit.
 const NEXT_WAIT_SECS: u64 = 90;
 
+/// How this binary is spelled in the commands it prints: the launcher's IMPECCABLE_SELF (the npm
+/// shim's `npx impeccable`, or `npx impeccable@beta` for the beta), else plain `impeccable`.
+fn me() -> String {
+    std::env::var("IMPECCABLE_SELF")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| impeccable_common::launcher::spell_self(&v))
+        .unwrap_or_else(|| "impeccable".into())
+}
+
 pub fn run(args: &[String], io: &mut Io) -> i32 {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
@@ -98,7 +108,7 @@ fn worktree(io: &Io) -> Result<PathBuf, String> {
         .map_err(|_| "git isn't available here.".to_string())?;
     let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || top.is_empty() {
-        return Err("Run impeccable designer inside your project's repository.".into());
+        return Err(format!("Run {} designer inside your project's repository.", me()));
     }
     std::fs::canonicalize(&top).map_err(|e| format!("Couldn't read {top}: {e}"))
 }
@@ -363,7 +373,7 @@ mod imp {
         }
         let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("Couldn't read {}: {e}", dir.display()))?;
         if !meta.file_type().is_dir() || meta.uid() != my_uid() || meta.mode() & 0o077 != 0 {
-            return Err(format!("{} isn't a private folder of yours; remove it and run impeccable designer again.", dir.display()));
+            return Err(format!("{} isn't a private folder of yours; remove it and run {} designer again.", dir.display(), me()));
         }
         Ok(())
     }
@@ -476,7 +486,7 @@ mod imp {
         use std::os::unix::io::AsRawFd;
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         if ask(&dir, &json!({ "op": "ping" })).is_some_and(|r| r["ok"] == true) {
-            io.out(&format!("Already designing for {repo}. Run impeccable designer next to take Loop's next request.\n"));
+            io.out(&format!("Already designing for {repo}. Run {} designer next to take Loop's next request.\n", me()));
             return 0;
         }
         let (agent_pid, agent_name) = agent();
@@ -522,12 +532,13 @@ mod imp {
                 return 1;
             }
             if let Ok(state) = std::fs::read_to_string(dir.join("ready")) {
+                let me = me();
                 io.out(&format!(
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
-                     Now loop: run impeccable designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
-                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run impeccable designer answer <drawId> <file>. Follow steer if it has one.\n\
-                     - keep: put that version into the source at element.source, then run impeccable designer applied <txId>.\n\
-                     - idle: run impeccable designer next again.\n",
+                     Now loop: run {me} designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
+                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Follow steer if it has one.\n\
+                     - keep: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
+                     - idle: run {me} designer next again.\n",
                     if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
                 ));
                 return 0;
@@ -901,7 +912,7 @@ mod imp {
     fn answer(shared: &Shared, req: &Value) -> Value {
         let draw = req["drawId"].as_str().unwrap_or("").to_string();
         let versions = req["versions"].clone();
-        let closed = || json!({ "error": format!("Draw {draw} isn't open: it was answered, or Loop moved on to a newer one. Run impeccable designer next.") });
+        let closed = || json!({ "error": format!("Draw {draw} isn't open: it was answered, or Loop moved on to a newer one. Run {} designer next.", me()) });
         let (tx, asked, binding) = {
             let mut st = shared.state.lock().unwrap();
             if !matches!(st.draws.get(&draw), Some(Draw::Open { .. })) {
@@ -923,7 +934,7 @@ mod imp {
         // Only the same binding, with the draw still being answered, takes the result: a cancel or a lost
         // connection meanwhile wins, and nothing missing is ever recreated.
         if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Answering)) {
-            return json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run impeccable designer next.") });
+            return json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run {} designer next.", me()) });
         }
         if sent {
             st.draws.insert(draw, Draw::Proposed { asked, versions });
@@ -983,7 +994,7 @@ mod imp {
             }
         };
         let Some(reply) = ask(&dir, &req) else {
-            io.err("No designer is running for this repository. Run impeccable designer first.\n");
+            io.err(&format!("No designer is running for this repository. Run {} designer first.\n", me()));
             return 1;
         };
         if let Some(e) = reply["error"].as_str() {

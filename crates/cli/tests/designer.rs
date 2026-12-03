@@ -110,3 +110,33 @@ fn a_failing_listener_listing_refuses() {
     assert!(stdout.contains("lsof couldn't list who serves the page"), "{stdout}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+// Catches (REN-2916, 4.13.3-beta) a brief that names a command the person can't run: beta invitees start
+// the designer with `npx impeccable@beta designer`, so every command it prints uses the launcher's spelling.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_brief_spells_commands_the_way_the_designer_was_launched() {
+    // Short on purpose: a Unix socket path must fit in 104 bytes, and TMPDIR alone takes about half.
+    let root = std::path::PathBuf::from(format!("/private/tmp/idb-{}", std::process::id()));
+    let (repo, home) = (root.join("repo"), root.join("h"));
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let run = |verb: &[&str]| {
+        bin()
+            .arg("designer")
+            .args(verb)
+            .current_dir(&repo)
+            .env("IMPECCABLE_HOME", &home)
+            .env("IMPECCABLE_SELF", "npx impeccable@beta")
+            .env("IMPECCABLE_LOOP_DESIGNER_SOCK", root.join("no-loop.sock"))
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let _ = run(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("run npx impeccable@beta designer next.") && text.contains("run npx impeccable@beta designer applied <txId>"), "{text}");
+    assert!(!text.contains("run impeccable designer"), "{text}");
+    std::fs::remove_dir_all(&root).ok();
+}
