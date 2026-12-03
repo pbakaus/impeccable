@@ -358,7 +358,9 @@ jobs:
         run: |
           set -euo pipefail
           [ "$(tr -d '[:space:]' < ENGINE_VERSION)" = "$ENGINE" ] || { echo "::error::ENGINE_VERSION is not ${ENGINE}"; exit 1; }
-          node scripts/check-engine-release.mjs --record
+          node scripts/release-publish-engine.mjs checksums --engine "$ENGINE"
+          # The file must now name this engine (a no-op would leave the last one).
+          grep -q "^${ENGINE} impeccable-" skill/scripts/engine-checksums.txt || { echo "::error::engine-checksums.txt does not name ${ENGINE}"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-checksums

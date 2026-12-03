@@ -9,6 +9,7 @@
  *   node scripts/release-publish-engine.mjs layout  --artifacts <dir> --out <dir>
  *   node scripts/release-publish-engine.mjs reuse   --engine X.Y.Z --out <dir>
  *   node scripts/release-publish-engine.mjs npm     --engine X.Y.Z --assets <dir> [--dry-run]
+ *   node scripts/release-publish-engine.mjs checksums --engine X.Y.Z
  *
  * layout  lays the run's binaries out as release assets with .sha256 sidecars,
  *         as release-engine.yml does (impeccable-<os>-<arch>[.exe]).
@@ -16,6 +17,11 @@
  *         assets into --out and verifies each against its sidecar, so the run
  *         goes on with the bits users already have and never re-signs or
  *         rebuilds (Rust builds and Windows signatures are not reproducible).
+ * checksums records engine-checksums.txt from the published release, then
+ *         checks the release, the npm packages and the file agree. It calls
+ *         check-engine-release.mjs's exports: that script's own entry-point
+ *         check compares a file:// URL with argv[1], which never matches on
+ *         Windows, so running it there would exit 0 having done nothing.
  * npm     publishes the five @impeccable/cli-<os>-<arch>@<engine> packages
  *         from those assets with npm trusted publishing (OIDC, provenance; no
  *         npm login). A version already on the registry is skipped.
@@ -29,6 +35,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENGINE_TARGETS, assetName, assetUrl, binaryName, download } from './fetch-engine.mjs';
 import { isPublished, packageName, stagePackage } from './publish-platform-packages.mjs';
+import { checkEngineRelease, recordEngineChecksums } from './check-engine-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -152,8 +159,14 @@ async function main(argv) {
     for (const r of await publishPlatformPackages(engine, need('--assets'), { dryRun: rest.includes('--dry-run') })) {
       console.log(`✓ ${packageName(r.target)}@${engine}: ${r.status}`);
     }
+  } else if (command === 'checksums') {
+    const version = need('--engine');
+    await recordEngineChecksums({ version, root: ROOT });
+    const result = await checkEngineRelease({ version, root: ROOT });
+    if (!result.ok) throw new Error(`engine ${version} is incomplete after publishing: ${result.missing.map((m) => m.what).join('; ')}`);
+    console.log(`✓ engine ${version}: release, npm packages and engine-checksums.txt agree`);
   } else {
-    throw new Error('usage: release-publish-engine.mjs <layout|reuse|npm> …');
+    throw new Error('usage: release-publish-engine.mjs <layout|reuse|npm|checksums> …');
   }
 }
 
