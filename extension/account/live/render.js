@@ -54,10 +54,12 @@
     shown.wrapper.remove();
     shown.style.remove();
     for (const [n, id] of shown.ids) n.setAttribute('id', id);
-    const [value, priority] = shown.display;
-    if (value) shown.el.style.setProperty('display', value, priority);
-    else shown.el.style.removeProperty('display');
-    if (!shown.el.getAttribute('style')) shown.el.removeAttribute('style');
+    if (shown.display) {
+      const [value, priority] = shown.display;
+      if (value) shown.el.style.setProperty('display', value, priority);
+      else shown.el.style.removeProperty('display');
+      if (!shown.el.getAttribute('style')) shown.el.removeAttribute('style');
+    }
     shown = null;
   }
 
@@ -100,9 +102,10 @@
 
   /**
    * Shows `variant` ({ html, css }) in place of `el` under the wrapper id `id`, allowing only `urls`, the url()s the
-   * element already uses (ImpeccableLive.capture's `urls` for this pick). Returns the wrapper.
+   * element already uses (ImpeccableLive.capture's `urls` for this pick). With `place` (before, after, inside), the
+   * variant is a new element there instead, and `el` stays as it is. Returns the wrapper.
    */
-  function show(el, variant, id, urls) {
+  function show(el, variant, id, urls, place) {
     const { sanitize } = globalThis.ImpeccableLive;
     const safeId = String(id).replace(/[^\w-]/g, '');
     const wrapper = document.createElement('div');
@@ -115,9 +118,11 @@
     style.textContent = sanitize.css(variant.css, safeId, urls);
     clear();
     document.head.append(style);
-    const display = hide(el);
-    const ids = stepAside(el, wrapper, style, safeId);
-    el.after(wrapper);
+    const display = place ? null : hide(el);
+    const ids = place ? [] : stepAside(el, wrapper, style, safeId);
+    if (place === 'before') el.before(wrapper);
+    else if (place === 'inside') el.append(wrapper);
+    else el.after(wrapper);
     // Paint containment keeps everything the variant draws inside its one root box: no layer can cover the page. Set
     // inline and important, so neither the variant's markup nor its CSS can undo it, and the root always has a box.
     const root = wrapper.querySelector(':scope > .v-root');

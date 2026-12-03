@@ -195,10 +195,13 @@
 
   /* ------------------------------ drawing and checks ------------------------------ */
 
+  /** Where an insert's versions go against the pick, in Loop's insert mode; else they replace it. */
+  const inserting = () => (LP?.mode === 'insert' ? LP.place ?? 'after' : undefined);
+
   /** Shows the version on view again, or the element itself: after a check drew another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
+    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     else L.render.restore();
   }
 
@@ -208,7 +211,7 @@
     const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
     let reasons = [];
     try {
-      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
+      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
       reasons = L.checks.verdict(S.action, S.counts, L.checks.count(wrapper));
     } catch {
       reasons = null;
@@ -697,7 +700,9 @@
     if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
     if (cmd.kind === 'place') {
       if (LP.mode !== 'insert' || !S.el) return { outcome: 'stale' };
-      LP.place = cmd.place; draw();
+      LP.place = cmd.place;
+      if (S.cur) showCurrent();
+      draw();
       return { outcome: 'done' };
     }
     if (cmd.kind === 'remove') {

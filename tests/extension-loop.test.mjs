@@ -601,9 +601,16 @@ describe('Live via Loop: the worker and the pill together', () => {
     await pickHero();
     assert.equal(w.lastState().pick.place, 'before');
     assert.deepEqual(w.toLoop.filter((m) => m.type === 'draw').at(-1).insert, { place: 'before' });
+    // Its versions are new elements beside the anchor, which stays.
+    const insertDraw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
+    await w.say({ type: 'versions', drawId: insertDraw.drawId, variants: [{ id: 'n1', n: 1, html: '<p class="note">New</p>', css: '' }] });
+    await tick(50);
+    const where = () => page.evaluate(() => { const v = document.querySelector('[data-live-variant]'); const hero = document.querySelector('#hero'); return [v?.nextElementSibling === hero, hero.contains(v), getComputedStyle(hero).display]; });
+    assert.deepEqual(await where(), [true, false, 'block']);
     await cmd('place', { place: 'inside' });
     await tick(50);
     assert.deepEqual([ack(), w.lastState().pick.place], ['done', 'inside']);
+    assert.deepEqual(await where(), [false, true, 'block'], 'moved inside, the anchor still there');
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
   });
