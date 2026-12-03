@@ -136,7 +136,8 @@ fn show_help(io: &mut Io) -> R<()> {
     out(io, "  Install:  npx impeccable install");
     out(io, "  Link:     npx impeccable link --source=.impeccable");
     out(io, "  Update:   npx impeccable update");
-    out(io, "  Docs:     https://impeccable.style/cheatsheet\n");
+    out(io, "  Docs:     https://impeccable.style/cheatsheet");
+    out(io, "  Next:     with your app running, type /impeccable live in your agent\n");
     out(io, &format!("  {} Description", pad("Command", 22)));
     out(io, &format!("  {} {}", "-".repeat(22), "-".repeat(52)));
 
@@ -492,6 +493,13 @@ fn choose_install_plan(sys: &Sys, prompt: &mut Prompt, io: &mut Io, project_root
     }
     let scope = choose_install_scope(sys, prompt, io, project_root, &choice.targets, &choice.detections, yes, scope_value.as_deref())?;
     let install_root = if scope == Scope::User { sys.home.clone() } else { project_root.to_string() };
+    // Said before anything is written, -y included: a run from the wrong folder sees it in time (REN-2886).
+    let shown = match install_root.strip_prefix(&sys.home) {
+        Some(rest) if !sys.home.is_empty() => format!("~{rest}"),
+        _ => install_root.clone(),
+    };
+    let what = if scope == Scope::User { "for all your projects (global)" } else { "for this project only" };
+    out(io, &format!("Installing {what}, in {shown}."));
     Ok(InstallPlan { targets: choice.targets, scope, install_root, hook_root: project_root.to_string(), explicit: choice.explicit })
 }
 
@@ -959,8 +967,8 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     report_hook_targets(&sys, io, &hook_targets, if want_hooks { &targets } else { &[] });
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
-        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context."]),
-        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\n"),
+        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.", "Next: with your app running, type /impeccable live in your agent."]),
+        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\nNext: with your app running, type /impeccable live in your agent.\n"),
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 {
   "stdout": "",
-  "stderr": "Not signed in. Run npx impeccable login.\n",
-  "exit": 1,
+  "stderr": "Not signed in. Run npx impeccable login.\nDetection, the skill and Live work without an account.\n",
+  "exit": 0,
   "signal": null,
   "files": {}
 }

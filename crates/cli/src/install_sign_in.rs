@@ -123,7 +123,7 @@ fn record_telemetry(io: &mut Io, on: bool) {
 /// before the setup lines whose `Next:` closes a fresh sign-in.
 fn init_next(io: &mut Io) {
     io.err(
-        "\nNow type /impeccable init in your AI coding agent's chat to set up design context.\n",
+        "\nNow type /impeccable init in your AI coding agent's chat to set up design context.\nNext: with your app running, type /impeccable live in your agent.\n",
     );
 }
 
