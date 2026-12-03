@@ -33,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
@@ -54,68 +55,65 @@ pub const SWEEP_REMOVE_LIMIT: usize = 16;
 pub const MAX_ROOTS: usize = 16;
 /// A recorded path longer than this is not ours.
 const MAX_ENTRY_BYTES: u64 = 4096;
-/// Max bytes for per-session state JSON.
-const MAX_STATE_BYTES: u64 = 256 * 1024;
-const MAX_REPORTED_FINDINGS: usize = 2048;
-const MAX_EDITED_FILES_PER_ROOT: usize = 256;
+/// Max bytes for a single project root's per-session state JSON.
+pub const MAX_STATE_BYTES: u64 = 256 * 1024;
+pub const MAX_REPORTED_FINDINGS: usize = 2048;
+pub const MAX_EDITED_FILES_PER_ROOT: usize = 256;
 
-/// Per-session hook state stored outside the shared project `hook.cache.json`,
-/// so concurrent sessions in a shared checkout cannot evict or clobber this
-/// session's reported findings, edited files, or once-per-session notices.
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Per-(session, project root) hook state stored in its own file under
+/// `~/.impeccable/hook-sessions/<sha256(session)>/<sha256("root-state:" + root)>`.
+/// Splitting by project root keeps each file within [`MAX_STATE_BYTES`], lets
+/// `impeccable hooks reset` clear one project without touching unrelated
+/// projects, and isolates concurrent writes across projects.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SessionState {
-    pub reported: BTreeMap<String, Vec<String>>,
+pub struct RootState {
+    pub reported: Vec<String>,
+    pub edited_files: Vec<String>,
     pub design_note_shown: bool,
     pub footer_shown: bool,
-    pub edited_files: BTreeMap<String, Vec<String>>,
 }
 
-impl SessionState {
-    pub fn reported_for(&self, root: &str) -> &[String] {
-        self.reported.get(root).map(Vec::as_slice).unwrap_or(&[])
+impl RootState {
+    pub fn is_empty(&self) -> bool {
+        self.reported.is_empty()
+            && self.edited_files.is_empty()
+            && !self.design_note_shown
+            && !self.footer_shown
     }
 
-    pub fn record_reported(&mut self, root: &str, key: &str) -> bool {
-        if root.is_empty() || key.is_empty() {
+    pub fn record_reported(&mut self, key: &str) -> bool {
+        if key.is_empty() || self.reported.iter().any(|k| k == key) {
             return false;
         }
-        let list = self.reported.entry(root.to_string()).or_default();
-        if list.iter().any(|k| k == key) {
-            return false;
+        if self.reported.len() >= MAX_REPORTED_FINDINGS {
+            self.reported.remove(0);
         }
-        if list.len() < MAX_REPORTED_FINDINGS {
-            list.push(key.to_string());
-        }
+        self.reported.push(key.to_string());
         true
     }
 
-    pub fn record_edited_file(&mut self, root: &str, file: &str) -> bool {
-        if root.is_empty() || file.is_empty() {
+    pub fn record_edited_file(&mut self, file: &str) -> bool {
+        if file.is_empty() || self.edited_files.iter().any(|f| f == file) {
             return false;
         }
-        let list = self.edited_files.entry(root.to_string()).or_default();
-        if list.iter().any(|f| f == file) {
-            return false;
+        if self.edited_files.len() >= MAX_EDITED_FILES_PER_ROOT {
+            self.edited_files.remove(0);
         }
-        if list.len() < MAX_EDITED_FILES_PER_ROOT {
-            list.push(file.to_string());
-        }
+        self.edited_files.push(file.to_string());
         true
     }
 
-    pub fn merge_from(&mut self, other: &SessionState) {
-        for (root, keys) in &other.reported {
-            for k in keys {
-                self.record_reported(root, k);
-            }
+    pub fn merge_from(&mut self, other: &RootState) {
+        for k in &other.reported {
+            self.record_reported(k);
+        }
+        for f in &other.edited_files {
+            self.record_edited_file(f);
         }
         self.design_note_shown |= other.design_note_shown;
         self.footer_shown |= other.footer_shown;
-        for (root, files) in &other.edited_files {
-            for file in files {
-                self.record_edited_file(root, file);
-            }
-        }
     }
 
     fn from_json(text: &str) -> Option<Self> {
@@ -124,27 +122,19 @@ impl SessionState {
         if obj.get("version").and_then(Value::as_u64) != Some(1) {
             return None;
         }
-        let mut out = SessionState {
+        let mut out = RootState {
             design_note_shown: obj.get("designNoteShown").and_then(Value::as_bool).unwrap_or(false),
             footer_shown: obj.get("footerShown").and_then(Value::as_bool).unwrap_or(false),
-            ..SessionState::default()
+            ..RootState::default()
         };
-        if let Some(map) = obj.get("reported").and_then(Value::as_object) {
-            for (root, keys) in map {
-                if let Some(arr) = keys.as_array() {
-                    for item in arr.iter().filter_map(Value::as_str) {
-                        out.record_reported(root, item);
-                    }
-                }
+        if let Some(arr) = obj.get("reported").and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                out.record_reported(item);
             }
         }
-        if let Some(map) = obj.get("editedFiles").and_then(Value::as_object) {
-            for (root, files) in map {
-                if let Some(arr) = files.as_array() {
-                    for file in arr.iter().filter_map(Value::as_str) {
-                        out.record_edited_file(root, file);
-                    }
-                }
+        if let Some(arr) = obj.get("editedFiles").and_then(Value::as_array) {
+            for file in arr.iter().filter_map(Value::as_str) {
+                out.record_edited_file(file);
             }
         }
         Some(out)
@@ -154,16 +144,120 @@ impl SessionState {
         json!({
             "version": 1,
             "reported": self.reported,
+            "editedFiles": self.edited_files,
             "designNoteShown": self.design_note_shown,
             "footerShown": self.footer_shown,
-            "editedFiles": self.edited_files,
         })
         .to_string()
     }
+
+    /// Serializes this root's state while guaranteeing the output fits within
+    /// [`MAX_STATE_BYTES`] so [`load_session_state`] can always read it back.
+    fn to_json_bounded(&mut self) -> String {
+        let mut body = self.to_json();
+        while body.len() as u64 > MAX_STATE_BYTES {
+            if !self.reported.is_empty() {
+                let drop_n = (self.reported.len() / 8).max(1);
+                self.reported.drain(..drop_n);
+            } else if !self.edited_files.is_empty() {
+                let drop_n = (self.edited_files.len() / 8).max(1);
+                self.edited_files.drain(..drop_n);
+            } else {
+                break;
+            }
+            body = self.to_json();
+        }
+        body
+    }
 }
 
-fn state_file(base: &Path, session_name: &str) -> PathBuf {
-    base.join(session_name).join(sha256_hex("session-state"))
+/// Per-session hook state indexed by project root, stored outside the shared
+/// project `hook.cache.json` so concurrent sessions in a shared checkout cannot
+/// evict or clobber this session's reported findings, edited files, or
+/// once-per-session notices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionState {
+    pub roots: BTreeMap<String, RootState>,
+}
+
+impl SessionState {
+    pub fn is_empty(&self) -> bool {
+        self.roots.values().all(RootState::is_empty)
+    }
+
+    pub fn reported_for(&self, root: &str) -> &[String] {
+        self.roots
+            .get(root)
+            .map(|r| r.reported.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn edited_files_for(&self, root: &str) -> &[String] {
+        self.roots
+            .get(root)
+            .map(|r| r.edited_files.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn design_note_shown(&self, root: &str) -> bool {
+        self.roots.get(root).is_some_and(|r| r.design_note_shown)
+    }
+
+    pub fn footer_shown(&self, root: &str) -> bool {
+        self.roots.get(root).is_some_and(|r| r.footer_shown)
+    }
+
+    pub fn mark_design_note_shown(&mut self, root: &str) -> bool {
+        if root.is_empty() {
+            return false;
+        }
+        let entry = self.roots.entry(root.to_string()).or_default();
+        if entry.design_note_shown {
+            return false;
+        }
+        entry.design_note_shown = true;
+        true
+    }
+
+    pub fn mark_footer_shown(&mut self, root: &str) -> bool {
+        if root.is_empty() {
+            return false;
+        }
+        let entry = self.roots.entry(root.to_string()).or_default();
+        if entry.footer_shown {
+            return false;
+        }
+        entry.footer_shown = true;
+        true
+    }
+
+    pub fn record_reported(&mut self, root: &str, key: &str) -> bool {
+        if root.is_empty() || key.is_empty() {
+            return false;
+        }
+        self.roots
+            .entry(root.to_string())
+            .or_default()
+            .record_reported(key)
+    }
+
+    pub fn record_edited_file(&mut self, root: &str, file: &str) -> bool {
+        if root.is_empty() || file.is_empty() {
+            return false;
+        }
+        self.roots
+            .entry(root.to_string())
+            .or_default()
+            .record_edited_file(file)
+    }
+}
+
+fn root_state_file(session_dir: &Path, root: &str) -> PathBuf {
+    session_dir.join(sha256_hex(&format!("root-state:{root}")))
+}
+
+fn root_lock_file(session_dir: &Path, root: &str) -> PathBuf {
+    session_dir.join(sha256_hex(&format!("root-state-lock:{root}")))
 }
 
 fn read_limited(path: &Path, limit: u64) -> Option<String> {
@@ -173,38 +267,65 @@ fn read_limited(path: &Path, limit: u64) -> Option<String> {
     (!buf.is_empty() && buf.len() as u64 <= limit).then_some(buf)
 }
 
-/// Loads per-session state for a named session (`session` non-empty and not
-/// `"unknown"`). Returns default state on missing file or any I/O error.
-pub fn load_session_state(rt: &Runtime, session: &str) -> SessionState {
-    if session.is_empty() || session == "unknown" {
+fn read_root_state(path: &Path) -> RootState {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => read_limited(path, MAX_STATE_BYTES)
+            .and_then(|s| RootState::from_json(&s))
+            .unwrap_or_default(),
+        _ => RootState::default(),
+    }
+}
+
+fn open_lock_file(path: &Path) -> Option<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    private_file_mode(&mut opts);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
+    let file = opts.open(path).ok()?;
+    if file.lock().is_err() {
+        return None;
+    }
+    Some(file)
+}
+
+/// Loads per-session state for `roots` in a named session (`session` non-empty
+/// and not `"unknown"`). Returns default state on missing files or any I/O error.
+pub fn load_session_state<S: AsRef<str>>(rt: &Runtime, session: &str, roots: &[S]) -> SessionState {
+    if session.is_empty() || session == "unknown" || roots.is_empty() {
         return SessionState::default();
     }
     let Some(base) = index_dir(rt) else {
         return SessionState::default();
     };
     let session_name = sha256_hex(session);
-    for d in [base.clone(), base.join(&session_name)] {
-        match std::fs::symlink_metadata(&d) {
+    let session_dir = base.join(&session_name);
+    for d in [&base, &session_dir] {
+        match std::fs::symlink_metadata(d) {
             Ok(meta) if is_safe_dir(&meta) => {}
             _ => return SessionState::default(),
         }
     }
-    let path = state_file(&base, &session_name);
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return SessionState::default();
-    };
-    if !meta.is_file() {
-        return SessionState::default();
+    let mut out = SessionState::default();
+    for root in roots {
+        let root = root.as_ref();
+        if root.is_empty() {
+            continue;
+        }
+        let path = root_state_file(&session_dir, root);
+        let state = read_root_state(&path);
+        if !state.is_empty() {
+            out.roots.insert(root.to_string(), state);
+        }
     }
-    read_limited(&path, MAX_STATE_BYTES)
-        .and_then(|s| SessionState::from_json(&s))
-        .unwrap_or_default()
+    out
 }
 
-/// Monotonically merges `delta` into the per-session state file and publishes
-/// it atomically. A no-op for unnamed sessions or on any I/O failure.
+/// Monotonically merges `delta` into each touched project root's per-session
+/// state file under an exclusive lock and publishes it atomically. A no-op for
+/// unnamed sessions, empty deltas, or on any I/O failure.
 pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
-    if session.is_empty() || session == "unknown" {
+    if session.is_empty() || session == "unknown" || delta.is_empty() {
         return;
     }
     let Some(base) = index_dir(rt) else { return };
@@ -215,35 +336,103 @@ pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
     if created {
         sweep_expired(&base, &session_name);
     }
-    let target = state_file(&base, &session_name);
-    let mut merged = match std::fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_file() => read_limited(&target, MAX_STATE_BYTES)
-            .and_then(|s| SessionState::from_json(&s))
-            .unwrap_or_default(),
-        Ok(_) => return,
-        Err(_) => SessionState::default(),
-    };
-    merged.merge_from(delta);
-    let body = merged.to_json();
-    let temp = session_dir.join(sha256_hex(&format!("session-state.tmp.{}", std::process::id())));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    private_file_mode(&mut opts);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
-    let Ok(mut file) = opts.open(&temp) else { return };
-    if file.write_all(body.as_bytes()).is_err() {
+    let mut wrote_any = false;
+    for (root, root_delta) in &delta.roots {
+        if root.is_empty() || root_delta.is_empty() {
+            continue;
+        }
+        let lock_path = root_lock_file(&session_dir, root);
+        let Some(_lock_guard) = open_lock_file(&lock_path) else { continue };
+        let target = root_state_file(&session_dir, root);
+        let mut merged = match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() => read_limited(&target, MAX_STATE_BYTES)
+                .and_then(|s| RootState::from_json(&s))
+                .unwrap_or_default(),
+            Ok(_) => continue,
+            Err(_) => RootState::default(),
+        };
+        merged.merge_from(root_delta);
+        let body = merged.to_json_bounded();
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp = session_dir.join(sha256_hex(&format!(
+            "root-state.tmp.{root}.{}.{seq}",
+            std::process::id()
+        )));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        private_file_mode(&mut opts);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
+        let Ok(mut file) = opts.open(&temp) else { continue };
+        if file.write_all(body.as_bytes()).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            continue;
+        }
         drop(file);
-        let _ = std::fs::remove_file(&temp);
-        return;
+        if std::fs::rename(&temp, &target).is_err() {
+            let _ = std::fs::remove_file(&temp);
+        } else {
+            wrote_any = true;
+        }
     }
-    drop(file);
-    if std::fs::rename(&temp, &target).is_err() {
-        let _ = std::fs::remove_file(&temp);
+    if wrote_any {
+        if let Ok(dir) = std::fs::File::open(&session_dir) {
+            let _ = dir.set_modified(SystemTime::now());
+        }
     }
-    if let Ok(dir) = std::fs::File::open(&session_dir) {
-        let _ = dir.set_modified(SystemTime::now());
+}
+
+/// Removes saved session state and recorded-root entries for `project_root`
+/// across all sessions under `~/.impeccable/hook-sessions`, leaving unrelated
+/// projects intact. Called by `impeccable hooks reset`.
+pub fn clear_project_state(rt: &Runtime, project_root: &str) -> usize {
+    if project_root.is_empty() {
+        return 0;
     }
+    let Some(base) = index_dir(rt) else { return 0 };
+    match std::fs::symlink_metadata(&base) {
+        Ok(meta) if is_safe_dir(&meta) => {}
+        _ => return 0,
+    }
+    let mut roots = vec![project_root.to_string()];
+    if let Ok(canon) = std::fs::canonicalize(project_root) {
+        let s = canon.to_string_lossy().into_owned();
+        if !s.is_empty() && !roots.contains(&s) {
+            roots.push(s);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&base) else { return 0 };
+    let mut removed = 0usize;
+    for entry in entries.flatten().take(SWEEP_SCAN_LIMIT) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| is_claim_name(n)) else { continue };
+        let session_dir = base.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&session_dir) else { continue };
+        if !is_safe_dir(&meta) {
+            continue;
+        }
+        for root in &roots {
+            let lock_path = root_lock_file(&session_dir, root);
+            let state_path = root_state_file(&session_dir, root);
+            let root_marker = session_dir.join(sha256_hex(root));
+            let has_state = std::fs::symlink_metadata(&state_path).is_ok_and(|m| m.is_file());
+            let has_marker = std::fs::symlink_metadata(&root_marker).is_ok_and(|m| m.is_file());
+            if !has_state && !has_marker {
+                continue;
+            }
+            let _lock = if has_state { open_lock_file(&lock_path) } else { None };
+            if has_state && std::fs::remove_file(&state_path).is_ok() {
+                removed += 1;
+            }
+            if has_marker && std::fs::remove_file(&root_marker).is_ok() {
+                removed += 1;
+            }
+            drop(_lock);
+            let _ = std::fs::remove_file(&lock_path);
+        }
+    }
+    removed
 }
 
 fn index_dir(rt: &Runtime) -> Option<PathBuf> {

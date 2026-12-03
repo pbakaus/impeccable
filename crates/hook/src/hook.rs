@@ -209,18 +209,17 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let mut cache = read_cache(&project_cwd);
     let session_id = session_key(&session_value);
     let mut session_state = if session_value.is_some() {
-        crate::hook_sessions::load_session_state(rt, &session_id)
+        crate::hook_sessions::load_session_state(rt, &session_id, &[&project_cwd])
     } else {
         crate::hook_sessions::SessionState::default()
     };
-    let mut session_state_dirty = false;
+    let mut session_delta = crate::hook_sessions::SessionState::default();
     let mut already_reported: Vec<String> = session_state.reported_for(&project_cwd).to_vec();
     for k in reported_findings(&cache, &session_id) {
         if !already_reported.contains(&k) {
             already_reported.push(k);
         }
     }
-    let mut newly_reported: Vec<String> = Vec::new();
     let mut scans = HashMap::new();
     let tiered = per_edit_tiering_active(&config, harness);
 
@@ -322,7 +321,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         let is_primary = primary_files.contains(file_path);
         if is_primary {
             if session_state.record_edited_file(&project_cwd, file_path) {
-                session_state_dirty = true;
+                session_delta.record_edited_file(&project_cwd, file_path);
             }
             if harness == "claude" {
                 stop_baseline::capture(rt, &event, &mut cache, &session_id, file_path, use_html_engine, scan);
@@ -400,14 +399,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             let mut keys = immediate_keys;
             keys.extend(finding_cache_keys(&deferred).into_iter().filter(|k| known.contains(k)));
             remember_findings(&mut cache, &session_id, file_path, &keys);
-            for (_, rkey) in &fresh_pairs {
-                if !already_reported.contains(rkey) {
-                    already_reported.push(rkey.clone());
-                }
-                if !newly_reported.contains(rkey) {
-                    newly_reported.push(rkey.clone());
-                }
-            }
         }
         cache_dirty = true;
 
@@ -449,9 +440,9 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     if !fresh_groups.is_empty() && harness != "antigravity" {
         let scan = &scans[&fresh_groups[0].file_path];
-        let short = footer_mode_short(&mut cache, &session_state, &session_id);
-        let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &session_id);
-        let rendered = render_grouped_template(
+        let short = footer_mode_short(&mut cache, &session_state, &project_cwd, &session_id);
+        let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &project_cwd, &session_id);
+        let rendered = render_grouped_template_with_shown(
             rt,
             &fresh_groups,
             &config,
@@ -461,27 +452,48 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 reserve_chars: reserve,
             },
         );
+        let note_before = session_state.design_note_shown(&project_cwd);
+        let footer_before = session_state.footer_shown(&project_cwd);
         let text = append_design_system_note_once(
             rt,
-            &rendered,
+            &rendered.text,
             scan,
             &mut cache,
             &mut session_state,
+            &project_cwd,
             &session_id,
             &config,
         );
-        commit_footer_shown(rt, &mut cache, &mut session_state, &session_id, &text);
-        if !newly_reported.is_empty() {
-            record_reported_findings(&mut cache, &session_id, &newly_reported);
-            for k in &newly_reported {
-                session_state.record_reported(&project_cwd, k);
+        commit_footer_shown(rt, &mut cache, &mut session_state, &project_cwd, &session_id, &text);
+        if !note_before && session_state.design_note_shown(&project_cwd) {
+            session_delta.mark_design_note_shown(&project_cwd);
+        }
+        if !footer_before && session_state.footer_shown(&project_cwd) {
+            session_delta.mark_footer_shown(&project_cwd);
+        }
+        let mut shown_keys: Vec<String> = Vec::new();
+        for &(gi, fi) in &rendered.shown {
+            let k = reported_finding_key(
+                rt,
+                &project_cwd,
+                &fresh_groups[gi].file_path,
+                &fresh_groups[gi].findings[fi],
+            );
+            if !shown_keys.contains(&k) {
+                shown_keys.push(k);
+            }
+        }
+        if harness != "grok" && !shown_keys.is_empty() {
+            record_reported_findings(&mut cache, &session_id, &shown_keys);
+            for k in &shown_keys {
+                session_delta.record_reported(&project_cwd, k);
             }
         }
         if persist_cache(rt, &project_cwd, &cache) {
             record_session_root(rt, harness, &session_value, &project_cwd);
         }
-        if session_value.is_some() {
-            crate::hook_sessions::save_session_state(rt, &session_id, &session_state);
+        if session_value.is_some() && !session_delta.is_empty() {
+            crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
         }
         let all: usize = fresh_groups.iter().map(|g| g.findings.len()).sum();
         return RunResult {
@@ -501,7 +513,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     }
 
     let mut clean_ack: Option<String> = None;
-    let note_before = session_state.design_note_shown;
+    let note_before = session_state.design_note_shown(&project_cwd);
     if !quiet_mode && !already_reported_hit && suppression_winner.is_none() && !clean_ack_deduped {
         if let Some(c) = clean_winner
             .as_ref()
@@ -515,14 +527,15 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 scan,
                 &mut cache,
                 &mut session_state,
+                &project_cwd,
                 &session_id,
                 &config,
             ));
         }
     }
-    let note_flipped = !note_before && session_state.design_note_shown;
+    let note_flipped = !note_before && session_state.design_note_shown(&project_cwd);
     if note_flipped {
-        session_state_dirty = true;
+        session_delta.mark_design_note_shown(&project_cwd);
     }
 
     let wants_persist = deferred_total > 0
@@ -533,8 +546,8 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     if wants_persist && persist_cache(rt, &project_cwd, &cache) {
         record_session_root(rt, harness, &session_value, &project_cwd);
     }
-    if session_value.is_some() && session_state_dirty {
-        crate::hook_sessions::save_session_state(rt, &session_id, &session_state);
+    if session_value.is_some() && !session_delta.is_empty() {
+        crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
         record_session_root(rt, harness, &session_value, &project_cwd);
     }
 
@@ -790,11 +803,6 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     // this session edited (#1088), then every root the per-edit pass recorded
     // for this session (#1101). Stop reports ONLY files THIS session edited —
     // never filesystem-discovered files from other sessions or git checkouts.
-    let mut session_state = if named_session {
-        crate::hook_sessions::load_session_state(rt, &session_id)
-    } else {
-        crate::hook_sessions::SessionState::default()
-    };
     let first_root = resolve_stop_cwd(rt, &session_cwd, &session_id);
     let mut roots = vec![first_root];
     if named_session {
@@ -804,6 +812,12 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
         }
     }
+    let mut session_state = if named_session {
+        crate::hook_sessions::load_session_state(rt, &session_id, &roots)
+    } else {
+        crate::hook_sessions::SessionState::default()
+    };
+    let mut session_delta = crate::hook_sessions::SessionState::default();
 
     // Each root is scanned under its own config and cache, as the per-edit
     // pass did. The session cwd's cache keeps the build marker.
@@ -842,13 +856,10 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 already_reported.push(k);
             }
         }
-        let mut newly_reported: Vec<String> = Vec::new();
         let mut touched = edited_files(&root_cache, &session_id);
-        if let Some(recorded) = session_state.edited_files.get(root) {
-            for f in recorded {
-                if !touched.contains(f) {
-                    touched.push(f.clone());
-                }
+        for f in session_state.edited_files_for(root) {
+            if !touched.contains(f) {
+                touched.push(f.clone());
             }
         }
         if touched.is_empty() {
@@ -938,14 +949,6 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             let keys = finding_cache_keys(&filtered);
             let fresh_pairs = filter_unreported_findings(rt, root, file_path, &classified.findings, &already_reported);
             let fresh: Vec<Finding> = fresh_pairs.iter().map(|(f, _)| f.clone()).collect();
-            for (_, rkey) in &fresh_pairs {
-                if !already_reported.contains(rkey) {
-                    already_reported.push(rkey.clone());
-                }
-                if !newly_reported.contains(rkey) {
-                    newly_reported.push(rkey.clone());
-                }
-            }
             remember_findings(&mut root_cache, &session_id, file_path, &keys);
             dirty = true;
             if !fresh.is_empty() {
@@ -955,7 +958,15 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 });
             }
         }
-        passes.push(RootPass { cwd: root.clone(), config: root_config, cache: root_cache, groups, scans, newly_reported, dirty });
+        passes.push(RootPass {
+            cwd: root.clone(),
+            config: root_config,
+            cache: root_cache,
+            groups,
+            scans,
+            newly_reported: Vec::new(),
+            dirty,
+        });
     }
     if passes.is_empty() {
         // Every root fell out at a gate: report the first, as a single root did.
@@ -992,13 +1003,21 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     // from several roots render as one grouped list, root by root, with paths
     // relative to the session cwd so each names its project.
     let lead = emitting[0];
-    let fresh_groups: Vec<Group> = emitting.iter().flat_map(|&i| std::mem::take(&mut passes[i].groups)).collect();
-    let display_cwd = if emitting.len() == 1 { passes[lead].cwd.clone() } else { session_cwd.clone() };
+    let mut fresh_groups: Vec<Group> = Vec::new();
+    let mut group_roots: Vec<usize> = Vec::new();
+    for &i in &emitting {
+        for g in std::mem::take(&mut passes[i].groups) {
+            fresh_groups.push(g);
+            group_roots.push(i);
+        }
+    }
+    let lead_cwd = passes[lead].cwd.clone();
+    let display_cwd = if emitting.len() == 1 { lead_cwd.clone() } else { session_cwd.clone() };
     let config = passes[lead].config.clone();
     let scan = passes[lead].scans[&fresh_groups[0].file_path].clone();
-    let short = footer_mode_short(&mut passes[lead].cache, &session_state, &session_id);
-    let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &session_id);
-    let rendered = render_grouped_template(
+    let short = footer_mode_short(&mut passes[lead].cache, &session_state, &lead_cwd, &session_id);
+    let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &lead_cwd, &session_id);
+    let rendered = render_grouped_template_with_shown(
         rt,
         &fresh_groups,
         &config,
@@ -1008,15 +1027,20 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             reserve_chars: reserve,
         },
     );
+    let note_before = session_state.design_note_shown(&lead_cwd);
     let text = append_design_system_note_once(
         rt,
-        &rendered,
+        &rendered.text,
         &scan,
         &mut passes[lead].cache,
         &mut session_state,
+        &lead_cwd,
         &session_id,
         &config,
     );
+    if !note_before && session_state.design_note_shown(&lead_cwd) {
+        session_delta.mark_design_note_shown(&lead_cwd);
+    }
     // Findings shown over a comp build already recorded as shipped: a fix voids
     // that finish, so say so with the findings, not after the agent stops.
     let note = match passes.iter().position(|p| p.cwd == session_cwd) {
@@ -1034,21 +1058,38 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         Some(note) => format!("{text}\n\n{note}"),
         None => text,
     };
+    for &(gi, fi) in &rendered.shown {
+        let pass_idx = group_roots[gi];
+        let root_cwd = passes[pass_idx].cwd.clone();
+        let k = reported_finding_key(
+            rt,
+            &root_cwd,
+            &fresh_groups[gi].file_path,
+            &fresh_groups[gi].findings[fi],
+        );
+        if !passes[pass_idx].newly_reported.contains(&k) {
+            passes[pass_idx].newly_reported.push(k.clone());
+        }
+        session_delta.record_reported(&root_cwd, &k);
+    }
     for &i in &emitting {
         let root_cwd = passes[i].cwd.clone();
         let reported_keys = passes[i].newly_reported.clone();
-        for k in &reported_keys {
-            session_state.record_reported(&root_cwd, k);
+        let footer_before = session_state.footer_shown(&root_cwd);
+        commit_footer_shown(rt, &mut passes[i].cache, &mut session_state, &root_cwd, &session_id, &text);
+        if !footer_before && session_state.footer_shown(&root_cwd) {
+            session_delta.mark_footer_shown(&root_cwd);
         }
-        commit_footer_shown(rt, &mut passes[i].cache, &mut session_state, &session_id, &text);
-        record_reported_findings(&mut passes[i].cache, &session_id, &reported_keys);
+        if !reported_keys.is_empty() {
+            record_reported_findings(&mut passes[i].cache, &session_id, &reported_keys);
+        }
         passes[i].dirty = true;
     }
     for pass in passes.iter().filter(|p| p.dirty) {
         persist_cache(rt, &pass.cwd, &pass.cache);
     }
-    if named_session {
-        crate::hook_sessions::save_session_state(rt, &session_id, &session_state);
+    if named_session && !session_delta.is_empty() {
+        crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
     }
     let all: usize = fresh_groups.iter().map(|g| g.findings.len()).sum();
     RunResult {

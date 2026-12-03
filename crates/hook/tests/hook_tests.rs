@@ -4292,6 +4292,10 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         ("src/components/Card.tsx", "export const Card = () => <div style={{ color: '#ff00aa' }} />;\n"),
         ("src/styles/card.css", ".card { color: #ff00aa; }\n"),
         ("src/components/Card.styles.ts", "export const Card = styled.div`color: #ff00aa;`;\n"),
+        ("src/components/Badge.styles.ts", "export const badgeCss = css<Props>`color: #ff00aa;`;\n"),
+        ("src/components/Nested.styles.ts", "export const nestedCss = css<{ active: boolean; onClick: () => void }>`color: #ff00aa;`;\n"),
+        ("src/components/Global.styles.ts", "export const Global = createGlobalStyle<Theme>`body { color: #ff00aa; }`;\n"),
+        ("src/components/Inject.styles.ts", "export const reset = injectGlobal`body { color: #ff00aa; }`;\n"),
         ("src/render/badge.ts", "export const badge = () => `<span style=\"color: #ff00aa\">New</span>`;\n"),
     ];
     for (rel, body) in ui {
@@ -4299,6 +4303,19 @@ fn ren_2921_design_system_skips_non_ui_files_and_keeps_ui_files() {
         let scan = design_system_options_for_file_content(&r, &config, &cwd, &p, Some(body));
         assert!(scan.design_system.is_some(), "expected design-system active for {rel}");
     }
+
+    // End-to-end hook run on a styles-only .ts file with typed `css<Props>\`...\``.
+    t.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    let typed_css_file = t.write(
+        "src/components/Chip.styles.ts",
+        "import { css } from 'styled-components';\nexport const chipCss = css<{ active: boolean }>`\n  color: #ff00aa;\n`;\n",
+    );
+    let typed_out = hook::run_hook(&r, &edit_event(&cwd, &typed_css_file, "s-typed-css"));
+    assert!(
+        typed_out.stdout.contains("[design-system-color]"),
+        "typed css<Props> styles-only .ts should fire design-system-color: {}",
+        typed_out.stdout
+    );
 
     // Non-UI package (no UI framework dependency): plain .ts skipped even with HTML string.
     let t_srv = Tmp::new();
@@ -4372,6 +4389,193 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
     assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
     assert!(!stop.stdout.contains("DESIGN.md is newer"), "Stop must not repeat sidecar nag: {}", stop.stdout);
     assert!(stop.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "{}", stop.stdout);
+}
+
+#[test]
+fn ren_2921_parallel_session_state_saves_do_not_lose_history() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let session = "parallel-sess";
+    let workers = 8usize;
+    std::thread::scope(|s| {
+        for i in 0..workers {
+            let cwd = cwd.clone();
+            let e = e.clone();
+            s.spawn(move || {
+                let r = rt_with(&cwd, e);
+                let mut delta = impeccable_hook::hook_sessions::SessionState::default();
+                delta.record_edited_file(&cwd, &format!("{cwd}/src/file-{i}.tsx"));
+                delta.record_reported(&cwd, &format!("{i:064x}"));
+                if i == 0 {
+                    delta.mark_design_note_shown(&cwd);
+                }
+                if i == 1 {
+                    delta.mark_footer_shown(&cwd);
+                }
+                impeccable_hook::hook_sessions::save_session_state(&r, session, &delta);
+            });
+        }
+    });
+    let loaded = impeccable_hook::hook_sessions::load_session_state(&rt_with(&cwd, e), session, &[&cwd]);
+    assert_eq!(loaded.edited_files_for(&cwd).len(), workers, "all parallel edited files preserved");
+    assert_eq!(loaded.reported_for(&cwd).len(), workers, "all parallel finding keys preserved");
+    assert!(loaded.design_note_shown(&cwd), "design_note_shown preserved");
+    assert!(loaded.footer_shown(&cwd), "footer_shown preserved");
+}
+
+#[test]
+fn ren_2921_large_multi_root_session_state_stays_readable() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e);
+    let root_a = jsp::join(&[&cwd, "app-a"]);
+    let root_b = jsp::join(&[&cwd, "app-b"]);
+    let mut delta = impeccable_hook::hook_sessions::SessionState::default();
+    for i in 0..impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS {
+        delta.record_reported(&root_a, &format!("{i:064x}"));
+        delta.record_reported(&root_b, &format!("{:064x}", i + 100_000));
+    }
+    // Also add 256 very long edited paths on root_a to force byte-budget trimming
+    // well above MAX_STATE_BYTES if unbounded.
+    for i in 0..impeccable_hook::hook_sessions::MAX_EDITED_FILES_PER_ROOT {
+        delta.record_edited_file(&root_a, &format!("{root_a}/{}/file-{i}.tsx", "nested-segment/".repeat(45)));
+    }
+    impeccable_hook::hook_sessions::save_session_state(&r, "large-sess", &delta);
+    let loaded = impeccable_hook::hook_sessions::load_session_state(&r, "large-sess", &[&root_a, &root_b]);
+    assert_eq!(
+        loaded.reported_for(&root_b).len(),
+        impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS,
+        "second root is stored independently and keeps all 2048 keys"
+    );
+    assert!(
+        !loaded.reported_for(&root_a).is_empty(),
+        "oversized single root trims gracefully and remains readable"
+    );
+    assert!(
+        loaded.reported_for(&root_a).last().map(String::as_str)
+            == Some(&format!("{:064x}", impeccable_hook::hook_sessions::MAX_REPORTED_FINDINGS - 1)),
+        "most recent findings are retained when trimming to byte budget"
+    );
+}
+
+#[test]
+fn ren_2921_hooks_reset_clears_only_that_projects_session_state() {
+    let t_a = Tmp::new();
+    let t_b = Tmp::new();
+    let cwd_a = t_a.path();
+    let cwd_b = t_b.path();
+    let e = home_env(&t_a);
+    let r_a = rt_with(&cwd_a, e.clone());
+    let r_b = rt_with(&cwd_b, e);
+    let session = "reset-sess";
+
+    t_a.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t_b.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    let grad_css = ".h { background: linear-gradient(90deg, #a855f7, #ec4899); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }\n";
+    let file_a = t_a.write("src/a.css", grad_css);
+    let def_a = t_a.write("src/def.css", SIDE_TAB_CSS);
+    let file_b = t_b.write("src/b.css", grad_css);
+
+    // Edit in both projects in the same session.
+    assert!(hook::run_hook(&r_a, &edit_event(&cwd_a, &file_a, session)).stdout.contains("[gradient-text]"));
+    hook::run_hook(&r_a, &edit_event(&cwd_a, &def_a, session));
+    assert!(hook::run_hook(&r_b, &edit_event(&cwd_b, &file_b, session)).stdout.contains("[gradient-text]"));
+
+    // Reset ONLY project A.
+    let (out, _, code) = admin_run(&r_a, &["reset"]);
+    assert_eq!(code, 0, "{out}");
+
+    // Project A: old edited files no longer enter Stop, and finding in file_a fires again.
+    let stop_a = hook::run_stop_hook(&r_a, &stop_event(&cwd_a, session));
+    assert_eq!(stop_a.stdout, "", "reset cleared project A edited files: {}", stop_a.stdout);
+    let reedit_a = hook::run_hook(&r_a, &edit_event(&cwd_a, &file_a, session));
+    assert!(
+        reedit_a.stdout.contains("[gradient-text]"),
+        "reset cleared project A reported findings: {}",
+        reedit_a.stdout
+    );
+
+    // Project B: untouched by project A's reset — finding stays suppressed.
+    let reedit_b = hook::run_hook(&r_b, &edit_event(&cwd_b, &file_b, session));
+    assert_eq!(
+        reedit_b.stdout, "",
+        "project B session state must remain intact after project A reset: {}",
+        reedit_b.stdout
+    );
+}
+
+#[test]
+fn ren_2921_capped_findings_are_not_marked_reported_until_shown() {
+    // PostToolUse with maxFindings: 1 and two distinct findings in one file:
+    // the hidden second finding must NOT be recorded as reported, so fixing the
+    // first finding reveals the second on the next edit.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let e = home_env(&t);
+    let r = rt_with(&cwd, e);
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxFindings":1}}}"#);
+    let grad = ".h { background: linear-gradient(90deg, #a855f7, #ec4899); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }\n";
+    let both = format!("{grad}{SIDE_TAB_CSS}");
+    let f = t.write("src/hero.css", &both);
+
+    let first = hook::run_hook(&r, &edit_event(&cwd, &f, "cap-sess"));
+    assert!(first.stdout.contains("... and 1 more"), "second finding was hidden by maxFindings: {}", first.stdout);
+    let first_had_gradient = first.stdout.contains("[gradient-text]");
+    let first_had_tab = first.stdout.contains("[side-tab]");
+    assert!(first_had_gradient ^ first_had_tab, "exactly one finding shown: {}", first.stdout);
+
+    // Fix the shown finding, leaving only the previously hidden finding.
+    let remaining_content = if first_had_gradient { SIDE_TAB_CSS } else { grad };
+    t.write("src/hero.css", remaining_content);
+    let second = hook::run_hook(&r, &edit_event(&cwd, &f, "cap-sess"));
+    if first_had_gradient {
+        assert!(second.stdout.contains("[side-tab]"), "previously hidden finding now appears: {}", second.stdout);
+    } else {
+        assert!(second.stdout.contains("[gradient-text]"), "previously hidden finding now appears: {}", second.stdout);
+    }
+
+    // Stop pass with maxFindings: 1 across two deferred-finding files:
+    // Stop #1 shows file 1 only; fixing file 1 and stopping again reveals file 2.
+    t.write(".impeccable/config.json", r#"{"hook":{"limits":{"maxFindings":1}}}"#);
+    let d1 = t.write("src/d1.css", SIDE_TAB_CSS);
+    let d2 = t.write("src/d2.css", ".card2 { border-left: 4px solid #3b82f6; border-radius: 10px; padding: 16px; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &d1, "cap-stop"));
+    hook::run_hook(&r, &edit_event(&cwd, &d2, "cap-stop"));
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "cap-stop"));
+    assert!(stop1.stdout.contains("src/d1.css"), "stop1 shows d1: {}", stop1.stdout);
+    assert!(stop1.stdout.contains("1 more in src/d2.css"), "stop1 hides d2: {}", stop1.stdout);
+
+    // Fix d1 and run Stop again: d2's finding was never shown, so it must now emit.
+    t.write("src/d1.css", ".card { padding: 16px; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &d1, "cap-stop"));
+    let stop2 = hook::run_stop_hook(&r, &stop_event(&cwd, "cap-stop"));
+    assert!(stop2.stdout.contains("src/d2.css") && stop2.stdout.contains("[side-tab]"), "stop2 reveals previously hidden d2: {}", stop2.stdout);
+
+    // Tight maxChars (500) with maxFindings allowing all: findings dropped by
+    // budget clamp must NOT be marked reported either.
+    t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxFindings":5,"maxChars":500}}}"#);
+    let font = ".b { font-family: 'Inter', sans-serif; }\n";
+    let three = format!("{grad}{SIDE_TAB_CSS}{font}");
+    let c = t.write("src/clamp.css", &three);
+    let c1 = hook::run_hook(&r, &edit_event(&cwd, &c, "cap-chars"));
+    assert!(c1.stdout.contains("... and more"), "budget clamp should drop at least one finding: {}", c1.stdout);
+    let mut hidden_snippet = String::new();
+    let mut hidden_rule = "";
+    for (rule, snippet) in [("[gradient-text]", grad), ("[side-tab]", SIDE_TAB_CSS), ("[overused-font]", font)] {
+        if !c1.stdout.contains(rule) {
+            hidden_rule = rule;
+            hidden_snippet = snippet.to_string();
+            break;
+        }
+    }
+    assert!(!hidden_rule.is_empty(), "at least one rule was clamped out: {}", c1.stdout);
+    // Keep ONLY the clamped-out finding in the file and re-edit: it must now emit.
+    t.write("src/clamp.css", &hidden_snippet);
+    let c2 = hook::run_hook(&r, &edit_event(&cwd, &c, "cap-chars"));
+    assert!(c2.stdout.contains(hidden_rule), "maxChars-hidden finding {hidden_rule} now appears: {}", c2.stdout);
 }
 
 // D5: a plugin hook next to a project hook fires the turn-end pass twice too.

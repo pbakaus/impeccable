@@ -867,9 +867,11 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
         .map(crate::util::js_string)
         .unwrap_or_else(|| "unknown".to_string());
     let mut cache = read_cache(&cwd);
-    let mut session_state = crate::hook_sessions::load_session_state(rt, &session_id);
-    let short = footer_mode_short(&mut cache, &session_state, &session_id);
-    let reserve = design_note_reserve(rt, &scan, &mut cache, &session_state, &session_id);
+    let mut session_state = crate::hook_sessions::load_session_state(rt, &session_id, &[&cwd]);
+    let note_before = session_state.design_note_shown(&cwd);
+    let footer_before = session_state.footer_shown(&cwd);
+    let short = footer_mode_short(&mut cache, &session_state, &cwd, &session_id);
+    let reserve = design_note_reserve(rt, &scan, &mut cache, &session_state, &cwd, &session_id);
     let block = cursor_block_message(rt, &filtered, &file_path, &config, &cwd, short, reserve);
     let message = append_design_system_note_once(
         rt,
@@ -877,13 +879,23 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
         &scan,
         &mut cache,
         &mut session_state,
+        &cwd,
         &session_id,
         &config,
     );
-    commit_footer_shown(rt, &mut cache, &mut session_state, &session_id, &message);
+    commit_footer_shown(rt, &mut cache, &mut session_state, &cwd, &session_id, &message);
     let (key, count) = bump_cursor_denial(&mut cache, &session_id, &file_path, &filtered);
     persist_cache(rt, &cwd, &cache);
-    crate::hook_sessions::save_session_state(rt, &session_id, &session_state);
+    let mut session_delta = crate::hook_sessions::SessionState::default();
+    if !note_before && session_state.design_note_shown(&cwd) {
+        session_delta.mark_design_note_shown(&cwd);
+    }
+    if !footer_before && session_state.footer_shown(&cwd) {
+        session_delta.mark_footer_shown(&cwd);
+    }
+    if !session_delta.is_empty() {
+        crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
+    }
     if count > EDIT_COUNT_THRESHOLD as f64 {
         let warning = format!(
             "{message}\n\nThis is the {}th repeated denial for the same file and finding signature, so Impeccable is allowing this write to avoid a loop. Reconsider the issue immediately after the tool runs.",

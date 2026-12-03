@@ -1529,6 +1529,13 @@ fn footer_fallbacks(rt: &Runtime, footer: &str) -> Vec<String> {
     }
 }
 
+/// Result of rendering hook findings, carrying the exact `(group_idx, finding_idx)`
+/// pairs actually included in `text` (after `maxFindings` and `maxChars` caps).
+pub struct RenderedFindings {
+    pub text: String,
+    pub shown: Vec<(usize, usize)>,
+}
+
 /// JS: renderTemplate(findings, filePath, config, opts)
 pub fn render_template(
     rt: &Runtime,
@@ -1537,8 +1544,18 @@ pub fn render_template(
     config: &HookConfig,
     opts: &RenderOpts,
 ) -> String {
+    render_template_with_shown(rt, findings, file_path, config, opts).0
+}
+
+fn render_template_with_shown(
+    rt: &Runtime,
+    findings: &[Finding],
+    file_path: &str,
+    config: &HookConfig,
+    opts: &RenderOpts,
+) -> (String, Vec<usize>) {
     if findings.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let cap = cap_of(config);
     let max_chars = max_chars_of(config, opts);
@@ -1577,7 +1594,7 @@ pub fn render_template(
     if utf16_len(&text) as f64 > max_chars {
         return clamp_to_budget(rt, &header, &lines, more.as_deref(), &footer, max_chars);
     }
-    text
+    (text, (0..shown.len()).collect())
 }
 
 fn assemble_single(header: &str, lines: &[String], more: Option<&str>, footer: &str) -> String {
@@ -1599,7 +1616,7 @@ fn clamp_to_budget(
     more: Option<&str>,
     footer: &str,
     max_chars: f64,
-) -> String {
+) -> (String, Vec<usize>) {
     let more_generic = format!("... and more (see {} audit).", rt.impeccable_command);
     let mut last_more: Option<String> = more.map(str::to_string);
     for footer_text in footer_fallbacks(rt, footer) {
@@ -1613,21 +1630,27 @@ fn clamp_to_budget(
         }
         last_more = more_text;
         if utf16_len(&assembled) as f64 <= max_chars {
-            return assembled;
+            return (assembled, (0..working.len()).collect());
         }
     }
-    let line = lines
+    let picked = lines
         .iter()
-        .find(|l| is_finding_line(l))
-        .or(lines.first())
-        .cloned()
-        .unwrap_or_default();
-    clamp_last_line(
+        .enumerate()
+        .find(|(_, l)| is_finding_line(l))
+        .or_else(|| lines.first().map(|l| (0usize, l)));
+    let line = picked.map(|(_, l)| l.as_str()).unwrap_or("");
+    let (text, included_line) = clamp_last_line(
         rt,
         &|l: &[String], f: &str| assemble_single(header, l, last_more.as_deref(), f),
-        &line,
+        line,
         max_chars,
-    )
+    );
+    let shown = if included_line {
+        picked.map(|(i, _)| vec![i]).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    (text, shown)
 }
 
 /// JS: clampLastLine(build, line, maxChars)
@@ -1636,7 +1659,7 @@ fn clamp_last_line(
     build: &dyn Fn(&[String], &str) -> String,
     line: &str,
     max_chars: f64,
-) -> String {
+) -> (String, bool) {
     let footer_text = directive_footer(rt, true);
     let bare = build(&[], &footer_text);
     let room = max_chars - utf16_len(&bare) as f64 - 1.0;
@@ -1646,14 +1669,14 @@ fn clamp_last_line(
         } else {
             line.to_string()
         };
-        return build(&[clipped], &footer_text);
+        return (build(&[clipped], &footer_text), !line.is_empty());
     }
     if utf16_len(&bare) as f64 <= max_chars {
-        return bare;
+        return (bare, false);
     }
     let head_len = js::math_max(0.0, max_chars - utf16_len(&footer_text) as f64 - 4.0);
     let head = slice_prefix(&bare, head_len as usize);
-    format!("{head}…\n\n{footer_text}")
+    (format!("{head}…\n\n{footer_text}"), false)
 }
 
 /// One file's fresh findings (JS `{ filePath, findings }`).
@@ -1669,61 +1692,92 @@ pub fn render_grouped_template(
     config: &HookConfig,
     opts: &RenderOpts,
 ) -> String {
-    let real: Vec<&Group> = groups.iter().filter(|g| !g.findings.is_empty()).collect();
+    render_grouped_template_with_shown(rt, groups, config, opts).text
+}
+
+/// Renders grouped findings and returns the exact `(group_idx, finding_idx)`
+/// pairs actually shown in the emitted message.
+pub fn render_grouped_template_with_shown(
+    rt: &Runtime,
+    groups: &[Group],
+    config: &HookConfig,
+    opts: &RenderOpts,
+) -> RenderedFindings {
+    let real: Vec<(usize, &Group)> = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.findings.is_empty())
+        .collect();
     if real.is_empty() {
-        return String::new();
+        return RenderedFindings {
+            text: String::new(),
+            shown: Vec::new(),
+        };
     }
     if real.len() == 1 {
-        return render_template(rt, &real[0].findings, &real[0].file_path, config, opts);
+        let (gi, group) = real[0];
+        let (text, shown_fi) =
+            render_template_with_shown(rt, &group.findings, &group.file_path, config, opts);
+        return RenderedFindings {
+            text,
+            shown: shown_fi.into_iter().map(|fi| (gi, fi)).collect(),
+        };
     }
     let cap = cap_of(config);
     let max_chars = max_chars_of(config, opts);
     let cwd = opts.cwd.clone().unwrap_or_else(|| rt.proc_cwd.clone());
-    let total: usize = real.iter().map(|g| g.findings.len()).sum();
+    let total: usize = real.iter().map(|(_, g)| g.findings.len()).sum();
     let header = format!(
         "{ENVELOPE_PREFIX} Design hook findings requiring review across {} files ({total} issue(s)):",
         real.len()
     );
-    let mut lines: Vec<String> = Vec::new();
+    let mut entries: Vec<(String, Option<(usize, usize)>)> = Vec::new();
     let mut shown_count = 0usize;
     let mut seen_rules: Vec<String> = Vec::new();
-    for group in &real {
+    for &(gi, group) in &real {
         let display = relativize(rt, &group.file_path, &cwd);
-        lines.push(format!("{display} ({} issue(s)):", group.findings.len()));
+        entries.push((format!("{display} ({} issue(s)):", group.findings.len()), None));
         let remaining_cap = cap.saturating_sub(shown_count);
         let shown = &group.findings[..group.findings.len().min(remaining_cap)];
-        for f in shown {
-            lines.push(format_deduped_finding_line(rt, f, &mut seen_rules));
+        for (fi, f) in shown.iter().enumerate() {
+            entries.push((
+                format_deduped_finding_line(rt, f, &mut seen_rules),
+                Some((gi, fi)),
+            ));
         }
         shown_count += shown.len();
         let hidden = group.findings.len() - shown.len();
         if hidden > 0 {
-            lines.push(format!(
-                "- ... {hidden} more in {display} (see {} audit).",
-                rt.impeccable_command
+            entries.push((
+                format!(
+                    "- ... {hidden} more in {display} (see {} audit).",
+                    rt.impeccable_command
+                ),
+                None,
             ));
         }
     }
     let footer = directive_footer(rt, opts.short_footer);
     let mut blocks: Vec<String> = vec![header.clone()];
-    blocks.extend(lines.iter().cloned());
+    blocks.extend(entries.iter().map(|(l, _)| l.clone()));
     blocks.push(String::new());
     blocks.push(footer.clone());
     let text = blocks.join("\n");
     if utf16_len(&text) as f64 > max_chars {
-        return clamp_grouped_to_budget(rt, &header, &lines, &footer, max_chars);
+        return clamp_grouped_to_budget(rt, &header, &entries, &footer, max_chars);
     }
-    text
+    let shown = entries.iter().filter_map(|(_, tag)| *tag).collect();
+    RenderedFindings { text, shown }
 }
 
 /// JS: clampGroupedToBudget(header, lines, footer, maxChars)
 fn clamp_grouped_to_budget(
     rt: &Runtime,
     header: &str,
-    lines: &[String],
+    entries: &[(String, Option<(usize, usize)>)],
     footer: &str,
     max_chars: f64,
-) -> String {
+) -> RenderedFindings {
     let more_generic = format!("... and more (see {} audit).", rt.impeccable_command);
     let assemble = |l: &[String], omitted: bool, f: &str| -> String {
         let mut blocks: Vec<&str> = vec![header];
@@ -1735,8 +1789,9 @@ fn clamp_grouped_to_budget(
         blocks.push(f);
         blocks.join("\n")
     };
+    let all_lines: Vec<String> = entries.iter().map(|(l, _)| l.clone()).collect();
     for footer_text in footer_fallbacks(rt, footer) {
-        let mut working: Vec<String> = lines.to_vec();
+        let mut working: Vec<String> = all_lines.clone();
         let mut omitted = false;
         let mut assembled = assemble(&working, omitted, &footer_text);
         while utf16_len(&assembled) as f64 > max_chars && working.len() > 1 {
@@ -1745,21 +1800,33 @@ fn clamp_grouped_to_budget(
             assembled = assemble(&working, omitted, &footer_text);
         }
         if utf16_len(&assembled) as f64 <= max_chars && working.iter().any(|l| is_finding_line(l)) {
-            return assembled;
+            let shown = entries[..working.len()]
+                .iter()
+                .filter_map(|(_, tag)| *tag)
+                .collect();
+            return RenderedFindings {
+                text: assembled,
+                shown,
+            };
         }
     }
-    let line = lines
+    let picked = entries
         .iter()
-        .find(|l| is_finding_line(l))
-        .or(lines.first())
-        .cloned()
-        .unwrap_or_default();
-    clamp_last_line(
+        .find(|(l, _)| is_finding_line(l))
+        .or(entries.first());
+    let line = picked.map(|(l, _)| l.as_str()).unwrap_or("");
+    let (text, included_line) = clamp_last_line(
         rt,
         &|l: &[String], f: &str| assemble(l, true, f),
-        &line,
+        line,
         max_chars,
-    )
+    );
+    let shown = if included_line {
+        picked.and_then(|(_, tag)| *tag).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    RenderedFindings { text, shown }
 }
 
 /// JS: renderCleanAck(filePath, opts)
@@ -1879,8 +1946,47 @@ const NON_UI_DIR_SEGMENTS: &[&str] = &[
 // creation/HTML-injection APIs.
 re!(
     RENDERED_MARKUP_OR_UI_STYLE_RE,
-    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>))|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\bcreateGlobalStyle\s*`|\b(?:css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
+    r"(?:^|[^A-Za-z0-9_$])<(?:!(?i:doctype)\b|(?:html|head|body|main|section|article|aside|header|footer|nav|div|span|h[1-6]|button|input|form|label|select|textarea|ul|ol|li|table|thead|tbody|tr|td|th|img|svg|canvas|video|audio|iframe|dialog|details|summary|style|link)(?:[\s>/]|$)|[ap](?:\s+[a-z][a-z0-9-]*\s*=|>[^<]*</[ap]>))|(?:\bReact\.createElement\s*\(|\b(?:createElement|jsx|jsxs)\s*\(|\bstyled(?:\.[A-Za-z]+|\s*\()|\b(?:createGlobalStyle|injectGlobal|css|html|keyframes)\s*`|\bdocument\.createElement\s*\(|\.(?:innerHTML|outerHTML)\s*=|\binsertAdjacentHTML\s*\(|\bcustomElements\.define\s*\(|\battachShadow\s*\()"
 );
+
+re!(
+    TYPED_STYLE_TAG_RE,
+    r"\b(?:css|createGlobalStyle|injectGlobal|keyframes|html)\s*<"
+);
+
+/// Matches typed CSS-in-JS / HTML tagged template literals such as
+/// `css<Props>\`...\``, `css<{ active: boolean }>\`...\``, or
+/// `createGlobalStyle<Theme>\`...\``, using the same balanced `<...>` scan
+/// (ignoring `=>`) as `crates/detect/src/detect_text.rs`.
+fn has_typed_style_template(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for m in TYPED_STYLE_TAG_RE.find_iter(text) {
+        let mut cursor = m.end() - 1; // points at '<'
+        let mut depth = 0i64;
+        while cursor < bytes.len() {
+            let b = bytes[cursor];
+            if b == b'<' {
+                depth += 1;
+            } else if b == b'>' && cursor > 0 && bytes[cursor - 1] != b'=' {
+                depth -= 1;
+            }
+            cursor += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        if depth != 0 {
+            continue;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'`') {
+            return true;
+        }
+    }
+    false
+}
 
 fn is_non_ui_path(rel_posix: &str) -> bool {
     let lower = rel_posix.to_ascii_lowercase();
@@ -1966,7 +2072,7 @@ pub fn is_ui_file_for_design_system(
                 owned.as_str()
             }
         };
-        return RENDERED_MARKUP_OR_UI_STYLE_RE.is_match(text);
+        return RENDERED_MARKUP_OR_UI_STYLE_RE.is_match(text) || has_typed_style_template(text);
     }
     true
 }
@@ -2076,13 +2182,14 @@ pub fn append_design_system_note_once(
     scan: &HookScanOptions,
     cache: &mut Cache,
     session_state: &mut crate::hook_sessions::SessionState,
+    root: &str,
     session_id: &str,
     config: &HookConfig,
 ) -> String {
     if text.is_empty() || !scan.md_newer_than_json() {
         return text.to_string();
     }
-    if session_state.design_note_shown {
+    if session_state.design_note_shown(root) {
         return text.to_string();
     }
     let mc = config.limits.max_chars;
@@ -2097,10 +2204,10 @@ pub fn append_design_system_note_once(
         return text.to_string();
     }
     if !consume_session_notice_flag(cache, session_id, "designNoteShown") {
-        session_state.design_note_shown = true;
+        session_state.mark_design_note_shown(root);
         return text.to_string();
     }
-    session_state.design_note_shown = true;
+    session_state.mark_design_note_shown(root);
     append_design_system_note(rt, text, scan)
 }
 
@@ -2110,12 +2217,13 @@ pub fn design_note_reserve(
     scan: &HookScanOptions,
     cache: &mut Cache,
     session_state: &crate::hook_sessions::SessionState,
+    root: &str,
     session_id: &str,
 ) -> f64 {
     if !scan.md_newer_than_json() {
         return 0.0;
     }
-    if session_state.design_note_shown
+    if session_state.design_note_shown(root)
         || truthy_value(ensure_session(cache, session_id).get("designNoteShown"))
     {
         return 0.0;
@@ -2127,9 +2235,10 @@ pub fn design_note_reserve(
 pub fn footer_mode_short(
     cache: &mut Cache,
     session_state: &crate::hook_sessions::SessionState,
+    root: &str,
     session_id: &str,
 ) -> bool {
-    session_state.footer_shown
+    session_state.footer_shown(root)
         || truthy_value(ensure_session(cache, session_id).get("footerShown"))
 }
 
@@ -2138,6 +2247,7 @@ pub fn commit_footer_shown(
     rt: &Runtime,
     cache: &mut Cache,
     session_state: &mut crate::hook_sessions::SessionState,
+    root: &str,
     session_id: &str,
     text: &str,
 ) {
@@ -2147,7 +2257,7 @@ pub fn commit_footer_shown(
     {
         return;
     }
-    session_state.footer_shown = true;
+    session_state.mark_footer_shown(root);
     let session = ensure_session(cache, session_id);
     if truthy_value(session.get("footerShown")) {
         return;
