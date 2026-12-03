@@ -396,6 +396,13 @@ jobs:
           node -e 'const f=require("fs"); process.exit(f.readFileSync(process.argv[1]).equals(f.readFileSync(process.argv[2])) ? 0 : 1)' signed/universal.zip skill-dist/universal.zip \
             || { echo "::error::the draft's universal.zip is not this run's bundle"; exit 1; }
           node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
+          # The draft's tag must be this run's commit, so the release's source is
+          # what built the download. An existing tag has to resolve to $SHA; a
+          # draft with no tag yet gets $SHA as its target when it is published.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
+          fi
       - name: Sign the bundle
         if: steps.skill.outputs.state == 'none'
         id: sign
@@ -435,7 +442,7 @@ jobs:
           set -euo pipefail
           notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
           if [ "${{ steps.skill.outputs.state }}" = draft ]; then
-            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
+            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
           else
             gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" \
               --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
