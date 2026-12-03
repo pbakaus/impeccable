@@ -80,8 +80,15 @@ jobs:
       # The changelog lives in the private impeccable-site repo. Its entry merges
       # and deploys before the release, so the gate reads the public page and
       # this job needs no credentials.
+      # A failed download is not a failure here: the changelog gate then
+      # reports "no changelog found" with the other gates, so a dry run during
+      # a site outage still shows every other result.
       - name: Fetch the published changelog
-        run: curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html
+        run: |
+          if ! curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html; then
+            rm -f changelog.html
+            echo "::warning::Could not fetch https://impeccable.style/changelog/; the changelog gate will report it."
+          fi
       - name: Run every release gate
         # A dry run reports failing gates without stopping, so the rest of the
         # shape can still be proven; a real run stops here.
