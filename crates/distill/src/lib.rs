@@ -4646,5 +4646,32 @@ body { background: #090d16; }
             !ds_res.changed,
             "switched panes with same inline gradient but different stylesheet background-size must stay protected: {ds_out}"
         );
+
+        // (h) Static scope inside `:is(.modal[data-ready]) .pane` must be preserved so
+        //     unrelated `.pane` siblings outside `.modal` are still stripped.
+        let is_modal_scope_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+:is(.modal[data-ready]) .pane { display: none; }
+:is(.modal[data-ready]) .pane.active { display: block; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="hero">
+    <div class="pane hero-orb"></div>
+    <div class="pane hero-grid"></div>
+  </div>
+</body></html>"#;
+        let (im_out, im_res) =
+            process_source(is_modal_scope_html, "is-modal-scope.html", "html", Some(&grid_only));
+        assert!(
+            im_res.changed && !im_out.contains("linear-gradient"),
+            ":is(.modal[data-ready]) .pane must preserve .modal scope and still strip siblings outside .modal: {im_out}"
+        );
     }
 }

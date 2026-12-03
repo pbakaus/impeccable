@@ -7784,8 +7784,41 @@ fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
             if end_name > i + 1 && bytes.get(end_name) == Some(&b'(') {
                 if let Some(inner) = extract_balanced_paren_inner(&prefix[end_name + 1..]) {
                     let full_end = end_name + 1 + inner.len() + 1;
+                    let func_name = &prefix[i + 1..end_name];
                     let inner_lower = inner.to_ascii_lowercase();
                     if inner_lower.contains("[data-") || inner_lower.contains(":checked") {
+                        if func_name.eq_ignore_ascii_case("is")
+                            || func_name.eq_ignore_ascii_case("where")
+                            || func_name.eq_ignore_ascii_case("matches")
+                        {
+                            let cleaned_branches: Vec<String> = split_top_level_commas(inner)
+                                .into_iter()
+                                .map(|branch| {
+                                    strip_dynamic_state_from_prefix(&branch)
+                                        .trim()
+                                        .trim_start_matches(['>', '+', '~', ' ', '\t'])
+                                        .trim_end_matches(['>', '+', '~', ' ', '\t'])
+                                        .to_string()
+                                })
+                                .collect();
+                            // Preserve static scopes inside `:is()`/`:where()` when every branch
+                            // still has a non-empty static selector; if any branch was pure dynamic
+                            // state, the disjunction can match any ancestor so drop the pseudo.
+                            let branch_has_static = |b: &str| {
+                                b.bytes().any(|c| {
+                                    !matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'+' | b'~' | b'*')
+                                })
+                            };
+                            if !cleaned_branches.is_empty()
+                                && cleaned_branches.iter().all(|b| branch_has_static(b))
+                            {
+                                out.push(':');
+                                out.push_str(func_name);
+                                out.push('(');
+                                out.push_str(&cleaned_branches.join(", "));
+                                out.push(')');
+                            }
+                        }
                         i = full_end;
                         continue;
                     }
@@ -7818,6 +7851,13 @@ fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
                     break;
                 }
                 j += 1;
+            }
+            // If `[data-*]` was a standalone element between two combinators (e.g. `.a > [data-x] > .b`),
+            // keep a wildcard `*` placeholder so the combinator chain remains valid CSS (`.a > * > .b`).
+            let prev_is_comb = out.trim_end().ends_with(['>', '+', '~']);
+            let next_is_comb = prefix[j..].trim_start().starts_with(['>', '+', '~']);
+            if prev_is_comb && next_is_comb {
+                out.push_str(" * ");
             }
             i = j;
             continue;
