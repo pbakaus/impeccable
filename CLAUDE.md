@@ -329,7 +329,7 @@ Marketplace, `npx skills`, submodule and repo installs read the generated copies
 4. `node scripts/release.mjs skill --channel beta` and `node scripts/release.mjs cli --channel beta` from the branch, then `npm publish`. Both make GitHub prereleases that are never "latest". `--channel beta` refuses off a `release/…` branch, when HEAD or this version is already on main (the copies already leaked), and, for the CLI, without `publishConfig.tag` beta.
 5. In impeccable-site: `bun run skill:publish-pointer X.Y.Z --channel beta`. The stable pointer and npm `latest` do not move.
 
-**Promotion to stable** (by hand until REN-2843's workflow): open the promote pull request from the release branch to main (it brings the copies, manifests, `ENGINE_VERSION` and checksums together; this is where Greptile reviews the release), merge it on Paul's card, run `bun run skill:publish-pointer X.Y.Z` for stable, and `npm dist-tag add impeccable@X.Y.Z latest`. Beta users opt in with `npx impeccable@beta update --channel beta`.
+**Promotion to stable** (by hand until REN-2843's workflow): open the promote pull request from the release branch to main (it brings the copies, manifests, `ENGINE_VERSION` and checksums together; this is where Greptile reviews the release), with a commit that removes `publishConfig` from `package.json` (a stable `release.mjs cli` refuses while it says beta), merge it on Paul's card, run `bun run skill:publish-pointer X.Y.Z` for stable, and `npm dist-tag add impeccable@X.Y.Z latest`. Beta users opt in with `npx impeccable@beta update --channel beta`.
 
 ### Release order is mechanically enforced (triage decision D4)
 

@@ -177,6 +177,12 @@ if (beta) {
   ok(`${branch} is not on main${component === 'cli' ? '; npm publishes to the beta tag' : ''}`);
 }
 
+// The beta publishConfig belongs to the release branch only: on a stable CLI
+// release it would send `npm publish` to the beta tag and leave stable users behind.
+if (!beta && component === 'cli' && manifest.publishConfig?.tag === 'beta') {
+  fail('package.json still has "publishConfig": {"tag": "beta"}, so npm publish would land on the beta tag. Release with --channel beta, or remove it for a stable release (the promote pull request removes it).');
+}
+
 if (cfg.sibling) {
   const sibling = JSON.parse(readFileSync(path.join(repoRoot, cfg.sibling), 'utf8'));
   const siblingVersion = cfg.siblingVersion(sibling);

@@ -467,6 +467,16 @@ describe('release.mjs guards', () => {
     });
   });
 
+  it('a stable CLI release refuses the beta publishConfig, which would publish to beta', () => {
+    bumpCli({ tag: 'beta' })();
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-q', '-m', 'beta publishConfig left on main');
+    git(workDir, 'push', '-q', 'origin', 'main');
+    const { code, stderr } = runRelease(workDir, 'cli');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /npm publish would land on the beta tag/);
+  });
+
   it('beta: refuses a channel on components that have none, and an unknown channel', () => {
     for (const comp of ['engine', 'extension']) {
       const { code, stderr } = runRelease(workDir, comp, '--channel', 'beta');
