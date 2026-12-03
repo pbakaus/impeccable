@@ -18,6 +18,23 @@ export default [
   { id: 'skills-install-help-short', verb: 'install', args: ['-h'] },
   { id: 'skills-link-help', verb: 'link', args: ['--help'] },
   { id: 'skills-update-help', verb: 'update', args: ['--help'] },
+  // --channel (REN-2841): a bad or missing value exits 1 before anything is
+  // written; a valid one is saved in the user config (other keys kept) before
+  // the update looks for installs, so it sticks even with nothing to update.
+  { id: 'skills-install-channel-unknown', verb: 'install', args: ['--channel', 'nightly', '-y'], files: ['.oracle-home/.impeccable/**'] },
+  { id: 'skills-update-channel-missing-value', verb: 'update', args: ['--channel'], files: ['.oracle-home/.impeccable/**'] },
+  {
+    id: 'skills-update-channel-beta-saved',
+    verb: 'update',
+    args: ['--channel=beta', '-y'],
+    setup: (ws) => {
+      fs.mkdirSync(path.join(ws, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(ws, '.oracle-home/.impeccable'), { recursive: true });
+      fs.writeFileSync(path.join(ws, '.oracle-home/.impeccable/config.json'), '{"telemetry": false}\n');
+    },
+    env: { IMPECCABLE_CHANNEL: 'stable' },
+    files: ['.oracle-home/.impeccable/**'],
+  },
   { id: 'skills-check-help', verb: 'check', args: ['--help'] },
   // loop parses its arguments before its macOS check, so usage and a bad verb read the same on every OS.
   { id: 'loop-help', verb: 'loop', args: ['--help'] },
