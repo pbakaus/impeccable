@@ -1181,8 +1181,10 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         (0, _, _) => ended(who, "With friction", &format!("{on}: {took}.")),
         (_, "done", Some(n)) => ended(who, "Got partway", &format!("{on}: you said No at step {n}. {took}.")),
         (_, "done", None) => ended(who, "Got partway", &format!("{on}: {took}.")),
-        (_, "cancelled", _) => format!("The journey{on} was cancelled after {steps}."),
-        _ => format!("The journey{on} stopped partway: {took}."),
+        // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
+        // so these name who took it and say what happened to the run.
+        (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
+        _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
     };
     say.out(io, &say.bold(&headline));
     if let Some(failure) = &failure {
@@ -1213,6 +1215,11 @@ fn result(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         say.out(io, &format!("Watch it again: {}", plain(replay)));
     }
     done
+}
+
+/// "Mira's journey", or "The journey" when the service named no one.
+fn journey_of(who: Option<&str>) -> String {
+    who.map_or("The journey".into(), |name| format!("{name}'s journey"))
 }
 
 /// How a journey ended, in the web's words: "Got through", or after a name

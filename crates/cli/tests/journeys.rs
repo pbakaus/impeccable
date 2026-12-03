@@ -230,3 +230,23 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
         assert!(!words.contains(old), "{old} in: {words}");
     }
 }
+
+#[test]
+fn a_cancelled_or_failed_journey_still_names_who_took_it() {
+    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira.
+    for (state, said) in [("cancelled", "Mira's journey on a phone was cancelled after 1 step."), ("failed", "Mira's journey on a phone stopped partway")] {
+        let (fake, env) = signed_in(&format!("journeys-{state}"));
+        started(&fake);
+        let mut end = status(state, json!({ "finished": false, "steps": 1, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": [] }));
+        end["persona"] = json!({ "slug": "mira", "name": "Mira", "role": null });
+        if state == "failed" {
+            end["error"] = json!("session-failed");
+        }
+        answer(&fake, "GET", ONE, 200, end);
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront", "--cloud"])
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        assert!(text.contains(said), "{state}: {text}");
+    }
+}
