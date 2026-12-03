@@ -2922,6 +2922,15 @@ pub fn resolve_inherited_text_color(
 
 /// Minimum WCAG contrast threshold for `el` (3.0 for large headings/bold >= 18.66px, else 4.5).
 pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
+    min_text_contrast_for_element_with_rules(el, &[])
+}
+
+/// Minimum WCAG contrast threshold for `el`, also honoring explicit small `font-size`
+/// rules in `rules` (e.g. `.caption { font-size: 12px }` or `16px` on a `<span>` inside `<h1>`).
+pub fn min_text_contrast_for_element_with_rules(
+    el: &StaticElement<'_>,
+    rules: &[CssRuleSpan],
+) -> f64 {
     if matches!(el.tag_lower().as_str(), "h1" | "h2" | "h3") {
         return 3.0;
     }
@@ -2931,6 +2940,7 @@ pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
     if fs >= 24.0 || (fs >= 18.66 && bold) {
         return 3.0;
     }
+    let has_resolved_small_font_size = fs > 0.0 && (fs - 16.0).abs() > 0.01 && fs < 18.66;
     let has_explicit_small_font_class = el.get_attribute("class").is_some_and(|cls| {
         cls.split_whitespace().any(|t| {
             let b = t.rsplit(':').next().unwrap_or(t);
@@ -2940,8 +2950,34 @@ pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
     let has_explicit_inline_font_size = el
         .get_attribute("style")
         .is_some_and(|s| s.to_ascii_lowercase().contains("font-size"));
-    if !has_explicit_small_font_class
+    let has_css_small_font_size = !rules.is_empty()
+        && el.get_attribute("class").is_some_and(|cls| {
+            let cls_set: HashSet<&str> = cls.split_whitespace().collect();
+            rules.iter().any(|r| {
+                let sets_small_fs = r.decls.iter().any(|d| {
+                    d.prop_lower == "font-size"
+                        && css_length_to_px(&d.value_raw).is_some_and(|px| px > 0.0 && px < 18.66)
+                });
+                if !sets_small_fs {
+                    return false;
+                }
+                split_top_level_commas(&r.selector).iter().any(|part| {
+                    let last = part
+                        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                        .filter(|s| !s.is_empty())
+                        .last()
+                        .unwrap_or("");
+                    last.split('.').skip(1).any(|c| {
+                        let clean = c.split([':', '[']).next().unwrap_or("");
+                        !clean.is_empty() && cls_set.contains(clean)
+                    })
+                })
+            })
+        });
+    if !has_resolved_small_font_size
+        && !has_explicit_small_font_class
         && !has_explicit_inline_font_size
+        && !has_css_small_font_size
         && matches!(
             el.tag_lower().as_str(),
             "span" | "em" | "strong" | "b" | "i" | "mark" | "a"
@@ -3122,7 +3158,10 @@ fn decide_css_gradient_fallback_color(
         let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
             return Err(());
         };
-        resolved_bgs.push((ebg, min_text_contrast_for_element(el)));
+        resolved_bgs.push((
+            ebg,
+            min_text_contrast_for_element_with_rules(el, ctx.stylesheet_rules),
+        ));
     }
 
     // If the rule already declares a non-transparent `color`, only keep it when
@@ -4898,16 +4937,16 @@ fn normalize_css_val_for_eq(v: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Returns `true` if editing/deleting `edited_decl` on an interactive state rule
-/// (`:hover`, `:active`, `:focus`, etc.) would leave the state rule with ZERO
-/// declarations differing from its base selector rule(s) — e.g. `.creator a:hover`
-/// repeating the exact same gradient as `.creator a` with only `text-shadow` added,
-/// or a `:hover` rule whose sole declaration was the removed glow (R2 #8, #25).
+/// Returns `true` if applying the combined `proposed_edits` (`(full_start, full_end,
+/// replacement_val)`) on an interactive state rule (`:hover`, `:active`, `:focus`, etc.)
+/// would leave the state rule with ZERO declarations differing from its base selector
+/// rule(s) — e.g. `.creator a:hover` repeating the exact same gradient as `.creator a`
+/// with only `text-shadow` added, or `.action:hover` whose only declarations are both
+/// `box-shadow` and `text-shadow` glows (R2 #8, #25; Greptile PR #1834).
 fn state_rule_would_equal_base(
     rule: &CssRuleSpan,
     all_rules: &[CssRuleSpan],
-    edited_decl: &CssDeclSpan,
-    replacement_val: Option<&str>,
+    proposed_edits: &[(usize, usize, Option<String>)],
     ctx: &CssRewriteCtx<'_>,
 ) -> bool {
     let sel_trimmed = rule.selector.trim();
@@ -4968,11 +5007,14 @@ fn state_rule_would_equal_base(
         collect_other(other);
     }
 
-    // Build surviving declarations on this state rule itself.
+    // Build surviving declarations on this state rule after ALL proposed edits combined.
     let mut own_surviving: Vec<(String, String)> = Vec::new();
     for d in &rule.decls {
-        if d.full_start == edited_decl.full_start && d.full_end == edited_decl.full_end {
-            if let Some(new_val) = replacement_val {
+        if let Some((_, _, repl)) = proposed_edits
+            .iter()
+            .find(|(s, e, _)| *s == d.full_start && *e == d.full_end)
+        {
+            if let Some(new_val) = repl {
                 own_surviving.push((d.prop_lower.clone(), normalize_css_val_for_eq(new_val)));
             }
         } else {
@@ -5033,39 +5075,46 @@ fn selector_is_state_flag_or_variant(
     }
     for part in split_top_level_commas(&rule.selector) {
         let base = strip_all_state_pseudos(&part);
-        let last = base
+        let segments: Vec<&str> = base
             .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
             .filter(|s| !s.is_empty())
-            .last()
-            .unwrap_or("");
-        for cls in last.split('.').skip(1) {
-            let clean = cls.split([':', '[']).next().unwrap_or("");
-            let clean_lower = clean.to_ascii_lowercase();
-            if clean_lower.starts_with("is-")
-                || clean_lower.starts_with("has-")
-                || clean_lower.starts_with("state-")
-            {
-                return Some("state-flag class selector");
-            }
-            if let Some((_, modifier)) = clean_lower.split_once("--") {
-                if matches!(
-                    modifier,
-                    "glow"
-                        | "neon"
-                        | "ghost"
-                        | "active"
-                        | "selected"
-                        | "focused"
-                        | "highlighted"
-                        | "highlight"
-                        | "featured"
-                        | "error"
-                        | "warning"
-                        | "success"
-                ) {
-                    return Some("named variant or state-modifier selector");
+            .collect();
+        // Check EVERY segment (including ancestor qualifiers like `.menu.is-open .entry`)
+        // for `.is-*`, `.has-*`, `.state-*`, and BEM `--*` state/variant flags.
+        for seg in &segments {
+            for cls in seg.split('.').skip(1) {
+                let clean = cls.split([':', '[']).next().unwrap_or("");
+                let clean_lower = clean.to_ascii_lowercase();
+                if clean_lower.starts_with("is-")
+                    || clean_lower.starts_with("has-")
+                    || clean_lower.starts_with("state-")
+                {
+                    return Some("state-flag class selector");
+                }
+                if let Some((_, modifier)) = clean_lower.split_once("--") {
+                    if matches!(
+                        modifier,
+                        "glow"
+                            | "neon"
+                            | "ghost"
+                            | "active"
+                            | "selected"
+                            | "focused"
+                            | "highlighted"
+                            | "highlight"
+                            | "featured"
+                            | "error"
+                            | "warning"
+                            | "success"
+                    ) {
+                        return Some("named variant or state-modifier selector");
+                    }
                 }
             }
+        }
+        let last = segments.last().copied().unwrap_or("");
+        for cls in last.split('.').skip(1) {
+            let clean = cls.split([':', '[']).next().unwrap_or("");
             // CamelCase state/modifier class overriding a base prefix class in the same
             // stylesheet (e.g. `.panelInputGhost` overriding `.panelInput` with only
             // border/color/shadow declarations, R2 #1).
@@ -5128,6 +5177,11 @@ fn check_rule_dark_glow(
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let is_state_rule = strip_all_state_pseudos(&rule.selector) != rule.selector;
+    let mut local_edits: Vec<SpanEdit> = Vec::new();
+    let mut proposed_spans: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut first_proposed_line: Option<usize> = None;
+
     for d in &rule.decls {
         if !matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow") {
             continue;
@@ -5196,7 +5250,6 @@ fn check_rule_dark_glow(
         // Cascade-truth gate: when a DOM is available and this is not a state-only selector,
         // verify at least one matched element actually fires `check_element_glow` (respects
         // opacity: 0, perceptibility floor, negative spread, and resolved backdrop).
-        let is_state_rule = strip_all_state_pseudos(&rule.selector) != rule.selector;
         if ctx.has_dom() && !is_state_rule && !matched_els.is_empty() {
             let any_fires = matched_els.iter().any(|el| {
                 let s = el.style();
@@ -5235,18 +5288,6 @@ fn check_rule_dark_glow(
             continue;
         }
         let replacement_preview = (!kept.is_empty()).then(|| format_preserved_layer_list(&d.value_raw, &kept));
-        if is_state_rule
-            && state_rule_would_equal_base(rule, all_rules, d, replacement_preview.as_deref(), ctx)
-        {
-            skipped.push(SkipRecord {
-                rule: "dark-glow".to_string(),
-                line: d_line,
-                snippet: rule.selector.clone(),
-                reason: "removing state glow would leave interactive state identical to base rule"
-                    .to_string(),
-            });
-            continue;
-        }
         if guards::selector_is_focus_state(&rule.selector) {
             skipped.push(SkipRecord {
                 rule: "dark-glow".to_string(),
@@ -5372,14 +5413,18 @@ fn check_rule_dark_glow(
             continue;
         }
 
+        if first_proposed_line.is_none() {
+            first_proposed_line = Some(d_line);
+        }
         if kept.is_empty() {
+            proposed_spans.push((d.full_start, d.full_end, None));
             push_decl_delete(
                 ctx.file_source,
                 d,
                 "dark-glow",
                 "remove-glow-shadow",
                 format!("remove chromatic glow `{}` on {}", d.prop_lower, rule.selector),
-                edits,
+                &mut local_edits,
             );
         } else {
             let all_kept_neutral = kept.iter().all(|l| is_neutral_elevation_layer(l));
@@ -5390,6 +5435,7 @@ fn check_rule_dark_glow(
             };
             let formatted_kept = replacement_preview
                 .unwrap_or_else(|| format_preserved_layer_list(&d.value_raw, &kept));
+            proposed_spans.push((d.full_start, d.full_end, Some(formatted_kept.clone())));
             push_value_replace(
                 ctx.file_source,
                 d,
@@ -5397,9 +5443,25 @@ fn check_rule_dark_glow(
                 "dark-glow",
                 "strip-glow-layer",
                 format!("strip chromatic glow layer from `{}` on {} ({suffix})", d.prop_lower, rule.selector),
-                edits,
+                &mut local_edits,
             );
         }
+    }
+
+    if !local_edits.is_empty() {
+        if is_state_rule
+            && state_rule_would_equal_base(rule, all_rules, &proposed_spans, ctx)
+        {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: first_proposed_line.unwrap_or_else(|| line_of_offset(ctx.file_source, rule.rule_start)),
+                snippet: rule.selector.clone(),
+                reason: "removing state glow would leave interactive state identical to base rule"
+                    .to_string(),
+            });
+            return;
+        }
+        edits.extend(local_edits);
     }
 }
 

@@ -3519,5 +3519,65 @@ body { background: #0b0b0f; color: #f8fafc; }
         assert!(!dg_out.contains(".heroGrid"), "decorative .heroGrid should be removed: {dg_out}");
         assert!(!dg_out.contains("/* Decorative hero grid */"), "directly attached comment on deleted rule should be cleaned up: {dg_out}");
         assert!(!dg_out.contains("\n\n\n"), "deleting rule must not leave consecutive blank lines: {dg_out}");
+
+        // 7. Greptile PR #1834 regressions:
+        // (a) `.action:hover` with BOTH `box-shadow` and `text-shadow` glows and no other hover change
+        // must evaluate combined proposed edits so hover feedback does not disappear.
+        let dual_hover_css = r#"body { background: #0f172a; color: #f8fafc; }
+.action { background: #1e293b; color: #f8fafc; }
+.action:hover {
+  box-shadow: 0 0 20px rgba(59, 130, 246, 0.7);
+  text-shadow: 0 0 14px rgba(59, 130, 246, 0.8);
+}
+"#;
+        let dual_hover_html = format!(
+            "<!doctype html><html><head><style>{dual_hover_css}</style></head><body><button class=\"action\">Go</button></body></html>"
+        );
+        let dual_doc = StaticDocument::parse(&dual_hover_html);
+        let (dh_edits, dh_skipped) = rewrite_css::rewrite_css_file_with_docs(
+            dual_hover_css,
+            &[&dual_doc],
+            Some(&glow_only),
+        );
+        assert!(
+            dh_edits.is_empty(),
+            "combined box-shadow + text-shadow hover rule must be skipped: edits={dh_edits:?}"
+        );
+        assert!(
+            dh_skipped.iter().any(|s| s.reason.contains("identical to base")),
+            "expected identical-to-base skip for combined hover glows: {dh_skipped:?}"
+        );
+
+        // (b) Ancestor state flag `.menu.is-open .entry` must be skipped just like trailing `.is-*`.
+        let ancestor_flag_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.menu .entry { border: 1px solid #30363d; }
+.menu.is-open .entry { box-shadow: 0 0 22px rgba(59, 130, 246, 0.65); }
+</style></head><body><div class="menu is-open"><div class="entry">Item</div></div></body></html>"#;
+        let (af_out, af_res) = process_source(ancestor_flag_html, "ancestor-flag.html", "html", Some(&glow_only));
+        assert!(!af_res.changed, "ancestor .is-open state flag glow must be preserved: {af_out}");
+        assert!(
+            af_res.skipped.iter().any(|s| s.reason.contains("state-flag")),
+            "expected state-flag skip for .menu.is-open .entry: {:?}",
+            af_res.skipped
+        );
+
+        // (c) Small explicit CSS font-size on a `<span>` inside `<h1>` (`.caption { font-size: 12px }`)
+        // must honor 4.5:1 small-text contrast and NOT repaint with 3.0-4.5 stop `#8b5cf6` (4.23:1 on white).
+        let small_caption_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111827; }
+.caption { font-size: 12px; }
+.small-accent {
+  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+</style></head><body><h1>Headline <span class="caption small-accent">beta</span></h1></body></html>"#;
+        let (sc_out, _sc_res) = process_source(small_caption_html, "small-caption.html", "html", Some(&grad_only));
+        assert!(
+            !sc_out.contains("color: #8b5cf6") && !sc_out.contains("color: #3b82f6"),
+            "12px caption inside h1 must NOT receive <4.5:1 fallback color on white: {sc_out}"
+        );
     }
 }

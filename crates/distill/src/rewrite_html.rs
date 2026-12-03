@@ -12,7 +12,7 @@ use crate::rewrite_css::{
     chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes, contrast_ratio,
     control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
     extreme_lightness_bg_note, infer_dark_page_from_css, is_decorative_radial_orb_element,
-    min_text_contrast_for_element, parent_heading_has_proven_readable_ink,
+    min_text_contrast_for_element_with_rules, parent_heading_has_proven_readable_ink,
     parse_tailwind_color_spec, resolve_bg_for_text, resolve_inherited_text_color,
     rewrite_css_rules, rewrite_inline_css_rule, shadow_is_sole_visible_edge_against_parent,
     strip_script_blocks, CssRewriteCtx,
@@ -1839,7 +1839,7 @@ fn decide_tailwind_gradient_fallback(
     let Some(bg) = resolve_bg_for_text(el, stylesheet_rules) else {
         return Err("cannot prove background color behind gradient text");
     };
-    let min_cr = min_text_contrast_for_element(el);
+    let min_cr = min_text_contrast_for_element_with_rules(el, stylesheet_rules);
 
     // Collect candidate Tailwind stops (`from-*`, `via-*`, `to-*`), ignoring `dark:`/`sm:`
     // prefixed overrides, and pick the stop with the **best** WCAG contrast against `bg`
