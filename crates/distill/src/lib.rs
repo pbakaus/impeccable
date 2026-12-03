@@ -3809,5 +3809,17 @@ body { background: #09090b; color: #f8fafc; }
             !cv_out.contains("color: #ffffff"),
             "--Brand must NOT match var(--brand): {cv_out}"
         );
+
+        // (f) Hover-only `.text-primary:hover` without a bare `.text-primary` utility must NOT
+        //     be treated as defining `text-primary`.
+        let hover_only_tw_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #cbd5e1; }
+.text-primary:hover { color: #111111; }
+</style></head><body><h1><span class="bg-gradient-to-r from-primary to-slate-200 bg-clip-text text-transparent">HoverOnly</span></h1></body></html>"#;
+        let (ho_out, ho_res) = process_source(hover_only_tw_html, "hover-only-tw.html", "html", Some(&grad_only));
+        assert!(
+            !ho_res.changed && !ho_out.contains("class=\"text-primary\""),
+            "hover-only .text-primary:hover must not approve emitting text-primary: {ho_out}"
+        );
     }
 }

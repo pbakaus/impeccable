@@ -2696,14 +2696,20 @@ pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -
     } else if !rules.is_empty() && !base.is_empty() {
         let target_cls = format!(".text-{base}");
         let mut resolved: Option<Rgba> = None;
+        let mut has_bare_utility = false;
         for r in rules {
-            // Check every rule referencing `.text-{base}` (including `.dark .text-primary` or
-            // `@media (prefers-color-scheme: dark) { .text-primary { ... } }`); if any rule
-            // gives `.text-{base}` a different or unresolvable color, refuse to emit `text-{base}`.
+            // Check every rule referencing `.text-{base}` (including `.dark .text-primary`,
+            // `.text-primary:hover`, or `@media (prefers-color-scheme: dark) { .text-primary { ... } }`);
+            // if any rule gives `.text-{base}` a different or unresolvable color, refuse to emit
+            // `text-{base}`. Also require at least one bare `.text-{base}` utility definition so
+            // hover-only or ancestor-scoped rules like `.text-primary:hover` never pass alone.
             let mentions_cls = count_ident_occurrences(&r.selector, &target_cls) > 0;
             if !mentions_cls {
                 continue;
             }
+            let is_bare_utility = split_top_level_commas(&r.selector)
+                .iter()
+                .any(|part| part.trim() == target_cls);
             for d in &r.decls {
                 if d.prop_lower != "color" || is_transparent_color_value(&d.value_raw) {
                     continue;
@@ -2711,6 +2717,9 @@ pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -
                 let Some(c) = parse_color_with_rule_context(&d.value_raw, Some(r), rules) else {
                     return None;
                 };
+                if is_bare_utility {
+                    has_bare_utility = true;
+                }
                 match resolved {
                     None => resolved = Some(c),
                     Some(prev) => {
@@ -2724,6 +2733,9 @@ pub fn parse_tailwind_color_spec_with_rules(spec: &str, rules: &[CssRuleSpan]) -
                     }
                 }
             }
+        }
+        if !has_bare_utility {
+            return None;
         }
         resolved?
     } else {
