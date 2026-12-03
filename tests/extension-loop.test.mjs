@@ -595,6 +595,15 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.deepEqual(await hero(), [false, 'none'], 'sent: it collapses');
     await page.evaluate(() => document.querySelector('#hero').style.removeProperty('display'));
+    // Insert: a click in the anchor's top quarter goes before it, and the draw asks for a new element there.
+    await cmd('mode', { mode: 'insert' });
+    await tick(50);
+    await pickHero();
+    assert.equal(w.lastState().pick.place, 'before');
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'draw').at(-1).insert, { place: 'before' });
+    await cmd('place', { place: 'inside' });
+    await tick(50);
+    assert.deepEqual([ack(), w.lastState().pick.place], ['done', 'inside']);
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
   });

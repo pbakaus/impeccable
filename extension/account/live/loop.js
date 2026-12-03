@@ -344,7 +344,9 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     }
     if (m.draw) {
       const d = m.draw;
-      const draw = { type: 'draw', txId: uuid(), drawId: uuid(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000) };
+      const draw = { type: 'draw', txId: uuid(), drawId: uuid(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000),
+        // In insert mode the designer draws a new element at the place, not a restyle of the pick.
+        ...(snap.mode === 'insert' && snap.pick?.place ? { insert: { place: snap.pick.place } } : {}) };
       if (bytes(draw) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
       if (drawing) post({ type: 'cancel', drawId: drawing.drawId });
       drawing = { drawId: draw.drawId, docId, selGen: snap.selGen, tabId };
