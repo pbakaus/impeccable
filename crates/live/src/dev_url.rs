@@ -47,7 +47,7 @@ pub fn candidates(env_override: Option<&str>, project: Option<&std::path::Path>)
 pub fn project_ports(root: &std::path::Path) -> Vec<u16> {
     let mut found: Vec<u16> = Vec::new();
     let mut add = |p: u16| {
-        if p >= 1024 && !found.contains(&p) {
+        if p != 0 && !found.contains(&p) {
             found.push(p);
         }
     };
@@ -61,13 +61,13 @@ pub fn project_ports(root: &std::path::Path) -> Vec<u16> {
                     None if *w == "--port" || *w == "-p" => words.get(i + 1).copied(),
                     None => None,
                 };
-                if let Some(p) = value.and_then(|v| v.parse::<u16>().ok()) {
+                if let Some(p) = value.and_then(|v| v.trim_matches(['"', '\'']).parse::<u16>().ok()) {
                     add(p);
                 }
             }
         }
     }
-    for name in ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "astro.config.mjs", "astro.config.ts"] {
+    for name in ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "vite.config.cjs", "astro.config.mjs", "astro.config.ts", "astro.config.js", "astro.config.cjs"] {
         let Ok(text) = std::fs::read_to_string(root.join(name)) else { continue };
         let mut rest = text.as_str();
         while let Some(at) = rest.find("port") {
@@ -242,9 +242,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("impeccable-devport-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("package.json"), r#"{"scripts":{"dev":"vite --port 5199 --host"}}"#).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"scripts":{"dev":"vite --port 5199 --host","start":"serve -p '80'"}}"#).unwrap();
         std::fs::write(root.join("vite.config.ts"), "export default { server: { port: 5300 } }").unwrap();
-        assert_eq!(project_ports(&root), vec![5199, 5300]);
+        std::fs::write(root.join("astro.config.cjs"), "module.exports = { server: { port: 4400 } }").unwrap();
+        // Quoted values and low ports count; every config name Live knows is read.
+        assert_eq!(project_ports(&root), vec![5199, 80, 5300, 4400]);
         let c = candidates(None, Some(&root));
         assert_eq!(&c[..3], ["http://127.0.0.1:5199/".to_string(), "http://localhost:5199/".to_string(), "http://[::1]:5199/".to_string()]);
         assert!(c.iter().any(|u| u == "http://127.0.0.1:5173/"), "the usual ports stay");
