@@ -1,5 +1,5 @@
 {
-  "stdout": "refused: not-your-server: nothing of yours is listening on port 1\n",
+  "stdout": "refused: not-your-server: nothing is listening on port 1\n",
   "stderr": "",
   "exit": 1,
   "signal": null,
