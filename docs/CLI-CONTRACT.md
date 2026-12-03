@@ -2093,6 +2093,10 @@ SFC blocks, CSS modules, preprocessors such as Sass/SCSS/Less/Stylus, multiple
 scoped blocks, nested CSS rules, complex event expressions, or unsafe CSS) fall back through the ordinary source-wrapper
 path, with exit 0 and
 `previewFallback:{from:'vue-component',error:'unsupported_vue_component_preview',reason}`.
+Selected subtrees containing slot outlets or child components also use this
+fallback: isolated previews do not carry the original instance's slots or local
+component registrations. Slots and components outside the selection do not
+disable an otherwise supported component preview.
 This diagnostic is CLI metadata. The fallback does not return a component
 manifest or pretend a component was mounted. With `--defer-source-write`, it
 returns `sourceWritten:false`, `wrapperBlock`, `replaceStartLine` and

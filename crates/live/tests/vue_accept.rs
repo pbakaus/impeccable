@@ -1145,3 +1145,103 @@ fn svelte_inline_component_guard_remains_unchanged() {
         .join("node_modules/.impeccable-live/ab12cd34")
         .exists());
 }
+
+#[test]
+fn review_vue_slots_and_child_components_use_ordinary_preview() {
+    if !compiler_configured() {
+        return;
+    }
+    for child in [
+        "<slot name=\"header\">fallback</slot>",
+        "<slot />",
+        "<AccountCard />",
+    ] {
+        let markup = format!("  <section class=\"card\">\n    {child}\n  </section>");
+        let source = if child.contains("AccountCard") {
+            format!("<script>\nimport AccountCard from './AccountCard.vue';\nexport default {{ components: {{ AccountCard }} }};\n</script>\n<template>\n{markup}\n</template>\n<style scoped>\n.card {{ color: blue; }}\n</style>")
+        } else {
+            SOURCE.replace(MARKUP, &markup)
+        };
+        for deferred in [false, true] {
+            let fixture = Fixture::new(&source, &variant("scoped"));
+            fs::remove_dir_all(fixture.0.join("node_modules/.impeccable-live/ab12cd34")).unwrap();
+            let (code, result) = wrap_mode(&fixture, deferred);
+            assert_eq!(code, 0, "{result}");
+            assert_eq!(
+                result["previewFallback"]["from"], "vue-component",
+                "{result}"
+            );
+            assert_eq!(
+                result["previewFallback"]["error"], "unsupported_vue_component_preview",
+                "{result}"
+            );
+            assert!(
+                result["previewFallback"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("slots and child components"),
+                "{result}"
+            );
+            assert!(result.get("previewMode").is_none(), "{result}");
+            assert!(!fixture
+                .0
+                .join("node_modules/.impeccable-live/ab12cd34")
+                .exists());
+            assert!(!fixture
+                .0
+                .join("node_modules/.impeccable-live/__vue_runtime.js")
+                .exists());
+            if deferred {
+                assert_eq!(fixture.source(), source);
+                assert_eq!(result["sourceWritten"], false);
+                assert!(result["wrapperBlock"].as_str().unwrap().contains(child));
+                continue;
+            }
+            let wrapped = fixture.source();
+            let marker = "<!-- Variants: insert below this line -->";
+            assert!(wrapped.contains(marker), "{wrapped}");
+            let chosen = markup.replace("class=\"card\"", "class=\"card chosen\"");
+            fs::write(
+                fixture.0.join("StatusCard.vue"),
+                wrapped.replace(
+                    marker,
+                    &format!("{marker}\n<div data-impeccable-variant=\"1\">\n{chosen}\n</div>"),
+                ),
+            )
+            .unwrap();
+            let (code, accepted) = fixture.accept("1");
+            assert_eq!(code, 0, "{accepted}");
+            assert_eq!(accepted["handled"], true, "{accepted}");
+            let accepted = fixture.source();
+            assert!(accepted.contains("class=\"card chosen\""), "{accepted}");
+            assert!(accepted.contains(child), "{accepted}");
+            assert!(!accepted.contains("data-impeccable-"), "{accepted}");
+            assert_eq!(
+                accepted.split("<template>").next(),
+                source.split("<template>").next()
+            );
+            assert_eq!(
+                accepted.split("</template>").nth(1),
+                source.split("</template>").nth(1)
+            );
+        }
+    }
+}
+
+#[test]
+fn review_vue_plain_selection_ignores_slots_outside_its_subtree() {
+    if !compiler_configured() {
+        return;
+    }
+    let source = SOURCE.replace(
+        "</template>",
+        "  <aside><slot name=\"header\" /></aside>\n</template>",
+    );
+    let fixture = Fixture::new(&source, &variant("scoped"));
+    fs::remove_dir_all(fixture.0.join("node_modules/.impeccable-live/ab12cd34")).unwrap();
+    let (code, result) = wrap(&fixture);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["previewMode"], "vue-component", "{result}");
+    assert!(result.get("previewFallback").is_none(), "{result}");
+    assert_eq!(fixture.source(), source);
+}

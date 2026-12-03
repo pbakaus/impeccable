@@ -83,6 +83,15 @@ pub fn scaffold(
             return Err("Vue preview currently requires at most one scoped CSS block; consolidate scoped blocks before wrapping".into());
         }
         let markup = original.join("\n");
+        let selection = analyze_with_mode(
+            &format!("<template>\n{markup}\n</template>"),
+            &source_file,
+            cwd,
+            true,
+        )?;
+        if selection["requiresComponentContext"] == true {
+            return Err("Vue slots and child components require ordinary source preview".into());
+        }
         let models = parsed["modelBindings"]
             .as_array()
             .cloned()

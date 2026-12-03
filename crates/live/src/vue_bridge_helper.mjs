@@ -60,6 +60,7 @@ try {
   const eventBindings = new Set();
   const renderBindings = new Set();
   const modelBindings = new Set();
+  let requiresComponentContext = false;
   const references = (expression, names, inertEvent = false) => {
     if (!expression) return;
     const options = { sourceType: 'module', plugins: ['typescript'], allowAwaitOutsideFunction: true };
@@ -93,7 +94,10 @@ try {
       references(node.content.content, renderBindings);
     }
     if (node.type === 1) {
-      if (node.tagType === 1 || node.tagType === 2) record('component:' + node.tag);
+      if (node.tagType === 1 || node.tagType === 2) {
+        requiresComponentContext = true;
+        record('component:' + node.tag);
+      }
       for (const prop of node.props || []) if (prop.type === 6 && !['class', 'style'].includes(prop.name)) {
         record({ attribute: prop.name, value: prop.value?.content });
       }
@@ -124,7 +128,7 @@ try {
   };
   walk(descriptor.template.ast);
   console.log(JSON.stringify({ ok: true, template: block(descriptor.template), styles, bindings: Object.keys(bindings).filter(k => !k.startsWith('__')), behaviors, eventBindings: [...eventBindings], renderBindings: [...renderBindings], modelBindings: [...modelBindings],
-    scripts: [descriptor.script, descriptor.scriptSetup].filter(Boolean).map(block) }));
+    requiresComponentContext, scripts: [descriptor.script, descriptor.scriptSetup].filter(Boolean).map(block) }));
 } catch (error) {
   console.log(JSON.stringify({ ok: false, error: error.message || String(error) }));
   process.exitCode = 1;
