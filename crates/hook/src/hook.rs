@@ -785,7 +785,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let native_build = std::path::Path::new(&session_cwd).join(".impeccable/build/state.json").is_file()
         && platform_memo.get_or_insert_with(|| resolve_project_platform(rt, &session_cwd)).is_native();
     let mut cache = read_cache(&session_cwd);
-    if !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes") {
+    if !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes" | "pi") {
         if let Some(message) = crate::build_completion::reminder(rt, &session_cwd, &session_id, stop_hook_active, &mut cache) {
             return RunResult {
                 stdout: payload(&message, "Stop", harness),
