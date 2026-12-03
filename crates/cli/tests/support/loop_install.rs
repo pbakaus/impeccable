@@ -24,10 +24,16 @@ fn platform_refuses_non_macos() {
     assert!(run_inner(&["--help".into()], &io, "", "linux")
         .unwrap()
         .starts_with("Usage: impeccable loop"));
+    // Catches (captain-4, REN-2886) a person off macOS before launch told only "macOS only": the command is always
+    // named, and nothing about an account or the Loop page while sign-in is closed.
+    let closed = run_inner(&["install".into()], &io, "", "linux").unwrap_err();
     assert_eq!(
-        run_inner(&["install".into()], &io, "", "linux").unwrap_err(),
-        "Impeccable Loop is only available on macOS."
+        closed,
+        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
     );
+    for word in ["Loop page", "sign", "account", "app.impeccable"] {
+        assert!(!closed.to_lowercase().contains(&word.to_lowercase()), "{word}: {closed}");
+    }
     let _ = fs::remove_dir_all(home);
 }
 
@@ -78,9 +84,12 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
         assert!(json_error(&io, &home, &verb).contains("loop connect --mcp-only"), "{verb:?}");
     }
     let _ = fs::remove_dir_all(&home);
-    // Before sign-in opens, nothing names it, in either form.
+    // Before sign-in opens, the --json form names the command too, and nothing about the account.
     let (closed, closed_home) = offer_io("closed-json", false);
-    assert_eq!(json_error(&closed, &closed_home, &["connect", "--json"]), "Impeccable Loop is only available on macOS.");
+    assert_eq!(
+        json_error(&closed, &closed_home, &["connect", "--json"]),
+        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
+    );
     let _ = fs::remove_dir_all(&closed_home);
 }
 
