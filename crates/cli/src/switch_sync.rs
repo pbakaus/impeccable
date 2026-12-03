@@ -105,10 +105,22 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let catalog: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
     let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
     let mut changed = false;
+    // An agent connected to Loop on this machine keeps the Loop line whatever the page holds, so a
+    // `loop connect` is never undone in silence by the next refresh (impeccable-lead, REN-2877).
+    let loop_agents = loop_connected_agents(io);
     for (agent, file) in agent_block::user_rule_files(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        let on = if agent == "Claude Code" && claude_session_hook_wired(io) { &[][..] } else { &refs[..] };
-        match agent_block::write_switches(&file, on) {
+        let harness = match agent {
+            "Claude Code" => "claude",
+            "Codex" => "codex",
+            "GitHub Copilot" => "copilot",
+            "opencode" => "opencode",
+            "Gemini CLI" => "gemini",
+            _ => "",
+        };
+        let hook = agent == "Claude Code" && claude_session_hook_wired(io);
+        let on = file_set(&refs, hook, loop_agents.iter().any(|a| a == harness));
+        match agent_block::write_switches(&file, &on) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
         }
@@ -140,6 +152,17 @@ fn claude_session_hook_wired(io: &Io) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
+    // page's set lacks Loop, also where the SessionStart hook tells the rest.
+    #[test]
+    fn a_loop_connected_agent_keeps_the_loop_line_whatever_the_page_holds() {
+        assert_eq!(super::file_set(&["use"], false, true), vec!["use", "loop"]);
+        assert_eq!(super::file_set(&["use"], true, true), vec!["loop"]);
+        assert_eq!(super::file_set(&["use", "loop"], false, true), vec!["use", "loop"]);
+        assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
+        assert!(super::file_set(&["use"], true, false).is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -165,4 +188,26 @@ mod tests {
         assert!(!claude_session_hook_wired(&io));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// What an agent's user-level block holds: the page's set, or nothing where its SessionStart hook tells it
+/// instead; plus the Loop line whenever that agent is connected to Loop on this machine.
+fn file_set<'a>(page: &[&'a str], hook: bool, loop_connected: bool) -> Vec<&'a str> {
+    let mut on: Vec<&str> = if hook { Vec::new() } else { page.to_vec() };
+    if loop_connected && !on.contains(&"loop") {
+        on.push("loop");
+    }
+    on
+}
+
+/// The agents (by harness id) whose Loop connection on this machine is complete (`loop status`'s own test).
+fn loop_connected_agents(io: &Io) -> Vec<String> {
+    let Ok(v) = crate::loop_connect::status(io) else { return Vec::new() };
+    v["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["connected"] == true && a["mcp"] == "registered")
+        .filter_map(|a| a["agent"].as_str().map(str::to_string))
+        .collect()
 }

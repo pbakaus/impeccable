@@ -561,6 +561,9 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     if connected > 0 {
         out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
     }
+    if connected > 0 {
+        tell_how_we_build(io, true);
+    }
     Ok((out, connected, failed, rows))
 }
 
@@ -1134,7 +1137,19 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
     if failed {
         return Err(out.trim_end().to_string());
     }
+    if out != "Nothing to disconnect.\n" {
+        tell_how_we_build(io, false);
+    }
     Ok(out)
+}
+
+/// The Loop step on the person's own How we build follows a connect or disconnect here, so the page,
+/// which is the only writer of the switches, never takes the Loop line back (REN-2877). Best effort:
+/// signed out or unreachable changes nothing; the refresh keeps the line while Loop is connected.
+fn tell_how_we_build(io: &Io, on: bool) {
+    if let Some(mut link) = impeccable_account::switches::Link::open(io) {
+        let _ = link.set_one("loop", on);
+    }
 }
 
 /// The line saying where `spec`'s MCP server stays and the exact command to remove it,

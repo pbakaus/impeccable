@@ -120,6 +120,18 @@ impl Link {
         parse(&body)
     }
 
+    /// `POST /cli/v1/agents/me` with one switch: writes the person's own space's How we build (their
+    /// own installation's, else Personal), never a repository's. The new rev, or `None` on any failure.
+    pub fn set_one(&mut self, id: &str, on: bool) -> Option<u64> {
+        if !self.still_current() {
+            return None;
+        }
+        let body = json!({ "switches": { id: on } });
+        let url = format!("{}/cli/v1/agents/me", self.account.issuer);
+        let answer = self.session.call(|c, token| c.post_json(&url, token, body.clone())).ok()?;
+        answer["rev"].as_u64()
+    }
+
     /// `GET /cli/v1/agents?repo=<key>`: the sets for one repository, by the key health uploads
     /// send (never a name). A key out of the sign-in's reach reads as no repository.
     pub fn fetch_repo(&mut self, key: &str) -> Option<Remote> {
