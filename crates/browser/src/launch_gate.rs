@@ -3,25 +3,30 @@
 //! `cargo test` runs tests across all CPU threads inside each test binary
 //! (`crates/browser/tests/*`, `crates/cli/tests/capture_snapshot.rs`, etc.),
 //! and parallel `impeccable` subprocesses (`first_viewport`, `motion`, `shot`,
-//! or concurrent agent runs) can launch Chrome at the same time. On macOS,
-//! a burst of concurrent Chrome launches can exhaust WindowServer and leave
-//! multi-GB code-sign clones behind.
+//! parallel CI `detect` jobs, or concurrent agent runs) can launch Chrome at
+//! the same time. On macOS, a burst of concurrent Chrome launches can exhaust
+//! WindowServer and leave multi-GB code-sign clones behind.
 //!
 //! This gate bounds live launched [`crate::cdp::Browser`] instances to at most
 //! [`DEFAULT_MAX_CONCURRENT`] (2, overridable via
-//! `IMPECCABLE_MAX_CONCURRENT_BROWSERS`) using two layers:
+//! `IMPECCABLE_MAX_CONCURRENT_BROWSERS`; `0` disables the cap) using two layers:
 //!
 //! 1. An in-process counting semaphore (`Mutex` + `Condvar`) so threads in the
 //!    same process queue cleanly without spinning.
-//! 2. A cross-process pool of OS-locked slot files (`slot-0.lock` ..
+//! 2. A cross-process pool of OS kernel-locked slot files (`slot-0.lock` ..
 //!    `slot-{cap-1}.lock`) under `~/.impeccable/browser-slots` (or
-//!    `IMPECCABLE_BROWSER_SLOT_DIR`), using `File::try_lock()`. Because Rust
-//!    opens files with `O_CLOEXEC` / `bInheritHandle = FALSE`, spawned Chrome
-//!    children do not inherit the lock descriptor, and the OS kernel releases
-//!    the lock automatically even if a process is killed with `SIGKILL`.
-//!    Lock files are intentionally left in place so concurrent processes always
-//!    lock the same inodes. Any filesystem/permission failure on the slot
-//!    directory fails open (falling back to the in-process semaphore).
+//!    `IMPECCABLE_BROWSER_SLOT_DIR`), using `File::try_lock()` (`flock` on
+//!    Unix, `LockFileEx` on Windows). Because Rust opens files with
+//!    `O_CLOEXEC` / `bInheritHandle = FALSE`, spawned Chrome children do not
+//!    inherit the lock descriptor, and the OS kernel releases the lock
+//!    automatically on exit or `SIGKILL` with no stale PID files. Lock files
+//!    are intentionally left in place so concurrent processes always lock the
+//!    same inodes. Any filesystem/permission failure on the slot directory
+//!    fails open (falling back to the in-process semaphore).
+//!
+//! Waiting is always bounded: an explicit caller deadline is honored, and calls
+//! without a deadline wait at most [`DEFAULT_SLOT_WAIT_TIMEOUT`] before failing
+//! with an error naming `IMPECCABLE_MAX_CONCURRENT_BROWSERS`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -32,8 +37,15 @@ use crate::cdp::{CdpError, CdpResult};
 
 /// Default maximum number of concurrently running launched browsers.
 pub const DEFAULT_MAX_CONCURRENT: usize = 2;
-const MAX_CONFIGURED_CONCURRENT: usize = 64;
+/// Maximum time a caller without an explicit deadline waits for a launch slot.
+pub const DEFAULT_SLOT_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 const SLOT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+fn timeout_error(cap: usize) -> CdpError {
+    CdpError::new(format!(
+        "Timed out waiting for a browser launch slot (cap: {cap}; set IMPECCABLE_MAX_CONCURRENT_BROWSERS to raise it or 0 to disable)"
+    ))
+}
 
 struct LocalGate {
     state: Mutex<usize>,
@@ -48,31 +60,20 @@ impl LocalGate {
         }
     }
 
-    fn acquire(&'static self, cap: usize, deadline: Option<Instant>) -> CdpResult<LocalPermit> {
+    fn acquire(&'static self, cap: usize, deadline: Instant) -> CdpResult<LocalPermit> {
         let mut active = self.state.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= cap {
-            match deadline {
-                Some(d) => {
-                    let rem = d.saturating_duration_since(Instant::now());
-                    if rem.is_zero() {
-                        return Err(CdpError::new(
-                            "Timed out waiting for a browser launch slot",
-                        ));
-                    }
-                    let (guard, wait_res) = self
-                        .cv
-                        .wait_timeout(active, rem)
-                        .unwrap_or_else(|e| e.into_inner());
-                    active = guard;
-                    if wait_res.timed_out() && *active >= cap {
-                        return Err(CdpError::new(
-                            "Timed out waiting for a browser launch slot",
-                        ));
-                    }
-                }
-                None => {
-                    active = self.cv.wait(active).unwrap_or_else(|e| e.into_inner());
-                }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(timeout_error(cap));
+            }
+            let (guard, wait_res) = self
+                .cv
+                .wait_timeout(active, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            active = guard;
+            if wait_res.timed_out() && *active >= cap {
+                return Err(timeout_error(cap));
             }
         }
         *active += 1;
@@ -95,11 +96,11 @@ impl Drop for LocalPermit {
 
 /// Held by [`crate::cdp::Browser`] for the lifetime of a launched Chrome
 /// process. Dropped AFTER `Browser::drop` kills and reaps the child process.
-/// Field order matters: `_slot_file` drops first (releasing the OS lock),
+/// Field order matters: `_slot_file` drops first (releasing the OS kernel lock),
 /// then `_local` drops (waking waiting threads in this process).
 pub(crate) struct LaunchPermit {
     _slot_file: Option<File>,
-    _local: LocalPermit,
+    _local: Option<LocalPermit>,
 }
 
 fn global_local_gate() -> &'static LocalGate {
@@ -107,12 +108,23 @@ fn global_local_gate() -> &'static LocalGate {
     GATE.get_or_init(LocalGate::new)
 }
 
-fn configured_cap() -> usize {
-    std::env::var("IMPECCABLE_MAX_CONCURRENT_BROWSERS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .map(|n| n.clamp(1, MAX_CONFIGURED_CONCURRENT))
-        .unwrap_or(DEFAULT_MAX_CONCURRENT)
+/// Parses `IMPECCABLE_MAX_CONCURRENT_BROWSERS`: `Some(0)` disables the cap
+/// (`None`), positive integers set that cap, and unset/invalid values fall back
+/// to [`DEFAULT_MAX_CONCURRENT`].
+fn parse_cap(raw: Option<&str>) -> Option<usize> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(DEFAULT_MAX_CONCURRENT);
+    };
+    match trimmed.parse::<usize>() {
+        Ok(0) => None,
+        Ok(n) => Some(n),
+        Err(_) => Some(DEFAULT_MAX_CONCURRENT),
+    }
+}
+
+fn configured_cap() -> Option<usize> {
+    let raw = std::env::var("IMPECCABLE_MAX_CONCURRENT_BROWSERS").ok();
+    parse_cap(raw.as_deref())
 }
 
 fn default_slot_dir() -> Option<PathBuf> {
@@ -207,7 +219,7 @@ fn open_slot_file(path: &Path) -> Option<File> {
     opts.open(path).ok()
 }
 
-fn acquire_os_slot(slot_dir: &Path, cap: usize, deadline: Option<Instant>) -> CdpResult<Option<File>> {
+fn acquire_os_slot(slot_dir: &Path, cap: usize, deadline: Instant) -> CdpResult<Option<File>> {
     if !ensure_safe_slot_dir(slot_dir) {
         return Ok(None);
     }
@@ -224,7 +236,7 @@ fn acquire_os_slot(slot_dir: &Path, cap: usize, deadline: Option<Instant>) -> Cd
                     saw_would_block = true;
                 }
                 Err(TryLockError::Error(_)) => {
-                    // Filesystem does not support locking: fail open.
+                    // Filesystem does not support kernel locks: fail open.
                     return Ok(None);
                 }
             }
@@ -233,39 +245,41 @@ fn acquire_os_slot(slot_dir: &Path, cap: usize, deadline: Option<Instant>) -> Cd
             // Could not open any lockfile (permissions/readonly fs): fail open.
             return Ok(None);
         }
-        let sleep_for = match deadline {
-            Some(d) => {
-                let rem = d.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    return Err(CdpError::new(
-                        "Timed out waiting for a browser launch slot",
-                    ));
-                }
-                rem.min(SLOT_POLL_INTERVAL)
-            }
-            None => SLOT_POLL_INTERVAL,
-        };
-        std::thread::sleep(sleep_for);
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(timeout_error(cap));
+        }
+        std::thread::sleep(rem.min(SLOT_POLL_INTERVAL));
     }
 }
 
-/// Acquires a launch permit (in-process + cross-process slot) respecting `deadline`.
+/// Acquires a launch permit (in-process + cross-process kernel slot) with a
+/// bounded wait. Returns immediately without locking when
+/// `IMPECCABLE_MAX_CONCURRENT_BROWSERS=0`.
 pub(crate) fn acquire(deadline: Option<Instant>) -> CdpResult<LaunchPermit> {
-    let cap = configured_cap();
-    let local = global_local_gate().acquire(cap, deadline)?;
+    let Some(cap) = configured_cap() else {
+        return Ok(LaunchPermit {
+            _slot_file: None,
+            _local: None,
+        });
+    };
+    let effective_deadline = deadline.unwrap_or_else(|| Instant::now() + DEFAULT_SLOT_WAIT_TIMEOUT);
+    let local = global_local_gate().acquire(cap, effective_deadline)?;
     let slot_file = match default_slot_dir() {
-        Some(dir) => acquire_os_slot(&dir, cap, deadline)?,
+        Some(dir) => acquire_os_slot(&dir, cap, effective_deadline)?,
         None => None,
     };
     Ok(LaunchPermit {
         _slot_file: slot_file,
-        _local: local,
+        _local: Some(local),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -290,6 +304,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_cap_supports_zero_to_disable_and_large_values() {
+        assert_eq!(parse_cap(None), Some(DEFAULT_MAX_CONCURRENT));
+        assert_eq!(parse_cap(Some("")), Some(DEFAULT_MAX_CONCURRENT));
+        assert_eq!(parse_cap(Some("bogus")), Some(DEFAULT_MAX_CONCURRENT));
+        assert_eq!(parse_cap(Some("0")), None);
+        assert_eq!(parse_cap(Some(" 0 ")), None);
+        assert_eq!(parse_cap(Some("1")), Some(1));
+        assert_eq!(parse_cap(Some("8")), Some(8));
+        assert_eq!(parse_cap(Some("256")), Some(256));
+    }
+
+    #[test]
     fn in_process_gate_caps_concurrency_at_two_and_releases_on_drop() {
         static TEST_GATE: OnceLock<LocalGate> = OnceLock::new();
         let gate = TEST_GATE.get_or_init(LocalGate::new);
@@ -303,7 +329,9 @@ mod tests {
                 let max_seen = Arc::clone(&max_seen);
                 let completed = Arc::clone(&completed);
                 s.spawn(move || {
-                    let _permit = gate.acquire(2, None).expect("acquire");
+                    let _permit = gate
+                        .acquire(2, Instant::now() + Duration::from_secs(5))
+                        .expect("acquire");
                     let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
                     max_seen.fetch_max(cur, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(30));
@@ -314,25 +342,35 @@ mod tests {
         });
 
         assert_eq!(completed.load(Ordering::SeqCst), 6);
-        assert!(max_seen.load(Ordering::SeqCst) <= 2, "max concurrent exceeded cap: {}", max_seen.load(Ordering::SeqCst));
+        assert!(
+            max_seen.load(Ordering::SeqCst) <= 2,
+            "max concurrent exceeded cap: {}",
+            max_seen.load(Ordering::SeqCst)
+        );
         assert_eq!(active.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn cross_process_slot_lock_caps_slots_and_honors_deadline() {
+    fn cross_process_slot_lock_caps_slots_and_names_env_var_on_timeout() {
         let tmp = TmpDir::new("slots");
         let slot_dir = tmp.0.join("slots");
-        let s0 = acquire_os_slot(&slot_dir, 2, None).unwrap().expect("slot 0");
-        let s1 = acquire_os_slot(&slot_dir, 2, None).unwrap().expect("slot 1");
+        let far = Instant::now() + Duration::from_secs(5);
+        let s0 = acquire_os_slot(&slot_dir, 2, far).unwrap().expect("slot 0");
+        let s1 = acquire_os_slot(&slot_dir, 2, far).unwrap().expect("slot 1");
 
-        // Both slots held: a third acquire with a short deadline must time out.
-        let err = acquire_os_slot(&slot_dir, 2, Some(Instant::now() + Duration::from_millis(120)))
+        // Both slots held: a third acquire with a short deadline must time out
+        // and name IMPECCABLE_MAX_CONCURRENT_BROWSERS.
+        let err = acquire_os_slot(&slot_dir, 2, Instant::now() + Duration::from_millis(120))
             .unwrap_err();
-        assert!(err.message.contains("launch slot"), "{}", err.message);
+        assert!(
+            err.message.contains("IMPECCABLE_MAX_CONCURRENT_BROWSERS"),
+            "timeout error must name env var: {}",
+            err.message
+        );
 
         // Releasing one slot allows the next acquire to succeed immediately.
         drop(s0);
-        let s2 = acquire_os_slot(&slot_dir, 2, Some(Instant::now() + Duration::from_secs(2)))
+        let s2 = acquire_os_slot(&slot_dir, 2, Instant::now() + Duration::from_secs(2))
             .unwrap()
             .expect("slot freed");
         drop(s2);
@@ -344,12 +382,79 @@ mod tests {
         static PANIC_GATE: OnceLock<LocalGate> = OnceLock::new();
         let gate = PANIC_GATE.get_or_init(LocalGate::new);
         let _ = std::thread::spawn(move || {
-            let _permit = gate.acquire(1, None).unwrap();
+            let _permit = gate
+                .acquire(1, Instant::now() + Duration::from_secs(5))
+                .unwrap();
             panic!("simulated test failure while holding browser permit");
         })
         .join();
         let _next = gate
-            .acquire(1, Some(Instant::now() + Duration::from_secs(1)))
+            .acquire(1, Instant::now() + Duration::from_secs(1))
             .expect("permit released cleanly after panic");
+    }
+
+    /// Child-process helper invoked by `sigkill_of_slot_holder_releases_kernel_lock`.
+    /// When run normally under `cargo test` without the env var, returns immediately.
+    #[test]
+    fn sigkill_holder_helper() {
+        let Ok(slot_dir) = std::env::var("IMPECCABLE_TEST_SIGKILL_SLOT_DIR") else {
+            return;
+        };
+        let _held = acquire_os_slot(
+            Path::new(&slot_dir),
+            1,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect("child acquire")
+        .expect("child kernel lock");
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "IMPECCABLE_SLOT_LOCKED").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn sigkill_of_slot_holder_releases_kernel_lock() {
+        let tmp = TmpDir::new("sigkill");
+        let slot_dir = tmp.0.join("slots");
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "launch_gate::tests::sigkill_holder_helper",
+                "--nocapture",
+            ])
+            .env("IMPECCABLE_TEST_SIGKILL_SLOT_DIR", &slot_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child holder");
+
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut ready = false;
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.contains("IMPECCABLE_SLOT_LOCKED") {
+                ready = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(ready, "child helper never acquired the kernel slot lock");
+
+        // While the child holds the kernel lock, slot 0 is unavailable.
+        let busy = acquire_os_slot(&slot_dir, 1, Instant::now() + Duration::from_millis(120));
+        assert!(busy.is_err(), "slot should be busy while child holds lock");
+
+        // SIGKILL (Unix) / TerminateProcess (Windows): kernel must release lock
+        // with no cleanup code running in the child.
+        child.kill().expect("kill child");
+        let _ = child.wait();
+
+        let acquired = acquire_os_slot(&slot_dir, 1, Instant::now() + Duration::from_secs(2))
+            .expect("slot freed immediately after SIGKILL")
+            .expect("kernel lock acquired");
+        drop(acquired);
     }
 }
