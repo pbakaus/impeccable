@@ -7758,6 +7758,47 @@ fn css_rule_reveals_layer(rule: &CssRuleSpan) -> bool {
         || last_opacity.is_some_and(|o| o > 0.05)
 }
 
+/// Split `s` on top-level commas while respecting `(...)`, `[...]`, and quoted
+/// strings (`'...'`, `"..."`, `` `...` ``) with backslash escapes.
+fn split_commas_quoted(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = s.as_bytes();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' | b'`' => in_quote = Some(b),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b',' if paren_depth == 0 && bracket_depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 /// Strip dynamic `:checked` and `[data-*]` state qualifiers (including functional
 /// pseudo-classes like `:not([data-off])` or `:has(:checked)` that wrap them) from
 /// an ancestor/sibling selector prefix so static structural scopes (e.g. `.modal `,
@@ -7765,8 +7806,37 @@ fn css_rule_reveals_layer(rule: &CssRuleSpan) -> bool {
 fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
     let mut out = String::with_capacity(prefix.len());
     let bytes = prefix.as_bytes();
+    let mut in_quote: Option<u8> = None;
     let mut i = 0usize;
     while i < bytes.len() {
+        if let Some(q) = in_quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                if let Some(escaped) = prefix[i + 1..].chars().next() {
+                    out.push(escaped);
+                    i += 1 + escaped.len_utf8();
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == q {
+                in_quote = None;
+            }
+            if let Some(ch) = prefix[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            in_quote = Some(bytes[i]);
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
         if bytes[i] == b':' {
             // Check `:checked` (bounded identifier).
             if bytes.len() - i >= 8 && bytes[i..i + 8].eq_ignore_ascii_case(b":checked") {
@@ -7791,10 +7861,10 @@ fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
                             || func_name.eq_ignore_ascii_case("where")
                             || func_name.eq_ignore_ascii_case("matches")
                         {
-                            let cleaned_branches: Vec<String> = split_top_level_commas(inner)
+                            let cleaned_branches: Vec<String> = split_commas_quoted(inner)
                                 .into_iter()
                                 .map(|branch| {
-                                    strip_dynamic_state_from_prefix(&branch)
+                                    strip_dynamic_state_from_prefix(branch)
                                         .trim()
                                         .trim_start_matches(['>', '+', '~', ' ', '\t'])
                                         .trim_end_matches(['>', '+', '~', ' ', '\t'])
@@ -7986,7 +8056,7 @@ fn css_toggles_sibling_layers(
         if !hides && !reveals {
             continue;
         }
-        for part in split_top_level_commas(&rule.selector) {
+        for part in split_commas_quoted(&rule.selector) {
             let trimmed = part.trim();
             if trimmed.is_empty() {
                 continue;
@@ -8610,11 +8680,11 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
     }
     for (idx, _) in js.match_indices(".toggleAttribute(") {
         if let Some(inner) = extract_balanced_paren_inner(&js[idx + ".toggleAttribute(".len()..]) {
-            let first = split_top_level_commas(inner)
+            let first = split_commas_quoted(inner)
                 .into_iter()
                 .next()
                 .unwrap_or_default();
-            let allowed = parse_js_constant_literal(&first).is_none_or(|attr| {
+            let allowed = parse_js_constant_literal(first).is_none_or(|attr| {
                 let al = attr.to_ascii_lowercase();
                 is_state_or_visibility_attr(&al) && !is_static_metadata_attr(&al)
             });
@@ -8625,11 +8695,11 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
     }
     for (idx, _) in js.match_indices(".setAttribute(") {
         if let Some(inner) = extract_balanced_paren_inner(&js[idx + ".setAttribute(".len()..]) {
-            let args = split_top_level_commas(inner);
+            let args = split_commas_quoted(inner);
             if args.len() < 2 {
                 continue;
             }
-            let attr_key = match parse_js_constant_literal(&args[0]) {
+            let attr_key = match parse_js_constant_literal(args[0]) {
                 Some(attr) => {
                     let al = attr.to_ascii_lowercase();
                     if is_static_metadata_attr(&al) || !is_state_or_visibility_attr(&al) {
@@ -8639,7 +8709,7 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
                 }
                 None => "*".to_string(),
             };
-            if let Some(val_lit) = parse_js_constant_literal(&args[1]) {
+            if let Some(val_lit) = parse_js_constant_literal(args[1]) {
                 if attr_key != "*" {
                     const_prop_writes
                         .entry(format!("attr:{attr_key}"))

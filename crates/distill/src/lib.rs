@@ -4673,5 +4673,32 @@ body { background: #090d16; }
             im_res.changed && !im_out.contains("linear-gradient"),
             ":is(.modal[data-ready]) .pane must preserve .modal scope and still strip siblings outside .modal: {im_out}"
         );
+
+        // (i) Quoted commas inside attribute selectors (e.g. `:is(.host[data-tags="a,b"]) .pane`)
+        //     must not split branches and must keep switched layers inside `.host` protected.
+        let quoted_comma_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+:is(.host[data-tags="a,b"]) .pane { display: none; }
+:is(.host[data-tags="a,b"]) .pane.active { display: block; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="host">
+    <div class="pane opt-solid active"></div>
+    <div class="pane opt-lines"></div>
+  </div>
+</body></html>"#;
+        let (qc_out, qc_res) =
+            process_source(quoted_comma_html, "quoted-comma.html", "html", Some(&grid_only));
+        assert!(
+            !qc_res.changed,
+            "quoted commas inside :is(.host[data-tags=\"a,b\"]) must keep switched layer protected: {qc_out}"
+        );
     }
 }
