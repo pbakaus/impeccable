@@ -1917,6 +1917,7 @@ h2 { font-size: 32px; }
 <h1 class="label">Deploy fast</h1>
 <button class="btn" data-label="Ask AI">Ask AI</button>
 <h2>Vibe <span class="bg-gradient-to-r from-indigo-500 to-pink-500 bg-clip-text text-transparent">Coded.</span></h2>
+<h2>Ship <span class="bg-gradient-to-r from-slate-100 to-slate-200 bg-clip-text text-transparent">Clean.</span></h2>
 </body></html>"#;
         let (out, outcome) = process_source(html, "grad-clean.html", "html", Some(&all_allowed_rules()));
         assert!(outcome.changed, "expected gradient-text rewrites");
@@ -1925,7 +1926,8 @@ h2 { font-size: 32px; }
         assert!(!out.contains("background-position:"), "dead background-position must be removed: {out}");
         assert!(!out.contains("@keyframes sweep"), "orphan sweep keyframes must be removed: {out}");
         assert!(!out.contains(".btn::after"), "decorative shimmer ::after overlay must be removed: {out}");
-        assert!(out.contains("<h2>Vibe Coded.</h2>"), "bare <span> must be unwrapped cleanly: {out}");
+        assert!(out.contains("<h2>Vibe <span class=\"text-indigo-500\">Coded.</span></h2>"), "accent span with readable stop must repaint to solid color: {out}");
+        assert!(out.contains("<h2>Ship Clean.</h2>"), "bare <span> with unreadable stops must unwrap cleanly: {out}");
     }
 
     #[test]
@@ -2322,9 +2324,11 @@ body { background: #0b0d13; color: #fff; }
         let _ = std::fs::create_dir_all(&dir);
         let html_file = dir.join("index.html");
         let css_file = dir.join("styles.css");
-        let css = r#".grid-overlay { background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 64px 64px; }
+        let css = r#"body { background: #09090b; color: #fafafa; }
+.grid-overlay { background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: 64px 64px; }
 .text-gradient-glow { background: linear-gradient(135deg, #fbbf24, #f97316); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .text-gradient-warm { background: linear-gradient(90deg, #f59e0b, #ef4444); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.halo-only { box-shadow: 0 0 28px rgba(59,130,246,0.65); }
 "#;
         let html = concat!(
             "<!doctype html><html><head><title>Product</title><link rel=\"stylesheet\" href=\"./styles.css\"></head>",
@@ -2333,7 +2337,7 @@ body { background: #0b0d13; color: #fff; }
             "<div class=\"absolute inset-0 grid-overlay\" style=\"opacity: 1;\"></div>",
             "<div class=\"absolute inset-0 grid-overlay\" style=\"transform: translateY(-3%);\"></div>",
             "<h1><span class=\"mr-[0.3em]\">not</span> <span class=\"text-gradient-glow italic inline-block\">ordinary</span></h1>",
-            "<div class=\"card\"><span class=\"text-2xl\">🗺️</span><h3>The Gap-Filler</h3><span class=\"badge\">Only when the day is light</span></div>",
+            "<div class=\"card halo-only\"><span class=\"text-2xl\">🗺️</span><h3>The Gap-Filler</h3><span class=\"badge\">Only when the day is light</span></div>",
             "<div class=\"card\"><span class=\"text-2xl\">🧭</span><p><span class=\"text-gradient-warm italic inline-block\">Route magic</span></p></div>",
             "<a href=\"mailto:hi@example.com\" class=\"h-7 w-7 rounded-full bg-primary flex items-center justify-center\"><svg><path d=\"M0 0\"/></svg></a>",
             "</section></main></body></html>"
@@ -2354,7 +2358,11 @@ body { background: #0b0d13; color: #fff; }
         let new_css = std::fs::read_to_string(&css_file).unwrap();
 
         assert!(!new_css.contains(".grid-overlay"), "grid-overlay rule should be removed: {new_css}");
+        assert!(!new_css.contains(".halo-only"), "emptied halo-only rule should be removed: {new_css}");
+        assert!(new_css.contains(".text-gradient-glow") && new_css.contains("color: #fbbf24"), "text-gradient-glow should repaint to solid stop #fbbf24: {new_css}");
+        assert!(new_css.contains(".text-gradient-warm") && new_css.contains("color: #f59e0b"), "text-gradient-warm should repaint to solid stop #f59e0b: {new_css}");
         assert!(!new_html.contains("grid-overlay"), "all empty grid-overlay divs should be removed: {new_html}");
+        assert!(!new_html.contains("halo-only"), "dead halo-only class stripped cleanly without offset corruption: {new_html}");
         assert!(!new_html.contains("style=\"opacity: 1;\""), "empty opacity overlay div should be removed: {new_html}");
         assert!(!new_html.contains("style=\"transform: translateY(-3%);\""), "empty transform overlay div should be removed: {new_html}");
         assert!(new_html.contains("<h3>The Gap-Filler</h3>"), "h3 content must be 100% preserved: {new_html}");
@@ -2363,8 +2371,8 @@ body { background: #0b0d13; color: #fff; }
         assert!(new_html.contains("<span class=\"text-2xl\">🗺️</span>"), "emoji span class must be intact: {new_html}");
         assert!(new_html.contains("<span class=\"text-2xl\">🧭</span>"), "second emoji span class must be intact: {new_html}");
         assert!(new_html.contains("class=\"h-7 w-7 rounded-full bg-primary flex items-center justify-center\""), "mailto button classes must be intact: {new_html}");
-        assert!(new_html.contains("<span class=\"italic inline-block\">ordinary</span>"), "dead text-gradient-glow stripped cleanly: {new_html}");
-        assert!(new_html.contains("<span class=\"italic inline-block\">Route magic</span>"), "dead text-gradient-warm stripped cleanly: {new_html}");
+        assert!(new_html.contains("<span class=\"text-gradient-glow italic inline-block\">ordinary</span>"), "repainted text-gradient-glow class stays intact: {new_html}");
+        assert!(new_html.contains("<span class=\"text-gradient-warm italic inline-block\">Route magic</span>"), "repainted text-gradient-warm class stays intact: {new_html}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2489,13 +2497,15 @@ body { background: #0b0d13; color: #fff; }
 @keyframes AskAiButton_label-gradient-in__n3UzD { 0% { opacity: 0; } 100% { opacity: 1; } }
 </style></head><body>
 <h1>Build with <span style="background: linear-gradient(90deg, #3b82f6, #8b5cf6); -webkit-background-clip: text; background-clip: text; color: transparent">API</span></h1>
+<h1>Ship <span style="background: linear-gradient(90deg, #f1f5f9, #cbd5e1); -webkit-background-clip: text; background-clip: text; color: transparent">Fast</span></h1>
 <p class="animate-shiny font-semibold" style="background: linear-gradient(90deg, #fff, #94a3b8); -webkit-background-clip: text; background-clip: text; color: transparent">Fast shipping</p>
 <h2 class="bg-gradient-to-r from-indigo-400 via-pink-500 to-amber-400 bg-clip-text text-transparent bg-[length:200%_auto] animate-gradient font-bold">Ship faster</h2>
 <button class="AskAiButton_play__eJkPS"><span class="AskAiButton_label__4YyvX" data-label="Ask AI">Ask AI</span></button>
 </body></html>"##;
         let (clean_out, clean_outcome) = process_source(clean_html, "grad-r6.html", "html", Some(&all_allowed_rules()));
         assert!(clean_outcome.changed, "expected Round 6 gradient-text cleanups: {:?}", clean_outcome.skipped);
-        assert!(clean_out.contains("<h1>Build with API</h1>"), "bare inline span should unwrap cleanly: {clean_out}");
+        assert!(clean_out.contains("<h1>Build with <span style=\"color: #8b5cf6\">API</span></h1>"), "accent span with readable stop repaints to solid color: {clean_out}");
+        assert!(clean_out.contains("<h1>Ship Fast</h1>"), "bare inline span with unreadable stops unwraps cleanly to inherited ink: {clean_out}");
         assert!(!clean_out.contains("animate-shiny"), "dead animate-shiny class must be removed: {clean_out}");
         assert!(clean_out.contains("class=\"font-semibold\""), "non-animation class kept: {clean_out}");
         assert!(!clean_out.contains("animate-gradient"), "dead animate-gradient class must be removed: {clean_out}");
@@ -2583,12 +2593,14 @@ body { background: #0a0a16; color: #fff; }
 @keyframes bg-sweep { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
 </style></head><body>
 <h2><span class="italic animate-shiny" style="background-image: linear-gradient(to right, rgb(167, 139, 250) 0%, rgb(139, 92, 246) 50%, rgb(167, 139, 250) 100%); background-size: 200% auto; background-clip: text; -webkit-text-fill-color: transparent; filter: url(&quot;#c3-noise&quot;);">We tell you.</span></h2>
+<h2><span class="italic" style="background-image: linear-gradient(to right, #f8fafc 0%, #e2e8f0 100%); background-clip: text; -webkit-text-fill-color: transparent; filter: url(&quot;#c3-noise&quot;);">Clean trim.</span></h2>
 <h3 class="font-bold bg-gradient-to-r from-indigo-400 to-pink-500 bg-clip-text text-transparent animate-sweep">Sweep text</h3>
 </body></html>"##;
         let (out_r, res_r) = process_source(outreign_html, "outreign.html", "html", Some(&all_allowed_rules()));
         assert!(res_r.changed, "expected outreign cleanups: {:?}", res_r.skipped);
         assert!(!out_r.contains("animate-shiny"), "dead animate-shiny must be stripped: {out_r}");
         assert!(out_r.contains("<h3 class=\"font-bold text-pink-500\">Sweep text</h3>"), "dead bg-position animate-sweep must be stripped from h3 and replaced with contrast-checked color: {out_r}");
+        assert!(out_r.contains("style=\"color: #8b5cf6; filter: url(&quot;#c3-noise&quot;);\""), "accent span repaints to #8b5cf6 and preserves &quot;: {out_r}");
         assert!(out_r.contains("style=\"filter: url(&quot;#c3-noise&quot;);\""), "leftover inline style must have no leading space and preserve &quot;: {out_r}");
         assert!(!out_r.contains("style=\" filter:"), "must not leave leading space in style attr: {out_r}");
     }
@@ -3279,6 +3291,293 @@ body { background: #050816; color: #ffffff; }
             e_out.contains("box-shadow: inset 0 0 40px rgba(10, 129, 171, 0.25);")
                 && !e_out.contains("0 0 28px rgba(0, 255, 255, 0.5)"),
             "multi-layer translucent background must preserve glass inset while stripping outer glow: {e_out}"
+        );
+    }
+
+    #[test]
+    fn round2_shared_state_pairing_repaint_variant_and_cleanup_fixes() {
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let grid_only: HashSet<String> = ["codex-grid-background".to_string()].into_iter().collect();
+
+        // 1. R2 #8/#25 (next-level-food): hover/active repeating base gradient with ONLY
+        // `text-shadow` added must be skipped because removing glow makes hover equal base.
+        // Meanwhile `.nav-link:hover` that adds a gradient absent from `.nav-link` still fixes.
+        let hover_css = r#"body { background: #141418; color: #f8fafc; }
+.creator a {
+  background: linear-gradient(90deg, #f9572a, #ff8a05);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.creator a:hover,
+.creator a:active {
+  background: linear-gradient(90deg, #f9572a, #ff8a05);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 0 18px rgba(248, 190, 42, 0.8);
+}
+.nav-link { color: #ddd6cb; }
+.nav-link:hover,
+.nav-link:active {
+  background: linear-gradient(90deg, #ff8a05, #f9b331);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 0 18px rgba(248, 190, 42, 0.8);
+}
+"#;
+        let hover_html = format!(
+            "<!doctype html><html><head><style>{hover_css}</style></head><body><div class=\"creator\"><a href=\"/\">Chef</a></div><a class=\"nav-link\" href=\"/meals\">Meals</a></body></html>"
+        );
+        let hover_doc = StaticDocument::parse(&hover_html);
+        let (h_edits, h_skipped) = rewrite_css::rewrite_css_file_with_docs(
+            hover_css,
+            &[&hover_doc],
+            Some(&glow_only),
+        );
+        let (h_out, _) = apply_span_edits(hover_css, h_edits.clone());
+        assert!(!h_edits.is_empty(), "expected .nav-link:hover glow stripped; skipped={h_skipped:?}");
+        assert!(
+            h_out.contains(".creator a:hover,\n.creator a:active {\n  background: linear-gradient(90deg, #f9572a, #ff8a05);\n  background-clip: text;\n  -webkit-background-clip: text;\n  -webkit-text-fill-color: transparent;\n  text-shadow: 0 0 18px rgba(248, 190, 42, 0.8);\n}"),
+            ".creator a:hover glow must be skipped when removing it makes hover identical to base: {h_out}"
+        );
+        assert!(
+            h_skipped.iter().any(|s| s.reason.contains("identical to base")),
+            "expected identical-to-base skip record: {h_skipped:?}"
+        );
+        assert!(
+            !h_out.contains(".nav-link:hover,\n.nav-link:active {\n  background: linear-gradient(90deg, #ff8a05, #f9b331);\n  background-clip: text;\n  -webkit-background-clip: text;\n  -webkit-text-fill-color: transparent;\n  text-shadow:"),
+            ".nav-link:hover with distinct gradient change should still strip glow: {h_out}"
+        );
+
+        // 2. R2 #21 (react-deckbuilder): range slider thumb full state set (base + :hover +
+        // :active + :focus-visible + Firefox ::-moz-range-thumb twin) must NOT strip only
+        // webkit :hover/:active while base and -moz- keep their glow. Also verify multi-line
+        // box-shadow stripping preserves original multi-line indentation (zero reflow).
+        let slider_html = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.volume-control input[type='range']::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px #7f1d1d,
+    0 4px 8px rgba(0, 0, 0, 0.5),
+    0 0 16px rgba(183, 28, 28, 0.6),
+    inset 0 1px 2px rgba(255, 255, 255, 0.3);
+}
+.volume-control input[type='range']::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow:
+    0 0 0 2px #7f1d1d,
+    0 6px 12px rgba(0, 0, 0, 0.6),
+    0 0 20px rgba(183, 28, 28, 0.9),
+    inset 0 1px 2px rgba(255, 255, 255, 0.4);
+}
+.volume-control input[type='range']::-moz-range-thumb {
+  box-shadow:
+    0 0 0 2px #7f1d1d,
+    0 4px 8px rgba(0, 0, 0, 0.5),
+    0 0 16px rgba(183, 28, 28, 0.6),
+    inset 0 1px 2px rgba(255, 255, 255, 0.3);
+}
+.cardMulti {
+  border: 1px solid #334155;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 6px 12px rgba(0, 0, 0, 0.6),
+    0 0 24px rgba(0, 255, 255, 0.8),
+    inset 0 1px 2px rgba(255, 255, 255, 0.2);
+}
+</style></head><body>
+  <div class="volume-control"><input type="range" /></div>
+  <div class="cardMulti">Card</div>
+</body></html>"#;
+        let (s_out, s_res) = process_source(slider_html, "slider.html", "html", Some(&glow_only));
+        assert!(s_res.changed, "expected .cardMulti glow stripped");
+        assert!(
+            s_out.contains("0 0 20px rgba(183, 28, 28, 0.9)"),
+            "webkit slider-thumb :hover must be reverted when base and -moz- twin keep glow: {s_out}"
+        );
+        assert!(
+            s_out.contains("box-shadow:\n    0 0 0 1px rgba(255, 255, 255, 0.1),\n    0 6px 12px rgba(0, 0, 0, 0.6),\n    inset 0 1px 2px rgba(255, 255, 255, 0.2);"),
+            "multi-line box-shadow strip must preserve multi-line formatting without reflow: {s_out}"
+        );
+
+        // 3. R2 #1 (CorvusX): state-flag / `!important` / modifier override rules must be skipped.
+        let state_flag_html = r#"<!doctype html><html><head><style>
+body { background: #0b0d14; color: #f8fafc; }
+.panelInput { background: rgba(255, 255, 255, 0.15); border: 1px solid rgba(255, 255, 255, 0.18); }
+.panelInputGhost { border-color: rgba(168, 85, 247, 0.5) !important; box-shadow: 0 0 12px rgba(168, 85, 247, 0.25) !important; }
+.tab[data-state="active"] { border: 1px solid #38bdf8; box-shadow: 0 0 20px rgba(56, 189, 248, 0.5); }
+.card--glow { border: 1px solid #38bdf8; box-shadow: 0 0 24px rgba(56, 189, 248, 0.6); }
+</style></head><body>
+  <input class="panelInput panelInputGhost" />
+  <button class="tab" data-state="active">Tab</button>
+  <div class="card card--glow">Featured</div>
+</body></html>"#;
+        let (sf_out, sf_res) = process_source(state_flag_html, "state-flags.html", "html", Some(&glow_only));
+        assert!(!sf_res.changed, "state-flag, !important, and --glow variant selectors must all be skipped: {sf_out}");
+
+        // 4. R2 #4 (react-next-portfolio): visible `content: "◆"` glyph on `::before, ::after`
+        // must NEVER be deleted — it must repaint to solid color and keep `@media` overrides intact.
+        let glyph_html = r#"<!doctype html><html><head><style>
+body { background: #0f172a; color: #f8fafc; }
+.sectionTitle { position: relative; }
+.sectionTitle::before,
+.sectionTitle::after {
+  content: "◆";
+  position: absolute;
+  top: -40px;
+  font-size: 1.5rem;
+  background: linear-gradient(135deg, #a855f7, #ec4899);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+@media (max-width: 768px) {
+  .sectionTitle::before,
+  .sectionTitle::after { font-size: 1.2rem; }
+}
+</style></head><body><h2 class="sectionTitle">Projects</h2></body></html>"#;
+        let (gl_out, gl_res) = process_source(glyph_html, "glyph.html", "html", Some(&grad_only));
+        assert!(gl_res.changed, "expected visible glyph pseudo-element to repaint: {:?}", gl_res.skipped);
+        assert!(gl_out.contains("content: \"◆\";"), "visible glyph content must NEVER be deleted: {gl_out}");
+        assert!(gl_out.contains("color: #"), "visible glyph must be repainted with solid fallback color: {gl_out}");
+        assert!(gl_out.contains("@media (max-width: 768px)"), "@media override for surviving glyph must remain: {gl_out}");
+
+        // 5. R2 #9 (yellowmessenger/documentation): inline accent span `.gradient` inside a
+        // heading with readable ink must repaint with a solid contrast-checked accent color
+        // (NEVER delete `.gradient` to plain text) AND remove orphaned `@keyframes gradientShift`.
+        let accent_span_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111827; }
+.title { font-size: 3.5rem; color: #111827; }
+.gradient {
+  background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 50%, #06b6d4 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-size: 200% 200%;
+  animation: gradientShift 3s ease-in-out infinite;
+}
+@keyframes gradientShift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+</style></head><body><h1 class="title">Build <span class="gradient">AI Agents</span></h1></body></html>"#;
+        let (ac_out, ac_res) = process_source(accent_span_html, "accent-span.html", "html", Some(&grad_only));
+        assert!(ac_res.changed, "expected .gradient accent span to repaint");
+        assert!(ac_out.contains(".gradient {\n  color: #"), ".gradient must repaint with solid accent color instead of being deleted: {ac_out}");
+        assert!(!ac_out.contains("@keyframes gradientShift"), "orphaned @keyframes gradientShift must be cleaned up: {ac_out}");
+
+        // 6. R2 #24 (snake-eater-ui): named grid variant `.snake-card-component__grid` paired
+        // with `.snake-card-component--grid` must be skipped (the grid defines the variant).
+        // Meanwhile an unrelated decorative `.heroGrid` with an attached comment cleans up cleanly
+        // without leaving orphaned comments or double blank lines.
+        let grid_variant_html = r#"<!doctype html><html><head><style>
+body { background: #0b0b0f; color: #f8fafc; }
+.snake-card-component--grid { position: relative; overflow: hidden; }
+.snake-card-component__grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(0deg, rgba(189, 189, 189, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(189, 189, 189, 0.05) 1px, transparent 1px);
+  background-size: 60px 60px;
+  pointer-events: none;
+}
+</style></head><body>
+  <div class="snake-card-component snake-card-component--grid"><div class="snake-card-component__grid"></div><p>Grid card</p></div>
+</body></html>"#;
+        let (gv_out, gv_res) = process_source(grid_variant_html, "grid-variant.html", "html", Some(&grid_only));
+        assert!(!gv_res.changed, "named grid variant must NOT be removed: {gv_out}");
+        assert!(
+            gv_res.skipped.iter().any(|s| s.reason.contains("named grid variant")),
+            "expected named grid variant skip record: {:?}",
+            gv_res.skipped
+        );
+
+        let decorative_grid_html = r#"<!doctype html><html><head><style>
+body { background: #0b0b0f; color: #f8fafc; }
+
+/* Decorative hero grid */
+.heroGrid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(142, 247, 250, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(142, 247, 250, 0.05) 1px, transparent 1px);
+  background-size: 64px 64px;
+  pointer-events: none;
+}
+
+.heroContent { position: relative; }
+</style></head><body>
+  <section><div class="heroGrid"></div><div class="heroContent">Hero</div></section>
+</body></html>"#;
+        let (dg_out, dg_res) = process_source(decorative_grid_html, "decorative-grid.html", "html", Some(&grid_only));
+        assert!(dg_res.changed, "expected decorative .heroGrid removed; skipped={:?}", dg_res.skipped);
+        assert!(!dg_out.contains(".heroGrid"), "decorative .heroGrid should be removed: {dg_out}");
+        assert!(!dg_out.contains("/* Decorative hero grid */"), "directly attached comment on deleted rule should be cleaned up: {dg_out}");
+        assert!(!dg_out.contains("\n\n\n"), "deleting rule must not leave consecutive blank lines: {dg_out}");
+
+        // 7. Greptile PR #1834 regressions:
+        // (a) `.action:hover` with BOTH `box-shadow` and `text-shadow` glows and no other hover change
+        // must evaluate combined proposed edits so hover feedback does not disappear.
+        let dual_hover_css = r#"body { background: #0f172a; color: #f8fafc; }
+.action { background: #1e293b; color: #f8fafc; }
+.action:hover {
+  box-shadow: 0 0 20px rgba(59, 130, 246, 0.7);
+  text-shadow: 0 0 14px rgba(59, 130, 246, 0.8);
+}
+"#;
+        let dual_hover_html = format!(
+            "<!doctype html><html><head><style>{dual_hover_css}</style></head><body><button class=\"action\">Go</button></body></html>"
+        );
+        let dual_doc = StaticDocument::parse(&dual_hover_html);
+        let (dh_edits, dh_skipped) = rewrite_css::rewrite_css_file_with_docs(
+            dual_hover_css,
+            &[&dual_doc],
+            Some(&glow_only),
+        );
+        assert!(
+            dh_edits.is_empty(),
+            "combined box-shadow + text-shadow hover rule must be skipped: edits={dh_edits:?}"
+        );
+        assert!(
+            dh_skipped.iter().any(|s| s.reason.contains("identical to base")),
+            "expected identical-to-base skip for combined hover glows: {dh_skipped:?}"
+        );
+
+        // (b) Ancestor state flag `.menu.is-open .entry` must be skipped just like trailing `.is-*`.
+        let ancestor_flag_html = r#"<!doctype html><html><head><style>
+body { background: #0d1117; color: #f8fafc; }
+.menu .entry { border: 1px solid #30363d; }
+.menu.is-open .entry { box-shadow: 0 0 22px rgba(59, 130, 246, 0.65); }
+</style></head><body><div class="menu is-open"><div class="entry">Item</div></div></body></html>"#;
+        let (af_out, af_res) = process_source(ancestor_flag_html, "ancestor-flag.html", "html", Some(&glow_only));
+        assert!(!af_res.changed, "ancestor .is-open state flag glow must be preserved: {af_out}");
+        assert!(
+            af_res.skipped.iter().any(|s| s.reason.contains("state-flag")),
+            "expected state-flag skip for .menu.is-open .entry: {:?}",
+            af_res.skipped
+        );
+
+        // (c) Small explicit CSS font-size on a `<span>` inside `<h1>` (`.caption { font-size: 12px }`)
+        // must honor 4.5:1 small-text contrast and NOT repaint with 3.0-4.5 stop `#8b5cf6` (4.23:1 on white).
+        let small_caption_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111827; }
+.caption { font-size: 12px; }
+.small-accent {
+  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+</style></head><body><h1>Headline <span class="caption small-accent">beta</span></h1></body></html>"#;
+        let (sc_out, _sc_res) = process_source(small_caption_html, "small-caption.html", "html", Some(&grad_only));
+        assert!(
+            !sc_out.contains("color: #8b5cf6") && !sc_out.contains("color: #3b82f6"),
+            "12px caption inside h1 must NOT receive <4.5:1 fallback color on white: {sc_out}"
         );
     }
 }

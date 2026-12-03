@@ -204,7 +204,7 @@ pub fn rewrite_inline_css_rule(
     };
     let matched_els = [*el];
     let empty_set: HashSet<String> = HashSet::new();
-    run_checks_for_rule(rule, &matched_els, &empty_set, &empty_set, &inline_ctx, edits, skipped);
+    run_checks_for_rule(rule, &[], &matched_els, &empty_set, &empty_set, &inline_ctx, edits, skipped);
 }
 
 /// Extract simple class names (e.g. `grid-bg`) whose sole CSS overlay rule was
@@ -314,6 +314,7 @@ pub fn rewrite_css_rules(
             let mut probe_skips = Vec::new();
             run_checks_for_rule(
                 rule,
+                rules,
                 &matched_els,
                 &rounded_hosts,
                 &reset_square_hosts,
@@ -338,6 +339,7 @@ pub fn rewrite_css_rules(
         let mut rule_edits = Vec::new();
         run_checks_for_rule(
             rule,
+            rules,
             &matched_els,
             &rounded_hosts,
             &reset_square_hosts,
@@ -368,6 +370,46 @@ pub fn rewrite_css_rules(
     cleanup_orphan_z_lifts(rules, ctx, edits);
 }
 
+static EXTRA_STATE_PSEUDO_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i):(?:hover|active|focus-visible|focus-within|focus|checked|disabled|enabled|visited|target|indeterminate|invalid|valid|placeholder-shown|not\(\s*:(?:disabled|active|focus|hover)\s*\))",
+    )
+    .expect("EXTRA_STATE_PSEUDO_RE")
+});
+
+/// Strip interactive/form state pseudo-classes anywhere in `selector`, including
+/// before pseudo-elements (e.g. `input[type='range']:focus-visible::-webkit-slider-thumb`).
+fn strip_all_state_pseudos(selector: &str) -> String {
+    let base = without_state_pseudos(selector.trim());
+    EXTRA_STATE_PSEUDO_RE.replace_all(&base, "").into_owned()
+}
+
+/// Canonicalize browser-vendor pseudo-element twins so WebKit/Firefox/MS rules
+/// for the same control part group into one all-or-none state family (R2 #21).
+fn normalize_vendor_pseudo(selector: &str) -> String {
+    let mut s = selector.to_string();
+    for (pat, canon) in [
+        ("::-webkit-slider-thumb", "::range-thumb"),
+        ("::-moz-range-thumb", "::range-thumb"),
+        ("::-ms-thumb", "::range-thumb"),
+        ("::-webkit-slider-runnable-track", "::range-track"),
+        ("::-moz-range-track", "::range-track"),
+        ("::-ms-track", "::range-track"),
+        ("::-webkit-progress-value", "::progress-bar"),
+        ("::-moz-progress-bar", "::progress-bar"),
+        ("::-webkit-meter-optimum-value", "::meter-bar"),
+        ("::-moz-meter-bar", "::meter-bar"),
+        ("::-webkit-input-placeholder", "::placeholder"),
+        ("::-moz-placeholder", "::placeholder"),
+        (":-ms-input-placeholder", "::placeholder"),
+    ] {
+        if s.contains(pat) {
+            s = s.replace(pat, canon);
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Extract the base state-series stem from a selector so sibling state variants
 /// (`.uniq-pct`, `.uniq-pct.warn`, `.uniq-pct.mid`, `.uniq-pct.ok`, `.badge--warn`,
 /// `.badge--ok`, AND interactive state pseudo-classes like `.hp-btn-primary:hover`)
@@ -377,7 +419,7 @@ fn extract_state_series_stem(selector: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.contains(',') {
         return None;
     }
-    let base = without_state_pseudos(trimmed);
+    let base = strip_all_state_pseudos(trimmed);
     let last = base
         .trim()
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
@@ -425,16 +467,32 @@ fn decl_has_unresolved_or_chromatic_glow(prop: &str, value_raw: &str, dark_page:
     !check_glow(&opts).is_empty()
 }
 
-fn extract_all_state_series_stems(selector: &str) -> Vec<String> {
-    let mut stems = Vec::new();
+/// Extract all state-family grouping keys for `selector`:
+/// - `stem:.foo` for trailing class stems (groups `.uniq-pct`, `.uniq-pct.mid`, `.parent:hover .child`), AND
+/// - `full:<normalized>` for full state-stripped + vendor-twin-normalized selectors
+///   (groups `input[type='range']::-webkit-slider-thumb` + `:hover` + `:active` + `:focus-visible` + `::-moz-range-thumb`, `.creator a` + `.creator a:hover`, etc.).
+fn extract_state_family_keys(selector: &str) -> Vec<String> {
+    let mut keys = Vec::new();
     for part in split_top_level_commas(selector) {
-        if let Some(stem) = extract_state_series_stem(&part) {
-            if !stems.contains(&stem) {
-                stems.push(stem);
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(stem) = extract_state_series_stem(trimmed) {
+            let k = format!("stem:{stem}");
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        let canon = normalize_vendor_pseudo(&strip_all_state_pseudos(trimmed));
+        if !canon.is_empty() {
+            let k = format!("full:{canon}");
+            if !keys.contains(&k) {
+                keys.push(k);
             }
         }
     }
-    stems
+    keys
 }
 
 fn filter_decl_has_glow_drop_shadow(value_raw: &str, dark_page: bool) -> bool {
@@ -689,11 +747,11 @@ fn revert_partial_dark_glow_state_series(
         if edits.is_empty() {
             break;
         }
-        // Collect `(stem, prop_lower)` pairs touched by remaining `dark-glow` edits.
+        // Collect `(family_key, prop_lower)` pairs touched by remaining `dark-glow` edits.
         let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
         for rule in rules {
-            let stems = extract_all_state_series_stems(&rule.selector);
-            if stems.is_empty() {
+            let keys = extract_state_family_keys(&rule.selector);
+            if keys.is_empty() {
                 continue;
             }
             for prop in ["box-shadow", "text-shadow"] {
@@ -702,8 +760,8 @@ fn revert_partial_dark_glow_state_series(
                     continue;
                 }
                 if rule_prop_edited(rule, prop, edits) {
-                    for stem in &stems {
-                        touched_families.insert((stem.clone(), prop));
+                    for key in &keys {
+                        touched_families.insert((key.clone(), prop));
                     }
                 }
             }
@@ -713,17 +771,18 @@ fn revert_partial_dark_glow_state_series(
         }
 
         let mut rules_to_revert: Vec<(usize, usize, String, &'static str)> = Vec::new();
-        for (stem, prop) in touched_families {
+        for (key, prop) in touched_families {
+            let is_full_key = key.starts_with("full:");
             let mut animated_state_glow = false;
             let family: Vec<&CssRuleSpan> = rules
                 .iter()
                 .filter(|r| {
-                    let stems = extract_all_state_series_stems(&r.selector);
-                    if !stems.iter().any(|s| s == &stem) {
+                    let keys = extract_state_family_keys(&r.selector);
+                    if !keys.iter().any(|k| k == &key) {
                         return false;
                     }
-                    let is_state_pseudo =
-                        without_state_pseudos(r.selector.trim()) != r.selector.trim();
+                    let trimmed_sel = r.selector.trim();
+                    let is_state_pseudo = strip_all_state_pseudos(trimmed_sel) != trimmed_sel;
                     let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
                     let has_direct_shadow = r.decls.iter().any(|d| {
                         if d.prop_lower != prop
@@ -732,10 +791,11 @@ fn revert_partial_dark_glow_state_series(
                         {
                             return false;
                         }
-                        // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
-                        // join the all-or-none series if the state rule itself carries a glow
-                        // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
-                        if is_state_pseudo && !edited_by_dark_glow {
+                        // For interactive state pseudos (`:hover`, `:focus`, `:active`) or
+                        // full-selector base/vendor-twin siblings that were not edited, only
+                        // join the all-or-none series if the unedited rule itself carries a
+                        // chromatic glow (or `var(...)` shadow) rather than a neutral drop shadow.
+                        if (is_state_pseudo || is_full_key) && !edited_by_dark_glow {
                             decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
                         } else {
                             true
@@ -833,9 +893,9 @@ fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]
     for &idx in &edited_rule_indices {
         let r = &rules[idx];
         let sel = r.selector.trim();
-        let base = without_state_pseudos(sel);
+        let base = strip_all_state_pseudos(sel);
         let is_state = base != sel;
-        let stems = extract_all_state_series_stems(sel);
+        let family_keys = extract_state_family_keys(sel);
         let edited_props: HashSet<&str> = r
             .decls
             .iter()
@@ -866,20 +926,22 @@ fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]
                 continue;
             }
             let o_sel = other.selector.trim();
-            let o_base = without_state_pseudos(o_sel);
+            let o_base = strip_all_state_pseudos(o_sel);
             let o_is_state = o_base != o_sel;
             let exact_pair = if is_state {
                 o_sel == base
             } else {
                 o_base == base && o_sel != base
             };
-            // Also match ancestor-state descendant pairs like `.briefcaseLabel` <-> `.briefcase:hover .briefcaseLabel`.
+            // Also match ancestor-state descendant pairs (`.briefcaseLabel` <-> `.briefcase:hover .briefcaseLabel`)
+            // and vendor-twin pairs (`::-webkit-slider-thumb` <-> `::-moz-range-thumb`).
+            let other_keys = extract_state_family_keys(o_sel);
             let stem_pair = !exact_pair
-                && (is_state != o_is_state)
-                && !stems.is_empty()
-                && extract_all_state_series_stems(o_sel)
-                    .iter()
-                    .any(|os| stems.contains(os));
+                && !family_keys.is_empty()
+                && other_keys.iter().any(|ok| {
+                    family_keys.contains(ok)
+                        && (ok.starts_with("full:") || is_state != o_is_state)
+                });
             if !exact_pair && !stem_pair {
                 continue;
             }
@@ -987,33 +1049,49 @@ fn cleanup_orphan_pseudo_modifiers(
         if parts.is_empty() {
             continue;
         }
-        let matched = deleted_pseudos.iter().find_map(|(pseudo_sel, rid)| {
-            let all_target_pseudo = parts.iter().all(|p| {
-                let pt = p.trim();
+        // Match comma-separated modifier rules (e.g. `@media (...) { .a::before, .a::after { ... } }`)
+        // whenever EVERY comma-part targets a deleted pseudo-element, even across distinct entries.
+        let mut matched_rule_id: Option<&str> = None;
+        let mut matched_pseudos: Vec<&str> = Vec::new();
+        let all_parts_deleted = parts.iter().all(|p| {
+            let pt = p.trim();
+            if let Some((pseudo_sel, rid)) = deleted_pseudos.iter().find(|(pseudo_sel, _)| {
                 pt == pseudo_sel.as_str()
                     || pt.strip_suffix(pseudo_sel.as_str()).is_some_and(|pre| {
                         pre.chars()
                             .last()
                             .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
                     })
-            });
-            all_target_pseudo.then_some((pseudo_sel.as_str(), rid.as_str()))
+            }) {
+                if matched_rule_id.is_none() {
+                    matched_rule_id = Some(rid.as_str());
+                }
+                if !matched_pseudos.contains(&pseudo_sel.as_str()) {
+                    matched_pseudos.push(pseudo_sel.as_str());
+                }
+                true
+            } else {
+                false
+            }
         });
-        if let Some((pseudo_sel, rule_id)) = matched {
-            let (start, end) =
-                expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
-            extra.push(SpanEdit {
-                start,
-                end,
-                replacement: String::new(),
-                rule: rule_id.to_string(),
-                line: line_of_offset(ctx.file_source, rule.rule_start),
-                action: "remove-orphan-pseudo-rule".to_string(),
-                detail: format!(
-                    "remove orphaned pseudo-element modifier rule `{}` (`{pseudo_sel}` removed)",
-                    rule.selector
-                ),
-            });
+        if all_parts_deleted {
+            if let Some(rule_id) = matched_rule_id {
+                let (start, end) =
+                    expand_css_rule_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+                extra.push(SpanEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                    rule: rule_id.to_string(),
+                    line: line_of_offset(ctx.file_source, rule.rule_start),
+                    action: "remove-orphan-pseudo-rule".to_string(),
+                    detail: format!(
+                        "remove orphaned pseudo-element modifier rule `{}` (`{}` removed)",
+                        rule.selector,
+                        matched_pseudos.join(", ")
+                    ),
+                });
+            }
         }
     }
     edits.extend(extra);
@@ -2152,7 +2230,7 @@ fn collapse_dead_css_rule(
 
     if should_delete_whole_rule {
         let primary = &rule_edits[0];
-        let (start, end) = expand_whole_line_deletion(file_source, rule.rule_start, rule.rule_end);
+        let (start, end) = expand_css_rule_deletion(file_source, rule.rule_start, rule.rule_end);
         let action = if is_pseudo {
             "remove-orphan-pseudo-rule"
         } else {
@@ -2177,6 +2255,7 @@ fn collapse_dead_css_rule(
 
 fn run_checks_for_rule(
     rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
     matched_els: &[StaticElement<'_>],
     _rounded_hosts: &HashSet<String>,
     _reset_square_hosts: &HashSet<String>,
@@ -2193,13 +2272,13 @@ fn run_checks_for_rule(
         check_rule_gradient_text(rule, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("dark-glow") {
-        check_rule_dark_glow(rule, matched_els, ctx, edits, skipped);
+        check_rule_dark_glow(rule, all_rules, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("radial-halo") || ctx.allows("radial-spotlight-glow") {
         check_rule_radial_glow(rule, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("codex-grid-background") {
-        check_rule_grid_background(rule, matched_els, ctx, edits, skipped);
+        check_rule_grid_background(rule, all_rules, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("extreme-negative-tracking") {
         check_rule_extreme_negative_tracking(rule, matched_els, ctx, edits, skipped);
@@ -2336,6 +2415,84 @@ fn extend_decl_end_past_trailing_line_comment(source: &str, end: usize) -> usize
             return end;
         }
     }
+}
+
+/// Expand a deleted whole CSS rule (`rule_start..rule_end`) to consume:
+/// 1. Its full line(s) via `expand_whole_line_deletion`.
+/// 2. Any single-line comment immediately above it (no blank line between them,
+///    preceded by a blank line / `{` / SOF, not a directive or section banner).
+/// 3. One duplicate blank line if both sides would otherwise leave consecutive blank lines.
+fn expand_css_rule_deletion(source: &str, rule_start: usize, rule_end: usize) -> (usize, usize) {
+    let (mut start, mut end) = expand_whole_line_deletion(source, rule_start, rule_end);
+    // 1. Pull in a single-line header comment directly attached to this rule.
+    if start > 0 && source.as_bytes()[start - 1] == b'\n' {
+        let prev_end = start - 1;
+        let prev_line_start = source[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+        let prev_trimmed = source[prev_line_start..prev_end].trim();
+        let is_single_line_comment = prev_trimmed.starts_with("/*")
+            && prev_trimmed.ends_with("*/")
+            && !prev_trimmed[2..prev_trimmed.len() - 2].contains("*/");
+        let lower_comment = prev_trimmed.to_ascii_lowercase();
+        let is_banner_or_directive = lower_comment.contains("impeccable-")
+            || prev_trimmed.contains("===")
+            || prev_trimmed.contains("---")
+            || prev_trimmed.contains("***");
+        let preceded_by_boundary = if prev_line_start == 0 {
+            true
+        } else {
+            let above_end = prev_line_start - 1;
+            let above_start = source[..above_end].rfind('\n').map_or(0, |i| i + 1);
+            let above_trimmed = source[above_start..above_end].trim();
+            above_trimmed.is_empty() || above_trimmed.ends_with('{')
+        };
+        if is_single_line_comment && !is_banner_or_directive && preceded_by_boundary {
+            start = prev_line_start;
+        }
+    }
+    // 2. Collapse consecutive blank lines left behind by rule deletion.
+    let before_is_blank_or_open = if start == 0 {
+        true
+    } else if source.as_bytes()[start - 1] == b'\n' {
+        let prev_end = start - 1;
+        let prev_start = source[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+        let t = source[prev_start..prev_end].trim();
+        t.is_empty() || t.ends_with('{')
+    } else {
+        false
+    };
+    if before_is_blank_or_open && end < source.len() {
+        let bytes = source.as_bytes();
+        let mut probe = end;
+        while probe < bytes.len() && (bytes[probe] == b' ' || bytes[probe] == b'\t') {
+            probe += 1;
+        }
+        if probe < bytes.len() && bytes[probe] == b'\r' {
+            probe += 1;
+        }
+        if probe < bytes.len() && bytes[probe] == b'\n' {
+            end = probe + 1;
+        }
+    }
+    (start, end)
+}
+
+/// Join remaining comma-separated CSS layers while preserving original multi-line
+/// indentation when `original_value` spanned multiple lines (avoids needless reflow, R2 #21).
+fn format_preserved_layer_list(original_value: &str, kept: &[String]) -> String {
+    if kept.len() <= 1 || !original_value.contains('\n') {
+        return kept.join(", ");
+    }
+    // Detect indentation of subsequent lines in the original multi-line declaration value.
+    let indent = original_value
+        .lines()
+        .skip(1)
+        .find(|ln| !ln.trim().is_empty())
+        .map(|ln| {
+            let ws_len = ln.len() - ln.trim_start_matches([' ', '\t']).len();
+            &ln[..ws_len]
+        })
+        .unwrap_or("  ");
+    kept.join(&format!(",\n{indent}"))
 }
 
 fn push_decl_delete(
@@ -2765,6 +2922,15 @@ pub fn resolve_inherited_text_color(
 
 /// Minimum WCAG contrast threshold for `el` (3.0 for large headings/bold >= 18.66px, else 4.5).
 pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
+    min_text_contrast_for_element_with_rules(el, &[])
+}
+
+/// Minimum WCAG contrast threshold for `el`, also honoring explicit small `font-size`
+/// rules in `rules` (e.g. `.caption { font-size: 12px }` or `16px` on a `<span>` inside `<h1>`).
+pub fn min_text_contrast_for_element_with_rules(
+    el: &StaticElement<'_>,
+    rules: &[CssRuleSpan],
+) -> f64 {
     if matches!(el.tag_lower().as_str(), "h1" | "h2" | "h3") {
         return 3.0;
     }
@@ -2772,6 +2938,54 @@ pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
     let fw = sv(el.style(), "fontWeight");
     let bold = fw.eq_ignore_ascii_case("bold") || pf0(fw) >= 600.0;
     if fs >= 24.0 || (fs >= 18.66 && bold) {
+        return 3.0;
+    }
+    let has_resolved_small_font_size = fs > 0.0 && (fs - 16.0).abs() > 0.01 && fs < 18.66;
+    let has_explicit_small_font_class = el.get_attribute("class").is_some_and(|cls| {
+        cls.split_whitespace().any(|t| {
+            let b = t.rsplit(':').next().unwrap_or(t);
+            matches!(b, "text-xs" | "text-sm" | "text-base" | "text-lg")
+        })
+    });
+    let has_explicit_inline_font_size = el
+        .get_attribute("style")
+        .is_some_and(|s| s.to_ascii_lowercase().contains("font-size"));
+    let has_css_small_font_size = !rules.is_empty()
+        && el.get_attribute("class").is_some_and(|cls| {
+            let cls_set: HashSet<&str> = cls.split_whitespace().collect();
+            rules.iter().any(|r| {
+                let sets_small_fs = r.decls.iter().any(|d| {
+                    d.prop_lower == "font-size"
+                        && css_length_to_px(&d.value_raw).is_some_and(|px| px > 0.0 && px < 18.66)
+                });
+                if !sets_small_fs {
+                    return false;
+                }
+                split_top_level_commas(&r.selector).iter().any(|part| {
+                    let last = part
+                        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                        .filter(|s| !s.is_empty())
+                        .last()
+                        .unwrap_or("");
+                    last.split('.').skip(1).any(|c| {
+                        let clean = c.split([':', '[']).next().unwrap_or("");
+                        !clean.is_empty() && cls_set.contains(clean)
+                    })
+                })
+            })
+        });
+    if !has_resolved_small_font_size
+        && !has_explicit_small_font_class
+        && !has_explicit_inline_font_size
+        && !has_css_small_font_size
+        && matches!(
+            el.tag_lower().as_str(),
+            "span" | "em" | "strong" | "b" | "i" | "mark" | "a"
+        )
+        && el
+            .parent_element()
+            .is_some_and(|p| matches!(p.tag_lower().as_str(), "h1" | "h2" | "h3"))
+    {
         return 3.0;
     }
     if let Some(cls) = el.get_attribute("class") {
@@ -2785,7 +2999,11 @@ pub fn min_text_contrast_for_element(el: &StaticElement<'_>) -> f64 {
     4.5
 }
 
-fn extract_css_gradient_stops(grad_val: &str, ctx: &CssRewriteCtx<'_>) -> Vec<Rgba> {
+fn extract_css_gradient_stops(
+    rule: &CssRuleSpan,
+    grad_val: &str,
+    ctx: &CssRewriteCtx<'_>,
+) -> Vec<Rgba> {
     let lower = grad_val.to_ascii_lowercase();
     let Some(g_idx) = lower.find("gradient(") else {
         return Vec::new();
@@ -2829,6 +3047,25 @@ fn extract_css_gradient_stops(grad_val: &str, ctx: &CssRewriteCtx<'_>) -> Vec<Rg
                     if let Some(resolved) = lookup_custom_prop_color(var_name, ctx) {
                         if resolved.alpha_or_one() >= 0.5 {
                             out.push(resolved);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // When a Tailwind rule expands `var(--tw-gradient-stops)` using `--tw-gradient-from`/`via`/`to`
+    // declared on the same rule, extract those stop colors too so repainting picks the best stop.
+    if out.is_empty() && lower.contains("--tw-gradient-stops") {
+        for d in &rule.decls {
+            if matches!(
+                d.prop_lower.as_str(),
+                "--tw-gradient-from" | "--tw-gradient-via" | "--tw-gradient-to"
+            ) {
+                for tok in split_shadow_tokens(d.value_raw.trim()) {
+                    if let Some(c) = parse_color_with_rules(tok, ctx.stylesheet_rules) {
+                        if c.alpha_or_one() >= 0.5 {
+                            out.push(c);
                             break;
                         }
                     }
@@ -2921,7 +3158,10 @@ fn decide_css_gradient_fallback_color(
         let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
             return Err(());
         };
-        resolved_bgs.push((ebg, min_text_contrast_for_element(el)));
+        resolved_bgs.push((
+            ebg,
+            min_text_contrast_for_element_with_rules(el, ctx.stylesheet_rules),
+        ));
     }
 
     // If the rule already declares a non-transparent `color`, only keep it when
@@ -2952,25 +3192,12 @@ fn decide_css_gradient_fallback_color(
         })
         .map(|d| d.value_raw.as_str())
         .unwrap_or("");
-    let stops = extract_css_gradient_stops(grad_val, ctx);
-
-    let all_in_readable_heading = matched_els
-        .iter()
-        .zip(resolved_bgs.iter())
-        .all(|(el, (ebg, mcr))| {
-            parent_heading_has_proven_readable_ink(el, ebg, *mcr, ctx.stylesheet_rules)
-        });
-    if all_in_readable_heading
-        && !rule
-            .decls
-            .iter()
-            .any(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw))
-    {
-        return Ok(None);
-    }
+    let stops = extract_css_gradient_stops(rule, grad_val, ctx);
 
     // Pick the gradient stop with the highest worst-case contrast across all matched
     // elements (meeting every element's contrast threshold) (#42, #57, R8 #37, #39).
+    // Always prefer repainting with a contrast-checked solid accent stop over dropping
+    // styling to plain parent inheritance (R2 #9: accent spans keep a solid color).
     let best_stop = stops
         .iter()
         .copied()
@@ -2996,11 +3223,22 @@ fn decide_css_gradient_fallback_color(
     }
 
     // Fall back to inheritance only when an explicit ancestor text color is proven
-    // readable against the resolved background on every matched element.
+    // readable against the resolved background on every matched element (and never
+    // for inline accent spans or rules that would be emptied — guarded by caller).
     let has_existing_solid_color = rule
         .decls
         .iter()
         .any(|d| d.prop_lower == "color" && !is_transparent_color_value(&d.value_raw));
+    let all_in_readable_heading = !has_existing_solid_color
+        && matched_els
+            .iter()
+            .zip(resolved_bgs.iter())
+            .all(|(el, (ebg, mcr))| {
+                parent_heading_has_proven_readable_ink(el, ebg, *mcr, ctx.stylesheet_rules)
+            });
+    if all_in_readable_heading {
+        return Ok(None);
+    }
     let all_inherited_readable = !has_existing_solid_color
         && matched_els
             .iter()
@@ -3159,9 +3397,11 @@ fn check_rule_gradient_text(
         return;
     }
 
-    // If this is a decorative `::before` / `::after` shimmer overlay duplicating the label
-    // (`position: absolute` + `content: attr(...)`), delete the whole pseudo-element overlay
-    // instead of leaving an orphan transparent/duplicate overlay rule behind.
+    // Only delete a `::before` / `::after` rule when it is strictly a duplicate
+    // shimmer or blurred backdrop copy (`content: attr(...)`, empty `content: ""`,
+    // or `filter: blur(...)` sitting behind at negative `z-index`). NEVER delete a
+    // pseudo-element carrying visible literal glyph content like `content: "◆"`
+    // (R2 #4: `gradient-text` always repaints visible content and never deletes it).
     let is_pseudo = rule.selector.contains("::before")
         || rule.selector.contains("::after")
         || rule.selector.contains(":before")
@@ -3169,9 +3409,27 @@ fn check_rule_gradient_text(
     let is_abs_overlay = rule.decls.iter().any(|d| {
         d.prop_lower == "position" && d.value_raw.eq_ignore_ascii_case("absolute")
     });
-    if is_pseudo && is_abs_overlay {
+    let content_val = rule
+        .decls
+        .iter()
+        .find(|d| d.prop_lower == "content")
+        .map(|d| d.value_raw.trim().to_ascii_lowercase());
+    let is_duplicate_attr_or_empty = content_val.as_deref().is_some_and(|c| {
+        c.contains("attr(") || matches!(c, "\"\"" | "''" | "none" | "normal")
+    });
+    let is_blurred_backdrop_copy = rule.decls.iter().any(|d| {
+        matches!(d.prop_lower.as_str(), "filter" | "-webkit-filter")
+            && d.value_raw.to_ascii_lowercase().contains("blur(")
+    }) && rule.decls.iter().any(|d| {
+        d.prop_lower == "z-index"
+            && d.value_raw
+                .trim()
+                .parse::<i32>()
+                .is_ok_and(|z| z < 0)
+    });
+    if is_pseudo && is_abs_overlay && (is_duplicate_attr_or_empty || is_blurred_backdrop_copy) {
         let (start, end) =
-            expand_whole_line_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+            expand_css_rule_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
         edits.push(SpanEdit {
             start,
             end,
@@ -3211,6 +3469,38 @@ fn check_rule_gradient_text(
         }
     };
     let explicit_hex = explicit_color.as_ref().map(|(c, _)| format_color_hex(c));
+    // Never delete/empty a `gradient-text` CSS rule or strip an inline accent span
+    // with no solid fallback color left behind (R2 #9: repaint, never erase styling).
+    let has_surviving_non_gradient_decl = rule.decls.iter().any(|d| {
+        !matches!(
+            d.prop_lower.as_str(),
+            "background"
+                | "background-image"
+                | "background-clip"
+                | "-webkit-background-clip"
+                | "webkit-background-clip"
+                | "-webkit-text-fill-color"
+                | "background-size"
+                | "background-position"
+                | "background-position-x"
+                | "background-position-y"
+                | "background-repeat"
+                | "background-origin"
+                | "background-attachment"
+        ) && !(d.prop_lower == "color" && is_transparent_color_value(&d.value_raw))
+            && !is_tw_gradient_prop(&d.prop_lower)
+            && !(matches!(d.prop_lower.as_str(), "animation" | "animation-name")
+                && animation_targets_only_bg_position(&d.value_raw, ctx.full_css))
+    });
+    if !ctx.is_inline && explicit_hex.is_none() && !has_surviving_non_gradient_decl {
+        skipped.push(SkipRecord {
+            rule: "gradient-text".to_string(),
+            line,
+            snippet: rule.selector.clone(),
+            reason: "gradient-text would empty rule with no solid fallback color".to_string(),
+        });
+        return;
+    }
     let explicit_bg_note = explicit_color
         .as_ref()
         .and_then(|(c, bg)| extreme_lightness_bg_note(c, bg))
@@ -3731,7 +4021,7 @@ fn cleanup_orphan_keyframes_for_names(
                     .map(|s| count_ident_occurrences(s, kf_name))
                     .sum::<usize>();
             if occurrences <= 1 {
-                let (del_start, del_end) = expand_whole_line_deletion(source, abs_start, abs_end);
+                let (del_start, del_end) = expand_css_rule_deletion(source, abs_start, abs_end);
                 let detail = match owner_sel {
                     Some(sel) => format!("remove unreferenced `@keyframes {kf_name}` on {sel}"),
                     None => format!("remove unreferenced `@keyframes {kf_name}`"),
@@ -4640,13 +4930,258 @@ fn css_modifier_shadow_removal_uncovers_base(
     false
 }
 
+fn normalize_css_val_for_eq(v: &str) -> String {
+    v.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// Returns `true` if applying the combined `proposed_edits` (`(full_start, full_end,
+/// replacement_val)`) on an interactive state rule (`:hover`, `:active`, `:focus`, etc.)
+/// would leave the state rule with ZERO declarations differing from its base selector
+/// rule(s) — e.g. `.creator a:hover` repeating the exact same gradient as `.creator a`
+/// with only `text-shadow` added, or `.action:hover` whose only declarations are both
+/// `box-shadow` and `text-shadow` glows (R2 #8, #25; Greptile PR #1834).
+fn state_rule_would_equal_base(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    proposed_edits: &[(usize, usize, Option<String>)],
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    let sel_trimmed = rule.selector.trim();
+    if strip_all_state_pseudos(sel_trimmed) == sel_trimmed {
+        return false;
+    }
+
+    // Collect effective declarations on matching base rules for each comma-part.
+    let state_parts: Vec<String> = split_top_level_commas(sel_trimmed)
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let base_targets: Vec<String> = state_parts
+        .iter()
+        .map(|p| {
+            strip_all_state_pseudos(p)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+
+    let mut base_decls_by_sel: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut sibling_state_decls_by_part: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut collect_other = |other: &CssRuleSpan| {
+        for op in split_top_level_commas(&other.selector) {
+            let op_norm = op.split_whitespace().collect::<Vec<_>>().join(" ");
+            if base_targets.iter().any(|b| b == &op_norm) {
+                let entry = base_decls_by_sel.entry(op_norm.clone()).or_default();
+                for d in &other.decls {
+                    entry.insert(d.prop_lower.clone(), normalize_css_val_for_eq(&d.value_raw));
+                }
+            }
+            if state_parts
+                .iter()
+                .any(|sp| sp.split_whitespace().collect::<Vec<_>>().join(" ") == op_norm)
+            {
+                let entry = sibling_state_decls_by_part.entry(op_norm).or_default();
+                for d in &other.decls {
+                    entry.push((d.prop_lower.clone(), normalize_css_val_for_eq(&d.value_raw)));
+                }
+            }
+        }
+    };
+    for other in all_rules {
+        if other.rule_start == rule.rule_start && other.rule_end == rule.rule_end {
+            continue;
+        }
+        collect_other(other);
+    }
+    for other in ctx.stylesheet_rules {
+        if rule_matches_in_slice(other, all_rules)
+            || rule_matches_in_slice(other, std::slice::from_ref(rule))
+        {
+            continue;
+        }
+        collect_other(other);
+    }
+
+    // Build surviving declarations on this state rule after ALL proposed edits combined.
+    let mut own_surviving: Vec<(String, String)> = Vec::new();
+    for d in &rule.decls {
+        if let Some((_, _, repl)) = proposed_edits
+            .iter()
+            .find(|(s, e, _)| *s == d.full_start && *e == d.full_end)
+        {
+            if let Some(new_val) = repl {
+                own_surviving.push((d.prop_lower.clone(), normalize_css_val_for_eq(new_val)));
+            }
+        } else {
+            own_surviving.push((d.prop_lower.clone(), normalize_css_val_for_eq(&d.value_raw)));
+        }
+    }
+
+    // If ANY selector part in this state rule would become indistinguishable from its
+    // own base rule (0 surviving decls, or every surviving decl already identically
+    // declared on that base selector), skip the edit.
+    for (sp, base_sel) in state_parts.iter().zip(base_targets.iter()) {
+        let sp_norm = sp.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut surviving = own_surviving.clone();
+        if let Some(extra) = sibling_state_decls_by_part.get(&sp_norm) {
+            surviving.extend(extra.iter().cloned());
+        }
+        if surviving.is_empty() {
+            return true;
+        }
+        if let Some(base_decls) = base_decls_by_sel.get(base_sel) {
+            if surviving
+                .iter()
+                .all(|(prop, val)| base_decls.get(prop).is_some_and(|bv| bv == val))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `rule` is a state-flag, variant, or modifier selector (e.g.
+/// `[data-state="active"]`, `[data-variant=...]`, `[aria-selected="true"]`, `.is-*`,
+/// `.has-*`, BEM `--glow`/`--active`/`--ghost`, or a camelCase state modifier like
+/// `.panelInputGhost` overriding base `.panelInput` in the same stylesheet, R2 #1).
+fn selector_is_state_flag_or_variant(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+) -> Option<&'static str> {
+    let lower = rule.selector.to_ascii_lowercase();
+    for attr in [
+        "[data-state",
+        "[data-variant",
+        "[data-active",
+        "[data-selected",
+        "[data-open",
+        "[data-status",
+        "[aria-selected",
+        "[aria-current",
+        "[aria-pressed",
+        "[aria-expanded",
+        "[aria-checked",
+    ] {
+        if lower.contains(attr) {
+            return Some("state-flag or variant attribute selector");
+        }
+    }
+    for part in split_top_level_commas(&rule.selector) {
+        let base = strip_all_state_pseudos(&part);
+        let segments: Vec<&str> = base
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            .filter(|s| !s.is_empty())
+            .collect();
+        // Check EVERY segment (including ancestor qualifiers like `.menu.is-open .entry`)
+        // for `.is-*`, `.has-*`, `.state-*`, and BEM `--*` state/variant flags.
+        for seg in &segments {
+            for cls in seg.split('.').skip(1) {
+                let clean = cls.split([':', '[']).next().unwrap_or("");
+                let clean_lower = clean.to_ascii_lowercase();
+                if clean_lower.starts_with("is-")
+                    || clean_lower.starts_with("has-")
+                    || clean_lower.starts_with("state-")
+                {
+                    return Some("state-flag class selector");
+                }
+                if let Some((_, modifier)) = clean_lower.split_once("--") {
+                    if matches!(
+                        modifier,
+                        "glow"
+                            | "neon"
+                            | "ghost"
+                            | "active"
+                            | "selected"
+                            | "focused"
+                            | "highlighted"
+                            | "highlight"
+                            | "featured"
+                            | "error"
+                            | "warning"
+                            | "success"
+                    ) {
+                        return Some("named variant or state-modifier selector");
+                    }
+                }
+            }
+        }
+        let last = segments.last().copied().unwrap_or("");
+        for cls in last.split('.').skip(1) {
+            let clean = cls.split([':', '[']).next().unwrap_or("");
+            // CamelCase state/modifier class overriding a base prefix class in the same
+            // stylesheet (e.g. `.panelInputGhost` overriding `.panelInput` with only
+            // border/color/shadow declarations, R2 #1).
+            let only_visual_overrides = !rule.decls.is_empty()
+                && rule.decls.iter().all(|d| {
+                    matches!(
+                        d.prop_lower.as_str(),
+                        "box-shadow"
+                            | "text-shadow"
+                            | "border"
+                            | "border-color"
+                            | "outline"
+                            | "outline-color"
+                            | "color"
+                            | "background"
+                            | "background-color"
+                            | "opacity"
+                    )
+                });
+            if only_visual_overrides && clean.len() >= 4 {
+                let matches_base_prefix = |other: &CssRuleSpan| {
+                    split_top_level_commas(&other.selector).iter().any(|op| {
+                        let ob = strip_all_state_pseudos(op);
+                        let ol = ob
+                            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+                            .filter(|s| !s.is_empty())
+                            .last()
+                            .unwrap_or("");
+                        ol.strip_prefix('.').is_some_and(|oc| {
+                            let oc_clean = oc.split(['.', ':', '[']).next().unwrap_or("");
+                            oc_clean.len() >= 3
+                                && clean.len() > oc_clean.len()
+                                && clean.starts_with(oc_clean)
+                                && clean.as_bytes()[oc_clean.len()].is_ascii_uppercase()
+                        })
+                    })
+                };
+                let has_base_prefix_in_sheet = all_rules.iter().any(|other| {
+                    !(other.rule_start == rule.rule_start && other.rule_end == rule.rule_end)
+                        && matches_base_prefix(other)
+                }) || ctx.stylesheet_rules.iter().any(|other| {
+                    !rule_matches_in_slice(other, all_rules)
+                        && !rule_matches_in_slice(other, std::slice::from_ref(rule))
+                        && matches_base_prefix(other)
+                });
+                if has_base_prefix_in_sheet {
+                    return Some("state-modifier class overriding base rule");
+                }
+            }
+        }
+    }
+    None
+}
+
 fn check_rule_dark_glow(
     rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let is_state_rule = strip_all_state_pseudos(&rule.selector) != rule.selector;
+    let mut local_edits: Vec<SpanEdit> = Vec::new();
+    let mut proposed_spans: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut first_proposed_line: Option<usize> = None;
+
     for d in &rule.decls {
         if !matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow") {
             continue;
@@ -4715,7 +5250,6 @@ fn check_rule_dark_glow(
         // Cascade-truth gate: when a DOM is available and this is not a state-only selector,
         // verify at least one matched element actually fires `check_element_glow` (respects
         // opacity: 0, perceptibility floor, negative spread, and resolved backdrop).
-        let is_state_rule = without_state_pseudos(&rule.selector) != rule.selector;
         if ctx.has_dom() && !is_state_rule && !matched_els.is_empty() {
             let any_fires = matched_els.iter().any(|el| {
                 let s = el.style();
@@ -4735,6 +5269,25 @@ fn check_rule_dark_glow(
         }
 
         let d_line = line_of_offset(ctx.file_source, d.full_start);
+        if d.important {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "!important shadow override (state flag or modifier)".to_string(),
+            });
+            continue;
+        }
+        if let Some(reason) = selector_is_state_flag_or_variant(rule, all_rules, ctx) {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: reason.to_string(),
+            });
+            continue;
+        }
+        let replacement_preview = (!kept.is_empty()).then(|| format_preserved_layer_list(&d.value_raw, &kept));
         if guards::selector_is_focus_state(&rule.selector) {
             skipped.push(SkipRecord {
                 rule: "dark-glow".to_string(),
@@ -4860,14 +5413,18 @@ fn check_rule_dark_glow(
             continue;
         }
 
+        if first_proposed_line.is_none() {
+            first_proposed_line = Some(d_line);
+        }
         if kept.is_empty() {
+            proposed_spans.push((d.full_start, d.full_end, None));
             push_decl_delete(
                 ctx.file_source,
                 d,
                 "dark-glow",
                 "remove-glow-shadow",
                 format!("remove chromatic glow `{}` on {}", d.prop_lower, rule.selector),
-                edits,
+                &mut local_edits,
             );
         } else {
             let all_kept_neutral = kept.iter().all(|l| is_neutral_elevation_layer(l));
@@ -4876,16 +5433,35 @@ fn check_rule_dark_glow(
             } else {
                 "preserving non-glow shadow/ring layer"
             };
+            let formatted_kept = replacement_preview
+                .unwrap_or_else(|| format_preserved_layer_list(&d.value_raw, &kept));
+            proposed_spans.push((d.full_start, d.full_end, Some(formatted_kept.clone())));
             push_value_replace(
                 ctx.file_source,
                 d,
-                kept.join(", "),
+                formatted_kept,
                 "dark-glow",
                 "strip-glow-layer",
                 format!("strip chromatic glow layer from `{}` on {} ({suffix})", d.prop_lower, rule.selector),
-                edits,
+                &mut local_edits,
             );
         }
+    }
+
+    if !local_edits.is_empty() {
+        if is_state_rule
+            && state_rule_would_equal_base(rule, all_rules, &proposed_spans, ctx)
+        {
+            skipped.push(SkipRecord {
+                rule: "dark-glow".to_string(),
+                line: first_proposed_line.unwrap_or_else(|| line_of_offset(ctx.file_source, rule.rule_start)),
+                snippet: rule.selector.clone(),
+                reason: "removing state glow would leave interactive state identical to base rule"
+                    .to_string(),
+            });
+            return;
+        }
+        edits.extend(local_edits);
     }
 }
 
@@ -5652,8 +6228,53 @@ fn is_thin_hairline_stripe(val: &str) -> bool {
 
 // ─── 8. codex-grid-background ─────────────────────────────────────────────────
 
+/// Returns `true` if `rule` defines a named `grid` variant of a component
+/// (e.g. `.snake-card-component--grid`, `[data-variant="grid"]`, or a BEM child
+/// `.snake-card-component__grid` paired with a sibling `.snake-card-component--grid`
+/// variant rule in the same stylesheet, R2 #24).
+fn selector_is_named_grid_variant(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    let lower = rule.selector.to_ascii_lowercase();
+    if lower.contains("--grid")
+        || lower.contains("[data-variant")
+        || lower.contains("[data-pattern")
+        || lower.contains("[data-background")
+    {
+        return true;
+    }
+    for part in split_top_level_commas(&rule.selector) {
+        for tok in part
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            .filter(|s| !s.is_empty())
+        {
+            for cls in tok.split('.').skip(1) {
+                let clean = cls.split([':', '[']).next().unwrap_or("");
+                if let Some((block, elem)) = clean.split_once("__") {
+                    if !block.is_empty() && elem.to_ascii_lowercase().starts_with("grid") {
+                        let variant_prefix = format!(".{block}--grid").to_ascii_lowercase();
+                        if all_rules
+                            .iter()
+                            .chain(ctx.stylesheet_rules.iter())
+                            .any(|other| {
+                                other.selector.to_ascii_lowercase().contains(&variant_prefix)
+                            })
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn check_rule_grid_background(
     rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
     edits: &mut Vec<SpanEdit>,
@@ -5690,6 +6311,16 @@ fn check_rule_grid_background(
             .decls
             .iter()
             .any(|d| d.prop_lower == "overflow" && d.value_raw.eq_ignore_ascii_case("hidden"));
+    if selector_is_named_grid_variant(rule, all_rules, ctx) {
+        skipped.push(SkipRecord {
+            rule: "codex-grid-background".to_string(),
+            line,
+            snippet: rule.selector.clone(),
+            reason: "named grid variant or component modifier (grid defines the variant)"
+                .to_string(),
+        });
+        return;
+    }
     if is_framed_content_canvas
         || guards::selector_is_functional_grid(&rule.selector)
         || matched_els.iter().any(guards::element_is_functional_grid)
