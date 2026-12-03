@@ -425,12 +425,242 @@ fn decl_has_unresolved_or_chromatic_glow(prop: &str, value_raw: &str, dark_page:
     !check_glow(&opts).is_empty()
 }
 
+fn extract_all_state_series_stems(selector: &str) -> Vec<String> {
+    let mut stems = Vec::new();
+    for part in split_top_level_commas(selector) {
+        if let Some(stem) = extract_state_series_stem(&part) {
+            if !stems.contains(&stem) {
+                stems.push(stem);
+            }
+        }
+    }
+    stems
+}
+
+fn filter_decl_has_glow_drop_shadow(value_raw: &str, dark_page: bool) -> bool {
+    let lower = value_raw.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("drop-shadow(") {
+        let open = pos + rel + "drop-shadow(".len();
+        let mut depth = 1usize;
+        let mut close = value_raw.len();
+        for (off, ch) in value_raw[open..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + off;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let inner = value_raw[open..close].trim();
+        if !inner.is_empty()
+            && !inner.eq_ignore_ascii_case("none")
+            && decl_has_unresolved_or_chromatic_glow("text-shadow", inner, dark_page)
+        {
+            return true;
+        }
+        pos = close.min(value_raw.len());
+    }
+    false
+}
+
+/// Strip all CSS block comments (`/* ... */`) from a declaration value before tokenizing.
+fn strip_css_block_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("/*") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(end) = after.find("*/") {
+            out.push(' ');
+            rest = &after[end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract concrete animation names declared on `rule`'s `animation` / `animation-name` declarations.
+fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |name: &str| {
+        if !out.iter().any(|x: &String| x == name) {
+            out.push(name.to_string());
+        }
+    };
+    for d in &rule.decls {
+        if !matches!(d.prop_lower.as_str(), "animation" | "animation-name") {
+            continue;
+        }
+        let uncommented = strip_css_block_comments(&d.value_raw);
+        if d.prop_lower == "animation-name" {
+            for layer in split_top_level_commas(&uncommented) {
+                let trimmed = layer.trim().trim_matches('"').trim_matches('\'');
+                if trimmed.is_empty()
+                    || trimmed.starts_with("var(")
+                    || trimmed.contains('(')
+                    || trimmed.contains(')')
+                    || matches!(
+                        trimmed.to_ascii_lowercase().as_str(),
+                        "none" | "inherit" | "initial" | "unset" | "revert"
+                    )
+                {
+                    continue;
+                }
+                push_unique(trimmed);
+            }
+            continue;
+        }
+        for layer in split_top_level_commas(&uncommented) {
+            let mut cleaned = String::with_capacity(layer.len());
+            let mut depth = 0usize;
+            for ch in layer.chars() {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    depth = depth.saturating_sub(1);
+                } else if depth == 0 {
+                    cleaned.push(ch);
+                }
+            }
+            for tok in cleaned.split_whitespace() {
+                let trimmed = tok.trim().trim_matches('"').trim_matches('\'');
+                let is_numeric_or_neg_num = trimmed.chars().next().is_some_and(|c| {
+                    c.is_ascii_digit()
+                        || c == '.'
+                        || (c == '-'
+                            && trimmed[1..]
+                                .chars()
+                                .next()
+                                .is_some_and(|n| n.is_ascii_digit() || n == '.'))
+                });
+                if trimmed.is_empty()
+                    || trimmed.starts_with("var(")
+                    || trimmed.starts_with("--")
+                    || is_numeric_or_neg_num
+                    || matches!(
+                        trimmed.to_ascii_lowercase().as_str(),
+                        "ease"
+                            | "linear"
+                            | "ease-in"
+                            | "ease-out"
+                            | "ease-in-out"
+                            | "step-start"
+                            | "step-end"
+                            | "infinite"
+                            | "normal"
+                            | "reverse"
+                            | "alternate"
+                            | "alternate-reverse"
+                            | "none"
+                            | "forwards"
+                            | "backwards"
+                            | "both"
+                            | "running"
+                            | "paused"
+                            | "inherit"
+                            | "initial"
+                            | "unset"
+                            | "revert"
+                    )
+                    || trimmed.contains('(')
+                    || trimmed.contains(')')
+                {
+                    continue;
+                }
+                push_unique(trimmed);
+            }
+        }
+    }
+    out
+}
+
+/// Check whether `@keyframes <anim_name>` (or `@-webkit-keyframes <anim_name>`) inside `css`
+/// defines any chromatic glow or `var(...)` shadow on `prop` (`box-shadow` / `text-shadow`)
+/// or `filter: drop-shadow(...)`.
+fn keyframes_in_css_animates_glow(css: &str, anim_name: &str, prop: &str, dark_page: bool) -> bool {
+    let lower = css.to_ascii_lowercase();
+    for kw in ["@keyframes", "@-webkit-keyframes"] {
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find(kw) {
+            let after_kw = pos + rel + kw.len();
+            let rest = &css[after_kw..];
+            let ws = rest.len() - rest.trim_start().len();
+            let name_start = after_kw + ws;
+            let name_end = css[name_start..]
+                .find(|c: char| c.is_ascii_whitespace() || c == '{')
+                .map(|o| name_start + o)
+                .unwrap_or(name_start);
+            let kf_name = css[name_start..name_end]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            let Some(block) = extract_braced_block(css, name_end) else {
+                break;
+            };
+            let block_end = (block.as_ptr() as usize - css.as_ptr() as usize) + block.len();
+            pos = block_end;
+            if kf_name != anim_name {
+                continue;
+            }
+            let inner = &block[1..block.len().saturating_sub(1)];
+            for stop_rule in parse_css_rules_spanned(inner, 0) {
+                for d in &stop_rule.decls {
+                    if d.prop_lower == prop
+                        && !d.value_raw.eq_ignore_ascii_case("none")
+                        && !is_all_zero_box_shadow(&d.value_raw)
+                        && decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, dark_page)
+                    {
+                        return true;
+                    }
+                    if matches!(d.prop_lower.as_str(), "filter" | "-webkit-filter")
+                        && filter_decl_has_glow_drop_shadow(&d.value_raw, dark_page)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `rule` triggers a CSS `@keyframes` animation that paints a chromatic glow
+/// (or `var(...)` shadow) via `prop` (`box-shadow` / `text-shadow`) or `filter: drop-shadow(...)`.
+fn rule_animates_glow_in_keyframes(rule: &CssRuleSpan, prop: &str, ctx: &CssRewriteCtx<'_>) -> bool {
+    let names = extract_rule_animation_names(rule);
+    if names.is_empty() {
+        return false;
+    }
+    for name in &names {
+        if keyframes_in_css_animates_glow(ctx.full_css, name, prop, ctx.dark_page) {
+            return true;
+        }
+        if ctx
+            .extra_sources
+            .iter()
+            .any(|src| keyframes_in_css_animates_glow(src, name, prop, ctx.dark_page))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// All-or-none guard for sibling `dark-glow` state/variant series (#31 `codecanary.org`,
-/// R8 #16 `soc-workflows-ai-cyb-tstb.bolt.host`):
+/// R8 #16 `soc-workflows-ai-cyb-tstb.bolt.host`, REN-2876 R1 #5 `bengoEOZZ/portfolio`):
 /// if `.uniq-pct` and `.uniq-pct.warn` had their `text-shadow` removed while sibling
 /// state rules `.uniq-pct.mid` / `.uniq-pct.ok` kept theirs, OR if `.hp-btn-primary`
-/// had its glow removed while `.hp-btn-primary:hover` kept its chromatic glow, revert
-/// the whole series so states never render inconsistently.
+/// had its glow removed while `.hp-btn-primary:hover` kept its chromatic glow (directly
+/// or via an `animation` referencing a `@keyframes` glow), revert the whole series so
+/// states never render inconsistently.
 fn revert_partial_dark_glow_state_series(
     rules: &[CssRuleSpan],
     ctx: &CssRewriteCtx<'_>,
@@ -452,90 +682,129 @@ fn revert_partial_dark_glow_state_series(
         })
     };
 
-    // Collect `(stem, prop_lower)` pairs touched by `dark-glow` edits.
-    let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
-    for rule in rules {
-        let Some(stem) = extract_state_series_stem(&rule.selector) else {
-            continue;
-        };
-        for prop in ["box-shadow", "text-shadow"] {
-            let rule_has_prop = rule.decls.iter().any(|d| d.prop_lower == prop);
-            if !rule_has_prop {
+    // Repeat until fixed point so rolling back a shared comma-separated rule (e.g. `.a, .b`)
+    // also rolls back sibling state rules in other families sharing that rule (e.g. `.b:hover`).
+    let mut logged: HashSet<usize> = HashSet::new();
+    loop {
+        if edits.is_empty() {
+            break;
+        }
+        // Collect `(stem, prop_lower)` pairs touched by remaining `dark-glow` edits.
+        let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
+        for rule in rules {
+            let stems = extract_all_state_series_stems(&rule.selector);
+            if stems.is_empty() {
                 continue;
             }
-            if rule_prop_edited(rule, prop, edits) {
-                touched_families.insert((stem.clone(), prop));
+            for prop in ["box-shadow", "text-shadow"] {
+                let rule_has_prop = rule.decls.iter().any(|d| d.prop_lower == prop);
+                if !rule_has_prop {
+                    continue;
+                }
+                if rule_prop_edited(rule, prop, edits) {
+                    for stem in &stems {
+                        touched_families.insert((stem.clone(), prop));
+                    }
+                }
             }
         }
-    }
-    if touched_families.is_empty() {
-        return;
-    }
+        if touched_families.is_empty() {
+            break;
+        }
 
-    let mut rules_to_revert: Vec<(usize, usize, String)> = Vec::new();
-    for (stem, prop) in touched_families {
-        let family: Vec<&CssRuleSpan> = rules
-            .iter()
-            .filter(|r| {
-                if extract_state_series_stem(&r.selector).as_deref() != Some(stem.as_str()) {
-                    return false;
-                }
-                let is_state_pseudo = without_state_pseudos(r.selector.trim()) != r.selector.trim();
-                let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
-                r.decls.iter().any(|d| {
-                    if d.prop_lower != prop
-                        || d.value_raw.eq_ignore_ascii_case("none")
-                        || is_all_zero_box_shadow(&d.value_raw)
-                    {
+        let mut rules_to_revert: Vec<(usize, usize, String, &'static str)> = Vec::new();
+        for (stem, prop) in touched_families {
+            let mut animated_state_glow = false;
+            let family: Vec<&CssRuleSpan> = rules
+                .iter()
+                .filter(|r| {
+                    let stems = extract_all_state_series_stems(&r.selector);
+                    if !stems.iter().any(|s| s == &stem) {
                         return false;
                     }
-                    // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
-                    // join the all-or-none series if the state rule itself carries a glow
-                    // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
-                    if is_state_pseudo && !edited_by_dark_glow {
-                        decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
-                    } else {
-                        true
-                    }
-                })
-            })
-            .collect();
-        // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`).
-        let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
-        if distinct_sels.len() < 2 {
-            continue;
-        }
-        let all_edited = family.iter().all(|r| rule_prop_edited(r, prop, edits));
-        if !all_edited {
-            for r in family {
-                rules_to_revert.push((r.rule_start, r.rule_end, r.selector.clone()));
-            }
-        }
-    }
-
-    if rules_to_revert.is_empty() {
-        return;
-    }
-    let mut logged: HashSet<usize> = HashSet::new();
-    edits.retain(|e| {
-        if e.rule != "dark-glow" {
-            return true;
-        }
-        for (rs, re, sel) in &rules_to_revert {
-            if (e.start <= *rs && e.end >= *re) || (e.start >= *rs && e.end <= *re) {
-                if logged.insert(*rs) {
-                    skipped.push(SkipRecord {
-                        rule: "dark-glow".to_string(),
-                        line: line_of_offset(ctx.file_source, *rs),
-                        snippet: sel.clone(),
-                        reason: "partial state/variant glow series (sibling state rules keep theirs; remove all or none)".to_string(),
+                    let is_state_pseudo =
+                        without_state_pseudos(r.selector.trim()) != r.selector.trim();
+                    let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
+                    let has_direct_shadow = r.decls.iter().any(|d| {
+                        if d.prop_lower != prop
+                            || d.value_raw.eq_ignore_ascii_case("none")
+                            || is_all_zero_box_shadow(&d.value_raw)
+                        {
+                            return false;
+                        }
+                        // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
+                        // join the all-or-none series if the state rule itself carries a glow
+                        // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
+                        if is_state_pseudo && !edited_by_dark_glow {
+                            decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
+                        } else {
+                            true
+                        }
                     });
+                    if has_direct_shadow {
+                        return true;
+                    }
+                    if !edited_by_dark_glow && rule_animates_glow_in_keyframes(r, prop, ctx) {
+                        animated_state_glow = true;
+                        return true;
+                    }
+                    false
+                })
+                .collect();
+            // Also revert if an edited rule itself runs a `@keyframes` animation painting a glow
+            // (removing the static shadow while keeping an animated glow leaves the glow active).
+            let self_animates_glow = family.iter().any(|r| {
+                rule_prop_edited(r, prop, edits) && rule_animates_glow_in_keyframes(r, prop, ctx)
+            });
+            if self_animates_glow {
+                animated_state_glow = true;
+            }
+            // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`), unless the edited rule itself runs a glow `@keyframes`.
+            let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
+            if distinct_sels.len() < 2 && !self_animates_glow {
+                continue;
+            }
+            let all_edited =
+                !self_animates_glow && family.iter().all(|r| rule_prop_edited(r, prop, edits));
+            if !all_edited {
+                let reason = if animated_state_glow {
+                    "partial state/variant glow series (paired @keyframes animation paints glow; remove all or none)"
+                } else {
+                    "partial state/variant glow series (sibling state rules keep theirs; remove all or none)"
+                };
+                for r in family {
+                    rules_to_revert.push((r.rule_start, r.rule_end, r.selector.clone(), reason));
                 }
-                return false;
             }
         }
-        true
-    });
+
+        if rules_to_revert.is_empty() {
+            break;
+        }
+        let before_len = edits.len();
+        edits.retain(|e| {
+            if e.rule != "dark-glow" {
+                return true;
+            }
+            for (rs, re, sel, reason) in &rules_to_revert {
+                if (e.start <= *rs && e.end >= *re) || (e.start >= *rs && e.end <= *re) {
+                    if logged.insert(*rs) {
+                        skipped.push(SkipRecord {
+                            rule: "dark-glow".to_string(),
+                            line: line_of_offset(ctx.file_source, *rs),
+                            snippet: sel.clone(),
+                            reason: (*reason).to_string(),
+                        });
+                    }
+                    return false;
+                }
+            }
+            true
+        });
+        if edits.len() == before_len {
+            break;
+        }
+    }
 }
 
 /// Annotate each CSS `dark-glow` edit's detail with whether a paired base /
@@ -566,6 +835,21 @@ fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]
         let sel = r.selector.trim();
         let base = without_state_pseudos(sel);
         let is_state = base != sel;
+        let stems = extract_all_state_series_stems(sel);
+        let edited_props: HashSet<&str> = r
+            .decls
+            .iter()
+            .filter(|d| {
+                matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow")
+                    && edits.iter().any(|e| {
+                        e.rule == "dark-glow"
+                            && ((e.start <= r.rule_start && e.end >= r.rule_end)
+                                || (e.start <= d.full_start && e.end >= d.full_end)
+                                || (e.start >= d.full_start && e.end <= d.full_end))
+                    })
+            })
+            .map(|d| d.prop_lower.as_str())
+            .collect();
         let mut removed_pairs: Vec<String> = Vec::new();
         let mut kept_pairs: Vec<String> = Vec::new();
         for (other_idx, other) in rules.iter().enumerate() {
@@ -573,7 +857,8 @@ fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]
                 continue;
             }
             let has_shadow = other.decls.iter().any(|d| {
-                matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow")
+                (edited_props.is_empty() || edited_props.contains(d.prop_lower.as_str()))
+                    && matches!(d.prop_lower.as_str(), "box-shadow" | "text-shadow")
                     && !d.value_raw.eq_ignore_ascii_case("none")
                     && !is_all_zero_box_shadow(&d.value_raw)
             });
@@ -582,12 +867,20 @@ fn annotate_dark_glow_pair_details(rules: &[CssRuleSpan], edits: &mut [SpanEdit]
             }
             let o_sel = other.selector.trim();
             let o_base = without_state_pseudos(o_sel);
-            let is_pair = if is_state {
+            let o_is_state = o_base != o_sel;
+            let exact_pair = if is_state {
                 o_sel == base
             } else {
                 o_base == base && o_sel != base
             };
-            if !is_pair {
+            // Also match ancestor-state descendant pairs like `.briefcaseLabel` <-> `.briefcase:hover .briefcaseLabel`.
+            let stem_pair = !exact_pair
+                && (is_state != o_is_state)
+                && !stems.is_empty()
+                && extract_all_state_series_stems(o_sel)
+                    .iter()
+                    .any(|os| stems.contains(os));
+            if !exact_pair && !stem_pair {
                 continue;
             }
             if edited_rule_indices.contains(&other_idx) {
@@ -2002,6 +2295,49 @@ fn any_waived(
     false
 }
 
+/// Extend a deleted declaration's end offset past any trailing same-line CSS
+/// comment(s) (`/* ... */`) that belong solely to this declaration (i.e. only
+/// horizontal whitespace and single-line `/* ... */` comments remain before
+/// `\r`, `\n`, `}`, or EOF, and none is an `impeccable-*` directive comment).
+fn extend_decl_end_past_trailing_line_comment(source: &str, end: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut cur = end;
+    let mut last_comment_end = end;
+    loop {
+        let mut ws = cur;
+        while ws < bytes.len() && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
+            ws += 1;
+        }
+        if ws + 1 < bytes.len() && bytes[ws] == b'/' && bytes[ws + 1] == b'*' {
+            let Some(close_rel) = source[ws + 2..].find("*/") else {
+                return end;
+            };
+            let comment_body = &source[ws + 2..ws + 2 + close_rel];
+            // Never consume multi-line block comments or `impeccable-*` directive comments.
+            if comment_body.contains('\n')
+                || comment_body.contains('\r')
+                || comment_body.to_ascii_lowercase().contains("impeccable-")
+            {
+                return end;
+            }
+            cur = ws + 2 + close_rel + 2;
+            last_comment_end = cur;
+        } else {
+            // Only consume the trailing comment(s) if nothing else follows on this line
+            // (or only a closing `}` on a single-line rule).
+            if last_comment_end > end
+                && (ws >= bytes.len()
+                    || bytes[ws] == b'\n'
+                    || bytes[ws] == b'\r'
+                    || bytes[ws] == b'}')
+            {
+                return last_comment_end;
+            }
+            return end;
+        }
+    }
+}
+
 fn push_decl_delete(
     source: &str,
     decl: &CssDeclSpan,
@@ -2010,9 +2346,10 @@ fn push_decl_delete(
     detail: String,
     edits: &mut Vec<SpanEdit>,
 ) {
-    let (start, mut end) = expand_whole_line_deletion(source, decl.full_start, decl.full_end);
+    let extended_end = extend_decl_end_past_trailing_line_comment(source, decl.full_end);
+    let (start, mut end) = expand_whole_line_deletion(source, decl.full_start, extended_end);
     // Avoid leaving double spaces on single-line CSS rules when deleting a middle declaration.
-    if start == decl.full_start && end == decl.full_end {
+    if start == decl.full_start && end == extended_end {
         let bytes = source.as_bytes();
         if start > 0
             && bytes[start - 1] == b' '
@@ -3819,7 +4156,7 @@ fn split_shadow_tokens(layer: &str) -> Vec<&str> {
 /// `shadow-[...]`. Returns `Some(alpha)` for genuine chromatic glow layers and
 /// `None` for neutral near-black / low-alpha elevation shadows.
 pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
-    let trimmed = layer.trim();
+    let trimmed = strip_leading_css_comments(layer).trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -3849,7 +4186,11 @@ pub fn chromatic_glow_layer_alpha(layer: &str) -> Option<f64> {
         }
         let tok = &trimmed[start..i];
         if tok.eq_ignore_ascii_case("inset") {
-            continue;
+            // Standalone inset shadows (e.g. glassmorphism bevels / inner lighting)
+            // are NEVER primary chromatic glow triggers; an inset halo is only stripped
+            // as a companion layer when an outer chromatic glow on the same declaration
+            // is also being removed on a non-glass element (`.neon-border`).
+            return None;
         }
         if tok == "0" {
             lengths.push(0.0);
@@ -3911,15 +4252,117 @@ pub fn is_true_chromatic_glow_layer(layer: &str) -> bool {
     chromatic_glow_layer_alpha(layer).is_some()
 }
 
-/// Returns `true` when a companion layer inside a multi-layer `box-shadow` that
-/// already has a bright chromatic glow layer is a zero-offset chromatic ambient
-/// halo — including blurred `inset` glows like `oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset`
-/// (R7 #32, R9 Diff #20) while preserving crisp inset rings/highlights (`blur < 16px`, `spread < 8px`).
-fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
+/// Strip leading CSS block comments (`/* ... */`) from a comma-split shadow layer
+/// (in multi-line shadows like `0 0 12px red, /* 12px */\n 0 2px 4px #000`, the comment
+/// on line 1 attaches to the start of layer 2 after splitting on `,`).
+fn strip_leading_css_comments(mut s: &str) -> &str {
+    loop {
+        let t = s.trim_start();
+        if let Some(rest) = t.strip_prefix("/*") {
+            if let Some(end) = rest.find("*/") {
+                s = &rest[end + 2..];
+                continue;
+            }
+        }
+        return t;
+    }
+}
+
+/// Returns `true` if any layer in a CSS `background` / `background-color` /
+/// `background-image` value paints a translucent fill (`0.02 < alpha < 0.85`),
+/// typical of glassmorphism panels (`0xDebabrata/commonplace`).
+fn bg_value_has_translucent_fill(val: &str, rules: &[CssRuleSpan]) -> bool {
+    for layer in split_top_level_commas(val) {
+        let trimmed = layer.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find("gradient(") {
+            let open = pos + rel + "gradient(".len();
+            let mut depth = 1usize;
+            let mut close = trimmed.len();
+            for (off, ch) in trimmed[open..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = open + off;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let inner = &trimmed[open..close];
+            for part in split_top_level_commas(inner) {
+                for tok in split_shadow_tokens(part.trim()) {
+                    if let Some(c) = parse_color_with_rules(tok, rules) {
+                        let a = c.alpha_or_one();
+                        if a > 0.02 && a < 0.85 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            pos = (close + 1).min(trimmed.len());
+        }
+        for tok in split_shadow_tokens(trimmed) {
+            if let Some(c) = parse_color_with_rules(tok, rules) {
+                let a = c.alpha_or_one();
+                if a > 0.02 && a < 0.85 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `rule` itself declares glass-material styling
+/// (`backdrop-filter` / `-webkit-backdrop-filter` other than `none`, or a
+/// translucent background fill). Inset shadows declared on a glass-material rule
+/// are interior refraction/bevel lighting and must not be stripped even when an
+/// outer glow on the same rule is removed; meanwhile a dedicated utility class
+/// like `.neon-border` (which declares only `border` + paired outer/inset neon
+/// `box-shadow`s) still strips both halos even when applied to a `backdrop-blur`
+/// card (`void5.lovable.app`).
+fn rule_has_glass_material(rule: &CssRuleSpan, rules: &[CssRuleSpan]) -> bool {
+    for d in &rule.decls {
+        if matches!(
+            d.prop_lower.as_str(),
+            "backdrop-filter" | "-webkit-backdrop-filter"
+        ) {
+            let v = d.value_raw.trim().to_ascii_lowercase();
+            if !v.is_empty() && !matches!(v.as_str(), "none" | "initial" | "inherit" | "unset") {
+                return true;
+            }
+        }
+        if matches!(
+            d.prop_lower.as_str(),
+            "background" | "background-color" | "background-image"
+        ) && bg_value_has_translucent_fill(&d.value_raw, rules)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when a companion layer inside a multi-layer `box-shadow` or
+/// `text-shadow` that already has a bright outer chromatic glow layer is a
+/// zero-offset chromatic ambient halo — including blurred `inset` glows like
+/// `oklch(0.7 0.21 302 / 0.12) 0px 0px 24px inset` (R7 #32, R9 Diff #20) when
+/// `allow_inset` is `true` (non-glass elements), while preserving crisp inset
+/// rings/highlights (`blur < 16px`, `spread < 8px` on `box-shadow`; `blur >= 4px`
+/// for zero-offset inner chromatic `text-shadow` halos).
+fn is_companion_chromatic_halo_layer(layer: &str, is_box: bool, allow_inset: bool) -> bool {
+    let cleaned = strip_leading_css_comments(layer);
+    let mut is_inset = false;
     let mut lengths: Vec<f64> = Vec::new();
     let mut found_color: Option<Rgba> = None;
-    for tok in split_shadow_tokens(layer) {
+    for tok in split_shadow_tokens(cleaned) {
         if tok.eq_ignore_ascii_case("inset") {
+            is_inset = true;
             continue;
         }
         if tok == "0" {
@@ -3932,6 +4375,9 @@ fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
             }
         }
     }
+    if is_inset && !allow_inset {
+        return false;
+    }
     let Some(c) = found_color else {
         return false;
     };
@@ -3939,7 +4385,8 @@ fn is_companion_chromatic_halo_layer(layer: &str) -> bool {
     let oy = lengths.get(1).copied().unwrap_or(0.0).abs();
     let blur = lengths.get(2).copied().unwrap_or(0.0).abs();
     let spread = lengths.get(3).copied().unwrap_or(0.0);
-    if ox > 1.0 || oy > 1.0 || (blur < 16.0 && spread < 8.0) {
+    let min_blur = if is_box { 16.0 } else { 4.0 };
+    if ox > 1.0 || oy > 1.0 || (blur < min_blur && spread < 8.0) {
         return false;
     }
     let r = (c.r / 255.0).clamp(0.0, 1.0);
@@ -4215,7 +4662,7 @@ fn check_rule_dark_glow(
         let mut max_removed_alpha: f64 = 0.0;
 
         for layer in &layers {
-            let trimmed = layer.trim();
+            let trimmed = strip_leading_css_comments(layer).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -4249,12 +4696,20 @@ fn check_rule_dark_glow(
             continue;
         }
 
-        // Round 7 (#32): once a real chromatic glow layer was found on this multi-layer
-        // `box-shadow`, also strip any companion zero-offset outer chromatic halo layer
-        // (e.g. `rgba(139, 92, 246, .08) 0 0 60px` paired with `0.25 0 0 20px`) so no
-        // colored halo leaks through under a "preserving neutral elevation" edit.
-        if is_box && !kept.is_empty() {
-            kept.retain(|l| !is_companion_chromatic_halo_layer(l));
+        // Round 7 (#32) & REN-2876: once a real outer chromatic glow layer was found on
+        // this multi-layer `box-shadow` or `text-shadow`, also strip companion zero-offset
+        // chromatic halo layers (keeping `inset` layers intact on glass-material surfaces
+        // with `backdrop-filter` or translucent fills) and any leading inline comment
+        // orphaned by a removed earlier layer.
+        if !kept.is_empty() {
+            let allow_inset_companion =
+                is_box && !rule_has_glass_material(rule, ctx.stylesheet_rules);
+            kept.retain(|l| !is_companion_chromatic_halo_layer(l, is_box, allow_inset_companion));
+            for l in &mut kept {
+                let cleaned = strip_leading_css_comments(l).to_string();
+                *l = cleaned;
+            }
+            kept.retain(|l| !l.trim().is_empty());
         }
 
         // Cascade-truth gate: when a DOM is available and this is not a state-only selector,
@@ -4493,7 +4948,7 @@ fn check_rule_radial_glow(
         let mut matched_rule: Option<&'static str> = None;
 
         for layer in &layers {
-            let trimmed = layer.trim();
+            let trimmed = strip_leading_css_comments(layer).trim();
             if trimmed.is_empty() {
                 continue;
             }
