@@ -13,7 +13,9 @@ const DEFAULT_PORTS: &[u16] = &[5173, 3000, 4321, 8080, 4173, 3001, 5174, 8000, 
 
 /// Candidate origins, in probe order. `IMPECCABLE_DEV_URL_CANDIDATES`
 /// (comma-separated) replaces the default list, for tests and unusual hosts.
-pub fn candidates(env_override: Option<&str>) -> Vec<String> {
+/// The ports the project names for its dev server come first, ahead of the
+/// usual ones: a Vite on 5199 is found without a terminal-reading detour.
+pub fn candidates(env_override: Option<&str>, project: Option<&std::path::Path>) -> Vec<String> {
     if let Some(list) = env_override {
         return list
             .split(',')
@@ -22,12 +24,61 @@ pub fn candidates(env_override: Option<&str>) -> Vec<String> {
             .map(|s| s.trim_end_matches('/').to_string() + "/")
             .collect();
     }
-    let mut out = Vec::new();
+    let mut ports: Vec<u16> = project.map(project_ports).unwrap_or_default();
     for port in DEFAULT_PORTS {
+        if !ports.contains(port) {
+            ports.push(*port);
+        }
+    }
+    let mut out = Vec::new();
+    for port in &ports {
         out.push(format!("http://127.0.0.1:{}/", port));
         out.push(format!("http://localhost:{}/", port));
     }
     out
+}
+
+/// Ports the project names for its dev server: `--port N`, `--port=N` or
+/// `-p N` in package.json's dev or start script, and `port: N` in a Vite or
+/// Astro config. Read from the files only; nothing is run.
+pub fn project_ports(root: &std::path::Path) -> Vec<u16> {
+    let mut found: Vec<u16> = Vec::new();
+    let mut add = |p: u16| {
+        if p >= 1024 && !found.contains(&p) {
+            found.push(p);
+        }
+    };
+    if let Some(pkg) = std::fs::read_to_string(root.join("package.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+        for key in ["dev", "start", "serve"] {
+            let Some(script) = pkg["scripts"][key].as_str() else { continue };
+            let words: Vec<&str> = script.split_whitespace().collect();
+            for (i, w) in words.iter().enumerate() {
+                let value = match w.strip_prefix("--port=") {
+                    Some(v) => Some(v),
+                    None if *w == "--port" || *w == "-p" => words.get(i + 1).copied(),
+                    None => None,
+                };
+                if let Some(p) = value.and_then(|v| v.parse::<u16>().ok()) {
+                    add(p);
+                }
+            }
+        }
+    }
+    for name in ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "astro.config.mjs", "astro.config.ts"] {
+        let Ok(text) = std::fs::read_to_string(root.join(name)) else { continue };
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("port") {
+            rest = &rest[at + 4..];
+            let tail = rest.trim_start();
+            if let Some(after) = tail.strip_prefix(':') {
+                let digits: String = after.trim_start().chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(p) = digits.parse::<u16>() {
+                    add(p);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The first candidate whose document contains our tag, probed in parallel
@@ -176,8 +227,26 @@ mod tests {
 
     #[test]
     fn env_override_replaces_the_default_list() {
-        let c = candidates(Some("http://localhost:9999, http://127.0.0.1:7777/"));
+        let c = candidates(Some("http://localhost:9999, http://127.0.0.1:7777/"), None);
         assert_eq!(c, vec!["http://localhost:9999/".to_string(), "http://127.0.0.1:7777/".to_string()]);
-        assert!(candidates(None).iter().any(|u| u == "http://127.0.0.1:5173/"));
+        assert!(candidates(None, None).iter().any(|u| u == "http://127.0.0.1:5173/"));
+    }
+
+    // Catches (REN-2886, pristine-live's walk) a dev server on the project's own port (Vite on 5199) never probed, so
+    // live boot answered devUrl null although the page was being served.
+    #[test]
+    fn the_projects_own_dev_port_is_probed_first() {
+        let root = std::env::temp_dir().join(format!("impeccable-devport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"scripts":{"dev":"vite --port 5199 --host"}}"#).unwrap();
+        std::fs::write(root.join("vite.config.ts"), "export default { server: { port: 5300 } }").unwrap();
+        assert_eq!(project_ports(&root), vec![5199, 5300]);
+        let c = candidates(None, Some(&root));
+        assert_eq!(&c[..2], ["http://127.0.0.1:5199/".to_string(), "http://localhost:5199/".to_string()]);
+        assert!(c.iter().any(|u| u == "http://127.0.0.1:5173/"), "the usual ports stay");
+        // An env override still replaces everything.
+        assert_eq!(candidates(Some("http://localhost:1/"), Some(&root)), vec!["http://localhost:1/".to_string()]);
+        std::fs::remove_dir_all(&root).ok();
     }
 }
