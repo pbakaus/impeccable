@@ -371,6 +371,10 @@ pub struct Entitlement {
     /// The plan id, when the service names one the catalog knows
     /// (`free`, `pro`, `team`, `enterprise`). Without it, `pro` decides.
     pub plan: Option<String>,
+    /// The service's own words for this person's plan when it differs from the catalog's name, such as
+    /// "Pro, on us until 16 May 2027" for a comped plan (REN-2886). Plain text, one line, at most 120
+    /// characters; anything else is dropped.
+    pub plan_line: Option<String>,
 }
 
 pub fn entitlement(session: &mut Session) -> Result<Entitlement, SessionError> {
@@ -390,7 +394,13 @@ pub fn entitlement(session: &mut Session) -> Result<Entitlement, SessionError> {
         .and_then(|p| p.as_str())
         .filter(|p| crate::plans::known(p))
         .map(str::to_string);
-    Ok(Entitlement { pro, reason, plan })
+    let plan_line = v
+        .get("planLine")
+        .and_then(|p| p.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && p.chars().count() <= 120 && !p.chars().any(char::is_control))
+        .map(str::to_string);
+    Ok(Entitlement { pro, reason, plan, plan_line })
 }
 
 pub(crate) fn read_within<T: Send + 'static>(

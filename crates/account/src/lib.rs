@@ -411,11 +411,13 @@ fn report_entitlement(io: &mut Io, e: &Result<Entitlement, SessionError>) {
 }
 
 /// `Plan: Pro. Everything in Free, plus:` and one line per item, with
-/// announced items marked `(soon)` as the catalog's own markdown does.
-fn plan_lines(p: &plans::Plan) -> String {
+/// announced items marked `(soon)` as the catalog's own markdown does. The
+/// service's own line for the plan, when it sends one, names it instead.
+fn plan_lines(p: &plans::Plan, line: Option<&str>) -> String {
+    let name = line.unwrap_or(&p.name);
     let mut out = match &p.builds {
-        Some(b) => format!("Plan: {}. Everything in {b}, plus:\n", p.name),
-        None => format!("Plan: {}. Includes:\n", p.name),
+        Some(b) => format!("Plan: {name}. Everything in {b}, plus:\n"),
+        None => format!("Plan: {name}. Includes:\n"),
     };
     for item in &p.adds {
         let soon = if item.soon { " (soon)" } else { "" };
@@ -484,6 +486,9 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                 v["signed_in"] = true.into();
                 v["pro"] = e.pro.into();
                 v["reason"] = e.reason.clone().into();
+                if let Some(line) = &e.plan_line {
+                    v["plan_line"] = line.clone().into();
+                }
                 if let Some(p) = &plan {
                     v["plan"] = serde_json::json!({
                         "id": p.id,
@@ -508,9 +513,12 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         Ok(e) => {
             io.out(&format!("Signed in to {}.\n", account.display_name()));
             match &plan {
-                Some(p) => io.out(&plan_lines(p)),
-                None if e.pro => io.out("Pro rules: included.\n"),
-                None => {}
+                Some(p) => io.out(&plan_lines(p, e.plan_line.as_deref())),
+                None => match &e.plan_line {
+                    Some(line) if e.pro => io.out(&format!("Plan: {line}.\n")),
+                    _ if e.pro => io.out("Pro rules: included.\n"),
+                    _ => {}
+                },
             }
             0
         }
