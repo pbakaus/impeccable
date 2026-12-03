@@ -88,6 +88,25 @@ describe('release gates', () => {
     assert.match(r.detail, /@impeccable\/cli-linux-x64 says 0\.1\.35/);
   });
 
+  it('versions: two-version mode checks each half against its own number, and says so', () => {
+    const root = fresh('versions-two', agreeing());
+    writeAll(root, {
+      ENGINE_VERSION: '0.1.36\n',
+      'Cargo.toml': '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.36"\n',
+      'package.json': { version: '4.13.2', optionalDependencies: { '@impeccable/cli-linux-x64': '0.1.36' } },
+      '.claude-plugin/plugin.json': { version: '4.13.2' },
+      '.claude-plugin/marketplace.json': { plugins: [{ version: '4.13.2' }] },
+    });
+    const ok = versionsGate(root, '4.13.2', { engineVersion: '0.1.36' });
+    assert.equal(ok.ok, true);
+    assert.match(ok.detail, /^TWO-VERSION MODE \(engine 0\.1\.36, skill 4\.13\.2/);
+    // Without the mode the same tree fails: one version is the default.
+    assert.equal(versionsGate(root, '4.13.2').ok, false);
+    const wrong = versionsGate(root, '4.13.2', { engineVersion: '0.1.37' });
+    assert.equal(wrong.ok, false);
+    assert.match(wrong.detail, /ENGINE_VERSION says 0\.1\.36, expected 0\.1\.37/);
+  });
+
   it('lock: stale only on cargo\'s --locked refusal, otherwise cargo\'s own words', { skip: process.platform === 'win32' && 'fake cargo is a node shebang' }, () => {
     const root = fresh('lock', agreeing());
     assert.equal(lockGate(root, { cargo: fakeCargo('cargo-ok', 0) }).ok, true);

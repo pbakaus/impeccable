@@ -5,6 +5,7 @@
  * and scripts/release.mjs imports the checks it shares.
  *
  *   node scripts/release-gates.mjs --version 4.14.0 [--channel beta] [--json]
+ *   node scripts/release-gates.mjs --version 4.13.2 --engine-version 0.1.36   # two-version mode, before 4.14.0
  *
  * Every gate runs, even after one fails, so a single run lists everything to
  * fix (the release approval page shows this summary). Exits 1 when any gate
@@ -50,7 +51,15 @@ export function workspaceVersion(root) {
   return section.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? null;
 }
 
-export function versionsGate(root, version) {
+// Engine fields: in two-version mode they name --engine-version instead.
+const ENGINE_FIELD = (where) => where === 'ENGINE_VERSION' || where.startsWith('Cargo.toml') || where.includes('optionalDependencies');
+
+/**
+ * Every version field names `version`. Two-version mode (`engineVersion` set,
+ * releases before 4.14.0, REN-2842): the engine fields name `engineVersion`
+ * and the skill fields `version`, and the result says so loudly.
+ */
+export function versionsGate(root, version, { engineVersion } = {}) {
   const found = [];
   const add = (where, value) => found.push([where, value ?? '(missing)']);
   try { add('.claude-plugin/plugin.json', readJson(root, '.claude-plugin/plugin.json').version); } catch { add('.claude-plugin/plugin.json'); }
@@ -62,10 +71,14 @@ export function versionsGate(root, version) {
   }
   try { add('ENGINE_VERSION', readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim()); } catch { add('ENGINE_VERSION'); }
   if (existsSync(path.join(root, 'Cargo.toml'))) add('Cargo.toml [workspace.package]', workspaceVersion(root));
-  const wrong = found.filter(([, v]) => v !== version);
+  const want = (where) => (engineVersion && ENGINE_FIELD(where) ? engineVersion : version);
+  const wrong = found.filter(([where, v]) => v !== want(where));
+  const mode = engineVersion
+    ? `TWO-VERSION MODE (engine ${engineVersion}, skill ${version}; the one-version check starts at 4.14.0): `
+    : '';
   return wrong.length
-    ? refuse(`expected ${version} everywhere; ${wrong.map(([w, v]) => `${w} says ${v}`).join('; ')}`)
-    : pass(`${found.length} version fields say ${version}`);
+    ? refuse(`${mode}${wrong.map(([w, v]) => `${w} says ${v}, expected ${want(w)}`).join('; ')}`)
+    : pass(`${mode}${found.length} version fields agree`);
 }
 
 /**
@@ -240,9 +253,9 @@ export function signedOutGate(root) {
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
-export function runGates(root, { version, channel = 'stable', cargo } = {}) {
+export function runGates(root, { version, engineVersion, channel = 'stable', cargo } = {}) {
   const gates = [
-    ['versions', () => versionsGate(root, version)],
+    ['versions', () => versionsGate(root, version, { engineVersion })],
     ['lock', () => lockGate(root, { cargo })],
     ['pro-keyring', () => proKeyringGate(root)],
     ['changelog', () => changelogGate(root, version)],
@@ -266,16 +279,24 @@ function main(argv) {
     return argv[i].includes('=') ? argv[i].split('=').slice(1).join('=') : argv[i + 1];
   };
   const version = value('--version');
+  const engineVersion = value('--engine-version');
   const channel = value('--channel') ?? 'stable';
+  if (engineVersion !== undefined && !/^\d+\.\d+\.\d+$/.test(engineVersion)) {
+    console.error('--engine-version must be X.Y.Z');
+    return 2;
+  }
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error('usage: release-gates.mjs --version X.Y.Z [--channel beta] [--json]');
+    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--json]');
     return 2;
   }
   if (!['stable', 'beta'].includes(channel)) {
     console.error(`unknown channel ${JSON.stringify(channel)}; use beta or leave it out`);
     return 2;
   }
-  const results = runGates(ROOT, { version, channel });
+  if (engineVersion) {
+    console.error(`!! TWO-VERSION MODE: engine ${engineVersion}, skill and CLI ${version}. The versions gate checks each half against its own number; from 4.14.0 every field must name one version and --engine-version goes away.`);
+  }
+  const results = runGates(ROOT, { version, engineVersion, channel });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {
