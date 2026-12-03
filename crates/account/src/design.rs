@@ -150,7 +150,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     }
     let session = if session.existing_access_token().is_none() {
         let Some(fresh) =
-            crate::session::renew_for_upload(io, &account, started, "health-design-refresh")
+            crate::session::renew_for_upload(io, &account, started, upload_budget(), "health-design-refresh")
         else {
             return;
         };

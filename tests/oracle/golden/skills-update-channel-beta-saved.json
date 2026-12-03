@@ -1,0 +1,9 @@
+{
+  "stdout": "Following the beta channel: every release, before it reaches stable. Switch back with --channel stable.\nNo impeccable skill folders found in this project or at the user level.\nRun `npx impeccable install` to install first.\n",
+  "stderr": "",
+  "exit": 1,
+  "signal": null,
+  "files": {
+    ".oracle-home/.impeccable/config.json": "{\n  \"telemetry\": false,\n  \"channel\": \"beta\"\n}\n"
+  }
+}

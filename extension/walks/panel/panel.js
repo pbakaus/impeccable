@@ -424,7 +424,7 @@ function alignBox() {
 /* ------------------------------ views (REN-2750) ------------------------------ */
 
 /**
- * The Views lens: `{ tab, page, state, views }`, state `drawing`, `drawn` or `failed`. Opening it draws the five pixel
+ * The Views lens: `{ tab, page, state, views }`, state `drawing`, `drawn` or `failed`. Opening it draws the three pixel
  * views of what the front tab shows (the core draws them, as the CLI's shot does); hovering or focusing one lays it over
  * the page (content/views-overlay.js), and leaving it takes it off.
  */

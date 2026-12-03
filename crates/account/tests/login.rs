@@ -332,9 +332,29 @@ fn a_sign_in_that_fails_after_the_callback_never_lands_on_your_setup() {
     let fake = Fake::start();
     fake.route("POST", "/oauth/token", 400, vec![], r#"{"error":"invalid_grant"}"#);
     let env = fake.env("exchange-fails");
-    assert!(login(&env, &mut |url| browser(url), WAIT).is_err());
+    let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+    // Catches (REN-2669 walk): the person read `invalid_grant (HTTP 400)`.
+    assert_eq!(err, "this sign-in expired or was already used");
     std::thread::sleep(Duration::from_millis(300));
     assert!(landings(&fake, 0).is_empty());
+}
+
+#[test]
+fn any_other_failed_exchange_says_one_plain_line() {
+    // Catches (#1798 review): a refusal other than invalid_grant, a server error or an answer the CLI
+    // can't use reaching the person as the service's raw code or a parse error.
+    for (status, body) in [
+        (400, r#"{"error":"invalid_client"}"#),
+        (500, r#"{"error":"server_error"}"#),
+        (200, "not json"),
+        (200, r#"{"token_type":"Bearer"}"#),
+    ] {
+        let fake = Fake::start();
+        fake.route("POST", "/oauth/token", status, vec![], body);
+        let env = fake.env(&format!("exchange-{status}-{}", body.len()));
+        let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+        assert_eq!(err, "Impeccable couldn't finish this sign-in", "{status} {body}");
+    }
 }
 
 #[test]

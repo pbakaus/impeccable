@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "impeccable-distill"
-version = "0.1.34"
+version = "0.1.35"
 dependencies = [
  "ego-tree",
  "impeccable-common",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "impeccable-shot"
-version = "0.1.34"
+version = "0.1.35"
 dependencies = [
  "impeccable-comp",
  "impeccable-core",

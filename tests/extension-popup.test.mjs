@@ -1048,21 +1048,21 @@ test('Scan’s Alignment lens checks again on another page, clears old marks fir
   assert.equal(aligns().at(-1), 'align-clear', 'closing the panel takes the marks off the page');
 });
 
-// The Views lens (REN-2750, Paul's pick A): the five views of what is on screen, one laid over the page on hover, and
+// The Views lens (REN-2750, Paul's pick A): the three views of what is on screen, one laid over the page on hover, and
 // nothing left on the page once the lens is left.
-test('Scan’s Views lens draws the five views of the front tab, lays one over the page on hover, and clears on Design', async () => {
-  const drawn = ['squint', 'gray', 'notan', 'weight', 'mirror'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
+test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Design', async () => {
+  const drawn = ['squint', 'notan', 'weight'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
   await h.press('scan');
   const asks = () => h.sent.filter((m) => String(m.action).startsWith('views')).map(({ action, tabId, dataUrl }) => ({ action, tabId, dataUrl }));
   assert.deepEqual(asks(), [], 'Design first: nothing is drawn before Views is picked');
   await h.press('lens-views');
-  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page five ways.');
+  assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page three ways.');
   const tiles = h.app.querySelectorAll('li');
   assert.deepEqual(tiles.map((tile) => [tile.children[1].textContent, tile.children[2].textContent]),
-    [['Squint', 'What stands out first'], ['Gray', 'Contrast without color'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands'], ['Mirror', 'Balance, flipped']]);
-  for (const listener of tiles[2].listeners.mouseenter) listener({});
-  for (const listener of tiles[2].listeners.mouseleave) listener({});
+    [['Squint', 'What stands out first'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands']]);
+  for (const listener of tiles[1].listeners.mouseenter) listener({});
+  for (const listener of tiles[1].listeners.mouseleave) listener({});
   await h.press('lens-design');
   assert.deepEqual(asks(), [
     { action: 'views', tabId: 1, dataUrl: undefined },
@@ -1075,7 +1075,7 @@ test('Scan’s Views lens draws the five views of the front tab, lays one over t
 
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
 test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
-  const drawn = [{ kind: 'gray', dataUrl: 'data:image/webp;base64,gray' }];
+  const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
   await h.press('scan');
   await h.press('lens-views');
