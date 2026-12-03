@@ -250,9 +250,10 @@ const ANSWERS = {
   status,
   // `connected`: the side panel says "You're connected" once, even when the sign-in started in the popup, which the sign-in window closes.
   async 'sign-in'() {
-    const done = await session.signIn();
-    // Any channel to Loop was proved for the account before: it goes, and a new one proves this one.
-    loop?.accountChanged();
+    // Any channel to Loop was proved for the account before: it goes, and none opens until this one is settled.
+    const resume = loop?.accountChanging();
+    let done;
+    try { done = await session.signIn(); } finally { resume?.(); }
     if (!done.ok) return { ok: false, why: done.why };
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
@@ -265,13 +266,19 @@ const ANSWERS = {
     await chrome.tabs.create({ url: `${site}/app/-/billing/checkout?start=1`, active: true }).catch(() => undefined);
     return { ok: true };
   },
-  async 'sign-out'() { loop?.accountChanged(); await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null }); return status(); },
+  async 'sign-out'() {
+    const resume = loop?.accountChanging();
+    try {
+      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
+    } finally { resume?.(); }
+    return status();
+  },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     if (server !== issuer) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+    const resume = loop?.accountChanging();
     issuer = server;
-    loop?.accountChanged();
-    await chrome.storage.local.set({ accountServer: server });
+    try { await chrome.storage.local.set({ accountServer: server }); } finally { resume?.(); }
     return status().then(checkedIn);
   },
 };

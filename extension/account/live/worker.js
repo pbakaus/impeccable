@@ -151,7 +151,7 @@ export function serveLive({ session, chosen, panel }) {
     port.onMessage.addListener(async (message) => {
       const tabId = message?.start;
       // A grant without Live's scope still opens the pill, which says to sign in again when asked to draw.
-      const id = Number.isInteger(tabId) && Boolean(await state()) ? await inject(tabId).catch(() => null) : null;
+      const id = Number.isInteger(tabId) && Boolean(await state()) ? await injectOnce(tabId) : null;
       if (id) await docs.set(tabId, id);
       try { port.postMessage({ started: Boolean(id) }); } catch { /* the panel closed */ }
     });
@@ -236,10 +236,16 @@ export function serveLive({ session, chosen, panel }) {
     port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
   }
 
+  /** One injection a tab at a time, whoever asks (the panel's start or Loop's): a second waits for the first. */
+  const injecting = new Map();
+  const injectOnce = (tabId) => {
+    if (!injecting.has(tabId)) injecting.set(tabId, inject(tabId).catch(() => null).finally(() => injecting.delete(tabId)));
+    return injecting.get(tabId);
+  };
   /** Live into tab `tabId` and remembered as that tab's document, as the panel's start does: for Loop (account/live/loop.js). */
   async function start(tabId) {
     if ((await state()) !== 'ready') return null;
-    const id = await inject(tabId).catch(() => null);
+    const id = await injectOnce(tabId);
     if (id) await docs.set(tabId, id);
     return id;
   }

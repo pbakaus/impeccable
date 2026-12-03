@@ -31,12 +31,7 @@
     try { return new URL(value, 'http://x.invalid/').pathname; } catch { return ''; }
   }
 
-  function cleanElement(el, secret, hidden) {
-    if (secret) {
-      // What CSS could name the secret field by: those selectors don't leave either (`css`).
-      if (el.id) hidden.add(`#${el.id}`);
-      for (const c of el.classList) hidden.add(`.${c}`);
-    }
+  function cleanElement(el, secret) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('data-')) { if (secret) el.removeAttribute(attr.name); else el.setAttribute(attr.name, ''); continue; }
@@ -59,6 +54,15 @@
   function html(source, { secret: rootSecret = false, hidden = new Set() } = {}) {
     const template = document.createElement('template');
     template.innerHTML = String(source ?? '');
+    // First, before anything is stripped: every id and class in a secret field (its own and its children's), which CSS
+    // could name it by; those selectors don't leave either (`css`).
+    const secretRoots = rootSecret ? [...template.content.children] : [...template.content.querySelectorAll('*')].filter(isSecret);
+    for (const root of secretRoots) {
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if (el.id) hidden.add(`#${el.id}`);
+        for (const c of el.classList) hidden.add(`.${c}`);
+      }
+    }
     const stack = [[template.content, rootSecret]];
     while (stack.length) {
       const [node, inSecret] = stack.pop();
@@ -67,7 +71,7 @@
         if (child.nodeType !== Node.ELEMENT_NODE) { if (inSecret) child.remove(); continue; }
         if (DROP.has(child.localName)) { child.remove(); continue; }
         const secret = inSecret || isSecret(child);
-        cleanElement(child, secret, hidden);
+        cleanElement(child, secret);
         stack.push([child, secret]);
       }
     }
@@ -110,12 +114,42 @@
     return decls(probe.style);
   }
 
+  /** A selector list split at its top-level commas only: `:is(.a, .b)` stays one. */
+  function topLevel(text) {
+    const out = [];
+    let depth = 0, quote = '', cur = '';
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '\\') { cur += ch + (text[i + 1] ?? ''); i++; continue; }
+      if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
+      if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth--;
+      else if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  /** CSS escapes decoded (`#pw\\:x` is `#pw:x`), so a selector is compared with the names as the DOM holds them. */
+  const unescape = (sel) => sel.replace(/\\([0-9a-fA-F]{1,6}) ?|\\(.)/gs, (_, hex, ch) => (hex ? String.fromCodePoint(parseInt(hex, 16) || 0xFFFD) : ch));
+  const NAME_CHAR = /[\w\u0080-\u{10FFFF}-]/u;
+  /** Whether a selector names any of `hidden` (`#id`, `.class`) anywhere in it, nested lists included. */
+  function namesAny(sel, hidden) {
+    const plain = unescape(sel);
+    for (const token of hidden) {
+      for (let at = plain.indexOf(token); at >= 0; at = plain.indexOf(token, at + 1)) {
+        if (!NAME_CHAR.test(plain[at + token.length] ?? '')) return true;
+      }
+    }
+    return false;
+  }
+
   function walk(rules, hidden) {
-    const names = (sel) => [...hidden].some((token) => new RegExp(`${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(sel));
     const out = [];
     for (const rule of rules) {
       if (rule instanceof CSSStyleRule) {
-        const sels = rule.selectorText.split(',').map((s) => s.trim()).filter((s) => s && !ATTR_VALUE.test(s) && !names(s));
+        const sels = topLevel(rule.selectorText).filter((s) => s && !ATTR_VALUE.test(s) && !namesAny(s, hidden));
         const body = decls(rule.style);
         if (sels.length && body) out.push(`${sels.join(', ')} { ${body} }`);
       } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
@@ -136,8 +170,8 @@
   }
 
   /** A picked element's HTML and CSS as they may leave, together: CSS naming a secret field in it is dropped too. */
-  function element(source, cssSource, { secret = false } = {}) {
-    const hidden = new Set();
+  function element(source, cssSource, { secret = false, hidden: around = new Set() } = {}) {
+    const hidden = new Set(around);
     const out = html(source, { secret, hidden });
     return { html: out, css: css(cssSource, hidden) };
   }

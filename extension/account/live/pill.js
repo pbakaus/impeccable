@@ -540,6 +540,16 @@
   const O = () => L.outbound;
   /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
   const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
+  /** The ids and classes of secret fields around the pick: CSS naming them doesn't leave either. */
+  const secretNames = () => {
+    const names = new Set();
+    for (let el = S.el; el; el = el.parentElement) {
+      if (!O()?.isSecret(el)) continue;
+      if (el.id) names.add(`#${el.id}`);
+      for (const c of el.classList) names.add(`.${c}`);
+    }
+    return names;
+  };
 
   function stateNow() {
     const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
@@ -601,7 +611,7 @@
     S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
     set('working');
-    const out = O().element(S.pick.html, S.pick.css, { secret: inSecret() });
+    const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
     const at = S.draw;
     const gen = LP.ownerGen;
@@ -645,7 +655,8 @@
       return { outcome: 'done' };
     }
     if (cmd.kind === 'keep') {
-      if (!at || !LP.drawId) return { outcome: 'stale' };
+      // Only the draw the worker approved: a newer draw since is another Keep.
+      if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
       S.cur = at; showCurrent();
       // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
       S.line = 'Sent to your designer';
@@ -661,10 +672,12 @@
     if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
     // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
     if (m.report) { reply({ state: stateNow() }); return false; }
-    if (m.own === true) { own(m.ownerGen, m.until); reply({}); return false; }
-    if (m.own === false) { unown(); reply({}); return false; }
-    if (!LP || (m.ownerGen ?? m.renew) !== LP.ownerGen) { reply({ outcome: 'refused' }); return false; }
-    if (m.renew !== undefined) { LP.until = Date.now() + m.until; reply({}); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
+    // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
+    if (LP && Date.now() > LP.until) unown();
+    if (m.own === false) { if (LP?.ownerGen === m.ownerGen) unown(); reply({ ok: true }); return false; }
+    if (!LP || m.ownerGen !== LP.ownerGen) { reply({ ok: false, outcome: 'refused' }); return false; }
+    if (m.renew) { LP.until = Date.now() + m.until; reply({ ok: true }); return false; }
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
@@ -720,6 +733,13 @@
   }
 
   function close() {
+    if (LP) {
+      // Loop's ownership ends with the pill: the worker hears it, and the designer's draw is cancelled.
+      dropDraw();
+      chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
+      clearInterval(leaseTimer);
+      LP = null;
+    }
     if (S.streaming || S.pending) send({ stop: true });
     L.render.restore();
     cancelAnimationFrame(loop);
