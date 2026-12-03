@@ -40,6 +40,7 @@ pub mod motion;
 pub mod attach;
 pub mod cdp;
 pub mod consent;
+mod launch_gate;
 pub mod overlays;
 mod reaper;
 pub mod response_capture;
