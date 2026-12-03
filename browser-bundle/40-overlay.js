@@ -256,20 +256,28 @@ function createImpeccableOverlay({ extensionMode = false, antipatterns = [] } = 
     // For straggler-only outlines (which wrap only the one-word last line),
     // dock the tag in the open hole alongside the word (preferring the empty
     // side inside the paragraph's own line box so it never covers the heading,
-    // the penultimate line, or a neighboring column); flip below if tight.
+    // the penultimate line, or a neighboring column); flip below and clamp
+    // within the viewport when tight (including expanded hover detail text).
     if (overlay._isStragglerOnly && overlay._labelEl) {
       const labelEl = overlay._labelEl;
       const elRect = el.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const pad = 8;
+      // Measure natural width of current label text before applying clamps.
+      labelEl.style.maxWidth = '';
+      labelEl.style.overflow = '';
+      labelEl.style.textOverflow = '';
       const labelW = Math.max(labelEl.offsetWidth || 84, 84);
       const roomInsideRight = elRect.right - rect.right;
       const roomInsideLeft = rect.left - elRect.left;
-      const roomViewportRight = window.innerWidth - (rect.right + 8);
+      const roomViewportRight = vw - (rect.right + pad);
+      const roomViewportLeft = rect.left - pad;
       if (roomInsideRight >= labelW + 4 && roomViewportRight >= labelW) {
         Object.assign(labelEl.style, {
           left: 'calc(100% + 4px)', right: 'auto', top: '50%', bottom: 'auto',
           transform: 'translateY(-50%)', borderRadius: '3px',
         });
-      } else if (roomInsideLeft >= labelW + 4 && rect.left - 8 >= labelW) {
+      } else if (roomInsideLeft >= labelW + 4 && roomViewportLeft >= labelW) {
         Object.assign(labelEl.style, {
           left: 'auto', right: 'calc(100% + 4px)', top: '50%', bottom: 'auto',
           transform: 'translateY(-50%)', borderRadius: '3px',
@@ -279,10 +287,21 @@ function createImpeccableOverlay({ extensionMode = false, antipatterns = [] } = 
           left: 'calc(100% + 4px)', right: 'auto', top: '50%', bottom: 'auto',
           transform: 'translateY(-50%)', borderRadius: '3px',
         });
-      } else {
+      } else if (roomViewportLeft >= labelW) {
         Object.assign(labelEl.style, {
-          left: '-2px', right: 'auto', top: 'calc(100% + 2px)', bottom: 'auto',
-          transform: 'none', borderRadius: '0 0 3px 3px',
+          left: 'auto', right: 'calc(100% + 4px)', top: '50%', bottom: 'auto',
+          transform: 'translateY(-50%)', borderRadius: '3px',
+        });
+      } else {
+        const maxW = Math.max(120, vw - pad * 2);
+        const clampedW = Math.min(labelW, maxW);
+        const overlayLeft = rect.left - 2;
+        const desiredViewportLeft = Math.max(pad, Math.min(overlayLeft, vw - pad - clampedW));
+        const relLeft = Math.round(desiredViewportLeft - overlayLeft);
+        Object.assign(labelEl.style, {
+          left: `${relLeft}px`, right: 'auto', top: 'calc(100% + 2px)', bottom: 'auto',
+          transform: 'none', borderRadius: '3px',
+          maxWidth: `${maxW}px`, overflow: 'hidden', textOverflow: 'ellipsis',
         });
       }
     }
@@ -515,6 +534,7 @@ function createImpeccableOverlay({ extensionMode = false, antipatterns = [] } = 
       } else {
         textSpan.textContent = entries.map(e => e.detail).join(' | ');
       }
+      if (outline._isStragglerOnly) positionOverlay(outline);
     };
     const onMouseLeave = () => {
       isHovered = false;
@@ -526,6 +546,7 @@ function createImpeccableOverlay({ extensionMode = false, antipatterns = [] } = 
       } else {
         textSpan.textContent = allText;
       }
+      if (outline._isStragglerOnly) positionOverlay(outline);
     };
     el.addEventListener('mouseenter', onMouseEnter);
     el.addEventListener('mouseleave', onMouseLeave);

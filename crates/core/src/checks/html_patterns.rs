@@ -606,11 +606,42 @@ fn has_ident_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
+/// Strip `:not(...)` negation pseudo-class clauses from a CSS selector so a
+/// negated class like `section:not(.legend)` never matches data-mark/legend
+/// tokens.
+fn strip_negation_pseudos(selector: &str) -> String {
+    let lower = selector.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(selector.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if lower[i..].starts_with(":not(") {
+            let mut j = i + 5;
+            let mut depth = 1i32;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            out.push(' ');
+            i = j;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Whether a single CSS selector part names a data mark (progress/meter fill,
 /// chart bar, legend swatch) directly by element, ARIA attribute, or specific
 /// compound class/id name.
 fn selector_part_is_data_mark_or_legend(part: &str) -> bool {
-    let lower = part.trim().to_ascii_lowercase();
+    let lower = strip_negation_pseudos(part.trim());
+    let lower = lower.trim();
     if lower.is_empty() {
         return false;
     }
@@ -743,13 +774,26 @@ fn html_tag_is_data_mark_container(tag_name: &str, attrs: &str) -> bool {
     false
 }
 
-/// Extract simple rightmost class (`.foo`) or id (`#foo`) target tokens from a
-/// CSS selector list for lightweight static HTML context checks.
-fn simple_selector_targets(selector: &str) -> Vec<(bool, String)> {
+/// Extract simple rightmost class (`.foo`) or id (`#foo`) target tokens for
+/// every selector branch not already proven by [`selector_part_is_data_mark_or_legend`].
+/// Returns `None` if any unchecked branch lacks a simple class/id target (e.g.
+/// `.fill, section`), so a mixed rule with decorative targets is never skipped.
+fn simple_selector_targets(selector: &str) -> Option<Vec<(bool, String)>> {
+    let parts: Vec<&str> = crate::checks::css_scan::split_top_level(selector, |c| c == ',')
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
     let mut out = Vec::new();
-    for part in crate::checks::css_scan::split_top_level(selector, |c| c == ',') {
-        let p = part.trim();
-        let last_seg = p
+    for p in parts {
+        if selector_part_is_data_mark_or_legend(p) {
+            continue;
+        }
+        let cleaned = strip_negation_pseudos(p);
+        let last_seg = cleaned
             .rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
             .next()
             .unwrap_or("")
@@ -759,22 +803,29 @@ fn simple_selector_targets(selector: &str) -> Vec<(bool, String)> {
             let cls = &base[dot + 1..];
             if !cls.is_empty() && cls.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 out.push((false, cls.to_ascii_lowercase()));
+                continue;
             }
         } else if let Some(hash) = base.rfind('#') {
             let id = &base[hash + 1..];
             if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 out.push((true, id.to_ascii_lowercase()));
+                continue;
             }
         }
+        // Unchecked branch with no simple class/id target (e.g. bare `section`):
+        // cannot prove it only targets data marks.
+        return None;
     }
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 /// In static HTML, check whether every element matching `selector` sits inside
 /// a progress/meter/chart/legend data-mark container (within 2 ancestors).
 fn html_elements_for_selector_are_data_marks(html: &str, selector: &str) -> bool {
-    let targets = simple_selector_targets(selector);
-    if targets.is_empty() || html.is_empty() {
+    let Some(targets) = simple_selector_targets(selector) else {
+        return false;
+    };
+    if html.is_empty() {
         return false;
     }
     const VOID_TAGS: &[&str] = &[
@@ -894,7 +945,7 @@ fn repeating_gradient_matches_legend_pattern(
             continue;
         }
         if let Some(other_sel) = enclosing_css_selector(style_text, m.start()) {
-            let ol = other_sel.to_ascii_lowercase();
+            let ol = strip_negation_pseudos(&other_sel);
             if (has_ident_token(&ol, "legend") || has_ident_token(&ol, "swatch") || has_ident_token(&ol, "key"))
                 && norm(&style_text[m.end()..]) == my_norm
             {
@@ -1587,6 +1638,17 @@ mod tests {
                </style>
                <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>
                <section class="hero"><h1>Launch</h1></section>"#
+        ));
+        // Mixed selector `.fill, section` must NOT be exempted when `section` is decorative.
+        assert!(has_stripes(
+            r#"<style>.fill, section { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>
+               <section><h1>Launch</h1></section>"#
+        ));
+        // Negated legend selector `section:not(.legend)` must NOT be exempted.
+        assert!(has_stripes(
+            r#"<style>section:not(.legend) { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <section><h1>Launch</h1></section>"#
         ));
     }
 
