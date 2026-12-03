@@ -129,9 +129,14 @@ if (!bin) {
   );
   process.exit(127);
 }
+// How the binary spells itself in the commands it prints. The package npm
+// publishes to the beta dist-tag (publishConfig on a release branch, REN-2897)
+// names `npx impeccable@beta`, because plain `npx impeccable` runs the stable
+// package, which may not have the verb at all (the designer in 4.13.3-beta).
+const SELF = pkg.publishConfig?.tag === 'beta' ? 'npx impeccable@beta' : 'npx impeccable';
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
-  env: { IMPECCABLE_SELF: 'npx impeccable', ...process.env },
+  env: { IMPECCABLE_SELF: SELF, ...process.env },
 });
 if (result.error) {
   process.stderr.write(`impeccable: failed to run ${bin}: ${result.error.message}\n`);
