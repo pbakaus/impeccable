@@ -152,7 +152,11 @@ pub fn rewrite_html_file_with_options(
         dark_page,
         full_css: effective_full_css,
         is_inline: false,
-        stylesheet_rules: &cascaded_rules,
+        stylesheet_rules: if cascaded_rules.is_empty() {
+            &all_css_rules
+        } else {
+            &cascaded_rules
+        },
         extra_sources: &[],
         doc_ignores: &doc_ignores,
     };
@@ -1836,13 +1840,10 @@ fn decide_tailwind_gradient_fallback(
         return Err("cannot prove background color behind gradient text");
     };
     let min_cr = min_text_contrast_for_element(el);
-    if parent_heading_has_proven_readable_ink(el, &bg, min_cr, stylesheet_rules) {
-        return Ok(None);
-    }
 
     // Collect candidate Tailwind stops (`from-*`, `via-*`, `to-*`), ignoring `dark:`/`sm:`
     // prefixed overrides, and pick the stop with the **best** WCAG contrast against `bg`
-    // (R8 #37, #39).
+    // (R8 #37, #39; R2 #9: prefer solid accent stop over dropping accent span styling).
     let mut stops: Vec<(String, Rgba)> = Vec::new();
     for prefix in ["from-", "via-", "to-"] {
         for &tok in &tokens {
@@ -1869,6 +1870,9 @@ fn decide_tailwind_gradient_fallback(
         })
     {
         return Ok(Some((cls.clone(), extreme_lightness_bg_note(chosen, &bg))));
+    }
+    if parent_heading_has_proven_readable_ink(el, &bg, min_cr, stylesheet_rules) {
+        return Ok(None);
     }
     let inherited_readable = resolve_inherited_text_color(el, stylesheet_rules)
         .is_some_and(|c| contrast_ratio(&c, &bg) >= min_cr);
