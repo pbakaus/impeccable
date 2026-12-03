@@ -7,8 +7,8 @@
 //! the same time. On macOS, a burst of concurrent Chrome launches can exhaust
 //! WindowServer and leave multi-GB code-sign clones behind.
 //!
-//! This gate bounds live launched [`crate::cdp::Browser`] instances to at most
-//! [`DEFAULT_MAX_CONCURRENT`] (2, overridable via
+//! This gate bounds live launched [`crate::cdp::Browser`] instances to
+//! `max(2, min(4, cores / 2))` by default (overridable via
 //! `IMPECCABLE_MAX_CONCURRENT_BROWSERS`; `0` disables the cap) using two layers:
 //!
 //! 1. An in-process counting semaphore (`Mutex` + `Condvar`) so threads in the
@@ -35,8 +35,20 @@ use std::time::{Duration, Instant};
 
 use crate::cdp::{CdpError, CdpResult};
 
-/// Default maximum number of concurrently running launched browsers.
-pub const DEFAULT_MAX_CONCURRENT: usize = 2;
+/// Default concurrency cap for a host with `cores` logical CPUs:
+/// `max(2, min(4, cores / 2))`.
+pub fn default_max_concurrent_for_cores(cores: usize) -> usize {
+    (cores / 2).clamp(2, 4)
+}
+
+/// Default concurrency cap for the current host (`max(2, min(4, cores / 2))`).
+pub fn default_max_concurrent() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4);
+    default_max_concurrent_for_cores(cores)
+}
+
 /// Maximum time a caller without an explicit deadline waits for a launch slot.
 pub const DEFAULT_SLOT_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 const SLOT_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -110,21 +122,21 @@ fn global_local_gate() -> &'static LocalGate {
 
 /// Parses `IMPECCABLE_MAX_CONCURRENT_BROWSERS`: `Some(0)` disables the cap
 /// (`None`), positive integers set that cap, and unset/invalid values fall back
-/// to [`DEFAULT_MAX_CONCURRENT`].
-fn parse_cap(raw: Option<&str>) -> Option<usize> {
+/// to `default_cap`.
+fn parse_cap(raw: Option<&str>, default_cap: usize) -> Option<usize> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Some(DEFAULT_MAX_CONCURRENT);
+        return Some(default_cap);
     };
     match trimmed.parse::<usize>() {
         Ok(0) => None,
         Ok(n) => Some(n),
-        Err(_) => Some(DEFAULT_MAX_CONCURRENT),
+        Err(_) => Some(default_cap),
     }
 }
 
 fn configured_cap() -> Option<usize> {
     let raw = std::env::var("IMPECCABLE_MAX_CONCURRENT_BROWSERS").ok();
-    parse_cap(raw.as_deref())
+    parse_cap(raw.as_deref(), default_max_concurrent())
 }
 
 fn default_slot_dir() -> Option<PathBuf> {
@@ -304,15 +316,28 @@ mod tests {
     }
 
     #[test]
+    fn default_cap_scales_with_cores_between_two_and_four() {
+        assert_eq!(default_max_concurrent_for_cores(1), 2);
+        assert_eq!(default_max_concurrent_for_cores(2), 2);
+        assert_eq!(default_max_concurrent_for_cores(4), 2);
+        assert_eq!(default_max_concurrent_for_cores(5), 2);
+        assert_eq!(default_max_concurrent_for_cores(6), 3);
+        assert_eq!(default_max_concurrent_for_cores(7), 3);
+        assert_eq!(default_max_concurrent_for_cores(8), 4);
+        assert_eq!(default_max_concurrent_for_cores(10), 4);
+        assert_eq!(default_max_concurrent_for_cores(18), 4);
+    }
+
+    #[test]
     fn parse_cap_supports_zero_to_disable_and_large_values() {
-        assert_eq!(parse_cap(None), Some(DEFAULT_MAX_CONCURRENT));
-        assert_eq!(parse_cap(Some("")), Some(DEFAULT_MAX_CONCURRENT));
-        assert_eq!(parse_cap(Some("bogus")), Some(DEFAULT_MAX_CONCURRENT));
-        assert_eq!(parse_cap(Some("0")), None);
-        assert_eq!(parse_cap(Some(" 0 ")), None);
-        assert_eq!(parse_cap(Some("1")), Some(1));
-        assert_eq!(parse_cap(Some("8")), Some(8));
-        assert_eq!(parse_cap(Some("256")), Some(256));
+        assert_eq!(parse_cap(None, 4), Some(4));
+        assert_eq!(parse_cap(Some(""), 4), Some(4));
+        assert_eq!(parse_cap(Some("bogus"), 4), Some(4));
+        assert_eq!(parse_cap(Some("0"), 4), None);
+        assert_eq!(parse_cap(Some(" 0 "), 4), None);
+        assert_eq!(parse_cap(Some("1"), 4), Some(1));
+        assert_eq!(parse_cap(Some("8"), 4), Some(8));
+        assert_eq!(parse_cap(Some("256"), 4), Some(256));
     }
 
     #[test]
