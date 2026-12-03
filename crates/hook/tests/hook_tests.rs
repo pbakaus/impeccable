@@ -4389,6 +4389,22 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
     assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
     assert!(!stop.stdout.contains("DESIGN.md is newer"), "Stop must not repeat sidecar nag: {}", stop.stdout);
     assert!(stop.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "{}", stop.stdout);
+
+    // Editing a SECOND project in the same session also does NOT repeat the
+    // stale sidecar nag or the full triage footer.
+    let t2 = Tmp::new();
+    let cwd2 = t2.path();
+    let r2 = rt_with(&cwd2, home_env(&t));
+    t2.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t2.write(".impeccable/config.json", r#"{"detector":{"advisoryRules":"include"}}"#);
+    t2.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let sidecar2 = t2.write(".impeccable/design.json", "{}");
+    set_mtime(&sidecar2, 1_600_000_000_000);
+    let d = t2.write("src/d.css", ".d { color: #ff00aa; }\n");
+    let cross = hook::run_hook(&r2, &edit_event(&cwd2, &d, "captain"));
+    assert!(cross.stdout.contains("[design-system-color]"), "{}", cross.stdout);
+    assert!(!cross.stdout.contains("DESIGN.md is newer"), "cross-project edit must not repeat sidecar nag: {}", cross.stdout);
+    assert!(cross.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "cross-project edit keeps short footer: {}", cross.stdout);
 }
 
 #[test]
@@ -4408,10 +4424,10 @@ fn ren_2921_parallel_session_state_saves_do_not_lose_history() {
                 delta.record_edited_file(&cwd, &format!("{cwd}/src/file-{i}.tsx"));
                 delta.record_reported(&cwd, &format!("{i:064x}"));
                 if i == 0 {
-                    delta.mark_design_note_shown(&cwd);
+                    delta.design_note_shown = true;
                 }
                 if i == 1 {
-                    delta.mark_footer_shown(&cwd);
+                    delta.footer_shown = true;
                 }
                 impeccable_hook::hook_sessions::save_session_state(&r, session, &delta);
             });
@@ -4420,8 +4436,8 @@ fn ren_2921_parallel_session_state_saves_do_not_lose_history() {
     let loaded = impeccable_hook::hook_sessions::load_session_state(&rt_with(&cwd, e), session, &[&cwd]);
     assert_eq!(loaded.edited_files_for(&cwd).len(), workers, "all parallel edited files preserved");
     assert_eq!(loaded.reported_for(&cwd).len(), workers, "all parallel finding keys preserved");
-    assert!(loaded.design_note_shown(&cwd), "design_note_shown preserved");
-    assert!(loaded.footer_shown(&cwd), "footer_shown preserved");
+    assert!(loaded.design_note_shown, "design_note_shown preserved");
+    assert!(loaded.footer_shown, "footer_shown preserved");
 }
 
 #[test]

@@ -440,8 +440,8 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     if !fresh_groups.is_empty() && harness != "antigravity" {
         let scan = &scans[&fresh_groups[0].file_path];
-        let short = footer_mode_short(&mut cache, &session_state, &project_cwd, &session_id);
-        let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &project_cwd, &session_id);
+        let short = footer_mode_short(&mut cache, &session_state, &session_id);
+        let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &session_id);
         let rendered = render_grouped_template_with_shown(
             rt,
             &fresh_groups,
@@ -452,24 +452,23 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 reserve_chars: reserve,
             },
         );
-        let note_before = session_state.design_note_shown(&project_cwd);
-        let footer_before = session_state.footer_shown(&project_cwd);
+        let note_before = session_state.design_note_shown;
+        let footer_before = session_state.footer_shown;
         let text = append_design_system_note_once(
             rt,
             &rendered.text,
             scan,
             &mut cache,
             &mut session_state,
-            &project_cwd,
             &session_id,
             &config,
         );
-        commit_footer_shown(rt, &mut cache, &mut session_state, &project_cwd, &session_id, &text);
-        if !note_before && session_state.design_note_shown(&project_cwd) {
-            session_delta.mark_design_note_shown(&project_cwd);
+        commit_footer_shown(rt, &mut cache, &mut session_state, &session_id, &text);
+        if !note_before && session_state.design_note_shown {
+            session_delta.design_note_shown = true;
         }
-        if !footer_before && session_state.footer_shown(&project_cwd) {
-            session_delta.mark_footer_shown(&project_cwd);
+        if !footer_before && session_state.footer_shown {
+            session_delta.footer_shown = true;
         }
         let mut shown_keys: Vec<String> = Vec::new();
         for &(gi, fi) in &rendered.shown {
@@ -513,7 +512,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     }
 
     let mut clean_ack: Option<String> = None;
-    let note_before = session_state.design_note_shown(&project_cwd);
+    let note_before = session_state.design_note_shown;
     if !quiet_mode && !already_reported_hit && suppression_winner.is_none() && !clean_ack_deduped {
         if let Some(c) = clean_winner
             .as_ref()
@@ -527,15 +526,14 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 scan,
                 &mut cache,
                 &mut session_state,
-                &project_cwd,
                 &session_id,
                 &config,
             ));
         }
     }
-    let note_flipped = !note_before && session_state.design_note_shown(&project_cwd);
+    let note_flipped = !note_before && session_state.design_note_shown;
     if note_flipped {
-        session_delta.mark_design_note_shown(&project_cwd);
+        session_delta.design_note_shown = true;
     }
 
     let wants_persist = deferred_total > 0
@@ -1015,8 +1013,8 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let display_cwd = if emitting.len() == 1 { lead_cwd.clone() } else { session_cwd.clone() };
     let config = passes[lead].config.clone();
     let scan = passes[lead].scans[&fresh_groups[0].file_path].clone();
-    let short = footer_mode_short(&mut passes[lead].cache, &session_state, &lead_cwd, &session_id);
-    let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &lead_cwd, &session_id);
+    let short = footer_mode_short(&mut passes[lead].cache, &session_state, &session_id);
+    let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &session_id);
     let rendered = render_grouped_template_with_shown(
         rt,
         &fresh_groups,
@@ -1027,19 +1025,18 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             reserve_chars: reserve,
         },
     );
-    let note_before = session_state.design_note_shown(&lead_cwd);
+    let note_before = session_state.design_note_shown;
     let text = append_design_system_note_once(
         rt,
         &rendered.text,
         &scan,
         &mut passes[lead].cache,
         &mut session_state,
-        &lead_cwd,
         &session_id,
         &config,
     );
-    if !note_before && session_state.design_note_shown(&lead_cwd) {
-        session_delta.mark_design_note_shown(&lead_cwd);
+    if !note_before && session_state.design_note_shown {
+        session_delta.design_note_shown = true;
     }
     // Findings shown over a comp build already recorded as shipped: a fix voids
     // that finish, so say so with the findings, not after the agent stops.
@@ -1073,12 +1070,11 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         session_delta.record_reported(&root_cwd, &k);
     }
     for &i in &emitting {
-        let root_cwd = passes[i].cwd.clone();
         let reported_keys = passes[i].newly_reported.clone();
-        let footer_before = session_state.footer_shown(&root_cwd);
-        commit_footer_shown(rt, &mut passes[i].cache, &mut session_state, &root_cwd, &session_id, &text);
-        if !footer_before && session_state.footer_shown(&root_cwd) {
-            session_delta.mark_footer_shown(&root_cwd);
+        let footer_before = session_state.footer_shown;
+        commit_footer_shown(rt, &mut passes[i].cache, &mut session_state, &session_id, &text);
+        if !footer_before && session_state.footer_shown {
+            session_delta.footer_shown = true;
         }
         if !reported_keys.is_empty() {
             record_reported_findings(&mut passes[i].cache, &session_id, &reported_keys);

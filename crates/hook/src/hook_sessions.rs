@@ -71,16 +71,11 @@ static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub struct RootState {
     pub reported: Vec<String>,
     pub edited_files: Vec<String>,
-    pub design_note_shown: bool,
-    pub footer_shown: bool,
 }
 
 impl RootState {
     pub fn is_empty(&self) -> bool {
-        self.reported.is_empty()
-            && self.edited_files.is_empty()
-            && !self.design_note_shown
-            && !self.footer_shown
+        self.reported.is_empty() && self.edited_files.is_empty()
     }
 
     pub fn record_reported(&mut self, key: &str) -> bool {
@@ -112,8 +107,6 @@ impl RootState {
         for f in &other.edited_files {
             self.record_edited_file(f);
         }
-        self.design_note_shown |= other.design_note_shown;
-        self.footer_shown |= other.footer_shown;
     }
 
     fn from_json(text: &str) -> Option<Self> {
@@ -122,11 +115,7 @@ impl RootState {
         if obj.get("version").and_then(Value::as_u64) != Some(1) {
             return None;
         }
-        let mut out = RootState {
-            design_note_shown: obj.get("designNoteShown").and_then(Value::as_bool).unwrap_or(false),
-            footer_shown: obj.get("footerShown").and_then(Value::as_bool).unwrap_or(false),
-            ..RootState::default()
-        };
+        let mut out = RootState::default();
         if let Some(arr) = obj.get("reported").and_then(Value::as_array) {
             for item in arr.iter().filter_map(Value::as_str) {
                 out.record_reported(item);
@@ -145,8 +134,6 @@ impl RootState {
             "version": 1,
             "reported": self.reported,
             "editedFiles": self.edited_files,
-            "designNoteShown": self.design_note_shown,
-            "footerShown": self.footer_shown,
         })
         .to_string()
     }
@@ -171,6 +158,37 @@ impl RootState {
     }
 }
 
+/// Session-wide once-per-session notice flags stored in their own tiny file
+/// (`sha256("session-flags")`), shared across all project roots in the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SessionFlags {
+    design_note_shown: bool,
+    footer_shown: bool,
+}
+
+impl SessionFlags {
+    fn from_json(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let obj = v.as_object()?;
+        if obj.get("version").and_then(Value::as_u64) != Some(1) {
+            return None;
+        }
+        Some(SessionFlags {
+            design_note_shown: obj.get("designNoteShown").and_then(Value::as_bool).unwrap_or(false),
+            footer_shown: obj.get("footerShown").and_then(Value::as_bool).unwrap_or(false),
+        })
+    }
+
+    fn to_json(&self) -> String {
+        json!({
+            "version": 1,
+            "designNoteShown": self.design_note_shown,
+            "footerShown": self.footer_shown,
+        })
+        .to_string()
+    }
+}
+
 /// Per-session hook state indexed by project root, stored outside the shared
 /// project `hook.cache.json` so concurrent sessions in a shared checkout cannot
 /// evict or clobber this session's reported findings, edited files, or
@@ -178,11 +196,15 @@ impl RootState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionState {
     pub roots: BTreeMap<String, RootState>,
+    pub design_note_shown: bool,
+    pub footer_shown: bool,
 }
 
 impl SessionState {
     pub fn is_empty(&self) -> bool {
-        self.roots.values().all(RootState::is_empty)
+        !self.design_note_shown
+            && !self.footer_shown
+            && self.roots.values().all(RootState::is_empty)
     }
 
     pub fn reported_for(&self, root: &str) -> &[String] {
@@ -197,38 +219,6 @@ impl SessionState {
             .get(root)
             .map(|r| r.edited_files.as_slice())
             .unwrap_or(&[])
-    }
-
-    pub fn design_note_shown(&self, root: &str) -> bool {
-        self.roots.get(root).is_some_and(|r| r.design_note_shown)
-    }
-
-    pub fn footer_shown(&self, root: &str) -> bool {
-        self.roots.get(root).is_some_and(|r| r.footer_shown)
-    }
-
-    pub fn mark_design_note_shown(&mut self, root: &str) -> bool {
-        if root.is_empty() {
-            return false;
-        }
-        let entry = self.roots.entry(root.to_string()).or_default();
-        if entry.design_note_shown {
-            return false;
-        }
-        entry.design_note_shown = true;
-        true
-    }
-
-    pub fn mark_footer_shown(&mut self, root: &str) -> bool {
-        if root.is_empty() {
-            return false;
-        }
-        let entry = self.roots.entry(root.to_string()).or_default();
-        if entry.footer_shown {
-            return false;
-        }
-        entry.footer_shown = true;
-        true
     }
 
     pub fn record_reported(&mut self, root: &str, key: &str) -> bool {
@@ -252,6 +242,14 @@ impl SessionState {
     }
 }
 
+fn session_flags_file(session_dir: &Path) -> PathBuf {
+    session_dir.join(sha256_hex("session-flags"))
+}
+
+fn session_flags_lock_file(session_dir: &Path) -> PathBuf {
+    session_dir.join(sha256_hex("session-flags-lock"))
+}
+
 fn root_state_file(session_dir: &Path, root: &str) -> PathBuf {
     session_dir.join(sha256_hex(&format!("root-state:{root}")))
 }
@@ -265,6 +263,15 @@ fn read_limited(path: &Path, limit: u64) -> Option<String> {
     let mut buf = String::new();
     f.take(limit + 1).read_to_string(&mut buf).ok()?;
     (!buf.is_empty() && buf.len() as u64 <= limit).then_some(buf)
+}
+
+fn read_session_flags(path: &Path) -> SessionFlags {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => read_limited(path, 4096)
+            .and_then(|s| SessionFlags::from_json(&s))
+            .unwrap_or_default(),
+        _ => SessionFlags::default(),
+    }
 }
 
 fn read_root_state(path: &Path) -> RootState {
@@ -289,10 +296,35 @@ fn open_lock_file(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
+fn atomic_write_json(session_dir: &Path, target: &Path, temp_tag: &str, body: &str) -> bool {
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = session_dir.join(sha256_hex(&format!(
+        "{temp_tag}.tmp.{}.{seq}",
+        std::process::id()
+    )));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    private_file_mode(&mut opts);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
+    let Ok(mut file) = opts.open(&temp) else { return false };
+    if file.write_all(body.as_bytes()).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    drop(file);
+    if std::fs::rename(&temp, target).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    true
+}
+
 /// Loads per-session state for `roots` in a named session (`session` non-empty
 /// and not `"unknown"`). Returns default state on missing files or any I/O error.
 pub fn load_session_state<S: AsRef<str>>(rt: &Runtime, session: &str, roots: &[S]) -> SessionState {
-    if session.is_empty() || session == "unknown" || roots.is_empty() {
+    if session.is_empty() || session == "unknown" {
         return SessionState::default();
     }
     let Some(base) = index_dir(rt) else {
@@ -306,7 +338,12 @@ pub fn load_session_state<S: AsRef<str>>(rt: &Runtime, session: &str, roots: &[S
             _ => return SessionState::default(),
         }
     }
-    let mut out = SessionState::default();
+    let flags = read_session_flags(&session_flags_file(&session_dir));
+    let mut out = SessionState {
+        roots: BTreeMap::new(),
+        design_note_shown: flags.design_note_shown,
+        footer_shown: flags.footer_shown,
+    };
     for root in roots {
         let root = root.as_ref();
         if root.is_empty() {
@@ -322,8 +359,9 @@ pub fn load_session_state<S: AsRef<str>>(rt: &Runtime, session: &str, roots: &[S
 }
 
 /// Monotonically merges `delta` into each touched project root's per-session
-/// state file under an exclusive lock and publishes it atomically. A no-op for
-/// unnamed sessions, empty deltas, or on any I/O failure.
+/// state file (and the shared session notice flags file) under an exclusive
+/// lock and publishes atomically. A no-op for unnamed sessions, empty deltas,
+/// or on any I/O failure.
 pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
     if session.is_empty() || session == "unknown" || delta.is_empty() {
         return;
@@ -337,6 +375,24 @@ pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
         sweep_expired(&base, &session_name);
     }
     let mut wrote_any = false;
+    if delta.design_note_shown || delta.footer_shown {
+        let lock_path = session_flags_lock_file(&session_dir);
+        if let Some(_lock_guard) = open_lock_file(&lock_path) {
+            let target = session_flags_file(&session_dir);
+            let can_write = match std::fs::symlink_metadata(&target) {
+                Ok(meta) => meta.is_file(),
+                Err(_) => true,
+            };
+            if can_write {
+                let mut flags = read_session_flags(&target);
+                flags.design_note_shown |= delta.design_note_shown;
+                flags.footer_shown |= delta.footer_shown;
+                if atomic_write_json(&session_dir, &target, "session-flags", &flags.to_json()) {
+                    wrote_any = true;
+                }
+            }
+        }
+    }
     for (root, root_delta) in &delta.roots {
         if root.is_empty() || root_delta.is_empty() {
             continue;
@@ -353,26 +409,7 @@ pub fn save_session_state(rt: &Runtime, session: &str, delta: &SessionState) {
         };
         merged.merge_from(root_delta);
         let body = merged.to_json_bounded();
-        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temp = session_dir.join(sha256_hex(&format!(
-            "root-state.tmp.{root}.{}.{seq}",
-            std::process::id()
-        )));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        private_file_mode(&mut opts);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
-        let Ok(mut file) = opts.open(&temp) else { continue };
-        if file.write_all(body.as_bytes()).is_err() {
-            drop(file);
-            let _ = std::fs::remove_file(&temp);
-            continue;
-        }
-        drop(file);
-        if std::fs::rename(&temp, &target).is_err() {
-            let _ = std::fs::remove_file(&temp);
-        } else {
+        if atomic_write_json(&session_dir, &target, &format!("root-state.{root}"), &body) {
             wrote_any = true;
         }
     }
@@ -421,6 +458,8 @@ pub fn clear_project_state(rt: &Runtime, project_root: &str) -> usize {
             if !has_state && !has_marker {
                 continue;
             }
+            // Leave the lock file in place so concurrent writers keep locking
+            // the same inode; expired session cleanup sweeps it later.
             let _lock = if has_state { open_lock_file(&lock_path) } else { None };
             if has_state && std::fs::remove_file(&state_path).is_ok() {
                 removed += 1;
@@ -428,8 +467,6 @@ pub fn clear_project_state(rt: &Runtime, project_root: &str) -> usize {
             if has_marker && std::fs::remove_file(&root_marker).is_ok() {
                 removed += 1;
             }
-            drop(_lock);
-            let _ = std::fs::remove_file(&lock_path);
         }
     }
     removed

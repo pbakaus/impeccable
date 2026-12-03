@@ -868,10 +868,10 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
         .unwrap_or_else(|| "unknown".to_string());
     let mut cache = read_cache(&cwd);
     let mut session_state = crate::hook_sessions::load_session_state(rt, &session_id, &[&cwd]);
-    let note_before = session_state.design_note_shown(&cwd);
-    let footer_before = session_state.footer_shown(&cwd);
-    let short = footer_mode_short(&mut cache, &session_state, &cwd, &session_id);
-    let reserve = design_note_reserve(rt, &scan, &mut cache, &session_state, &cwd, &session_id);
+    let note_before = session_state.design_note_shown;
+    let footer_before = session_state.footer_shown;
+    let short = footer_mode_short(&mut cache, &session_state, &session_id);
+    let reserve = design_note_reserve(rt, &scan, &mut cache, &session_state, &session_id);
     let block = cursor_block_message(rt, &filtered, &file_path, &config, &cwd, short, reserve);
     let message = append_design_system_note_once(
         rt,
@@ -879,19 +879,18 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
         &scan,
         &mut cache,
         &mut session_state,
-        &cwd,
         &session_id,
         &config,
     );
-    commit_footer_shown(rt, &mut cache, &mut session_state, &cwd, &session_id, &message);
+    commit_footer_shown(rt, &mut cache, &mut session_state, &session_id, &message);
     let (key, count) = bump_cursor_denial(&mut cache, &session_id, &file_path, &filtered);
     persist_cache(rt, &cwd, &cache);
     let mut session_delta = crate::hook_sessions::SessionState::default();
-    if !note_before && session_state.design_note_shown(&cwd) {
-        session_delta.mark_design_note_shown(&cwd);
+    if !note_before && session_state.design_note_shown {
+        session_delta.design_note_shown = true;
     }
-    if !footer_before && session_state.footer_shown(&cwd) {
-        session_delta.mark_footer_shown(&cwd);
+    if !footer_before && session_state.footer_shown {
+        session_delta.footer_shown = true;
     }
     if !session_delta.is_empty() {
         crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);

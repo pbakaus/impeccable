@@ -2182,14 +2182,13 @@ pub fn append_design_system_note_once(
     scan: &HookScanOptions,
     cache: &mut Cache,
     session_state: &mut crate::hook_sessions::SessionState,
-    root: &str,
     session_id: &str,
     config: &HookConfig,
 ) -> String {
     if text.is_empty() || !scan.md_newer_than_json() {
         return text.to_string();
     }
-    if session_state.design_note_shown(root) {
+    if session_state.design_note_shown {
         return text.to_string();
     }
     let mc = config.limits.max_chars;
@@ -2204,10 +2203,10 @@ pub fn append_design_system_note_once(
         return text.to_string();
     }
     if !consume_session_notice_flag(cache, session_id, "designNoteShown") {
-        session_state.mark_design_note_shown(root);
+        session_state.design_note_shown = true;
         return text.to_string();
     }
-    session_state.mark_design_note_shown(root);
+    session_state.design_note_shown = true;
     append_design_system_note(rt, text, scan)
 }
 
@@ -2217,13 +2216,12 @@ pub fn design_note_reserve(
     scan: &HookScanOptions,
     cache: &mut Cache,
     session_state: &crate::hook_sessions::SessionState,
-    root: &str,
     session_id: &str,
 ) -> f64 {
     if !scan.md_newer_than_json() {
         return 0.0;
     }
-    if session_state.design_note_shown(root)
+    if session_state.design_note_shown
         || truthy_value(ensure_session(cache, session_id).get("designNoteShown"))
     {
         return 0.0;
@@ -2235,10 +2233,9 @@ pub fn design_note_reserve(
 pub fn footer_mode_short(
     cache: &mut Cache,
     session_state: &crate::hook_sessions::SessionState,
-    root: &str,
     session_id: &str,
 ) -> bool {
-    session_state.footer_shown(root)
+    session_state.footer_shown
         || truthy_value(ensure_session(cache, session_id).get("footerShown"))
 }
 
@@ -2247,7 +2244,6 @@ pub fn commit_footer_shown(
     rt: &Runtime,
     cache: &mut Cache,
     session_state: &mut crate::hook_sessions::SessionState,
-    root: &str,
     session_id: &str,
     text: &str,
 ) {
@@ -2257,7 +2253,7 @@ pub fn commit_footer_shown(
     {
         return;
     }
-    session_state.mark_footer_shown(root);
+    session_state.footer_shown = true;
     let session = ensure_session(cache, session_id);
     if truthy_value(session.get("footerShown")) {
         return;
