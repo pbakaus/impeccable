@@ -26,6 +26,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod loop_connect;
 mod codex_trust;
 mod loop_install;
+mod designer;
 mod agent_block;
 mod harness_catalog;
 mod agent_lines;
