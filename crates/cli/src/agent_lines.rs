@@ -15,19 +15,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.err(&format!("Unknown option: {a}\n{USAGE}"));
         return 1;
     }
-    let Some(mut link) = impeccable_account::switches::Link::open(io) else {
-        // Signed out or unreachable: nothing to tell, and nothing wrong with this repository.
-        if json {
-            io.out(&format!("{}\n", json!({ "lines": [], "from": null })));
-        }
-        return 0;
-    };
     let cwd = io.cwd.to_string_lossy().into_owned();
     let key = impeccable_account::health::repo_key(&cwd, &io.env).map(|(k, _)| k);
-    let remote = match &key {
-        Some(k) => link.fetch_repo(k),
-        None => link.fetch(),
-    };
+    let remote = impeccable_account::switches::cached_read(io, key.as_deref());
     let Some(remote) = remote else {
         if json {
             io.out(&format!("{}\n", json!({ "lines": [], "from": null })));

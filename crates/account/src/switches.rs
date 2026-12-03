@@ -1,4 +1,4 @@
-//! The repo settings page's switches (REN-2056), read and written for the CLI's
+//! The How we build page's switches, read for session guidance and the CLI's
 //! detached sync worker. Ids and on/off only: the lines the switches stand for are
 //! compiled into the engine, so nothing here can put words into a rule file.
 use crate::config::Account;
@@ -8,8 +8,7 @@ use serde_json::{json, Value};
 
 /// What the service holds for this person and repository. `me` is the set the page shows
 /// them (their own switches, falling back to the team's one by one); `None` only from a
-/// service that predates that. `me_set`: whether they have set their own yet, which
-/// decides the one-time migration of a machine's existing block.
+/// service that predates that. `me_set` records whether they have chosen their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub rev: u64,
@@ -38,7 +37,56 @@ pub(crate) fn parse(body: &Value) -> Option<Remote> {
     Some(Remote { rev: body["rev"].as_u64()?, team: ids(body.get("team")?)?, me, me_set, team_set })
 }
 
-/// One sign-in, carried through a whole refresh: the read, any push, and the check
+/// Best-effort session guidance. Bound credential lookup, DNS and the whole GET together.
+/// Expired tokens are left to the normal account workers; this path never refreshes.
+/// Cache entries live for one day, allowing offline work without keeping old guidance indefinitely.
+pub fn cached_read(io: &Io, key: Option<&str>) -> Option<Remote> {
+    use std::time::Duration;
+    let account = Account::from_env(&io.env).ok()?;
+    // Keys are hashes made by repo_key, never paths supplied by a service.
+    if key.is_some_and(|k| k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return None;
+    }
+    let path = account.dir().join(format!("agent-lines-{}.json", key.unwrap_or("personal")));
+    let cached = || {
+        let v: Value = serde_json::from_slice(&crate::store::read_private(&path).ok()??).ok()?;
+        let at = v["fetchedAt"].as_u64()?;
+        let now = crate::session::now();
+        if v["issuer"] != account.issuer || at > now || now - at >= 86400 { return None; }
+        parse(&v["remote"])
+    };
+    let worker_account = account.clone();
+    let key = key.map(str::to_owned);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = (|| {
+            let session = Session::load_for_upload(&worker_account, Duration::from_millis(100))?;
+            let token = session.existing_access_token()?;
+            let client = crate::http::Client::with_deadline(&worker_account, Duration::from_millis(1400));
+            let url = match key {
+                Some(k) => format!("{}/cli/v1/agents?repo={k}", worker_account.issuer),
+                None => format!("{}/cli/v1/agents", worker_account.issuer),
+            };
+            let body = client.get_json(&url, Some(token)).ok()?;
+            parse(&body)?;
+            session.store.state().filter(|s| s.signed_in && s.login == session.state.login)?;
+            Some(body)
+        })();
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(Duration::from_millis(1500)).ok().flatten() {
+        Some(body) => {
+            let entry = json!({"issuer": account.issuer, "fetchedAt": crate::session::now(), "remote": body});
+            if crate::store::private_dir(&account.dir()).is_ok() {
+                let _ = crate::store::write_private(&path, entry.to_string().as_bytes());
+            }
+            parse(&body)
+        }
+        None => cached(),
+    }
+}
+
+/// One sign-in, carried through a whole refresh: the read and the check
 /// before each write, so a sign-in to another account or a sign-out in between stops
 /// the refresh instead of crossing accounts.
 pub struct Link {
@@ -65,7 +113,7 @@ impl Link {
     /// `GET /cli/v1/agents?repo=<key>`, the repository key health uploads use; `None` on
     /// any failure.
     /// `GET /cli/v1/agents` with no repository: the person's own set, over an all-on team
-    /// (REN-2056; a team's set reaches agents through the repository's AGENTS.md).
+    /// (a team's set reaches agents through SessionStart).
     pub fn fetch(&mut self) -> Option<Remote> {
         let url = format!("{}/cli/v1/agents", self.account.issuer);
         let body = self.session.call(|c, token| c.get_json(&url, Some(token))).ok()?;
@@ -80,27 +128,36 @@ impl Link {
         parse(&body)
     }
 
-    /// `POST /cli/v1/agents/me` with every catalog id on or off; `first` seeds a person
-    /// the service has no set for yet. The new rev, or `None` on any failure.
-    pub fn push(&mut self, catalog: &[&str], on: &[&str], first: bool) -> Option<u64> {
-        if !self.still_current() {
-            return None;
-        }
-        let switches: serde_json::Map<String, Value> =
-            catalog.iter().map(|id| (id.to_string(), json!(on.contains(id)))).collect();
-        let mut body = json!({ "switches": switches });
-        if first {
-            body["first"] = json!(true);
-        }
-        let url = format!("{}/cli/v1/agents/me", self.account.issuer);
-        let answer = self.session.call(|c, token| c.post_json(&url, token, body.clone())).ok()?;
-        answer["rev"].as_u64()
-    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_guidance_is_private_scoped_and_expires_even_when_signed_out() {
+        let home = std::env::temp_dir().join(format!("guidance-cache-{}", std::process::id()));
+        let env = std::collections::HashMap::from([("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned())]);
+        let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), home.clone(), env);
+        let account = Account::from_env(&io.env).unwrap();
+        std::fs::create_dir_all(account.dir()).unwrap();
+        let key = "a".repeat(64);
+        let path = account.dir().join(format!("agent-lines-{key}.json"));
+        let body = json!({"rev":7,"team":["a11y"],"me":["taste"],"teamSet":true});
+        let mut entry = json!({"issuer":account.issuer,"fetchedAt":crate::session::now(),"remote":body});
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key)).unwrap().team_set);
+        assert!(cached_read(&io, Some(&"b".repeat(64))).is_none());
+        assert!(cached_read(&io, None).is_none());
+        io.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://other.example".into());
+        assert!(cached_read(&io, Some(&key)).is_none());
+        io.env.remove("IMPECCABLE_ACCOUNT_URL");
+        entry["fetchedAt"] = json!(crate::session::now() - 86400);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key)).is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn a_set_nobody_wrote_reads_as_none_and_junk_reads_as_nothing() {

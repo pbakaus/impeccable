@@ -82,6 +82,7 @@ impl Client {
             .timeout_connect(deadline.min(Duration::from_secs(10)))
             .timeout_read(deadline.min(Duration::from_secs(30)))
             .timeout(deadline)
+            .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
             .redirects(0)
             .build();
         Client {
