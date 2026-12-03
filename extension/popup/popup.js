@@ -45,6 +45,10 @@ const LOADING = 'The page is still loading.';
 
 let overlaysVisible = true;
 let activeTabId = null;
+/** The front tab's address as last heard, to tell a move of its #fragment (a section spy as the page scrolls) from a navigation. */
+let tabUrl = '';
+/** Whether two addresses are the same document: the same but for the #fragment. */
+const samePage = (a, b) => typeof a === 'string' && typeof b === 'string' && a.split('#')[0] === b.split('#')[0];
 let currentScan = null;
 let revision = 0;
 /** The findings shown (a scan's partial results too), a scan under way, and why this page can't be scanned. */
@@ -163,13 +167,14 @@ async function loadState() {
   const tab = await getActiveTab();
   if (!tab) return;
   activeTabId = tab.id;
+  tabUrl = tab.url ?? '';
   blocked = whyNot(tab);
   const requestedAt = revision;
   chrome.runtime.sendMessage({ action: 'get-state', tabId: tab.id }, state => {
     // A scan or navigation broadcast may arrive before this callback.
     if (requestedAt !== revision) return;
     // Overlay visibility belongs to the tab, independent of scan validity.
-    const validScan = tab.status !== 'loading' && state?.url === tab.url;
+    const validScan = tab.status !== 'loading' && samePage(state?.url, tab.url);
     updateFromState({ ...state, ...(!validScan && { findings: [], scanComplete: false }) });
   });
 }
@@ -213,6 +218,9 @@ chrome.runtime.onMessage.addListener((msg) => {
 // Clear at the start of navigation, including a reload with the same URL; once loaded, the page can be scanned.
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   if (tabId !== activeTabId) return;
+  // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, its scan stands.
+  if (change.url && !change.status && samePage(change.url, tabUrl)) { tabUrl = change.url; return; }
+  if (change.url) tabUrl = change.url;
   if (change.status === 'loading' || change.url) rest({ url: change.url, status: change.status });
   if (change.status === 'complete' && !currentScan && !scanning && !failed) {
     const tab = await getActiveTab();
@@ -233,6 +241,7 @@ btnScan.addEventListener('click', async () => {
   const tab = await getActiveTab();
   if (!tab) return;
   activeTabId = tab.id;
+  tabUrl = tab.url ?? '';
   clearScan();
   blocked = whyNot(tab);
   showLine(blocked);
@@ -251,7 +260,7 @@ btnCopyAll.addEventListener('click', async () => {
   try {
     const tab = await getActiveTab();
     if (scan !== currentScan) return;
-    if (!tab || tab.id !== scan.tabId || tab.url !== scan.url || tab.status === 'loading') {
+    if (!tab || tab.id !== scan.tabId || !samePage(tab.url, scan.url) || tab.status === 'loading') {
       clearScan();
       showCopyStatus('Page changed. Scan this page before copying.');
       return;
