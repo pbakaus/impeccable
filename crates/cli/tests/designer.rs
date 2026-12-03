@@ -1,0 +1,65 @@
+//! `impeccable designer`'s port-ownership rule (REN-2916, captain-4): a page counts as this repository's only
+//! when every process listening on its port runs inside the repository.
+#![cfg(unix)]
+
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn bin() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_impeccable"));
+    c.env("IMPECCABLE_NO_UPDATE_CHECK", "1").env("IMPECCABLE_TELEMETRY", "off");
+    c
+}
+
+/// The engine's own live-server as a stand-in dev server, started in `dir` on `port`.
+fn serve(dir: &Path, port: u16) -> Child {
+    let child = bin()
+        .args(["live-server", &format!("--port={port}")])
+        .current_dir(dir)
+        .env("HOME", dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < until, "live-server never listened on {port}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    child
+}
+
+fn check(dir: &Path, origin: &str) -> (i32, String) {
+    let out = bin().args(["designer", "check-origin", origin]).current_dir(dir).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// Catches (REN-2916, captain-4's rule) a designer that would take a draw for a page served from outside its repository.
+#[test]
+fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted() {
+    if Command::new("lsof").arg("-v").output().is_err() && !Path::new("/proc").exists() {
+        eprintln!("neither lsof nor /proc here; skipping");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("impeccable-designer-{}", std::process::id()));
+    let (repo, outside) = (root.join("repo"), root.join("outside"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let (mine, theirs) = (18771, 18772);
+    let mut a = serve(&repo, mine);
+    let mut b = serve(&outside, theirs);
+
+    let (code, out) = check(&repo, &format!("http://localhost:{mine}"));
+    assert_eq!((code, out.as_str()), (0, "ok\n"));
+    let (code, out) = check(&repo, &format!("http://127.0.0.1:{theirs}"));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("refused: not-your-server: port 18772 is served from ") && out.contains("outside"), "{out}");
+
+    let _ = a.kill();
+    let _ = b.kill();
+    let _ = a.wait();
+    let _ = b.wait();
+    std::fs::remove_dir_all(&root).ok();
+}
