@@ -298,6 +298,53 @@ if [ $critiques = 1 ]; then
   info "critique: the save said: ${saved:-nothing} $(head -c 200 "$H/critique1.err" | tr '\n' ' ')"
 fi
 
+# 5d. An agent makes an artifact and puts it in Loop through this CLI's own local MCP (pristine REN-2626):
+#     create, send, read the card back by its id and workspace, then withdraw it and delete the artifact.
+case "$scopes" in *" artifacts:write "*) artifacts=1 ;; *) artifacts=0; info "staging does not offer artifacts:write; artifact send skipped" ;; esac
+if [ $artifacts = 1 ]; then
+  # Two FIFOs, not coproc: the script also runs on macOS's bash 3.2.
+  mkfifo "$H/mcp.in" "$H/mcp.out"
+  (cd "$R2" && exec "$BIN" mcp < "$H/mcp.in" > "$H/mcp.out" 2> "$H/mcp-server.err") &
+  mcp_pid=$!
+  exec 7> "$H/mcp.in" 8< "$H/mcp.out"
+  rpc_n=0
+  # One request as id rpc_n (its callers count, since a pipe runs this in a subshell); prints the answer with that id,
+  # skipping notifications. 60 s per line, never forever.
+  rpc() {
+    jq -cn --argjson id "$rpc_n" --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:$id,method:$m,params:$p}' >&7
+    while IFS= read -r -t 60 line <&8; do
+      [ "$(printf '%s' "$line" | jq -r '.id // empty' 2>/dev/null)" = "$rpc_n" ] && { printf '%s' "$line"; return 0; }
+    done
+    return 1
+  }
+  # A tool's text answer, parsed as JSON when it is JSON.
+  tool() { rpc_n=$((rpc_n + 1)); rpc tools/call "$(jq -cn --arg n "$1" --argjson a "$2" '{name:$n,arguments:$a}')" | jq -r '.result.content[0].text // (.error|tostring)'; }
+  rpc_n=1; rpc initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"staging-cli-e2e","version":"1"}}' > "$H/mcp-init.json"
+  printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&7
+  rpc_n=2; rpc tools/list '{}' > "$H/mcp-tools.json"
+  check "artifacts: the local MCP lists artifact.create and artifact.send" '[ "$(jq "[.result.tools[].name|select(.==\"artifact.create\" or .==\"artifact.send\")]|length" "$H/mcp-tools.json" 2>/dev/null)" = 2 ]'
+  tool artifact.create '{"title":"CLI e2e: one page","from":"staging-cli-e2e","files":[{"path":"index.html","text":"<!doctype html><title>e2e</title><h1>Made through the local MCP</h1>"}]}' > "$H/art-create.out"
+  art=$(jq -r '.id // empty' "$H/art-create.out" 2>/dev/null)
+  check "artifacts: create answers an id" '[ -n "$art" ]'
+  [ -n "$art" ] || info "artifacts: create said: $(head -c 300 "$H/art-create.out")"
+  if [ -n "$art" ]; then
+    tool artifact.send "$(jq -cn --arg id "$art" '{id:$id,from:"staging-cli-e2e",ask:"Does the e2e page read clearly?"}')" > "$H/art-send.out"
+    card=$(jq -r '.id // empty' "$H/art-send.out" 2>/dev/null); ws=$(jq -r '.workspace // empty' "$H/art-send.out" 2>/dev/null)
+    check "artifacts: send puts a card in Loop and names it" '[ -n "$card" ] && [ -n "$ws" ] && [ "$(jq -r .question_key "$H/art-send.out")" = "artifact:$art" ]'
+    [ -n "$card" ] || info "artifacts: send said: $(head -c 300 "$H/art-send.out")"
+    if [ -n "$card" ]; then
+      tool loop.answer "$(jq -cn --arg id "$card" --arg w "$ws" '{id:$id,workspace:$w,from:"staging-cli-e2e"}')" > "$H/art-answer.out"
+      check "artifacts: the agent reads its card back, open" 'grep -q "open" "$H/art-answer.out"'
+      info "artifacts: loop.answer said: $(head -c 200 "$H/art-answer.out" | tr '\n' ' ')"
+      tool loop.withdraw "$(jq -cn --arg id "$card" '{id:$id,from:"staging-cli-e2e"}')" > /dev/null
+    fi
+    tool artifact.delete "$(jq -cn --arg id "$art" '{id:$id}')" > "$H/art-delete.out"
+    check "artifacts: delete removes it" '! grep -qi "error\|refused" "$H/art-delete.out"'
+  fi
+  exec 7>&- 8<&-
+  kill "$mcp_pid" 2>/dev/null; wait "$mcp_pid" 2>/dev/null
+fi
+
 # 6. Sign out (A). That revokes the grant, so B's next refresh must fail too.
 "$BIN" logout > "$H/logout.out" 2>&1; rc=$?
 check "logout: exits 0" '[ $rc = 0 ]'
