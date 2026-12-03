@@ -4565,5 +4565,86 @@ body { background: #090d16; }
             ui_res.changed && !ui_out.contains("linear-gradient"),
             "identical inline grids across all switched siblings must be stripped: {ui_out}"
         );
+
+        // (e) Functional pseudo-class containing `[data-*]` (e.g. `.host:not([data-off]) .pane`)
+        //     must stay valid CSS after stripping dynamic state and keep switched layers protected.
+        let functional_prefix_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.host:not([data-off]) .pane { display: none; }
+.host:not([data-off]) .pane.active { display: block; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="host">
+    <div class="pane opt-solid active"></div>
+    <div class="pane opt-lines"></div>
+  </div>
+</body></html>"#;
+        let (fp_out, fp_res) =
+            process_source(functional_prefix_html, "func-prefix.html", "html", Some(&grid_only));
+        assert!(
+            !fp_res.changed,
+            "functional :not([data-off]) prefix on switched panes must keep layer protected: {fp_out}"
+        );
+
+        // (f) Mixed property + attribute switch (`p.hidden = true` + `selected.removeAttribute('hidden')`)
+        //     must be recognized as a two-way toggle.
+        let mixed_hidden_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="stage">
+    <div class="pane opt-solid"></div>
+    <div class="pane opt-lines" hidden></div>
+  </div>
+  <script>
+    function show(idx) {
+      const panes = document.querySelectorAll('.pane');
+      panes.forEach((p) => { p.hidden = true; });
+      panes[idx].removeAttribute('hidden');
+    }
+  </script>
+</body></html>"#;
+        let (mh_out, mh_res) =
+            process_source(mixed_hidden_html, "mixed-hidden.html", "html", Some(&grid_only));
+        assert!(
+            !mh_res.changed,
+            "mixed p.hidden = true + removeAttribute('hidden') switcher must protect layer: {mh_out}"
+        );
+
+        // (g) Two switched panes sharing the same inline gradient while their classes set
+        //     different stylesheet `background-size` values (16px vs 48px) are distinct choices
+        //     and must both stay protected.
+        let diff_size_inline_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.pane { display: none; }
+.pane.active { display: block; }
+.fine { background-size: 16px 16px; }
+.coarse { background-size: 48px 48px; }
+</style></head><body>
+  <div class="stage">
+    <div class="pane fine active" style="background-image: linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px);"></div>
+    <div class="pane coarse" style="background-image: linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px);"></div>
+  </div>
+</body></html>"#;
+        let (ds_out, ds_res) =
+            process_source(diff_size_inline_html, "diff-size-inline.html", "html", Some(&grid_only));
+        assert!(
+            !ds_res.changed,
+            "switched panes with same inline gradient but different stylesheet background-size must stay protected: {ds_out}"
+        );
     }
 }

@@ -7758,26 +7758,69 @@ fn css_rule_reveals_layer(rule: &CssRuleSpan) -> bool {
         || last_opacity.is_some_and(|o| o > 0.05)
 }
 
-/// Strip dynamic `:checked` and `[data-*]` state qualifiers from an ancestor/sibling
-/// selector prefix so static structural scopes (e.g. `.modal `, `.stage > `, `#pick-b ~ `)
-/// can be verified directly against the real DOM via `matching_ids_quiet`.
+/// Strip dynamic `:checked` and `[data-*]` state qualifiers (including functional
+/// pseudo-classes like `:not([data-off])` or `:has(:checked)` that wrap them) from
+/// an ancestor/sibling selector prefix so static structural scopes (e.g. `.modal `,
+/// `.host `, `.stage > `, `#pick-b ~ `) remain valid CSS for `matching_ids_quiet`.
 fn strip_dynamic_state_from_prefix(prefix: &str) -> String {
     let mut out = String::with_capacity(prefix.len());
     let bytes = prefix.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if prefix[i..].len() >= 8 && prefix.as_bytes()[i..i + 8].eq_ignore_ascii_case(b":checked") {
-            let after = i + 8;
-            if after >= bytes.len() || !is_ident_byte(bytes[after]) {
-                i = after;
-                continue;
+        if bytes[i] == b':' {
+            // Check `:checked` (bounded identifier).
+            if bytes.len() - i >= 8 && bytes[i..i + 8].eq_ignore_ascii_case(b":checked") {
+                let after = i + 8;
+                if after >= bytes.len() || !is_ident_byte(bytes[after]) {
+                    i = after;
+                    continue;
+                }
+            }
+            // Check functional pseudo-classes like `:not(...)`, `:is(...)`, `:where(...)`, `:has(...)`.
+            let mut end_name = i + 1;
+            while end_name < bytes.len() && is_ident_byte(bytes[end_name]) {
+                end_name += 1;
+            }
+            if end_name > i + 1 && bytes.get(end_name) == Some(&b'(') {
+                if let Some(inner) = extract_balanced_paren_inner(&prefix[end_name + 1..]) {
+                    let full_end = end_name + 1 + inner.len() + 1;
+                    let inner_lower = inner.to_ascii_lowercase();
+                    if inner_lower.contains("[data-") || inner_lower.contains(":checked") {
+                        i = full_end;
+                        continue;
+                    }
+                    out.push_str(&prefix[i..full_end]);
+                    i = full_end;
+                    continue;
+                }
             }
         }
-        if bytes[i] == b'[' && prefix[i..].len() >= 6 && prefix.as_bytes()[i..i + 6].eq_ignore_ascii_case(b"[data-") {
-            if let Some(close) = prefix[i..].find(']') {
-                i += close + 1;
-                continue;
+        if bytes[i] == b'[' && bytes.len() - i >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"[data-") {
+            let mut j = i + 6;
+            let mut in_quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if let Some(q) = in_quote {
+                    if b == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if b == q {
+                        in_quote = None;
+                    }
+                    j += 1;
+                    continue;
+                }
+                if b == b'"' || b == b'\'' {
+                    in_quote = Some(b);
+                } else if b == b']' {
+                    j += 1;
+                    break;
+                }
+                j += 1;
             }
+            i = j;
+            continue;
         }
         if let Some(ch) = prefix[i..].chars().next() {
             out.push(ch);
@@ -8472,18 +8515,32 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
         }
     }
 
-    // Track constant assignments per property/attribute so one-way constant writes
-    // (e.g. `setAttribute('aria-hidden', 'true')`) only count when paired with an
-    // opposite value or removal in the same script.
+    // Track constant assignments per canonical property/attribute key so one-way
+    // constant writes (e.g. `setAttribute('aria-hidden', 'true')`) only count when
+    // paired with an opposite value or matching removal in the same script, including
+    // mixed property/attribute pairs (`el.hidden = true` + `el.removeAttribute('hidden')`
+    // or `el.dataset.fooBar = 'on'` + `el.removeAttribute('data-foo-bar')`).
     let mut const_prop_writes: HashMap<String, Vec<(String, usize)>> = HashMap::new();
-    let mut removed_attrs: HashSet<String> = HashSet::new();
+    let mut removed_attrs: HashMap<String, Vec<usize>> = HashMap::new();
+    let camel_to_kebab = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len() + 4);
+        for ch in s.chars() {
+            if ch.is_ascii_uppercase() {
+                out.push('-');
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                out.push(ch.to_ascii_lowercase());
+            }
+        }
+        out
+    };
 
-    for needle in [
-        ".style.display",
-        ".style.opacity",
-        ".style.visibility",
-        ".hidden",
-        ".className",
+    for (needle, canonical_key) in [
+        (".style.display", "prop:.style.display"),
+        (".style.opacity", "prop:.style.opacity"),
+        (".style.visibility", "prop:.style.visibility"),
+        (".hidden", "attr:hidden"),
+        (".className", "attr:class"),
     ] {
         for (idx, _) in js.match_indices(needle) {
             let after = js[idx + needle.len()..].trim_start();
@@ -8491,7 +8548,7 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
                 let rhs = extract_js_assignment_rhs(&after[1..]);
                 if let Some(lit) = parse_js_constant_literal(rhs) {
                     const_prop_writes
-                        .entry(format!("prop:{needle}"))
+                        .entry(canonical_key.to_string())
                         .or_default()
                         .push((lit, idx));
                 } else if !rhs.is_empty() {
@@ -8506,7 +8563,7 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
             if let Some(attr) = parse_js_constant_literal(inner) {
                 let al = attr.to_ascii_lowercase();
                 if is_state_or_visibility_attr(&al) && !is_static_metadata_attr(&al) {
-                    removed_attrs.insert(al);
+                    removed_attrs.entry(al).or_default().push(idx);
                 }
             }
         }
@@ -8561,12 +8618,25 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
             .position(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'$')
             .unwrap_or(rest.len());
         let prop = &rest[..end];
+        if end == 0 {
+            continue;
+        }
+        let data_attr = format!("data-{}", camel_to_kebab(prop));
+        let before = js[..idx].trim_end();
+        if before.contains("delete ") {
+            // Check if `delete <ident>.dataset.<prop>` on the same statement.
+            let stmt_start = before.rfind([';', '\n', '{', '(', ',']).map_or(0, |p| p + 1);
+            if before[stmt_start..].trim_start().starts_with("delete ") {
+                removed_attrs.entry(data_attr.clone()).or_default().push(idx);
+                continue;
+            }
+        }
         let after = rest[end..].trim_start();
-        if end > 0 && after.starts_with('=') && !after.starts_with("==") {
+        if after.starts_with('=') && !after.starts_with("==") {
             let rhs = extract_js_assignment_rhs(&after[1..]);
             if let Some(lit) = parse_js_constant_literal(rhs) {
                 const_prop_writes
-                    .entry(format!("dataset:{}", prop.to_ascii_lowercase()))
+                    .entry(format!("attr:{data_attr}"))
                     .or_default()
                     .push((lit, idx));
             } else if !rhs.is_empty() {
@@ -8577,12 +8647,15 @@ fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
 
     for (key, writes) in const_prop_writes {
         let distinct_vals: HashSet<&str> = writes.iter().map(|(v, _)| v.as_str()).collect();
-        let has_matching_remove = key
+        let matching_removes = key
             .strip_prefix("attr:")
-            .is_some_and(|attr| removed_attrs.contains(attr));
-        if distinct_vals.len() >= 2 || has_matching_remove {
+            .and_then(|attr| removed_attrs.get(attr));
+        if distinct_vals.len() >= 2 || matching_removes.is_some() {
             for (_, idx) in writes {
                 offsets.push(idx);
+            }
+            if let Some(rem_idxs) = matching_removes {
+                offsets.extend(rem_idxs.iter().copied());
             }
         }
     }
@@ -8798,32 +8871,49 @@ fn inline_script_toggles_sibling_layers(
     false
 }
 
-/// Normalized fingerprint of an element's inline `background`/`background-image`
-/// (and paired `background-size`), used so identical inline grids applied uniformly
-/// across all sibling layers fail the strict-subset check just like shared CSS rules.
+/// Normalized fingerprint of an element's effective background settings (both its
+/// inline `background`/`background-image`/mask declarations AND its cascaded computed
+/// `StyleValues` for size, position, repeat, color, and mask), so identical inline
+/// grids fail the strict-subset check while siblings sharing an inline gradient with
+/// different stylesheet `background-size` / `background-color` / `mask-image` remain
+/// distinct choices.
 fn inline_background_fingerprint(el: &StaticElement<'_>) -> Option<String> {
     let style = el.get_attribute("style")?;
     let decls = crate::css_spans::parse_inline_decls_spanned(style, 0);
-    let mut bg: Option<String> = None;
-    let mut bg_size: Option<String> = None;
     let norm = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_ascii_lowercase()
     };
+    let mut inline_bg: Option<String> = None;
+    let mut inline_mask: Option<String> = None;
     for d in &decls {
         match d.prop_lower.as_str() {
-            "background" | "background-image" => bg = Some(norm(&d.value_raw)),
-            "background-size" => bg_size = Some(norm(&d.value_raw)),
+            "background" | "background-image" => inline_bg = Some(norm(&d.value_raw)),
+            "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => {
+                inline_mask = Some(norm(&d.value_raw));
+            }
             _ => {}
         }
     }
-    let bg = bg?;
-    match bg_size {
-        Some(sz) => Some(format!("{bg}|{sz}")),
-        None => Some(bg),
-    }
+    let inline_bg = inline_bg?;
+    let computed = el.style();
+    let eff = |prop: &str| norm(sv(computed, prop));
+    Some(format!(
+        "{inline_bg}|img={}|sz={}|pos={}|rep={}|col={}|org={}|clip={}|blend={}|imask={}|mask={}|wmask={}",
+        eff("backgroundImage"),
+        eff("backgroundSize"),
+        eff("backgroundPosition"),
+        eff("backgroundRepeat"),
+        eff("backgroundColor"),
+        eff("backgroundOrigin"),
+        eff("backgroundClip"),
+        eff("backgroundBlendMode"),
+        inline_mask.unwrap_or_default(),
+        eff("maskImage"),
+        eff("webkitMaskImage"),
+    ))
 }
 
 /// Structural selectable-variant guard (name-independent complement to
