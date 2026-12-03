@@ -129,4 +129,19 @@ fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
             .collect();
         assert!(hits.is_empty(), "{name} must not fire hero-eyebrow-chip: {hits:#?}");
     }
+
+    // Percentage and viewport widths are unknown without layout, so they must not
+    // suppress a valid pill that carries an explicit pill height (e.g. width:100% in a 300px wrapper).
+    for (name, width_css) in [("percent-width", "100%"), ("viewport-width", "50vw")] {
+        let html = format!(
+            r#"<!doctype html><html><head>
+            <style>.wrap{{width:300px;}}.pill{{display:inline-flex;align-items:center;width:{width_css};height:28px;border-radius:999px;border:1px solid #ccc;background:#f6f8fa;font-size:12px;font-weight:500;padding:4px 12px;}}h1{{font-size:48px;}}</style>
+            </head><body><main><div class="wrap"><div class="pill"><svg width="14" height="14"></svg>Built for modern platform teams</div></div><h1>Reproducible builds for every team</h1></main></body></html>"#
+        );
+        let hits: Vec<_> = detect_html_source(&html, Path::new("pct.html"), &DetectHtmlOptions::default())
+            .into_iter()
+            .filter(|f| f.antipattern == "hero-eyebrow-chip")
+            .collect();
+        assert_eq!(hits.len(), 1, "{name} pill must still fire hero-eyebrow-chip: {hits:#?}");
+    }
 }

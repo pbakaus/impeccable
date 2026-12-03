@@ -1844,13 +1844,39 @@ pub fn check_element_italic_serif(
 const STATIC_HERO_PILL_SKIP_SELECTOR: &str = "nav,form,table,thead,tbody,tfoot,figure,figcaption,ol,ul,li,header,footer,aside,article,a,button,[role=\"navigation\"],[role=\"button\"],[role=\"link\"],[role=\"listitem\"],[role=\"option\"],[aria-label*=\"breadcrumb\" i],[class*=\"breadcrumb\" i],[aria-hidden=\"true\"],[data-impeccable-allow-kickers]";
 const STATIC_HERO_PILL_FORBIDDEN_DESCENDANTS: &str = "a,button,[role=\"button\"],[role=\"link\"],img,picture,video,canvas";
 
+fn static_known_box_length_px(raw: Option<&str>, font_size: f64) -> Option<f64> {
+    let s = js::trim(raw?);
+    if s.is_empty() {
+        return None;
+    }
+    let unit_start = s.find(|c: char| c.is_ascii_alphabetic() || c == '%')?;
+    let (num_part, unit_part) = s.split_at(unit_start);
+    let num: f64 = num_part.trim().parse().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let px = match unit_part.to_ascii_lowercase().as_str() {
+        "px" => num,
+        "rem" => num * 16.0,
+        "em" => num * font_size,
+        "pt" => num * (96.0 / 72.0),
+        "pc" => num * 16.0,
+        "in" => num * 96.0,
+        "cm" => num * (96.0 / 2.54),
+        "mm" => num * (96.0 / 25.4),
+        "q" => num * (96.0 / 101.6),
+        _ => return None,
+    };
+    (px.is_finite() && px > 0.0).then_some(px)
+}
+
 fn static_has_pill_chrome(el: &StaticElement<'_>) -> bool {
     let style = el.style();
     let fs = resolve_font_size_px(el).unwrap_or(16.0);
-    let decl_h = resolve_length_px(sv_opt(style, "height"), fs).filter(|&n| n > 0.0);
-    let decl_min_h = resolve_length_px(sv_opt(style, "minHeight"), fs).filter(|&n| n > 0.0);
-    let decl_w = resolve_length_px(sv_opt(style, "width"), fs).filter(|&n| n > 0.0);
-    let decl_min_w = resolve_length_px(sv_opt(style, "minWidth"), fs).filter(|&n| n > 0.0);
+    let decl_h = static_known_box_length_px(sv_opt(style, "height"), fs);
+    let decl_min_h = static_known_box_length_px(sv_opt(style, "minHeight"), fs);
+    let decl_w = static_known_box_length_px(sv_opt(style, "width"), fs);
+    let decl_min_w = static_known_box_length_px(sv_opt(style, "minWidth"), fs);
     if decl_h.is_some_and(|h| !(14.0..=48.0).contains(&h)) {
         return false;
     }
