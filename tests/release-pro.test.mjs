@@ -14,7 +14,7 @@ const enc = (s) => Buffer.from(s).toString('base64');
 const manifest = (sha) => ({ content: enc(`impeccable = { git = "https://github.com/pbakaus/impeccable", rev = "${sha}" }\n`) });
 
 /** A fake pristine. `opts` shape the bump PR, its checks and the Pro runs. */
-function fakePristine({ mainPins = OLD, draft = false, files = ['rules/Cargo.toml', 'rules/Cargo.lock', 'src/engine/pkg/engine_bg.wasm'], checks = 'success', pro = { staging: 'success', production: 'success' } } = {}) {
+function fakePristine({ mergeQueue = false, publishJob = 'success', mainPins = OLD, draft = false, files = ['rules/Cargo.toml', 'rules/Cargo.lock', 'src/engine/pkg/engine_bg.wasm'], checks = 'success', pro = { staging: 'success', production: 'success' } } = {}) {
   const state = { main: mainPins, pr: null, calls: [], runs: [], nextRun: 100 };
   const api = async (method, route, body) => {
     state.calls.push(`${method} ${route.split('?')[0]}`);
@@ -27,13 +27,27 @@ function fakePristine({ mainPins = OLD, draft = false, files = ['rules/Cargo.tom
     }
     if (method === 'POST' && route.endsWith('/engine-bump.yml/dispatches')) {
       assert.equal(body.inputs.rev, SHA);
-      state.pr = { number: 42, draft, head: { sha: 'c'.repeat(40) } };
+      state.bumpInputs = body.inputs;
+      state.pr = { number: 42, node_id: 'PR_42', draft, head: { sha: 'c'.repeat(40) } };
       return null;
+    }
+    if (method === 'GET' && route.endsWith('/pulls/42')) return { ...state.pr, state: state.merged ? 'closed' : 'open', merged: !!state.merged };
+    if (method === 'POST' && route === '/graphql') {
+      assert.equal(body.variables.id, 'PR_42');
+      state.enqueued = true;
+      state.merged = true;
+      state.main = SHA;
+      return { data: {} };
     }
     if (method === 'GET' && route.includes('/pulls?')) return state.pr ? [state.pr] : [];
     if (method === 'GET' && route.endsWith('/pulls/42/files?per_page=100')) return files.map((filename) => ({ filename }));
     if (method === 'GET' && route.includes('/check-runs')) return { check_runs: [{ name: 'test', status: 'completed', conclusion: checks }] };
     if (method === 'PUT' && route.endsWith('/pulls/42/merge')) {
+      if (mergeQueue) {
+        const e = new Error('GitHub PUT merge: 405 {"message":"Changes must be made through the merge queue"}');
+        e.status = 405;
+        throw e;
+      }
       assert.equal(body.merge_method, 'merge');
       state.merged = true;
       state.main = SHA;
@@ -46,6 +60,8 @@ function fakePristine({ mainPins = OLD, draft = false, files = ['rules/Cargo.tom
       state.runs.push({ id: state.nextRun++, target: body.inputs.target, conclusion });
       return null;
     }
+    const jobs = route.match(/\/actions\/runs\/(\d+)\/jobs/);
+    if (method === 'GET' && jobs) return { jobs: [{ name: 'resolve', conclusion: 'success' }, { name: 'publish', conclusion: publishJob }] };
     const run = route.match(/\/actions\/runs\/(\d+)$/);
     if (method === 'GET' && run) {
       const r = state.runs.find((x) => x.id === Number(run[1]));
@@ -98,6 +114,19 @@ describe('release pro step', () => {
     const { api, state } = fakePristine({ mainPins: SHA, pro: { staging: 'failure', production: 'success' } });
     await assert.rejects(releasePro(api, { engine: '4.14.0', sha: SHA, ...quick }), /staging Pro release failed/);
     assert.deepEqual(state.runs.map((r) => r.target), ['staging']);
+  });
+
+  it('enqueues in the merge queue when a direct merge is refused, and passes the ticket to the bump', async () => {
+    const { api, state } = fakePristine({ mergeQueue: true });
+    await releasePro(api, { engine: '4.14.0', sha: SHA, ticket: 'REN-2897', ...quick });
+    assert.equal(state.enqueued, true);
+    assert.equal(state.bumpInputs.ticket, 'REN-2897');
+    assert.deepEqual(state.runs.map((r) => r.target), ['staging', 'production']);
+  });
+
+  it('a successful run without a successful publish job does not count', async () => {
+    const { api } = fakePristine({ mainPins: SHA, publishJob: 'skipped' });
+    await assert.rejects(releasePro(api, { engine: '4.14.0', sha: SHA, ...quick }), /no successful publish job/);
   });
 
   it('the bump file pattern matches what engine:bump writes, and nothing else', () => {

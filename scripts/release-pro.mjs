@@ -19,8 +19,9 @@
  *    engine-v<engine>, so the order holds on both sides.
  *
  * The Pro manifest itself (api.impeccable.style/cli/v1/manifest) answers only
- * a signed-in Pro account, so the gate is those runs' success: each publishes
- * every target's manifest or fails.
+ * a signed-in Pro account, so the gate is each run's success and its publish
+ * job's success, which uploads all five targets (pristine-accounts, REN-2844).
+ * pristine merges through a merge queue, so the bump PR is enqueued.
  */
 
 import path from 'node:path';
@@ -90,6 +91,29 @@ export async function checksState(api, headSha) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Merges `pr` in `repo`, through its merge queue when it has one (pristine
+ * merges only that way), and waits until GitHub reports it merged. A merge
+ * the repository's rules refuse stops for a person.
+ */
+export async function mergeOrEnqueue(api, repo, pr, { log = console.log, sleep, now, minutes = 1 } = {}) {
+  try {
+    await api('PUT', `/repos/${repo}/pulls/${pr.number}/merge`, { merge_method: 'merge', sha: pr.head.sha });
+  } catch (e) {
+    if (e.status !== 405 && e.status !== 422) throw e;
+    if (!/merge queue/i.test(e.message)) throw new NeedsPerson(`${repo}#${pr.number} can't be merged by the release app: ${e.message}`);
+    const res = await api('POST', '/graphql', { query: 'mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }', variables: { id: pr.node_id } });
+    if (res?.errors?.length) throw new NeedsPerson(`${repo}#${pr.number} couldn't join the merge queue: ${res.errors.map((x) => x.message).join('; ')}`);
+    log(`→ ${repo}#${pr.number} is in the merge queue`);
+  }
+  await until(`${repo}#${pr.number} to merge`, async () => {
+    const cur = await api('GET', `/repos/${repo}/pulls/${pr.number}`);
+    if (cur.state === 'closed' && !cur.merged) throw new NeedsPerson(`${repo}#${pr.number} was closed without merging`);
+    return cur.merged;
+  }, { timeoutMs: 90 * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
+  log(`✓ merged ${repo}#${pr.number}`);
+}
+
 /** Polls `probe` until it returns a value, or throws after `timeoutMs`. */
 export async function until(what, probe, { timeoutMs, everyMs, sleep = wait, now = Date.now }) {
   const end = now() + timeoutMs;
@@ -102,12 +126,14 @@ export async function until(what, probe, { timeoutMs, everyMs, sleep = wait, now
 }
 
 /** Step 1: pristine main pins `sha`. */
-export async function pinEngine(api, sha, { log = console.log, sleep, now, minutes = 1 } = {}) {
+export async function pinEngine(api, sha, { ticket, log = console.log, sleep, now, minutes = 1 } = {}) {
   if (await pins(api, 'main', sha)) {
     log(`✓ pristine main already pins ${sha}`);
     return;
   }
-  await api('POST', `/repos/${PRISTINE}/actions/workflows/engine-bump.yml/dispatches`, { ref: 'main', inputs: { rev: sha } });
+  // The ticket names Paul's release decision, which pristine's decision-trace
+  // check requires of every PR (REN-2151); engine-bump.yml puts it in the body.
+  await api('POST', `/repos/${PRISTINE}/actions/workflows/engine-bump.yml/dispatches`, { ref: 'main', inputs: { rev: sha, ...(ticket ? { ticket } : {}) } });
   log(`→ dispatched pristine engine-bump.yml rev=${sha}`);
   const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
   const pr = await until('the engine bump PR', async () => {
@@ -122,8 +148,7 @@ export async function pinEngine(api, sha, { log = console.log, sleep, now, minut
     return s === 'pending' ? null : s;
   }, opts(120));
   if (state !== 'success') throw new NeedsPerson(`pristine#${pr.number}: ${state}`);
-  await api('PUT', `/repos/${PRISTINE}/pulls/${pr.number}/merge`, { merge_method: 'merge', sha: pr.head.sha });
-  log(`✓ merged pristine#${pr.number}`);
+  await mergeOrEnqueue(api, PRISTINE, pr, { log, sleep, now, minutes });
   await until(`pristine main to pin ${sha}`, () => pins(api, 'main', sha), opts(15));
   log(`✓ pristine main pins ${sha}`);
 }
@@ -145,12 +170,17 @@ export async function proRelease(api, engine, target, { log = console.log, sleep
     return r.status === 'completed' ? r : null;
   }, opts(150));
   if (run.conclusion !== 'success') throw new Error(`pristine's ${target} Pro release failed: ${run.html_url}`);
+  // Its publish job uploads all five targets, so its success is every target
+  // existing (what pristine's launch-check cli-pro-build verifies).
+  const { jobs } = await api('GET', `/repos/${PRISTINE}/actions/runs/${id}/jobs?per_page=100`);
+  const publish = jobs.find((j) => j.name === 'publish');
+  if (!publish || publish.conclusion !== 'success') throw new Error(`pristine's ${target} Pro release has no successful publish job: ${run.html_url}`);
   log(`✓ Pro build for ${engine} published to ${target}: ${run.html_url}`);
   return run;
 }
 
-export async function releasePro(api, { engine, sha, log, sleep, now, minutes } = {}) {
-  await pinEngine(api, sha, { log, sleep, now, minutes });
+export async function releasePro(api, { engine, sha, ticket, log, sleep, now, minutes } = {}) {
+  await pinEngine(api, sha, { ticket, log, sleep, now, minutes });
   // Concurrency keeps one release per bucket at a time, so staging then production, in order.
   for (const target of ['staging', 'production']) await proRelease(api, engine, target, { log, sleep, now, minutes });
 }
@@ -162,9 +192,11 @@ async function main(argv) {
   };
   const engine = value('--engine');
   const sha = value('--sha');
+  const ticket = value('--ticket');
+  if (ticket !== undefined && !/^REN-\d+$/.test(ticket)) throw new Error('--ticket must be a REN id');
   if (!/^\d+\.\d+\.\d+$/.test(engine ?? '') || !/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('usage: release-pro.mjs --engine X.Y.Z --sha <40-hex commit>');
   if (!process.env.GH_TOKEN) throw new Error('GH_TOKEN must be the impeccable-release app token for renaissance-geek-inc/pristine');
-  await releasePro(github(process.env.GH_TOKEN), { engine, sha });
+  await releasePro(github(process.env.GH_TOKEN), { engine, sha, ticket });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
