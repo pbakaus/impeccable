@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+/**
+ * The release gates as one script (REN-2842): what must hold before anything
+ * is tagged, signed or published. The release workflow's `gates` job runs it,
+ * and scripts/release.mjs imports the checks it shares.
+ *
+ *   node scripts/release-gates.mjs --version 4.14.0 [--channel beta] [--json]
+ *
+ * Every gate runs, even after one fails, so a single run lists everything to
+ * fix (the release approval page shows this summary). Exits 1 when any gate
+ * fails. Network gates (tags on origin, main's state) use git only.
+ *
+ * Gates:
+ *   versions     every version field names --version: the skill and
+ *                marketplace manifests, package.json and its platform pins,
+ *                ENGINE_VERSION and the Cargo workspace (one version, REN-2842)
+ *   lock         Cargo.lock matches the workspace manifests
+ *   pro-keyring  scripts/cli-pro-release-keys.json holds only usable keys
+ *   changelog    an entry for the version exists (skill and CLI labels)
+ *   tags         engine-v, skill-v and cli-v<version> are free locally and on origin
+ *   branch       beta only: on a release/… branch that has not reached main,
+ *                with publishConfig.tag beta (REN-2897)
+ *   signed-out   no shipped skill text offers sign-in, an account or Pro to a
+ *                signed-out user unless an engine line gates it (CLAUDE.md
+ *                "Launch flags")
+ */
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const pass = (detail) => ({ ok: true, detail });
+const refuse = (detail) => ({ ok: false, detail });
+
+function readJson(root, rel) {
+  return JSON.parse(readFileSync(path.join(root, rel), 'utf8'));
+}
+
+function git(root, args) {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+/** The Cargo workspace version, from [workspace.package] (what the binary reports). */
+export function workspaceVersion(root) {
+  const toml = readFileSync(path.join(root, 'Cargo.toml'), 'utf8');
+  const section = toml.match(/^\[workspace\.package\]([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? '';
+  return section.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? null;
+}
+
+export function versionsGate(root, version) {
+  const found = [];
+  const add = (where, value) => found.push([where, value ?? '(missing)']);
+  try { add('.claude-plugin/plugin.json', readJson(root, '.claude-plugin/plugin.json').version); } catch { add('.claude-plugin/plugin.json'); }
+  try { add('.claude-plugin/marketplace.json', readJson(root, '.claude-plugin/marketplace.json').plugins?.[0]?.version); } catch { add('.claude-plugin/marketplace.json'); }
+  let pkg = {};
+  try { pkg = readJson(root, 'package.json'); add('package.json', pkg.version); } catch { add('package.json'); }
+  for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+    if (name.startsWith('@impeccable/cli-')) add(`package.json optionalDependencies ${name}`, String(range).replace(/^[^\d]*/, ''));
+  }
+  try { add('ENGINE_VERSION', readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim()); } catch { add('ENGINE_VERSION'); }
+  if (existsSync(path.join(root, 'Cargo.toml'))) add('Cargo.toml [workspace.package]', workspaceVersion(root));
+  const wrong = found.filter(([, v]) => v !== version);
+  return wrong.length
+    ? refuse(`expected ${version} everywhere; ${wrong.map(([w, v]) => `${w} says ${v}`).join('; ')}`)
+    : pass(`${found.length} version fields say ${version}`);
+}
+
+/**
+ * Cargo.lock agrees with the manifests. Only cargo's refusal to rewrite the
+ * lock reads as stale; any other failure is reported as cargo said it.
+ * `cargo` is injectable for tests.
+ */
+export function lockGate(root, { cargo = 'cargo' } = {}) {
+  if (!existsSync(path.join(root, 'Cargo.toml'))) return pass('no Cargo workspace here');
+  try {
+    execFileSync(cargo, ['metadata', '--locked', '--format-version', '1'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+    return pass('Cargo.lock is current');
+  } catch (error) {
+    const said = String(error.stderr ?? error.message ?? '').trim();
+    if (/--locked was passed/.test(said)) {
+      return refuse('Cargo.lock does not match the workspace manifests. Run `cargo update -w --offline`, commit Cargo.lock, then retry.');
+    }
+    return refuse(`could not check Cargo.lock (cargo metadata --locked failed):\n${said || 'no output'}`);
+  }
+}
+
+/**
+ * The engine compiles in scripts/cli-pro-release-keys.json and rejects the
+ * whole file when any entry is malformed, so every entry must be valid.
+ */
+export function proKeyringGate(root) {
+  let keys;
+  try {
+    keys = readJson(root, 'scripts/cli-pro-release-keys.json');
+  } catch {
+    keys = null;
+  }
+  const entries = keys && typeof keys === 'object' && !Array.isArray(keys) ? Object.entries(keys) : [];
+  const bad = entries.filter(([id, hex]) => !id || typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex));
+  if (!entries.length || bad.length) {
+    return refuse(`scripts/cli-pro-release-keys.json holds no Pro release key the engine can use (each id must map to 64 lowercase hex${bad.length ? `; invalid: ${bad.map(([id]) => JSON.stringify(id)).join(', ')}` : ''}). The engine refuses the whole file when any entry is malformed, so this engine would ship with Pro dispatch off for everyone.`);
+  }
+  return pass(`${entries.length} Pro release key(s)`);
+}
+
+/** The changelog source: this repo's, else the sibling impeccable-site checkout. */
+export function changelogPath(root) {
+  const candidates = [
+    path.join(root, 'site/pages/changelog.astro'),
+    path.join(root, '..', 'impeccable-site', 'site/pages/changelog.astro'),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+export function changelogGate(root, version) {
+  const file = changelogPath(root);
+  if (!file) return refuse('no changelog found (site/pages/changelog.astro here or in ../impeccable-site)');
+  const html = readFileSync(file, 'utf8');
+  const missing = [`v${version}`, `CLI v${version}`].filter((label) => !html.includes(`<span class="cf-version">${label}</span>`));
+  return missing.length
+    ? refuse(`no changelog entry labelled ${missing.map((m) => `"${m}"`).join(' or ')} in ${path.relative(root, file)}`)
+    : pass(`skill and CLI entries for ${version}`);
+}
+
+export function tagsGate(root, version) {
+  const tags = ['engine-v', 'skill-v', 'cli-v'].map((p) => `${p}${version}`);
+  const taken = [];
+  for (const tag of tags) {
+    try {
+      git(root, ['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
+      taken.push(`${tag} (local)`);
+    } catch {}
+  }
+  let remote = '';
+  try {
+    remote = git(root, ['ls-remote', '--tags', 'origin']);
+  } catch {
+    return refuse('could not list origin\'s tags');
+  }
+  for (const tag of tags) if (remote.split('\n').some((l) => l.endsWith(`refs/tags/${tag}`))) taken.push(`${tag} (origin)`);
+  return taken.length ? refuse(`already tagged: ${taken.join(', ')}`) : pass(`${tags.join(', ')} are free`);
+}
+
+/** Beta releases run from an unmerged release/… branch (REN-2897). */
+export function branchGate(root, version) {
+  const problems = [];
+  const branch = git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!branch.startsWith('release/')) problems.push(`on ${branch}, not a release/… branch`);
+  try {
+    git(root, ['fetch', '-q', 'origin', 'main']);
+    let onMain = false;
+    try {
+      git(root, ['merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD']);
+      onMain = true;
+    } catch {}
+    if (onMain) problems.push('HEAD is already on main, so stable already has these copies');
+    let mainVersion;
+    try {
+      mainVersion = JSON.parse(git(root, ['show', 'FETCH_HEAD:.claude-plugin/plugin.json'])).version;
+    } catch {}
+    if (mainVersion === version) problems.push(`main's plugin.json already says ${version}`);
+  } catch {
+    problems.push('could not fetch origin/main');
+  }
+  let tag;
+  try {
+    tag = readJson(root, 'package.json').publishConfig?.tag;
+  } catch {}
+  if (tag !== 'beta') problems.push('package.json needs "publishConfig": {"tag": "beta"} so npm publish cannot move latest');
+  return problems.length ? refuse(problems.join('; ')) : pass(`${branch} is unmerged and publishes to npm beta`);
+}
+
+// Wording that offers an Impeccable sign-in, account or Pro (not advice about
+// sign-in screens in the person's own app). Outside code spans, a paragraph
+// holding it must also name a backticked engine directive
+// (`ACCOUNT: not signed in`), the only way skill text can key on the
+// server-side launch flag; or be listed, with its reason, in
+// scripts/release-signed-out-allowlist.json. Inside a code span it quotes
+// engine output, which the engine gates itself.
+const OFFER = /\bimpeccable (?:login|logout|whoami)\b|\bsign(?:s|ed|ing)?[ -]?(?:in|up)\b(?=[^.\n]{0,60}\bImpeccable\b)|\b(?:to|into|with) Impeccable\b(?=[^.\n]{0,20}\bsign)|\bImpeccable (?:Pro|account)\b|\byour Impeccable (?:account|plan|subscription)\b|\bPro (?:plan|account|tier|subscription)\b/i;
+const ENGINE_LINE = /`[A-Z][A-Z_]{2,}:[^`]*`/;
+const CODE_SPAN = /`[^`\n]*`/g;
+
+function markdownFiles(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const name of readdirSync(d)) {
+      const p = path.join(d, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (name.endsWith('.md')) out.push(p);
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return out.sort();
+}
+
+/** Blank-line-separated paragraphs with the 1-based line each starts on. */
+export function paragraphs(text) {
+  const out = [];
+  let current = null;
+  text.split('\n').forEach((line, i) => {
+    if (line.trim() === '') {
+      current = null;
+    } else if (current) {
+      current.text += `\n${line}`;
+    } else {
+      current = { start: i + 1, text: line };
+      out.push(current);
+    }
+  });
+  return out;
+}
+
+export function signedOutGate(root) {
+  let allow = {};
+  try {
+    allow = readJson(root, 'scripts/release-signed-out-allowlist.json');
+  } catch {}
+  const findings = [];
+  const files = [...markdownFiles(path.join(root, 'skill')), ...['README.md', 'README.npm.md'].map((f) => path.join(root, f)).filter(existsSync)];
+  for (const file of files) {
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    for (const { start, text } of paragraphs(readFileSync(file, 'utf8'))) {
+      // Same length, so match positions still map to lines.
+      const prose = text.replace(CODE_SPAN, (m) => ' '.repeat(m.length));
+      const hit = prose.match(OFFER);
+      if (hit && !ENGINE_LINE.test(text)) {
+        const at = start + text.slice(0, hit.index).split('\n').length - 1;
+        const key = `${rel}: ${hit[0]}`;
+        if (!Object.hasOwn(allow, key)) findings.push(`${rel}:${at} "${hit[0]}"`);
+      }
+    }
+  }
+  return findings.length
+    ? refuse(`shipped text offers sign-in, an account or Pro with no engine line gating it: ${findings.join(', ')}. Key it on a directive the engine prints only when sign-in is open, or add "<file>: <phrase>" with a reason to scripts/release-signed-out-allowlist.json.`)
+    : pass(`${files.length} files scanned`);
+}
+
+/** Runs every gate; returns [{ id, ok, detail }]. */
+export function runGates(root, { version, channel = 'stable', cargo } = {}) {
+  const gates = [
+    ['versions', () => versionsGate(root, version)],
+    ['lock', () => lockGate(root, { cargo })],
+    ['pro-keyring', () => proKeyringGate(root)],
+    ['changelog', () => changelogGate(root, version)],
+    ['tags', () => tagsGate(root, version)],
+    ...(channel === 'beta' ? [['branch', () => branchGate(root, version)]] : []),
+    ['signed-out', () => signedOutGate(root)],
+  ];
+  return gates.map(([id, gate]) => {
+    try {
+      return { id, ...gate() };
+    } catch (error) {
+      return { id, ok: false, detail: `the gate itself failed: ${error.message}` };
+    }
+  });
+}
+
+function main(argv) {
+  const value = (name) => {
+    const i = argv.findIndex((a) => a === name || a.startsWith(`${name}=`));
+    if (i === -1) return undefined;
+    return argv[i].includes('=') ? argv[i].split('=').slice(1).join('=') : argv[i + 1];
+  };
+  const version = value('--version');
+  const channel = value('--channel') ?? 'stable';
+  if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+    console.error('usage: release-gates.mjs --version X.Y.Z [--channel beta] [--json]');
+    return 2;
+  }
+  if (!['stable', 'beta'].includes(channel)) {
+    console.error(`unknown channel ${JSON.stringify(channel)}; use beta or leave it out`);
+    return 2;
+  }
+  const results = runGates(ROOT, { version, channel });
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
+  } else {
+    for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.id}: ${r.detail}`);
+  }
+  return results.every((r) => r.ok) ? 0 : 1;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exit(main(process.argv.slice(2)));
+}
