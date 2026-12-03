@@ -53,6 +53,11 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
         run_inner(&["install".into()], &io, "", "windows").unwrap_err(),
         "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
     );
+    // Catches (REN-2886) `loop connect` and `loop status` off macOS stopping at "only available on macOS" with no way on.
+    for verb in [vec!["connect"], vec!["connect", "--agent", "codex"], vec!["status"]] {
+        let args: Vec<String> = verb.iter().map(|s| s.to_string()).collect();
+        assert!(run_inner(&args, &io, "", "linux").unwrap_err().contains("loop connect --mcp-only"), "{verb:?}");
+    }
     let _ = fs::remove_dir_all(home);
 }
 
