@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hero Eyebrow Sentence-Case Pill — Should Flag vs Should Pass</title>
+  <style>
+    /* Two-column fixture with explicit pixel dimensions and unique <h1> text per
+       case. Exercises REN-2693: sentence-case pill chips with a leading icon or
+       status dot directly above a hero <h1> (derived from critique-bench h45)
+       versus announcement links, breadcrumb/nav chips, badges not above the
+       heading, dated meta pills, iconless category pills, and body-sized h1s. */
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 16px;
+      line-height: 24px;
+      background: #ffffff;
+      color: #111827;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 600px 600px;
+      gap: 32px;
+      width: 1232px;
+      margin: 0 auto;
+    }
+    .col {
+      width: 600px;
+      padding: 20px;
+      border: 1px solid #d8dee4;
+      background: #ffffff;
+    }
+    .col-label {
+      margin: 0 0 16px;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 700;
+      color: #4b5563;
+    }
+    .case {
+      width: 558px;
+      min-height: 140px;
+      margin: 0 0 24px;
+      padding: 20px;
+      border: 1px solid #e5e7eb;
+      background: #ffffff;
+    }
+    .case h1 {
+      margin: 0 0 10px;
+      font-size: 48px;
+      line-height: 54px;
+      font-weight: 700;
+      color: #111827;
+    }
+    .case h1.h45-scale {
+      font-size: 42px;
+      line-height: 48px;
+    }
+    .case h1.hero-lg {
+      font-size: 60px;
+      line-height: 66px;
+    }
+    .case h1.hero-md {
+      font-size: 54px;
+      line-height: 60px;
+    }
+    .case h1.hero-mobile {
+      font-size: 32px;
+      line-height: 38px;
+    }
+    .case h1.compact-h1 {
+      font-size: 24px;
+      line-height: 30px;
+    }
+    .case p.desc {
+      margin: 0;
+      font-size: 14px;
+      line-height: 20px;
+      color: #4b5563;
+    }
+    .team-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid #d8dee4;
+      background: #f6f8fa;
+      color: #4b5563;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      margin: 0 0 14px;
+    }
+    .team-pill svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      color: #1d4ed8;
+    }
+    .dot-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #334155;
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      margin: 0 0 14px;
+    }
+    .dot-pill .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #10b981;
+      flex: none;
+    }
+    .span-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 30px;
+      padding: 4px 14px;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #3730a3;
+      margin: 0 0 14px;
+    }
+    .span-pill svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+    .span-pill span {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+    }
+    .pill-wrap {
+      margin: 0 0 14px;
+    }
+    .pill-wrap .dot-pill {
+      margin: 0;
+    }
+    .ann-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid #d8dee4;
+      background: #f6f8fa;
+      color: #1d4ed8;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      text-decoration: none;
+      margin: 0 0 14px;
+    }
+    .ann-pill svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+    .plain-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid #d8dee4;
+      background: #f6f8fa;
+      color: #4b5563;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      margin: 0 0 14px;
+    }
+    .beside-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      width: 516px;
+    }
+    .beside-row .team-pill {
+      margin: 0;
+      flex: none;
+    }
+    .beside-row h1 {
+      margin: 0;
+      font-size: 36px;
+      line-height: 42px;
+    }
+    .trailing-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 28px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid #d8dee4;
+      background: #f6f8fa;
+      color: #4b5563;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      margin: 0 0 14px;
+    }
+    .trailing-pill svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+    .site-nav {
+      display: flex;
+      gap: 16px;
+      width: 1232px;
+      margin: 0 auto 16px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    .site-nav a {
+      color: #374151;
+      text-decoration: none;
+    }
+    .crumb {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 18px;
+      color: #6b7280;
+    }
+    .crumb a {
+      color: #4b5563;
+      text-decoration: none;
+    }
+    .byline {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 18px;
+      color: #6b7280;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="/">InventorySprint</a>
+      <a href="/blog">Blog</a>
+      <a href="/kennisbank">Kennisbank</a>
+    </nav>
+  </header>
+  <main>
+    <section class="col" aria-label="Should flag">
+      <div class="col-label">Should flag</div>
+
+      <section class="case">
+        <div class="team-pill" id="flag-h45-pill"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>Built for modern platform teams</div>
+        <h1 class="h45-scale">Reproducible builds that finish before your tests start</h1>
+        <p class="desc">Exact h45 bench shape: 12px font-medium sentence-case pill with sparkle SVG directly above a 42px hero h1.</p>
+      </section>
+
+      <section class="case">
+        <span class="dot-pill" id="flag-dot-pill"><span class="dot" aria-hidden="true"></span>Now in public beta</span>
+        <h1 class="hero-lg">Build your data infrastructure with confidence</h1>
+        <p class="desc">Sentence-case pill with a leading status dot above a 60px hero h1.</p>
+      </section>
+
+      <section class="case">
+        <div class="span-pill" id="flag-nested-span-pill"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg><span>Independent verification for coding agents</span></div>
+        <h1>Knowledge that compounds across every review</h1>
+        <p class="desc">Sentence-case pill whose text lives in a child span beside a leading SVG icon.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="flag-mobile-pill"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>Free forever, no signup required</div>
+        <h1 class="hero-mobile">Ship deterministic release artifacts anywhere</h1>
+        <p class="desc">Same sentence-case icon pill above a mobile-scale 32px hero h1.</p>
+      </section>
+
+      <section class="case">
+        <div class="pill-wrap" id="flag-wrapped-pill"><span class="dot-pill" id="flag-wrapped-pill-inner"><span class="dot" aria-hidden="true"></span><span>Open source release orchestration</span></span></div>
+        <h1 class="hero-md">Deploy every service from a single manifest</h1>
+        <p class="desc">Sentence-case icon pill inside a single-child spacing wrapper above a 54px hero h1.</p>
+      </section>
+    </section>
+
+    <section class="col" aria-label="Should pass">
+      <div class="col-label">Should pass</div>
+
+      <section class="case">
+        <a class="ann-pill" id="pass-announcement-link" href="#release"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>New: Managed runners 2.0 →</a>
+        <h1>Announcement Link Pill Passes</h1>
+        <p class="desc">Interactive link announcement pill pointing to a changelog or release post.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-announcement-prefix"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>New: Shared build cache is live</div>
+        <h1>Non-Link Announcement Prefix Passes</h1>
+        <p class="desc">Non-link "New: ..." release announcement chip above a hero.</p>
+      </section>
+
+      <section class="case">
+        <div class="trailing-pill" id="pass-trailing-arrow">Read the v3 architecture guide<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></div>
+        <h1>Trailing Icon Cue Pill Passes</h1>
+        <p class="desc">Pill with a trailing arrow icon rather than a leading decorative eyebrow icon.</p>
+      </section>
+
+      <section class="case">
+        <nav aria-label="Breadcrumb"><span class="team-pill" id="pass-nav-chip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12h18"/></svg>Docs / Guides / Releases</span></nav>
+        <h1>Nav Breadcrumb Chip Passes</h1>
+        <p class="desc">Navigation breadcrumb chip inside a nav landmark.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-breadcrumb-path"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12h18"/></svg>Docs / Build Cache</div>
+        <h1>Path Separator Breadcrumb Passes</h1>
+        <p class="desc">Breadcrumb path outside a nav wrapper.</p>
+      </section>
+
+      <section class="case">
+        <div class="beside-row">
+          <div class="team-pill" id="pass-beside-badge"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>Platform release</div>
+          <h1>Badge Beside Heading Passes</h1>
+        </div>
+        <p class="desc">Badge placed beside the heading rather than above it.</p>
+      </section>
+
+      <section class="case">
+        <h1>Badge Below Heading Passes</h1>
+        <div class="team-pill" id="pass-below-badge"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>Built for platform teams</div>
+        <p class="desc">Badge placed below the heading rather than above it.</p>
+      </section>
+
+      <section class="case">
+        <div class="plain-pill" id="pass-plain-pill">Engineering</div>
+        <h1 class="h45-scale">Iconless Category Pill Passes</h1>
+        <p class="desc">Plain category pill without a leading icon or tracked caps.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-dated-meta"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/></svg>September 2026 · Changelog</div>
+        <h1>Dated Meta Pill Passes</h1>
+        <p class="desc">Dated editorial metadata pill carrying a year.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-compact-h1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>Workspace settings</div>
+        <h1 class="compact-h1">Compact Body Heading Passes</h1>
+        <p class="desc">Compact 24px product heading below hero scale.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-img-pill"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Crect width='14' height='14' fill='%23ff6600'/%3E%3C/svg%3E" width="14" height="14" alt="">Backed by Y Combinator</div>
+        <h1>Investor Logo Pill Passes</h1>
+        <p class="desc">Partner or investor logo pill using an img mark rather than a decorative icon.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-blog-post-byline"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>InventorySprint Blog</div>
+        <h1>Why Online Arbitrage Sellers Need Smarter Repricing</h1>
+        <p class="byline"><time datetime="2026-09-12">Sep 12, 2026</time> · 6 min read</p>
+        <p class="desc">Blog name pill on a blog post whose article date/reading-time byline sits below h1 (run-1011 FALSE #1).</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-blog-post-nav"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>InventorySprint Blog</div>
+        <h1>How an AI Amazon Repricer Actually Works</h1>
+        <p class="byline">By Alex Chen · Published Sep 18, 2026</p>
+        <p class="desc">Blog name pill matching nav brand/section links with author byline below h1 (run-1011 FALSE #2).</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-kb-section-name"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h16v14H4z"/></svg>KENNISBANK</div>
+        <h1>Kennisbank — artikelen, tips en uitleg</h1>
+        <p class="desc">Section name pill on a knowledge-base index whose label repeats in h1 and nav (run-1011 FALSE #3).</p>
+      </section>
+
+      <section class="case">
+        <nav class="crumb" aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/thuisbatterij">Thuisbatterij</a></nav>
+        <div class="team-pill" id="pass-product-under-crumb"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>EcoFlow STREAM</div>
+        <h1>EcoFlow STREAM thuisbatterij</h1>
+        <p class="desc">Product name pill in a store product header under a breadcrumb whose words appear in h1 (run-1011 FALSE #4).</p>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

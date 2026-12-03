@@ -168,6 +168,11 @@ pub struct BrowserConfig {
     /// the element's size findings). No finding is filtered by it here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreported_rules: Vec<String>,
+    /// Page URL (or pathname) supplied by the host when scanning a URL or
+    /// replaying a capture, used to distinguish inner content paths (`/blog/`,
+    /// `/docs/`, `/products/`, ...) from marketing heroes (REN-2693).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
     /// The installed rule pack, when the host linked one in
     /// ([`crate::rule_pack`]). Not part of the JSON config: a pack is a Rust
     /// value, so it is skipped in both directions and a config parsed from
