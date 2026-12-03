@@ -245,6 +245,20 @@ if [ "$taste" = 1 ]; then
   check "taste note: the same call twice records once" '[ "$first" != recorded ] || [ "$second" = duplicate ]'
 fi
 
+# 4d. Foundations and Worlds, signed in (REN-2886, pristine-foundations): in an empty folder that is a
+#     git repository, a catalog world writes DESIGN.md, then `foundations` scans it and its upload
+#     lands, which founds the account's city on the service. The receipt is what the CLI can see of that.
+FW="$H/foundations-world"; mkdir -p "$FW"; (cd "$FW" && git init -q)
+FW_WORLD=${E2E_WORLD_FOUNDATIONS:-editorial-sequence-montage-botanical-folio-season}
+(cd "$FW" && "$BIN" world "$FW_WORLD" > "$H/fw-world.out" 2> "$H/fw-world.err"); rc=$?
+info "foundations-world: world exit $rc said: $(cat "$H/fw-world.out" "$H/fw-world.err" | tr '\n' ' ' | cut -c1-300)"
+check "foundations-world: world $FW_WORLD writes DESIGN.md" '[ $rc = 0 ] && [ -s "$FW/DESIGN.md" ] && grep -q "^world: \"\{0,1\}$FW_WORLD" "$FW/DESIGN.md"'
+(cd "$FW" && "$BIN" foundations > "$H/fw-found.out" 2> "$H/fw-found.err"); rc=$?
+info "foundations-world: foundations exit $rc printed: $(tr '\n' ' ' < "$H/fw-found.out" | cut -c1-400)"
+info "foundations-world: foundations said: $(tr '\n' ' ' < "$H/fw-found.err" | cut -c1-400)"
+check "foundations-world: foundations scans the seeded folder" '[ $rc = 0 ] && grep -q "^Foundations: [0-9]* of [0-9]* in place" "$H/fw-found.out"'
+check "foundations-world: its upload lands (the city is founded)" 'grep -q "^Saved to Impeccable: .*foundations" "$H/fw-found.err" && ! grep -q "not saved to Impeccable" "$H/fw-found.err"'
+
 # 5. Two sessions on one sign-in (pristine #4576): session B is a copy of A's stored
 #    sign-in. Each forced refresh rotates the refresh token, so B's second refresh
 #    presents a token A already used. Before #4576 that revoked the whole grant.
