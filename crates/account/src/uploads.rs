@@ -1,5 +1,8 @@
 //! What a signed-in CLI sends to the account service, one switch per kind (REN-2530). Every switch is off until the
-//! person turns it on in their own terminal, after reading what that kind sends. Nothing uploads before that: each
+//! person turns it on: in their own terminal, after reading what that kind sends, or, for critiques and their
+//! screenshots only, by approving "Upload your critique reports" (`critiques:write`) on the browser sign-in page
+//! (Paul, Loop answer 01a23d0c-f9c6-7f6a-8f75-1be33023d9f4, REN-2886). Unticking it there, `critiques off` and
+//! `uploads off` still stop them. Nothing uploads before a switch is on: each
 //! upload checks its switch where it builds its request, detached jobs included. A telemetry opt-out (`DO_NOT_TRACK`,
 //! `IMPECCABLE_NO_TELEMETRY`, `telemetry: false`) beats an on switch.
 //!
@@ -90,6 +93,22 @@ pub fn seed(account: &Account, kinds: &[Kind]) {
     let mut now = on(account);
     now.extend(kinds.iter().filter(|k| !now.contains(k)).copied().collect::<Vec<_>>());
     save(account, &now).expect("uploads.json");
+}
+
+/// What a sign-in's browser page consented to: a grant holding `critiques:write` switches on critiques and their
+/// screenshots for this account service. Any other kind still waits for a yes at a terminal.
+pub fn consented_at_sign_in(account: &Account, scopes: &[String]) {
+    if !scopes.iter().any(|s| s == crate::oauth::CRITIQUES_SCOPE) {
+        return;
+    }
+    let _lock = crate::store::Store::uploads_lock_for(&account.home, std::time::Duration::from_secs(3));
+    let mut now = on(account);
+    for k in [Kind::Critiques, Kind::Screenshots] {
+        if !now.contains(&k) {
+            now.push(k);
+        }
+    }
+    let _ = save(account, &now);
 }
 
 /// Every switch off: a sign-out's, so the next sign-in chooses again. Under the uploads lock, so a change already
@@ -320,9 +339,10 @@ mod tests {
         assert_eq!(after_login(&io), AFTER_LOGIN);
     }
 
-    // Catches a switch that starts on, an agent (no terminal) turning one on, and a no that still saves.
+    // Catches a switch that starts on, an agent (no terminal) turning one on, and a no that still saves. (The sign-in
+    // page's critiques:write is the other yes: see the next test.)
     #[test]
-    fn every_kind_starts_off_and_only_a_yes_at_a_terminal_turns_one_on() {
+    fn every_kind_starts_off_and_uploads_on_needs_a_yes_at_a_terminal() {
         let (dir, env) = home();
         let (mut io, _) = Io::captured("", dir.clone(), env.clone());
         let account = Account::from_env(&env).unwrap();
@@ -340,6 +360,22 @@ mod tests {
         // Off works anywhere, an agent included.
         assert_eq!(run_with(&args(&["off", "all"]), &mut io, false, &mut |_, _| unreachable!()), 0);
         assert!(on(&account).is_empty());
+    }
+
+    // Catches (REN-2886, Paul's pick A) a critiques:write grant that still needs `uploads on`, or one that turns on
+    // more than critiques and screenshots; and an off that the consent overrides.
+    #[test]
+    fn approving_critique_uploads_at_sign_in_turns_on_critiques_and_screenshots_only() {
+        let (dir, env) = home();
+        let (mut io, _) = Io::captured("", dir.clone(), env.clone());
+        let account = Account::from_env(&env).unwrap();
+        consented_at_sign_in(&account, &["detect:read".to_string()]);
+        assert!(on(&account).is_empty());
+        consented_at_sign_in(&account, &[crate::oauth::CRITIQUES_SCOPE.to_string()]);
+        assert_eq!(on(&account), vec![Kind::Critiques, Kind::Screenshots]);
+        assert!(allowed(&io, Kind::Critiques, None) && !allowed(&io, Kind::Scan, None));
+        assert_eq!(run_with(&args(&["off", "critiques"]), &mut io, false, &mut |_, _| unreachable!()), 0);
+        assert_eq!(on(&account), vec![Kind::Screenshots]);
     }
 
     // Catches an on switch sending past DO_NOT_TRACK, here or at the folder the upload is about.

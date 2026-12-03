@@ -141,6 +141,7 @@ pub fn login(
         };
         store.save(&lock, &state, &secret)?;
         setup::grant(&account, generation, tokens.setup);
+        uploads::consented_at_sign_in(&account, &state.scopes);
         // Nothing Pro from an earlier sign-in carries over to this one. Only
         // once the new sign-in is saved: a failed save leaves the previous
         // sign-in current, with its Pro state intact. Still under the lock.

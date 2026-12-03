@@ -68,7 +68,10 @@ fn signed_in(name: &str) -> (Fake, HashMap<String, String>, std::path::PathBuf) 
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("Nothing is sent to Impeccable from this machine until you choose what: impeccable uploads"), "{said}");
+    // The browser page granted critiques:write, which is the consent for critiques and their screenshots (REN-2886).
+    assert!(said.contains("Sent to Impeccable from this machine: critiques, screenshots."), "{said}");
+    // These tests start from every switch off, as unticking the page's box would.
+    assert!(impeccable(&env, &root, &["uploads", "off", "all"]).status().unwrap().success());
     (fake, env, root)
 }
 
