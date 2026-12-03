@@ -273,7 +273,8 @@ export async function withoutBadge(run) {
  */
 export function unseen(name, run) {
   // A screen reader's tree is read without the badge too: its words are not the page's.
-  if (name === 'screenshot' || name === 'hear' || name === 'mouse' || name === 'upload' || name === 'evaluate') {
+  // The agent's `measure` too: its picture and the page's capture are both of the page alone.
+  if (name === 'screenshot' || name === 'measure' || name === 'hear' || name === 'mouse' || name === 'upload' || name === 'evaluate') {
     return async (req) => {
       if (name === 'hear' && req?.what !== 'tree') return run(req);
       if (name === 'evaluate' && !AT_A_POINT.has(req?.helper)) return run(req);

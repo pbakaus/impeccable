@@ -1709,6 +1709,17 @@ async function adopt(name, allow, free, named, signInPage) {
   }
 }
 
+/** The tab's scroll and layout viewport in CSS px; with `layout`, refused at a pinch zoom (a layout view draws the layout viewport whole, at the picture's scale). */
+async function viewportAt(layout) {
+  const { cssLayoutViewport: l, cssVisualViewport: v } = await cmd('Page.getLayoutMetrics');
+  if (layout && v && (Math.abs((v.scale ?? 1) - 1) > 0.01 || Math.abs(v.offsetX ?? 0) > 1 || Math.abs(v.offsetY ?? 0) > 1)) throw fail('Error', 'The page is zoomed in. Views need it at its own size.');
+  return { x: l.pageX, y: l.pageY, w: l.clientWidth, h: l.clientHeight };
+}
+const sameViewport = (a, b) => !!a && !!b && ['x', 'y', 'w', 'h'].every((k) => Math.abs(Number(a[k]) - Number(b[k])) <= 1);
+
+/** A page past the capture's caps (30,000 elements, 48 MB), or one that didn't answer. */
+const UNMEASURED = 'Couldn’t measure this page.';
+
 export const ops = {
   // The tab is this walk's own, opened empty: the guard is on it before it asks for anything.
   // `free`: its writes are not held; an older server never says it, so its walks are held as ever.
@@ -1905,7 +1916,7 @@ export const ops = {
   //
   // With `plain`, the picture as taken is sent beside one the persona's sight drew (`seenAs`): the same capture under the
   // same cover, for a page that shows the screen as it is. None where nothing was drawn.
-  async screenshot({ format, quality, clip, plain }) {
+  async screenshot({ format, quality, clip, plain, at }) {
     // Its secret fields covered for the picture alone (`cover`), until it is back: a page that could not be, tried
     // twice, is not pictured.
     let data;
@@ -1914,7 +1925,10 @@ export const ops = {
       for (let tries = 0; ; tries++) {
         const covered = await cover(true);
         if (Date.now() < covered) {
+          // With `at` (the agent's views), where the page was just before the capture and just after, under the cover.
+          const before = at ? await viewportAt(at.layout) : null;
           ({ data } = await cmd('Page.captureScreenshot', { format, ...(quality === undefined ? {} : { quality }), captureBeyondViewport: false }));
+          if (at) at.where = sameViewport(before, await viewportAt(at.layout)) ? before : null;
           if (Date.now() < covered) break;
         }
         if (tries) throw fail('NotAllowed', 'a page whose secret fields could not be covered is not pictured');
@@ -1941,6 +1955,34 @@ export const ops = {
       shot = await smaller(data, size.width, size.height, format, quality ?? 100, { keep: true });
     }
     return seen(shot);
+  },
+
+  // The detector's reads of the walk's own tab for the person's own agent (REN-2053 `browser_look align` and `view`),
+  // by the service worker (`impeccableLooks`): a look like any, so behind the pause's barrier and the same page checks
+  // (control.js `LOOKING`). A view is drawn over this op's own covered picture, and a layout view only where the page's
+  // capture is of the same screen.
+  async measure({ what, view }) {
+    const looks = globalThis.impeccableLooks;
+    // The person's own agent's alone: a journey's server never asks it.
+    if (!looks || walk?.agent !== true) throw fail('NotSupported', 'measure is the person’s own agent’s');
+    const tabId = walk.tabId;
+    if (what === 'align') {
+      const measured = await looks.align(tabId).catch(() => null);
+      if (!measured?.ok) throw fail('Error', UNMEASURED);
+      return { value: measured.measurement };
+    }
+    // Where the picture was taken, read around the capture itself (`screenshot` `at`).
+    const layout = ['guides', 'boxes', 'gaps'].includes(String(view));
+    const moved = () => fail('Error', 'The page moved while it was measured. Look again once it is still.');
+    const at = { layout };
+    const { value: { data } } = await screenshotOnce({ format: 'png', at });
+    if (!at.where) throw moved();
+    const drawn = await looks.view(tabId, String(view), `data:image/png;base64,${data}`).catch(() => null);
+    if (!drawn?.ok) throw fail('Error', UNMEASURED);
+    // A layout view only over a capture of that same screen. What changed without moving (a list that grew in place)
+    // is drawn as the capture found it.
+    if (layout && !sameViewport(drawn.at, at.where)) throw moved();
+    return { value: { data: drawn.data } };
   },
 
   // Never while a film's picture is being taken (`pointer`).
@@ -2088,6 +2130,8 @@ export const ops = {
     return tab ? { writes: writesOf(tab) } : {};
   },
 };
+/** The screenshot op as defined here, before control.js wraps every op: `measure` is already behind the barrier. */
+const screenshotOnce = ops.screenshot;
 
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
