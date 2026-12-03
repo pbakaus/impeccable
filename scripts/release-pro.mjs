@@ -169,10 +169,11 @@ export async function pinEngine(api, sha, { ticket, log = console.log, sleep, no
 
 /** Step 2: one cli-pro-release run for `target`, dispatched and waited on. */
 export async function proRelease(api, engine, target, { log = console.log, sleep, now = Date.now, minutes = 1 } = {}) {
-  // The dispatch answers with the id of the run it started, so the gate below
-  // reads this run and no other (a run someone else dispatched meanwhile can
-  // name another engine or target). No id means it can't tell: a person checks.
-  const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/dispatches`, { ref: 'main', inputs: { mode: 'release', engine, target } });
+  // With return_run_details the dispatch answers 200 with the id of the run it
+  // started (without it, an empty 204), so the gate below reads this run and
+  // no other: a run someone else dispatched meanwhile can name another engine
+  // or target. No id means it can't tell, so a person checks.
+  const started = await api('POST', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/dispatches`, { ref: 'main', inputs: { mode: 'release', engine, target }, return_run_details: true });
   const id = started?.workflow_run_id;
   if (!Number.isInteger(id)) throw new NeedsPerson(`pristine's cli-pro-release.yml dispatch for ${target} returned no run id, so the release can't tell which run is its own: check the run on pristine, then rerun this job`);
   log(`→ dispatched pristine cli-pro-release.yml engine=${engine} target=${target}: ${started.html_url ?? id}`);

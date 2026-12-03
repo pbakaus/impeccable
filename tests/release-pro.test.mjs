@@ -70,7 +70,8 @@ function fakePristine({ runId = true, pushDuringQueue = false, mergeQueue = fals
       state.others.push({ id: state.nextRun++, target: 'other', conclusion: 'success' });
       const id = state.nextRun++;
       state.runs.push({ id, target: body.inputs.target, conclusion });
-      return runId ? { workflow_run_id: id, run_url: `api/run/${id}`, html_url: `run/${id}` } : null;
+      // GitHub answers 204 with no body unless return_run_details is true.
+      return runId && body.return_run_details === true ? { workflow_run_id: id, run_url: `api/run/${id}`, html_url: `run/${id}` } : null;
     }
     const jobs = route.match(/\/actions\/runs\/(\d+)\/jobs/);
     if (method === 'GET' && jobs) return { jobs: [{ name: 'resolve', conclusion: 'success' }, { name: 'publish', conclusion: publishJob }] };
