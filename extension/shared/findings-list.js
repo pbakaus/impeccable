@@ -77,6 +77,7 @@ globalThis.ImpeccableFindingsList = (() => {
     const page = globalThis.ImpeccableReport?.pageFor?.(rule.type);
     if (page) {
       const learn = el('a', 'fl-learn', 'What this is');
+      learn.dataset.key = `learn:${rule.type}`;
       learn.setAttribute('href', page);
       learn.setAttribute('target', '_blank');
       learn.setAttribute('rel', 'noopener noreferrer');

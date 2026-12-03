@@ -1259,6 +1259,12 @@ test('the findings list keeps keyboard focus on the same row when results update
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
   assert.equal(h.document.activeElement, rows()[1]);
   assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
+  // The rule's page link too (REN-2889): focus on it survives an update.
+  rows()[0].listeners.click();
+  const learn = () => [...under(h.node('findings-list'))].find((n) => n.className === 'fl-learn');
+  learn().focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.equal(h.document.activeElement, learn());
 });
 
 // Catches a results update replaying an element row's outline on the page as focus comes back to it (Greptile, #1711).
