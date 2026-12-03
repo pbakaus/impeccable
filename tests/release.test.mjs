@@ -385,6 +385,109 @@ describe('release.mjs guards', () => {
     assert.match(stdout, /- \*\*New detect flags\.\*\*/);
   });
 
+  // --channel beta (REN-2897): released from an unmerged release/… branch, so
+  // main's copies stay on stable. `bump` stages the version on the branch.
+  const onReleaseBranch = (name, bump, fn) => {
+    git(workDir, 'checkout', '-q', '-b', name);
+    try {
+      if (bump) {
+        bump();
+        git(workDir, 'add', '-A');
+        git(workDir, 'commit', '-q', '-m', 'release bump');
+      }
+      git(workDir, 'push', '-q', '-u', 'origin', name);
+      return fn();
+    } finally {
+      git(workDir, 'checkout', '-q', '-f', 'main');
+      git(workDir, 'branch', '-q', '-D', name);
+      git(workDir, 'push', '-q', 'origin', `:refs/heads/${name}`);
+    }
+  };
+  const bumpSkill = () => {
+    write('.claude-plugin/plugin.json', JSON.stringify({ name: 'impeccable', version: '1.2.4' }));
+    write('.claude-plugin/marketplace.json', JSON.stringify({ plugins: [{ name: 'impeccable', version: '1.2.4' }] }));
+    write('site/pages/changelog.astro', CHANGELOG.replace('v1.2.3', 'v1.2.4'));
+  };
+  const bumpCli = (publishConfig) => () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8'));
+    pkg.version = '9.9.10';
+    if (publishConfig) pkg.publishConfig = publishConfig;
+    write('package.json', JSON.stringify(pkg));
+    write('site/pages/changelog.astro', CHANGELOG.replace('CLI v9.9.9', 'CLI v9.9.10'));
+  };
+
+  it('beta: dry-runs a skill release from its release branch as a prerelease', () => {
+    onReleaseBranch('release/skill-1.2.4', bumpSkill, () => {
+      const { code, stdout } = runRelease(workDir, 'skill', '--channel', 'beta');
+      assert.equal(code, 0, stdout);
+      assert.match(stdout, /release\/skill-1\.2\.4 is not on main/);
+      assert.match(stdout, /\[dry-run\] gh release create skill-v1\.2\.4 --title "Skill 1\.2\.4 \(beta\)"[^\n]+--prerelease --latest=false/);
+      assert.match(stdout, /skill:publish-pointer 1\.2\.4 --channel beta/);
+      assert.match(stdout, /Do not merge this release branch/);
+      assert.doesNotMatch(stdout, /impeccable\.style still serves/);
+    });
+  });
+
+  it('beta: refuses outside a release/… branch', () => {
+    const { code, stderr } = runRelease(workDir, 'skill', '--channel=beta');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /runs from its release\/… branch, not main/);
+  });
+
+  it('beta: refuses a release branch whose HEAD is already on main', () => {
+    onReleaseBranch('release/skill-1.2.3', null, () => {
+      const { code, stderr } = runRelease(workDir, 'skill', '--channel', 'beta');
+      assert.notEqual(code, 0);
+      assert.match(stderr, /HEAD is already on main/);
+    });
+  });
+
+  it('beta: refuses when main already carries this version', () => {
+    // A branch ahead of main but at main's version: the bump already merged.
+    onReleaseBranch('release/skill-again', () => write('notes.txt', 'later commit'), () => {
+      const { code, stderr } = runRelease(workDir, 'skill', '--channel', 'beta');
+      assert.notEqual(code, 0);
+      assert.match(stderr, /main's \.claude-plugin\/plugin\.json already says 1\.2\.3/);
+    });
+  });
+
+  it('beta: the CLI refuses without publishConfig.tag beta, and passes with it', () => {
+    onReleaseBranch('release/cli-9.9.10', bumpCli(null), () => {
+      const { code, stderr } = runRelease(workDir, 'cli', '--channel', 'beta');
+      assert.notEqual(code, 0);
+      assert.match(stderr, /"publishConfig": \{"tag": "beta"\}/);
+    });
+    onReleaseBranch('release/cli-9.9.10', bumpCli({ tag: 'beta' }), () => {
+      const { code, stdout } = runRelease(workDir, 'cli', '--channel', 'beta');
+      assert.equal(code, 0, stdout);
+      assert.match(stdout, /npm publishes to the beta tag/);
+      assert.match(stdout, /--prerelease --latest=false/);
+      assert.match(stdout, /npm view impeccable@beta version should print 9\.9\.10/);
+      assert.doesNotMatch(stdout, /Run `npm publish` next/);
+    });
+  });
+
+  it('a stable CLI release refuses the beta publishConfig, which would publish to beta', () => {
+    bumpCli({ tag: 'beta' })();
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-q', '-m', 'beta publishConfig left on main');
+    git(workDir, 'push', '-q', 'origin', 'main');
+    const { code, stderr } = runRelease(workDir, 'cli');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /npm publish would land on the beta tag/);
+  });
+
+  it('beta: refuses a channel on components that have none, and an unknown channel', () => {
+    for (const comp of ['engine', 'extension']) {
+      const { code, stderr } = runRelease(workDir, comp, '--channel', 'beta');
+      assert.notEqual(code, 0, comp);
+      assert.match(stderr, /has no channel/);
+    }
+    const { code, stderr } = runRelease(workDir, 'skill', '--channel', 'nightly');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /Unknown channel "nightly"/);
+  });
+
   it('refuses an unknown component', () => {
     const { code, stderr } = runRelease(workDir, 'website');
     assert.equal(code, 1);

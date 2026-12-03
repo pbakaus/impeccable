@@ -319,6 +319,18 @@ Skill releases attach `dist/universal.zip`. Extension releases run `bun run buil
 
 If you need to fix release notes after the fact (typo, missing thank-you, formatting bug): `gh release edit <tag> --notes-file <md>`. The release script's `htmlToMarkdown` function is the cleanest source for regenerating notes from the changelog.
 
+### Beta releases (the release branch is never merged before promotion)
+
+Marketplace, `npx skills`, submodule and repo installs read the generated copies and `.claude-plugin/*` on main, so merging a release branch ships it to stable whatever the pointer says. A beta release is therefore tagged and released **from its unmerged `release/…` branch**, and main keeps the last stable copies (REN-2897):
+
+1. Cut `release/skill-X.Y.Z` from main as usual (bumps, engine, checksums, lock; `sync-generated-output.yml` commits the copies there), plus `"publishConfig": {"tag": "beta"}` in `package.json` so a plain `npm publish` lands on npm's `beta` tag.
+2. CI on the branch's exact commit: `gh workflow run ci.yml --ref release/skill-X.Y.Z`. On `workflow_dispatch` the plan runs every deterministic and opt-in suite, so this one run is the owed-suites run (it bills the provider keys). There is no release pull request.
+3. Engine release and platform packages as usual (their dist-tag is never read: the shim pins them exactly).
+4. `node scripts/release.mjs skill --channel beta` and `node scripts/release.mjs cli --channel beta` from the branch, then `npm publish`. Both make GitHub prereleases that are never "latest". `--channel beta` refuses off a `release/…` branch, when HEAD or this version is already on main (the copies already leaked), and, for the CLI, without `publishConfig.tag` beta.
+5. In impeccable-site: `bun run skill:publish-pointer X.Y.Z --channel beta`. The stable pointer and npm `latest` do not move.
+
+**Promotion to stable** (by hand until REN-2843's workflow): open the promote pull request from the release branch to main (it brings the copies, manifests, `ENGINE_VERSION` and checksums together; this is where Greptile reviews the release), with a commit that removes `publishConfig` from `package.json` (a stable `release.mjs cli` refuses while it says beta), merge it on Paul's card, run `bun run skill:publish-pointer X.Y.Z` for stable, and `npm dist-tag add impeccable@X.Y.Z latest`. Beta users opt in with `npx impeccable@beta update --channel beta`.
+
 ### Release order is mechanically enforced (triage decision D4)
 
 The skill launcher, the npm shim (`cli/bin/cli.js`), and `impeccable install` all resolve the engine binary for the pinned `ENGINE_VERSION`. Nothing they do works until the engine release exists first. **The order is: publish the engine release, then the platform packages, then release/merge the skill (or CLI):**
