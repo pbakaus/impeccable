@@ -5,7 +5,7 @@
 // server offers Live, and the grant holds `live:generate`.
 import { isLocalApp } from '../../walks/guard.js';
 
-const FILES = ['sanitize', 'edits', 'capture', 'render', 'checks', 'pill'].map((f) => `account/live/${f}.js`);
+const FILES = ['sanitize', 'edits', 'capture', 'render', 'checks', 'outbound', 'pill'].map((f) => `account/live/${f}.js`);
 const SCOPE = 'live:generate';
 /** How a stream may end, as the server says it; anything else (or no end at all) is a failed draw. */
 const WHYS = ['not-started', 'too-many', 'budget', 'timeout'];
@@ -104,7 +104,7 @@ export async function* redrawVariant({ pick, variant, receipt, reasons, previous
  * never stranded. Only on the person's own app as they develop it (guard.js `isLocalApp`), and only into the document
  * that was checked. Resolves to that document's id, or null.
  */
-async function inject(tabId) {
+export async function inject(tabId) {
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
   if (!frame || !isLocalApp(frame.url)) return null;
   // A Chrome without document ids injects into frame 0 and checks again that it is still the same address after.

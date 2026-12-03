@@ -273,7 +273,7 @@
   }
 
   function stop() {
-    send({ stop: true });
+    if (!LP) send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
@@ -283,6 +283,7 @@
 
   function pick(el) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
+    selGen++;
     S.el = el;
     S.pick = L.capture.capture(el);
     S.counts = L.checks.count(el);
@@ -332,7 +333,7 @@
   // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
   async function keep() {
     const v = S.versions[S.cur - 1];
-    if (!v) return;
+    if (!v || LP) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0; S.line = ''; S.cmp = false;
@@ -435,18 +436,19 @@
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
     // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
       pa.innerHTML = h;
-      pa.hidden = !h;
+      pa.hidden = !h || Boolean(LP);
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
     }
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
+    if (LP) report();
   }
 
   const px = (n) => `${Math.round(n)}px`;
@@ -524,6 +526,117 @@
     place();
     loop = requestAnimationFrame(tick);
   }
+
+  /* ------------------------------- Loop (REN-2916) ------------------------------- */
+
+  // Loop's line stands in for the bar only while Loop owns this tab, and only the worker says so (account/live/loop.js).
+  // Until then, and from the moment it lapses, none of this runs: the pill is exactly the pill.
+  let LP = null; // { drawId, ids: the versions' ids, by number, last: the last state sent, rev }
+  let selGen = 0;
+  const O = () => L.outbound;
+
+  function report() {
+    const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
+    const state = {
+      selGen, mode: 'pick',
+      pick: S.el && S.pick ? { name: S.pick.label, rect: r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null } : null,
+      drawing: S.mode === 'working' && LP.drawId ? { drawId: LP.drawId } : null,
+      versions: LP.ids.map((vid, i) => ({ id: vid, n: i + 1 })),
+      shownVariantId: S.cur ? LP.ids[S.cur - 1] ?? null : null,
+    };
+    const key = JSON.stringify(state);
+    if (key === LP.last) return;
+    LP.last = key;
+    LP.rev++;
+    chrome.runtime.sendMessage({ liveLoop: { state: { ...state, rev: LP.rev } } }).catch(() => undefined);
+  }
+
+  function own() {
+    if (!LP) LP = { drawId: null, ids: [], last: '', rev: 0 };
+    if (S.mode === 'off') start();
+    draw();
+  }
+
+  function unown() {
+    if (!LP) return;
+    LP = null;
+    // A designer's draw still under way is the designer's: the bar comes back where the person can ask again.
+    if (S.mode === 'working') { S.draw++; S.streaming = false; set('asking'); return; }
+    draw();
+  }
+
+  /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
+  function loopDraw(steer) {
+    if (!S.el || !S.pick) return 'stale';
+    S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
+    L.render.restore();
+    LP.ids = []; LP.drawId = null;
+    set('working');
+    const element = { name: S.pick.label, html: O().html(S.pick.html), css: O().css(S.pick.css) };
+    const at = S.draw;
+    chrome.runtime.sendMessage({ liveLoop: { draw: { element, steer } } }).then((r) => {
+      if (!LP || S.draw !== at) return;
+      if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
+    }, () => { if (LP && S.draw === at) fail('failed'); });
+    return 'done';
+  }
+
+  /** The designer's versions, rendered as data through the sanitizer and wrapper, as Instant's are. */
+  function loopVersions({ drawId, variants }) {
+    if (!LP || drawId !== LP.drawId || S.mode !== 'working') return;
+    const sorted = [...variants].sort((a, b) => a.n - b.n);
+    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
+    LP.ids = sorted.map((v) => v.id);
+    S.streaming = false;
+    S.mode = 'ready'; S.cur = 1;
+    showCurrent();
+    draw();
+  }
+
+  function loopCmd(cmd, atGen) {
+    if (atGen !== selGen) return 'stale';
+    if (cmd.kind === 'steer') return loopDraw(cmd.text);
+    if (cmd.kind === 'letGo') {
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
+      LP.ids = []; LP.drawId = null;
+      L.render.restore();
+      set('picking');
+      return 'done';
+    }
+    const original = cmd.variantId === 'original' || cmd.variantId === '';
+    const at = original ? 0 : LP.ids.indexOf(cmd.variantId) + 1;
+    if (!original && at === 0) return 'stale';
+    if (cmd.kind === 'version') {
+      S.cur = at;
+      if (at) showCurrent(); else L.render.restore();
+      draw();
+      return 'done';
+    }
+    if (cmd.kind === 'keep') {
+      if (!at || !LP.drawId) return 'stale';
+      S.cur = at; showCurrent();
+      // The version stays on the page until the designer says it applied it.
+      S.line = 'Sent to your designer';
+      chrome.runtime.sendMessage({ liveLoop: { keep: { drawId: LP.drawId, variantId: cmd.variantId } } }).catch(() => undefined);
+      draw();
+      return 'done';
+    }
+    return 'refused';
+  }
+
+  // Only the worker reaches this listener (a page can't send to an extension's content world).
+  globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
+    const m = message?.liveLoop;
+    if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
+    if ('own' in m) { if (m.own) own(); else unown(); reply({}); return false; }
+    if (!LP) { reply({ outcome: 'refused' }); return false; }
+    if (m.cmd) reply({ outcome: loopCmd(m.cmd, m.selGen) });
+    else if (m.versions) { loopVersions(m.versions); reply({}); }
+    else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) fail('failed'); reply({}); }
+    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
+    else reply({});
+    return false;
+  });
 
   /* ------------------------------- mount and close ------------------------------- */
 

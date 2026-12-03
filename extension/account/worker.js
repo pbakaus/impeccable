@@ -13,7 +13,8 @@ import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, checkIns } from './waiting.js';
-import { liveState, serveLive } from './live/worker.js';
+import { inject, liveState, serveLive } from './live/worker.js';
+import { serveLoop } from './live/loop.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
 /** A development build (shared/build.js): only such a build may sign in to another server. */
@@ -45,6 +46,8 @@ const session = createSession({
 
 const agent = checkIns({ session, chrome, issuer: () => issuer });
 serveLive({ session, chosen, panel: PANEL });
+// Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound; else nothing changes.
+serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', inject });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });

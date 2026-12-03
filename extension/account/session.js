@@ -387,7 +387,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * request carries its own idempotency key, the same on a retry after a refresh, so the server admits it once.
      */
     async live(path, body, signal) {
-      if (!/^\/live\/[a-z]+$/.test(path)) return null;
+      if (!/^\/live\/[a-z]+(?:-[a-z]+)*$/.test(path)) return null;
       return send(issuer(), path, body, 'POST', signal, { 'idempotency-key': crypto.randomUUID() });
     },
 

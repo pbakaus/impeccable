@@ -1,0 +1,110 @@
+// Live via Loop (REN-2916): the one serializer for what leaves the extension for the person's own designer, through
+// Loop (CHANNEL.md "Outbound serialization", r2-7 and r3-3). It parses, never runs, and returns text.
+// - Drops script, noscript, template, iframe, object and embed, and every `on*` attribute.
+// - Keeps attributes from an allow-list only (class, id, style, role, type, aria-*, alt, title, href and src as a path), each
+//   value at most 200 characters; `data-*` keeps its name and loses its value.
+// - Form controls lose their values; a password, card or one-time-code field also loses its id, classes, labels and
+//   text, so none of it names the secret (the agent bridge's lesson, #1829).
+// - CSS loses selectors that test attribute values, and its URLs keep scheme, host and path (data: only for images up
+//   to 8 KB).
+// Stated limit: ordinary page text goes as written; secrets inside text aren't detected.
+// A classic script for the content world; adds `outbound` to globalThis.ImpeccableLive.
+(() => {
+  const DROP = new Set(['script', 'noscript', 'template', 'iframe', 'object', 'embed', 'frame', 'frameset']);
+  // `type` beyond CHANNEL.md's list: what kind of control it is (a checkbox, a password), never a value.
+  const KEEP = new Set(['class', 'id', 'style', 'role', 'alt', 'title', 'href', 'src', 'type']);
+  const CAP = 200;
+  const CONTROLS = new Set(['input', 'textarea', 'select', 'option', 'output']);
+  const SECRET_KEYS = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
+  const PASSWORDISH = /passw|pwd/i;
+  const PLAIN_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+
+  /** A password, card or one-time-code field, as the walks judge one (page-helpers.js `secret`). */
+  const isSecret = (el) => (el.localName === 'input' && (el.getAttribute('type') ?? '').toLowerCase() === 'password')
+    || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
+    || SECRET_KEYS.test(el.getAttribute('autocomplete') ?? '')
+    || (el.localName === 'input' && !PLAIN_INPUT.test(el.getAttribute('type') ?? '') && ['name', 'id', 'placeholder', 'aria-label'].some((a) => PASSWORDISH.test(el.getAttribute(a) ?? '')));
+
+  /** A URL as a path alone: no scheme, host, user, query or fragment. */
+  function pathOf(value) {
+    try { return new URL(value, 'http://x.invalid/').pathname; } catch { return ''; }
+  }
+
+  function cleanElement(el, secret) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('data-')) { el.setAttribute(attr.name, ''); continue; }
+      const keep = KEEP.has(name) || name.startsWith('aria-');
+      // A secret field keeps only what says what it is: no id, class, label or title can carry its value.
+      if (!keep || (secret && !['role', 'style', 'type'].includes(name))) { el.removeAttribute(attr.name); continue; }
+      if (name === 'href' || name === 'src') el.setAttribute(attr.name, pathOf(attr.value).slice(0, CAP));
+      else if (attr.value.length > CAP) el.setAttribute(attr.name, attr.value.slice(0, CAP));
+    }
+    // Form controls lose their values: the attribute, a textarea's or option's text, a checked or selected state.
+    if (CONTROLS.has(el.localName)) {
+      for (const name of ['value', 'checked', 'selected']) el.removeAttribute(name);
+      if (el.localName === 'textarea' || el.localName === 'output') el.textContent = '';
+    }
+    if (secret) el.textContent = '';
+  }
+
+  /** `source` (an element's HTML) as it may leave the extension. */
+  function html(source) {
+    const template = document.createElement('template');
+    template.innerHTML = String(source ?? '');
+    const stack = [[template.content, false]];
+    while (stack.length) {
+      const [node, inSecret] = stack.pop();
+      for (const child of [...node.childNodes]) {
+        if (child.nodeType === Node.COMMENT_NODE || child.nodeType === Node.PROCESSING_INSTRUCTION_NODE) { child.remove(); continue; }
+        if (child.nodeType !== Node.ELEMENT_NODE) { if (inSecret) child.remove(); continue; }
+        if (DROP.has(child.localName)) { child.remove(); continue; }
+        const secret = inSecret || isSecret(child);
+        cleanElement(child, secret);
+        stack.push([child, secret]);
+      }
+    }
+    return template.innerHTML;
+  }
+
+  const ATTR_VALUE = /\[[^\]]*[~|^$*]?=[^\]]*\]/;
+  const URL_TOKEN = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/gi;
+  const DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i;
+
+  /** A url() kept to scheme, host and path; a data: URL only when it's an image of at most 8 KB; else none. */
+  function urlOf(value) {
+    const v = value.trim();
+    if (/^data:/i.test(v)) return DATA_IMAGE.test(v) && v.length <= 8 * 1024 ? v : null;
+    try {
+      const at = new URL(v, 'http://x.invalid/');
+      if (!['http:', 'https:'].includes(at.protocol)) return null;
+      return at.origin === 'http://x.invalid' ? at.pathname : `${at.origin}${at.pathname}`;
+    } catch { return null; }
+  }
+  const urls = (text) => text.replace(URL_TOKEN, (_, a, b, c) => { const u = urlOf(a ?? b ?? c ?? ''); return u === null ? 'none' : `url("${u.replace(/"/g, '%22')}")`; });
+
+  function walk(rules) {
+    const out = [];
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) {
+        const sels = rule.selectorText.split(',').map((s) => s.trim()).filter((s) => s && !ATTR_VALUE.test(s));
+        if (sels.length && rule.style.cssText) out.push(`${sels.join(', ')} { ${urls(rule.style.cssText)} }`);
+      } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
+        const inner = walk(rule.cssRules);
+        const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
+        if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
+      }
+      // Everything else (@import, @font-face, @layer statements, keyframes…) stays behind.
+    }
+    return out;
+  }
+
+  /** `source` (the CSS that matches an element and its subtree, capture.js) as it may leave the extension. */
+  function css(source) {
+    const sheet = new CSSStyleSheet();
+    try { sheet.replaceSync(String(source ?? '')); } catch { return ''; }
+    return walk(sheet.cssRules).join('\n');
+  }
+
+  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, isSecret };
+})();
