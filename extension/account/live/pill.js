@@ -540,14 +540,22 @@
   const O = () => L.outbound;
   /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
   const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
-  /** The ids and classes of secret fields around the pick: CSS naming them doesn't leave either. */
+  /**
+   * Every id and class in a secret field the pick touches, read from the page itself (the capture's HTML may be cut
+   * short): the whole field the pick sits in, and every secret field inside the pick. CSS naming them doesn't leave.
+   */
   const secretNames = () => {
     const names = new Set();
-    for (let el = S.el; el; el = el.parentElement) {
-      if (!O()?.isSecret(el)) continue;
-      if (el.id) names.add(`#${el.id}`);
-      for (const c of el.classList) names.add(`.${c}`);
-    }
+    const add = (root) => {
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if (el.id) names.add(`#${el.id}`);
+        for (const c of el.classList) names.add(`.${c}`);
+      }
+    };
+    let around = null;
+    for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) around = el;
+    if (around) add(around);
+    for (const el of S.el?.querySelectorAll('*') ?? []) if (O()?.isSecret(el)) add(el);
     return names;
   };
 
@@ -579,8 +587,15 @@
   }
 
   function own(ownerGen, ms) {
-    // Instant's own versions aren't Loop's: they go when Loop takes the tab.
-    if (!LP && (S.mode === 'working' || S.mode === 'ready')) { stop(); set('asking'); }
+    // The same ownership again: only its deadline moves.
+    if (LP?.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
+    // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
+    if (S.mode === 'working' || S.mode === 'ready') {
+      stop();
+      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+    }
     LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0 };
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
@@ -681,6 +696,7 @@
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
+    else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
     else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
     else reply({});
     return false;

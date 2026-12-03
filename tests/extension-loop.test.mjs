@@ -273,7 +273,7 @@ describe('Live via Loop: the extension’s end', () => {
     await w.say({ type: 'keepAck', txId: 'not-ours', outcome: 'applied' });
     assert.equal(w.toPill.filter(([, , m]) => m.keepAck).length, 0, 'an ack for a keep never sent');
     await w.say({ type: 'keepAck', txId: keeps[0].txId, outcome: 'applied' });
-    assert.deepEqual(w.toPill.filter(([, , m]) => m.keepAck).at(-1)[2], { ownerGen: 1, keepAck: { txId: keeps[0].txId, outcome: 'applied' } });
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.keepAck).at(-1)[2], { ownerGen: 1, keepAck: { txId: keeps[0].txId, drawId: draw.drawId, outcome: 'applied' } });
   });
 
   it('holds only while Loop keeps saying so, and lets another Chrome window end it at once', async () => {
@@ -327,6 +327,48 @@ describe('Live via Loop: the extension’s end', () => {
     await tick();
     assert.equal(w.toLoop.filter((m) => m.type === 'keep').length, 0);
     assert.equal(w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome, 'stale');
+  });
+
+  it('takes no ownership while Chrome has no focus, even once a hold has ended with the lease', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 2);
+    await w.say({ type: 'holding', ownerGen: 2 });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    // Loop goes quiet: lease and hold end together.
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 2, own: false }]]);
+    await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
+    assert.equal(w.toPill.filter(([, , m]) => m.own === true).length, 1, 'no new ownership in the background');
+  });
+
+  it('renews no lease past its deadline, tells Loop when focus moves away, and says a Keep only to its own ownership', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 4);
+    w.clock.pass(LEASE_MS + 1);
+    await w.say({ type: 'showing', ownerGen: 4, rev: 1 });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false }], 'a heartbeat after the deadline releases');
+    const v = world();
+    await serve(v);
+    await owned(v, 5);
+    const blurs = v.toLoop.filter((m) => m.type === 'blur').length;
+    for (const f of v.heard.activated) f({ tabId: 8 });
+    assert.equal(v.toLoop.filter((m) => m.type === 'blur').length, blurs + 1, 'a tab switch is a blur at once');
+    await tick(100);
+    const u = world();
+    await serve(u);
+    await owned(u, 1);
+    await u.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 1, pick: { name: 'Hero' } } });
+    await u.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '', css: '' }, steer: null } });
+    await u.say({ type: 'cmd', cmdId: 'k', ownerGen: 1, docId: 'doc-7', selGen: 1, rev: u.lastState().rev, kind: 'keep', variantId: 'v1' });
+    const [keep] = u.toLoop.filter((m) => m.type === 'keep');
+    await u.say({ type: 'own', ownerGen: 2, rev: u.lastState().rev });
+    await u.say({ type: 'keepAck', txId: keep.txId, outcome: 'applied' });
+    assert.equal(u.toPill.filter(([, , m]) => m.keepAck).length, 0, 'not to the next ownership');
+    assert.equal(u.toLoop.filter((m) => m.type === 'cancel').length, 1, 'the old ownership’s draw is cancelled');
   });
 
   it('hears no page, no other site, no other document and no older ownership', async () => {
@@ -408,6 +450,8 @@ describe('Live via Loop: what leaves the extension', () => {
       '#pw\\:hunter2 { color: red; }\n#otp-551177 b { color: red; }\n.code-9 { color: red; }\n:is(.safe, .code-9) { color: red; }\n.safe, .row { color: green; }\n.code-90 { color: blue; }',
       { hidden: new Set(['#around-77']) }));
     for (const gone of ['hunter2', '551177', '.code-9 ', ':is(']) assert.ok(!out.css.includes(gone), `${gone} left: ${out.css}`);
+    const conditions = await page.evaluate(() => globalThis.ImpeccableLive.outbound.css('@supports selector(#pw-hunter2) { .safe { color: red; } }\n@supports (background-image: url("/i.png?token=s1")) { .safe { color: red; } }\n@media (max-width: 600px) { .safe { color: blue; } }'));
+    assert.equal(conditions, '@media (max-width: 600px) { .safe { color: blue; } }', 'conditions that name or load go');
     assert.ok(out.css.includes('.safe, .row { color: green; }'), out.css);
     assert.ok(out.css.includes('.code-90'), `a longer class isn't the secret's: ${out.css}`);
     const around = await page.evaluate(() => globalThis.ImpeccableLive.outbound.element('<b>x</b>', '#around-77 b { color: red; }\nb { color: blue; }', { secret: true, hidden: new Set(['#around-77']) }));
@@ -518,5 +562,21 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.deepEqual((await page.evaluate(() => window.__sent)).filter((m) => m.closed), [{ ownerGen: 8, closed: true }]);
     assert.deepEqual(await direct({ ownerGen: 8, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
+  });
+
+  it('keeps every name in the secret field around the pick out of what leaves', async () => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<style>#otp-551177 b { color: red; } b.pickme { font-weight: 700; }</style><div data-impeccable-secret-field id="otp-wrap" style="margin:0 80px"><div id="otp-551177"><b class="pickme" style="display:block;width:120px;height:30px">x</b></div></div>');
+      window.__sent = [];
+      window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dy' } : { ok: true }; };
+    });
+    await direct({ ownerGen: 9, own: true, until: 60_000 });
+    const b = await (await page.$('b.pickme')).boundingBox();
+    await page.mouse.move(b.x + 5, b.y + 5);
+    await page.mouse.click(b.x + 5, b.y + 5);
+    await tick(50);
+    const draw = (await page.evaluate(() => window.__sent)).filter((m) => m.draw).at(-1).draw;
+    assert.ok(!draw.element.css.includes('551177') && !draw.element.css.includes('otp-wrap'), draw.element.css);
+    assert.equal(draw.element.name, 'b');
   });
 });

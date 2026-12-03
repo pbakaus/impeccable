@@ -153,6 +153,8 @@
         const body = decls(rule.style);
         if (sels.length && body) out.push(`${sels.join(', ')} { ${body} }`);
       } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
+        // A condition leaves only when it is plain media or feature queries: no selector(), url(), strings or names.
+        if (!/^[A-Za-z0-9\s().:,<>=\/%+*-]*$/.test(rule.conditionText ?? '') || /selector\s*\(|url/i.test(rule.conditionText ?? '')) continue;
         const inner = walk(rule.cssRules, hidden);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);

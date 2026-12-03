@@ -57,6 +57,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   /** The focused window's local tab: { windowId, tabId, bounds }, or null; `focusGen` moves on every focus event. */
   let focus = null;
   let focusGen = 0;
+  /** Whether a Chrome window has focus, whatever Loop's line holds: a hold is an exception to this, never a replacement. */
+  let chromeFocused = true;
   /** The snapshot last sent for the focused tab: { tabId, docId, rev, selGen, pillRev, ... }. */
   let snap = null;
   /** Ownership: { ownerGen, tabId, docId, rev, until }, or null. */
@@ -77,6 +79,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
 
   function release() {
     holding = null;
+    keeps.clear();
     if (!owner) return;
     const { tabId, docId, ownerGen } = owner;
     owner = null;
@@ -129,7 +132,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
 
   /** Whether the tab is still Loop's to command: welcomed, an unexpired lease on the focused tab's same document. */
   const owns = (tabId, docId) => Boolean(conn?.phase === 'welcomed' && owner && owner.until > now() && owner.tabId === tabId
-    && owner.docId === docId && focus?.tabId === tabId && conn.issuer === issuer());
+    && owner.docId === docId && focus?.tabId === tabId && conn.issuer === issuer() && (chromeFocused || heldNow()));
 
   async function heard(mine, m) {
     if (!m || typeof m !== 'object') return;
@@ -157,7 +160,10 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     if (m.type === 'own') {
       // Only for a snapshot this channel sent, of the tab that's focused now.
       if (!Number.isInteger(m.ownerGen) || !focus || !snap || snap.tabId !== focus.tabId || m.rev !== snap.rev) return;
-      if (suspended) return;
+      if (suspended || !chromeFocused) return;
+      // The same ownership again changes nothing; a new one replaces the last, whose draw is cancelled.
+      if (owner?.ownerGen === m.ownerGen && owner.docId === snap.docId) return;
+      if (drawing) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
       const { tabId, docId } = snap;
       const ownerGen = m.ownerGen;
       const mineOwner = { ownerGen, tabId, docId, until: now() + LEASE_MS };
@@ -165,7 +171,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       // The pill counts its reports afresh under each ownership.
       snap.pillRev = 0;
       // Live goes into the tab now, as the panel's Live button would put it there, and only into that document.
-      const into = await start(tabId).catch(() => null);
+      const into = await start(tabId, docId).catch(() => null);
       if (conn !== mine || owner !== mineOwner) return;
       if (into !== docId || !owns(tabId, docId)) { release(); return; }
       const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS });
@@ -181,6 +187,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       return;
     }
     if (m.type === 'showing') {
+      // An ownership past its deadline is over, heartbeat or not: never renewed back to life.
+      if (owner && owner.until <= now()) { release(); return; }
       if (owner && m.ownerGen === owner.ownerGen && focus?.tabId === owner.tabId) {
         const mineOwner = owner;
         owner.until = now() + LEASE_MS;
@@ -208,7 +216,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       const kept = keeps.get(m.txId);
       if (!kept || !['sent', 'applied', 'refused'].includes(m.outcome)) return;
       if (m.outcome !== 'sent') keeps.delete(m.txId);
-      if (owns(kept.tabId, kept.docId)) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, outcome: m.outcome } });
+      // Only to the ownership and draw it was sent under: a Keep of another ownership says nothing to this one.
+      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, outcome: m.outcome } });
     }
   }
 
@@ -242,7 +251,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       if (outcome === 'done' && m.kind === 'keep') {
         if (drawing?.drawId !== drawId || answer.drawId !== drawId) return 'stale';
         const txId = uuid();
-        keeps.set(txId, { tabId, docId });
+        keeps.set(txId, { tabId, docId, ownerGen, drawId });
         queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, drawId, variantId: cmd.variantId }); });
       }
       return outcome;
@@ -346,8 +355,12 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   /** Loop's line holds this ownership now: said by Loop within the last lease, in the window it was in. */
   const heldNow = () => Boolean(holding && owner?.ownerGen === holding.ownerGen && holding.until > now() && focus?.windowId === holding.windowId);
   /** Focus moved: nothing is Loop's to command until a check says where it is now. */
-  function lose() { release(); focus = null; snap = null; }
+  function lose() {
+    if (focus && conn?.phase === 'welcomed') post({ type: 'blur' });
+    release(); focus = null; snap = null;
+  }
   chrome.windows.onFocusChanged.addListener((windowId) => {
+    chromeFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
     if (windowId === chrome.windows.WINDOW_ID_NONE) {
       // Focus went to Loop's own line, which said within the last lease that it holds this ownership: no blur.
       if (heldNow()) return;
@@ -366,8 +379,11 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   // The lease: Loop renews it every second while it shows this snapshot; past 3 s the pill has its bar again. A hold
   // Loop stopped saying ends too: then Chrome not having focus is a blur.
   setInterval(() => {
+    const held = heldNow();
     if (owner && owner.until <= now()) release();
-    if (holding && holding.until <= now()) { holding = null; recheck(); }
+    // A hold that ended (lapsed, or with the ownership) while Chrome had no focus: that was a blur all along.
+    if (!heldNow() && (held || holding) && !chromeFocused) { holding = null; blur(); }
+    else if (holding && holding.until <= now()) { holding = null; recheck(); }
   }, 500).unref?.();
   void check();
 
