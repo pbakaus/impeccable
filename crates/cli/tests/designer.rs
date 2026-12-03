@@ -12,8 +12,17 @@ fn bin() -> Command {
     c
 }
 
+/// A child that is killed when dropped, so a failed assertion leaves no server holding its port.
+struct Killed(Child);
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// The engine's own live-server as a stand-in dev server, started in `dir` on `port`.
-fn serve(dir: &Path, port: u16) -> Child {
+fn serve(dir: &Path, port: u16) -> Killed {
     let child = bin()
         .args(["live-server", &format!("--port={port}")])
         .current_dir(dir)
@@ -22,6 +31,7 @@ fn serve(dir: &Path, port: u16) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let child = Killed(child);
     let until = Instant::now() + Duration::from_secs(15);
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
         assert!(Instant::now() < until, "live-server never listened on {port}");
@@ -38,8 +48,8 @@ fn check(dir: &Path, origin: &str) -> (i32, String) {
 // Catches (REN-2916, captain-4's rule) a designer that would take a draw for a page served from outside its repository.
 #[test]
 fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted() {
-    if Command::new("lsof").arg("-v").output().is_err() && !Path::new("/proc").exists() {
-        eprintln!("neither lsof nor /proc here; skipping");
+    if Command::new("lsof").arg("-v").output().is_err() {
+        eprintln!("no lsof here; skipping");
         return;
     }
     let root = std::env::temp_dir().join(format!("impeccable-designer-{}", std::process::id()));
@@ -48,8 +58,8 @@ fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted(
     std::fs::create_dir_all(&outside).unwrap();
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
     let (mine, theirs) = (18771, 18772);
-    let mut a = serve(&repo, mine);
-    let mut b = serve(&outside, theirs);
+    let a = serve(&repo, mine);
+    let b = serve(&outside, theirs);
 
     let (code, out) = check(&repo, &format!("http://localhost:{mine}"));
     assert_eq!((code, out.as_str()), (0, "ok\n"));
@@ -57,10 +67,7 @@ fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted(
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("refused: not-your-server: port 18772 is served from ") && out.contains("outside"), "{out}");
 
-    let _ = a.kill();
-    let _ = b.kill();
-    let _ = a.wait();
-    let _ = b.wait();
+    drop((a, b));
     std::fs::remove_dir_all(&root).ok();
 }
 

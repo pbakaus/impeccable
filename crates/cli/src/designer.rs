@@ -128,131 +128,142 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
 }
 
 /// Who serves an origin: captain-4's rule that a draw is only for pages this repository serves.
+///
+/// Nothing on macOS lists another user's sockets to our binary (netstat prints nothing under an ad-hoc
+/// signed parent; lsof sees only this user's processes), so the rule proves who answers: for each address
+/// the browser can reach the origin on, a test connection's accepting socket must turn up, by its exact
+/// address pair, in this user's own process running inside the repository. A server of another user's
+/// never turns up, so it refuses. Every listener of this user's on the port (SO_REUSEPORT can share one)
+/// must run inside the repository too (captain-4's ruling, REN-2916). A listener that never answers a
+/// connection isn't seen.
 pub mod owner {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
-    /// One listening socket on the port, from the system's whole inventory.
+    /// A process serving the port, by pid and start time, so a reused pid is a different process.
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-    struct Listener {
+    struct Server {
         pid: u32,
-        /// The process's start time, so a reused pid is a different listener.
         start: String,
         uid: u32,
-        addr: String,
     }
 
     fn refuse<T>(why: String) -> Result<T, String> {
         Err(format!("not-your-server: {why}"))
     }
 
-    /// Ok when the origin is on this machine and every socket listening on its port, on any address,
-    /// belongs to this user's own process running inside `worktree`. The reason otherwise, which starts
-    /// `not-your-server`.
+    /// Ok when the origin is on this machine and everything of this user's serving its port, including
+    /// whatever answers each address the browser can use, runs inside `worktree`. The reason otherwise,
+    /// which starts `not-your-server`.
     pub fn check(origin: &str, worktree: &Path) -> Result<(), String> {
         let Ok(url) = url::Url::parse(origin) else { return refuse(format!("{origin} isn't an address")) };
-        let local = match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(url::Host::Domain(d)) => {
-                let d = d.to_ascii_lowercase();
-                d == "localhost" || d.ends_with(".localhost")
+        let loopback = [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)];
+        let addrs: Vec<IpAddr> = match url.host() {
+            Some(url::Host::Ipv4(ip)) if ip.is_loopback() => vec![IpAddr::V4(ip)],
+            Some(url::Host::Ipv6(ip)) if ip.is_loopback() => vec![IpAddr::V6(ip)],
+            Some(url::Host::Domain(d)) if d.eq_ignore_ascii_case("localhost") || d.to_ascii_lowercase().ends_with(".localhost") => {
+                loopback.to_vec()
             }
-            None => false,
+            _ => return refuse(format!("{} isn't this machine", url.host_str().unwrap_or(origin))),
         };
-        if !local {
-            return refuse(format!("{} isn't this machine", url.host_str().unwrap_or(origin)));
-        }
         let Some(port) = url.port_or_known_default() else { return refuse(format!("{origin} names no port")) };
-        let first = listeners(port)?;
+        let first = servers(port, &addrs)?;
         if first.is_empty() {
             return refuse(format!("nothing is listening on port {port}"));
         }
         let me = unsafe { libc::getuid() } as u32;
-        for l in &first {
-            if l.uid != me {
-                return refuse(format!("port {port} is served by another user's process (pid {})", l.pid));
+        for s in &first {
+            if s.uid != me {
+                return refuse(format!("port {port} is served by another user's process (pid {})", s.pid));
             }
-            let Some(cwd) = cwd_of(l.pid) else {
-                return refuse(format!("couldn't read where pid {} runs", l.pid));
+            let Some(cwd) = cwd_of(s.pid) else {
+                return refuse(format!("couldn't read where pid {} runs", s.pid));
             };
             let Ok(cwd) = std::fs::canonicalize(&cwd) else {
-                return refuse(format!("couldn't resolve where pid {} runs", l.pid));
+                return refuse(format!("couldn't resolve where pid {} runs", s.pid));
             };
             if !cwd.starts_with(worktree) {
                 return refuse(format!("port {port} is served from {}, outside {}", cwd.display(), worktree.display()));
             }
         }
-        // The same processes, by pid and start time, still hold every socket: nothing changed mid-check.
-        if listeners(port)? != first {
-            return refuse(format!("what listens on port {port} changed while it was checked"));
+        // The same processes, by pid and start time, still serve it: nothing changed mid-check.
+        if servers(port, &addrs)? != first {
+            return refuse(format!("what serves port {port} changed while it was checked"));
         }
         Ok(())
     }
 
-    /// Every socket listening on a TCP port, whoever owns it: complete, or an error. macOS's `netstat -anv`
-    /// lists every socket with its pid; Linux's `ss -ltnp` names pids only for this user's processes, so a
-    /// socket without one is someone else's and refuses.
-    fn listeners(port: u16) -> Result<Vec<Listener>, String> {
-        let raw = if cfg!(target_os = "macos") { netstat(port)? } else { ss(port)? };
+    /// The processes answering each address on the port, plus every listener of this user's on it.
+    /// Empty when nothing listens.
+    fn servers(port: u16, addrs: &[IpAddr]) -> Result<Vec<Server>, String> {
+        let mut pids = lsof_pids(&[&format!("-iTCP:{port}"), "-sTCP:LISTEN"], None)?;
+        for ip in addrs {
+            let at = SocketAddr::new(*ip, port);
+            let conn = match TcpStream::connect_timeout(&at, Duration::from_secs(2)) {
+                Ok(c) => c,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => continue,
+                Err(_) => return refuse(format!("couldn't reach {at}")),
+            };
+            let (Ok(mine), Ok(theirs)) = (conn.local_addr(), conn.peer_addr()) else {
+                return refuse(format!("couldn't reach {at}"));
+            };
+            // The server's side of this connection, as lsof names it: `127.0.0.1:5173->127.0.0.1:51345`.
+            // It shows once the server has accepted, so give that a moment.
+            let pair = format!("{theirs}->{mine}");
+            let until = Instant::now() + Duration::from_millis(1500);
+            let found = loop {
+                let found = lsof_pids(&[&format!("-iTCP:{}", mine.port())], Some(&pair))?;
+                if !found.is_empty() || Instant::now() > until {
+                    break found;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            if found.is_empty() {
+                return refuse(format!("{at} is answered by a process you can't see"));
+            }
+            pids.extend(found);
+            drop(conn);
+        }
+        pids.sort();
+        pids.dedup();
         let mut out = Vec::new();
-        for (pid, addr) in raw {
-            let Some(pid) = pid else { return refuse(format!("port {port} is held by a process you can't see")) };
+        for pid in pids {
             let Some((uid, start)) = identity(pid) else { return refuse(format!("couldn't read who runs pid {pid}")) };
-            out.push(Listener { pid, start, uid, addr });
+            out.push(Server { pid, start, uid });
         }
         out.sort();
-        out.dedup();
         Ok(out)
     }
 
-    fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-        let out = Command::new(cmd).args(args).output().map_err(|_| format!("not-your-server: {cmd} isn't available to tell who listens"))?;
-        if !out.status.success() {
-            return refuse(format!("{cmd} couldn't list who listens"));
+    /// Pids of this user's processes holding a socket lsof selects, only those with a socket named `name`
+    /// when given. lsof exits 1 when it selects nothing, which is an empty answer, not a failure.
+    fn lsof_pids(select: &[&str], name: Option<&str>) -> Result<Vec<u32>, String> {
+        let out = Command::new("lsof")
+            .args(["-nP", "-a", "-Fpn"])
+            .args(select)
+            .output()
+            .map_err(|_| "not-your-server: lsof isn't available to tell who serves the page".to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() && !text.trim().is_empty() {
+            return refuse("lsof couldn't list who serves the page".into());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-
-    /// `netstat -anv -p tcp` LISTEN rows for the port: `tcp4 0 0 127.0.0.1.5173 *.* LISTEN … node:123 00100 …`.
-    fn netstat(port: u16) -> Result<Vec<(Option<u32>, String)>, String> {
-        let text = run("netstat", &["-anv", "-p", "tcp"])?;
-        let pid_re = regex::Regex::new(r":(\d+)\s+[0-9a-f]{5}\s+[0-9a-f]{8}\s").expect("pattern");
-        let mut out = Vec::new();
+        let (mut pids, mut pid) = (Vec::new(), None);
         for line in text.lines() {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            if words.len() < 6 || words[5] != "LISTEN" || !words[0].starts_with("tcp") {
-                continue;
+            if let Some(p) = line.strip_prefix('p') {
+                pid = p.parse::<u32>().ok();
+            } else if let (Some(n), Some(p)) = (line.strip_prefix('n'), pid) {
+                if name.is_none_or(|want| n == want) {
+                    pids.push(p);
+                }
             }
-            let Some((addr, p)) = words[3].rsplit_once('.') else { continue };
-            if p.parse::<u16>().ok() != Some(port) {
-                continue;
-            }
-            let pid = pid_re.captures(line).and_then(|c| c[1].parse().ok());
-            out.push((pid, format!("{}/{addr}", words[0])));
         }
-        Ok(out)
+        pids.dedup();
+        Ok(pids)
     }
 
-    /// `ss -ltnpH` rows for the port: `LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("node",pid=123,fd=19))`.
-    fn ss(port: u16) -> Result<Vec<(Option<u32>, String)>, String> {
-        let text = run("ss", &["-ltnpH"])?;
-        let pid_re = regex::Regex::new(r"pid=(\d+)").expect("pattern");
-        let mut out = Vec::new();
-        for line in text.lines() {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            let Some(local) = words.get(3) else { continue };
-            let Some((addr, p)) = local.rsplit_once(':') else { continue };
-            if p.parse::<u16>().ok() != Some(port) {
-                continue;
-            }
-            let pid = pid_re.captures(line).and_then(|c| c[1].parse().ok());
-            out.push((pid, addr.to_string()));
-        }
-        Ok(out)
-    }
-
-    /// A process's owner and start time, from `ps`, which sees every process.
+    /// A process's owner and start time, from `ps`.
     fn identity(pid: u32) -> Option<(u32, String)> {
         let out = Command::new("ps").args(["-o", "uid=,lstart=", "-p", &pid.to_string()]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
