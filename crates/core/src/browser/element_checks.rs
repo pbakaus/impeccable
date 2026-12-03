@@ -3650,12 +3650,162 @@ fn dom_has_leading_icon_or_dot(dom: &dyn Dom, pill: ElId) -> bool {
     false
 }
 
+const HERO_PILL_BREADCRUMB_SELECTOR: &str = "[aria-label*=\"breadcrumb\" i],[class*=\"breadcrumb\" i],[itemtype*=\"BreadcrumbList\" i]";
+
+fn dom_is_breadcrumb_el(dom: &dyn Dom, el: ElId, pill_rect: Rect) -> bool {
+    if matches_or_false(dom, el, HERO_PILL_BREADCRUMB_SELECTOR)
+        || dom
+            .query_one(Some(el), HERO_PILL_BREADCRUMB_SELECTOR)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        return true;
+    }
+    let tag = tag_lower(dom, el);
+    if !matches!(tag.as_str(), "nav" | "ol" | "div" | "p") {
+        return false;
+    }
+    let r = dom.rect(el);
+    if !r.all_finite() || r.height <= 0.0 || r.bottom > pill_rect.top + 12.0 {
+        return false;
+    }
+    let text = dom.text_content(el);
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.len() > 140 {
+        return false;
+    }
+    let has_sep = collapsed.contains(" / ")
+        || collapsed.contains(" › ")
+        || collapsed.contains(" » ")
+        || collapsed.contains(" > ")
+        || collapsed.contains('/');
+    has_sep
+        && !dom.query_all(Some(el), "a").unwrap_or_default().is_empty()
+}
+
+fn dom_has_breadcrumb_above(dom: &dyn Dom, sibling: ElId, pill: ElId) -> bool {
+    let pill_rect = dom.rect(pill);
+    let mut cur = Some(sibling);
+    for _ in 0..2 {
+        let Some(node) = cur else { break };
+        let mut prev = dom.previous_element_sibling(node);
+        let mut steps = 0;
+        while let Some(p) = prev {
+            if dom_is_breadcrumb_el(dom, p, pill_rect) {
+                return true;
+            }
+            steps += 1;
+            if steps >= 4 {
+                break;
+            }
+            prev = dom.previous_element_sibling(p);
+        }
+        cur = dom.parent(node);
+        if cur == dom.body() || cur == dom.document_element() {
+            break;
+        }
+    }
+    false
+}
+
+fn dom_has_byline_or_date_below(dom: &dyn Dom, heading: ElId) -> bool {
+    let check_el = |el: ElId| -> bool {
+        if tag_lower(dom, el) == "time"
+            || dom.query_one(Some(el), "time").ok().flatten().is_some()
+        {
+            return true;
+        }
+        let text = dom.text_content(el);
+        let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        crate::checks::rules::is_byline_or_date_line(&collapsed)
+    };
+    let mut next = dom.next_element_sibling(heading);
+    let mut steps = 0;
+    while let Some(n) = next {
+        if check_el(n) {
+            return true;
+        }
+        steps += 1;
+        if steps >= 3 {
+            break;
+        }
+        next = dom.next_element_sibling(n);
+    }
+    if steps == 0 {
+        if let Some(parent) = dom.parent(heading) {
+            if dom.children(parent).len() == 1 {
+                if let Some(n) = dom.next_element_sibling(parent) {
+                    if check_el(n) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn dom_is_inner_content_page(dom: &dyn Dom, page_url: Option<&str>) -> bool {
+    if page_url.is_some_and(crate::checks::rules::is_inner_content_url_path) {
+        return true;
+    }
+    let path = dom.pathname();
+    if !path.is_empty() && crate::checks::rules::is_inner_content_url_path(&path) {
+        return true;
+    }
+    if let Ok(Some(canon)) = dom.query_one(None, "link[rel=\"canonical\"]") {
+        if dom
+            .attr(canon, "href")
+            .as_deref()
+            .is_some_and(crate::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    if let Ok(Some(og)) = dom.query_one(None, "meta[property=\"og:url\"]") {
+        if dom
+            .attr(og, "content")
+            .as_deref()
+            .is_some_and(crate::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn dom_pill_matches_name_label(dom: &dyn Dom, pill: ElId, heading: ElId) -> bool {
+    let pill_text = dom.text_content(pill);
+    let heading_text = dom.text_content(heading);
+    let page_title = dom
+        .query_one(None, "title")
+        .ok()
+        .flatten()
+        .map(|t| dom.text_content(t));
+    let nav_texts: Vec<String> = dom
+        .query_all(None, "nav a, [role=\"navigation\"] a, header a")
+        .unwrap_or_default()
+        .into_iter()
+        .take(64)
+        .map(|a| dom.text_content(a))
+        .filter(|t| !js::trim(t).is_empty())
+        .collect();
+    crate::checks::rules::is_pill_name_label(
+        &pill_text,
+        &heading_text,
+        page_title.as_deref(),
+        &nav_texts,
+    )
+}
+
 fn dom_is_icon_pill_eyebrow(
     dom: &dyn Dom,
     sibling: ElId,
     pill: ElId,
     heading: ElId,
     ty: ElId,
+    page_url: Option<&str>,
 ) -> bool {
     if !matches!(tag_lower(dom, pill).as_str(), "div" | "span" | "p" | "small") {
         return false;
@@ -3694,11 +3844,30 @@ fn dom_is_icon_pill_eyebrow(
     {
         return false;
     }
-    dom_has_leading_icon_or_dot(dom, pill)
+    if !dom_has_leading_icon_or_dot(dom, pill) {
+        return false;
+    }
+    if dom_is_inner_content_page(dom, page_url)
+        || dom_has_breadcrumb_above(dom, sibling, pill)
+        || dom_has_byline_or_date_below(dom, heading)
+        || dom_pill_matches_name_label(dom, pill, heading)
+    {
+        return false;
+    }
+    true
 }
 
 /// JS: checks.mjs#checkElementHeroEyebrowDOM(el)
 pub fn check_element_hero_eyebrow_dom(dom: &dyn Dom, el: ElId) -> Vec<RuleHit> {
+    check_element_hero_eyebrow_dom_with_url(dom, el, None)
+}
+
+/// Same check with an optional host-supplied page URL for inner-path gating.
+pub fn check_element_hero_eyebrow_dom_with_url(
+    dom: &dyn Dom,
+    el: ElId,
+    page_url: Option<&str>,
+) -> Vec<RuleHit> {
     let tag = tag_lower(dom, el);
     if tag != "h1" {
         return Vec::new();
@@ -3712,7 +3881,7 @@ pub fn check_element_hero_eyebrow_dom(dom: &dyn Dom, el: ElId) -> Vec<RuleHit> {
     // the element holding the text sets its size, case and tracking.
     let ty = super::text_collectors::label_type_element(dom, target);
     let sibling_is_icon_pill = pill
-        .is_some_and(|p| dom_is_icon_pill_eyebrow(dom, sibling, p, el, ty));
+        .is_some_and(|p| dom_is_icon_pill_eyebrow(dom, sibling, p, el, ty, page_url));
     check_hero_eyebrow(&HeroEyebrowOpts {
         heading_tag: tag,
         heading_text: Some(dom.text_content(el)),

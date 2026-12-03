@@ -221,9 +221,44 @@
       height: 14px;
       flex: none;
     }
+    .site-nav {
+      display: flex;
+      gap: 16px;
+      width: 1232px;
+      margin: 0 auto 16px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    .site-nav a {
+      color: #374151;
+      text-decoration: none;
+    }
+    .crumb {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 18px;
+      color: #6b7280;
+    }
+    .crumb a {
+      color: #4b5563;
+      text-decoration: none;
+    }
+    .byline {
+      margin: 0 0 10px;
+      font-size: 13px;
+      line-height: 18px;
+      color: #6b7280;
+    }
   </style>
 </head>
 <body>
+  <header>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="/">InventorySprint</a>
+      <a href="/blog">Blog</a>
+      <a href="/kennisbank">Kennisbank</a>
+    </nav>
+  </header>
   <main>
     <section class="col" aria-label="Should flag">
       <div class="col-label">Should flag</div>
@@ -328,6 +363,33 @@
         <div class="team-pill" id="pass-img-pill"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Crect width='14' height='14' fill='%23ff6600'/%3E%3C/svg%3E" width="14" height="14" alt="">Backed by Y Combinator</div>
         <h1>Investor Logo Pill Passes</h1>
         <p class="desc">Partner or investor logo pill using an img mark rather than a decorative icon.</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-blog-post-byline"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>InventorySprint Blog</div>
+        <h1>Why Online Arbitrage Sellers Need Smarter Repricing</h1>
+        <p class="byline"><time datetime="2026-09-12">Sep 12, 2026</time> · 6 min read</p>
+        <p class="desc">Blog name pill on a blog post whose article date/reading-time byline sits below h1 (run-1011 FALSE #1).</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-blog-post-nav"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>InventorySprint Blog</div>
+        <h1>How an AI Amazon Repricer Actually Works</h1>
+        <p class="byline">By Alex Chen · Published Sep 18, 2026</p>
+        <p class="desc">Blog name pill matching nav brand/section links with author byline below h1 (run-1011 FALSE #2).</p>
+      </section>
+
+      <section class="case">
+        <div class="team-pill" id="pass-kb-section-name"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h16v14H4z"/></svg>KENNISBANK</div>
+        <h1>Kennisbank — artikelen, tips en uitleg</h1>
+        <p class="desc">Section name pill on a knowledge-base index whose label repeats in h1 and nav (run-1011 FALSE #3).</p>
+      </section>
+
+      <section class="case">
+        <nav class="crumb" aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/thuisbatterij">Thuisbatterij</a></nav>
+        <div class="team-pill" id="pass-product-under-crumb"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>EcoFlow STREAM</div>
+        <h1>EcoFlow STREAM thuisbatterij</h1>
+        <p class="desc">Product name pill in a store product header under a breadcrumb whose words appear in h1 (run-1011 FALSE #4).</p>
       </section>
     </section>
   </main>

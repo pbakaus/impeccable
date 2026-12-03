@@ -1972,6 +1972,133 @@ fn static_has_leading_icon_or_dot(pill: &StaticElement<'_>) -> bool {
     false
 }
 
+const STATIC_HERO_PILL_BREADCRUMB_SELECTOR: &str = "[aria-label*=\"breadcrumb\" i],[class*=\"breadcrumb\" i],[itemtype*=\"BreadcrumbList\" i]";
+
+fn static_is_breadcrumb_el(el: &StaticElement<'_>) -> bool {
+    if el.closest(STATIC_HERO_PILL_BREADCRUMB_SELECTOR).is_some()
+        || el.query_selector(STATIC_HERO_PILL_BREADCRUMB_SELECTOR).is_some()
+    {
+        return true;
+    }
+    let tag = el.tag_lower();
+    if !matches!(tag.as_str(), "nav" | "ol" | "div" | "p") {
+        return false;
+    }
+    let text = el.text_content();
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.len() > 140 {
+        return false;
+    }
+    let has_sep = collapsed.contains(" / ")
+        || collapsed.contains(" › ")
+        || collapsed.contains(" » ")
+        || collapsed.contains(" > ")
+        || collapsed.contains('/');
+    has_sep && el.query_selector("a").is_some()
+}
+
+fn static_has_breadcrumb_above(sibling: &StaticElement<'_>) -> bool {
+    let mut cur = Some(sibling.clone());
+    for _ in 0..2 {
+        let Some(node) = cur else { break };
+        let mut prev = node.previous_element_sibling();
+        let mut steps = 0;
+        while let Some(p) = prev {
+            if static_is_breadcrumb_el(&p) {
+                return true;
+            }
+            steps += 1;
+            if steps >= 4 {
+                break;
+            }
+            prev = p.previous_element_sibling();
+        }
+        cur = node.parent_element();
+        if cur.as_ref().is_some_and(|p| matches!(p.tag_lower().as_str(), "body" | "html")) {
+            break;
+        }
+    }
+    false
+}
+
+fn static_has_byline_or_date_below(heading: &StaticElement<'_>) -> bool {
+    let check_el = |el: &StaticElement<'_>| -> bool {
+        if el.tag_lower() == "time" || el.query_selector("time").is_some() {
+            return true;
+        }
+        let text = el.text_content();
+        let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        impeccable_core::checks::rules::is_byline_or_date_line(&collapsed)
+    };
+    let mut next = heading.next_element_sibling();
+    let mut steps = 0;
+    while let Some(n) = next {
+        if check_el(&n) {
+            return true;
+        }
+        steps += 1;
+        if steps >= 3 {
+            break;
+        }
+        next = n.next_element_sibling();
+    }
+    if steps == 0 {
+        if let Some(parent) = heading.parent_element() {
+            if parent.children().len() == 1 {
+                if let Some(n) = parent.next_element_sibling() {
+                    if check_el(&n) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn static_is_inner_content_page(doc: &StaticDocument) -> bool {
+    if let Some(canon) = doc.query_selector("link[rel=\"canonical\"]") {
+        if canon
+            .get_attribute("href")
+            .is_some_and(impeccable_core::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    if let Some(og) = doc.query_selector("meta[property=\"og:url\"]") {
+        if og
+            .get_attribute("content")
+            .is_some_and(impeccable_core::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn static_pill_matches_name_label(
+    doc: &StaticDocument,
+    pill: &StaticElement<'_>,
+    heading: &StaticElement<'_>,
+) -> bool {
+    let pill_text = pill.text_content();
+    let heading_text = heading.text_content();
+    let page_title = doc.query_selector("title").map(|t| t.text_content());
+    let nav_texts: Vec<String> = doc
+        .query_selector_all("nav a, [role=\"navigation\"] a, header a")
+        .into_iter()
+        .take(64)
+        .map(|a| a.text_content())
+        .filter(|t| !js::trim(t).is_empty())
+        .collect();
+    impeccable_core::checks::rules::is_pill_name_label(
+        &pill_text,
+        &heading_text,
+        page_title.as_deref(),
+        &nav_texts,
+    )
+}
+
 fn static_is_icon_pill_eyebrow(
     heading: &StaticElement<'_>,
     sibling: &StaticElement<'_>,
@@ -2003,7 +2130,17 @@ fn static_is_icon_pill_eyebrow(
     if pill.query_selector(STATIC_HERO_PILL_FORBIDDEN_DESCENDANTS).is_some() {
         return false;
     }
-    static_has_leading_icon_or_dot(pill)
+    if !static_has_leading_icon_or_dot(pill) {
+        return false;
+    }
+    if static_is_inner_content_page(heading.doc)
+        || static_has_breadcrumb_above(sibling)
+        || static_has_byline_or_date_below(heading)
+        || static_pill_matches_name_label(heading.doc, pill, heading)
+    {
+        return false;
+    }
+    true
 }
 
 /// JS: checks.mjs#checkElementHeroEyebrow(el, style, tag, window, customPropMap)

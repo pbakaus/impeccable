@@ -69,4 +69,15 @@ fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
         .map(|f| f.snippet.as_str())
         .collect();
     assert!(kickers.is_empty(), "no duplicate kicker findings expected: {kickers:?}");
+
+    // Canonical URL on an inner content path (/blog/, /kennisbank/, /products/) suppresses the pill check.
+    let inner_blog = r#"<!doctype html><html><head>
+        <link rel="canonical" href="https://example.test/blog/repricing">
+        <style>.pill{display:inline-flex;align-items:center;border-radius:999px;border:1px solid #ccc;background:#f6f8fa;font-size:12px;font-weight:500;padding:4px 12px;}h1{font-size:48px;}</style>
+        </head><body><main><div class="pill"><svg width="14" height="14"></svg>Built for modern platform teams</div><h1>How repricing works</h1></main></body></html>"#;
+    let blog_hits: Vec<_> = detect_html_source(inner_blog, Path::new("post.html"), &DetectHtmlOptions::default())
+        .into_iter()
+        .filter(|f| f.antipattern == "hero-eyebrow-chip")
+        .collect();
+    assert!(blog_hits.is_empty(), "inner /blog/ canonical URL must skip: {blog_hits:#?}");
 }

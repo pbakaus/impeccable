@@ -1971,6 +1971,142 @@ re!(
     r"[→↗›»]|->|\s[/›»>]\s"
 );
 
+// Reading-time or date/byline tokens directly under an article's <h1>
+// ("Sep 12, 2026", "2026-09-12", "6 min read", "By Jane Doe · ...").
+re!(
+    HERO_PILL_BYLINE_DATE_RE,
+    r"(?i)(?:\b[0-9]{1,2}\s*min(?:s|utes?)?\s+read\b|\b(?:19|20)[0-9]{2}-[01][0-9]-[0-3][0-9]\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+[0-9]{1,2}(?:st|nd|rd|th)?(?:,?\s+(?:19|20)[0-9]{2})?\b|\b[0-9]{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(?:19|20)[0-9]{2}\b|^(?:by|published|updated|posted)\s+[A-Z])"
+);
+
+/// URL path segments identifying inner content, blog, knowledge-base, docs, or
+/// product-detail pages rather than a marketing hero (REN-2693).
+const HERO_PILL_INNER_PATH_SEGMENTS: &[&str] = &[
+    "blog",
+    "blogs",
+    "post",
+    "posts",
+    "article",
+    "articles",
+    "news",
+    "kb",
+    "knowledge-base",
+    "knowledgebase",
+    "kennisbank",
+    "help",
+    "help-center",
+    "helpcenter",
+    "support",
+    "docs",
+    "doc",
+    "documentation",
+    "guide",
+    "guides",
+    "product",
+    "products",
+    "changelog",
+    "changelogs",
+    "release-notes",
+    "releases",
+    "wiki",
+    "faq",
+    "faqs",
+    "tutorial",
+    "tutorials",
+    "learn",
+    "resources",
+];
+
+fn pill_label_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.chars().count() >= 2)
+        .collect()
+}
+
+fn is_pill_label_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "a" | "an" | "the" | "of" | "in" | "on" | "at" | "to" | "by" | "or" | "and" | "for"
+            | "de" | "la" | "le" | "en" | "van" | "het" | "een"
+    )
+}
+
+/// Whether `chip_text` is a short noun-phrase NAME label (`1..=3` words) whose
+/// significant words appear in the `h1`, page `<title>`, or `<nav>` links
+/// (REN-2693: inner pages reusing the homepage pill for a blog name, section
+/// name, or product name).
+pub fn is_pill_name_label(
+    chip_text: &str,
+    heading_text: &str,
+    page_title: Option<&str>,
+    nav_texts: &[String],
+) -> bool {
+    let words = pill_label_words(chip_text);
+    if words.is_empty() || words.len() > 3 {
+        return false;
+    }
+    let sig: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !is_pill_label_stopword(w))
+        .collect();
+    if sig.is_empty() {
+        return false;
+    }
+    let all_in = |haystack: &str| -> bool {
+        let hay_words = pill_label_words(haystack);
+        sig.iter().all(|w| hay_words.iter().any(|hw| hw == w))
+    };
+    if all_in(heading_text) {
+        return true;
+    }
+    if page_title.is_some_and(all_in) {
+        return true;
+    }
+    if !nav_texts.is_empty() {
+        let nav_words: Vec<String> = nav_texts.iter().flat_map(|t| pill_label_words(t)).collect();
+        if sig.iter().all(|w| nav_words.iter().any(|nw| nw == w)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` below an `<h1>` reads as an article byline, date, or
+/// reading-time metadata line (REN-2693).
+pub fn is_byline_or_date_line(text: &str) -> bool {
+    let trimmed = js::trim(text);
+    if trimmed.is_empty() || utf16_length(trimmed) > 160 {
+        return false;
+    }
+    HERO_PILL_BYLINE_DATE_RE.is_match(trimmed)
+}
+
+/// Whether `url_or_path` contains an inner-content URL path segment (`/blog/`,
+/// `/posts/`, `/kb/`, `/help/`, `/docs/`, `/kennisbank/`, `/products/`, ...).
+pub fn is_inner_content_url_path(url_or_path: &str) -> bool {
+    let s = url_or_path.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let path = if let Some(rest) = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")) {
+        match rest.find('/') {
+            Some(i) => &rest[i..],
+            None => "",
+        }
+    } else {
+        s
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    for seg in path.split('/') {
+        let low = seg.to_ascii_lowercase();
+        if HERO_PILL_INNER_PATH_SEGMENTS.contains(&low.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `text` inside an icon pill carries announcement, arrow-CTA,
 /// breadcrumb-path, dated-meta, or legal/document-numbering cues.
 fn is_pill_excluded_text(text: &str) -> bool {
@@ -2775,6 +2911,43 @@ mod tests {
         assert!(check_hero_eyebrow(&pill_opts("Docs / Build Cache", "div", 48.0)).is_empty());
         assert!(check_hero_eyebrow(&pill_opts("September 2026 · Release", "div", 48.0)).is_empty());
         assert!(check_hero_eyebrow(&pill_opts("Sep 2", "time", 48.0)).is_empty());
+
+        // REN-2693 blind-review exclusions: name labels, bylines, inner-page paths.
+        assert!(is_pill_name_label("EcoFlow STREAM", "EcoFlow STREAM thuisbatterij", None, &[]));
+        assert!(is_pill_name_label("KENNISBANK", "Kennisbank — artikelen, tips en uitleg", None, &[]));
+        assert!(is_pill_name_label(
+            "InventorySprint Blog",
+            "Why Online Arbitrage Sellers Need Smarter Repricing",
+            Some("Arbitrage vs Wholesale — InventorySprint Blog"),
+            &[],
+        ));
+        assert!(is_pill_name_label(
+            "Methodology",
+            "How the matching works",
+            None,
+            &["Home".to_string(), "Methodology".to_string()],
+        ));
+        assert!(!is_pill_name_label(
+            "Built for modern platform teams",
+            "Reproducible builds that finish before your tests start",
+            Some("Kiln — Deterministic release builds"),
+            &["Build cache".to_string(), "Docs".to_string()],
+        ));
+        assert!(!is_pill_name_label(
+            "Human curation",
+            "Save, organise, share",
+            Some("QuickRefs — Curated bookmarks"),
+            &["Pricing".to_string()],
+        ));
+        assert!(is_byline_or_date_line("Sep 12, 2026 · 6 min read"));
+        assert!(is_byline_or_date_line("By Alex Chen · Published 2026-08-01"));
+        assert!(!is_byline_or_date_line("Kiln caches compiled artifacts by input hash across CI runners."));
+        assert!(is_inner_content_url_path("https://arbiproseller-app.vercel.app/blog/arbitrage"));
+        assert!(is_inner_content_url_path("https://donckelektro.nl/kennisbank"));
+        assert!(is_inner_content_url_path("https://outreign.io/help"));
+        assert!(is_inner_content_url_path("https://astaroam.com/products/spain-esim"));
+        assert!(!is_inner_content_url_path("https://kiln.dev/"));
+        assert!(!is_inner_content_url_path("https://glowcase.app/pricing"));
     }
 
     /// copperhead.sh: "Engineering/2 September 2026" at 0.1em over a post's
