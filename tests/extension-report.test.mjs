@@ -25,7 +25,8 @@ test('shared report takes a page URL and counts individual findings', () => {
   assert.match(report, /## AI tells \(1\)/);
   assert.match(report, /## Quality issues \(2\)/);
   assert.match(report, /## Advisories \(1\)/);
-  assert.match(report, /\*\*Side tab\*\* at `#card`: 4px border/);
+  // A registry rule names its page on impeccable.style (REN-2889); a finding without a rule id stays plain.
+  assert.match(report, /\*\*\[Side tab\]\(https:\/\/impeccable\.style\/slop\/side-tab\/\)\*\* at `#card`: 4px border/);
   assert.match(report, /\*\*Heading order\*\* at _\(page-level\)_: Missing h2/);
 });
 

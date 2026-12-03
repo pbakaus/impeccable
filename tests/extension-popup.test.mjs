@@ -111,6 +111,10 @@ test('popup copies all active-tab findings with its URL and says it did', async 
   assert.match(h.writes[0], /URL: https:\/\/example.test\/page\n/);
   assert.match(h.writes[0], /Total findings: 2/);
   assert.match(h.writes[0], /## Advisories \(1\)/);
+  // Each rule's page once, on its name where it first appears (REN-2889).
+  const pages = [...h.writes[0].matchAll(/\]\((https:\/\/impeccable\.style\/slop\/[a-z0-9-]+\/)\)/g)].map((m) => m[1]);
+  assert.equal(pages.length, new Set(pages).size, 'no rule is linked twice');
+  assert.ok(pages.length > 0);
   assert.equal(h.node('copy-label').textContent, 'Copied');
 });
 
@@ -1228,6 +1232,9 @@ test('the findings list: one row per rule, AI tells first, opening to its elemen
   assert.deepEqual(JSON.parse(JSON.stringify(h.messages.filter((m) => ['highlight', 'reveal', 'unhighlight'].includes(m.action)))),
     [{ action: 'highlight', tabId: 7, selector: '.hero h1' }, { action: 'reveal', tabId: 7, selector: '.hero h1' }, { action: 'unhighlight', tabId: 7 }]);
   assert.equal(page.tagName, 'DIV', 'a page-wide finding has nothing to point at');
+  // REN-2889: the rule's page on impeccable.style, opened in a tab of its own.
+  const learn = [...under(elements)].find((n) => n.className === 'fl-learn');
+  assert.deepEqual([learn.textContent, learn.attributes.href, learn.attributes.target], ['What this is', 'https://impeccable.style/slop/gradient-text/', '_blank']);
   // Opened rules stay open as the scan's results update.
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop, pageWide]) });
   const again = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
@@ -1252,6 +1259,12 @@ test('the findings list keeps keyboard focus on the same row when results update
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
   assert.equal(h.document.activeElement, rows()[1]);
   assert.equal(h.document.activeElement.children[0].textContent, 'Low contrast');
+  // The rule's page link too (REN-2889): focus on it survives an update.
+  rows()[0].listeners.click();
+  const learn = () => [...under(h.node('findings-list'))].find((n) => n.className === 'fl-learn');
+  learn().focus();
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop]) });
+  assert.equal(h.document.activeElement, learn());
 });
 
 // Catches a results update replaying an element row's outline on the page as focus comes back to it (Greptile, #1711).
