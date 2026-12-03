@@ -1,11 +1,11 @@
 // Live via Loop (REN-2916, pristine docs/picks/ren-2916-loop-live/ALPHA-SLICE.md, which wins over CHANNEL.md for the
 // alpha): the extension's end of the native-messaging channel to Impeccable Loop. While a window whose active tab is the
 // person's own app on a loopback host has focus, and Live is theirs (Pro, offered, `live:generate`), the worker opens
-// the channel, proves the account through our server, says where the window is, and sends the pill's state. Loop takes
-// the tab over only where the person's own designer is bound (`own`); only then does the pill hide its bar, and it comes
-// back the moment the 3-second lease lapses, focus leaves, or the channel goes. Commands run only for the snapshot the
-// person saw (ownerGen, docId, selGen, rev), checked again after every wait. Without Loop, or when it refuses, nothing
-// here reaches the pill: it behaves exactly as without this file.
+// the channel and proves the account through our server; only then does Loop hear where the window is and what the page
+// shows. Loop takes the tab over only where the person's own designer is bound (`own`, for one snapshot it was sent);
+// only then does the pill hide its bar, and it comes back the moment the 3-second lease lapses, focus leaves, the account
+// changes or the channel goes. Commands run only for the snapshot the person saw, checked in the worker and again in the
+// pill. Without Loop, or when it refuses, nothing here reaches the pill: it behaves exactly as without this file.
 import { isLoopLiveOrigin } from '../../walks/guard.js';
 import { PRODUCTION } from '../flow.js';
 
@@ -14,229 +14,328 @@ export const LEASE_MS = 3000;
 const DRAW_MAX = 256 * 1024;
 const VARIANT_MAX = 64 * 1024;
 const VARIANTS_MAX = 3;
-/** After a refusal, the channel isn't tried again for this long: a Loop that said no isn't asked every focus. */
+/** After a refusal, or a host that isn't there or never finished the handshake, the channel isn't tried again for this long. */
 const REFUSED_MS = 60_000;
+const ABSENT_MS = 30_000;
+/** A Loop that hasn't finished the handshake by then is let go. */
+const HANDSHAKE_MS = 10_000;
+const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
 const KINDS = new Set(['version', 'steer', 'keep', 'letGo']);
 
 /** The host Loop registers for the server the extension uses: production's, or staging Loop's for every other. */
 export const hostFor = (issuer) => (issuer === PRODUCTION ? 'style.impeccable.loop_live' : 'style.impeccable.loop_live_staging');
 
-const id = () => crypto.randomUUID();
+const uuid = () => crypto.randomUUID();
 const str = (v, max) => typeof v === 'string' && v.length <= max;
+const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /**
- * Serves the channel. `ready()`: whether Live is the person's now (live/worker.js `liveState` is 'ready'). `inject(tabId)`:
- * puts Live into the tab (live/worker.js), for a tab Loop owns before the person opened Live in it.
+ * Serves the channel. `ready()`: whether Live is the person's now (live/worker.js `liveState` is 'ready'). `start(tabId)`:
+ * puts Live into the tab as the panel's Live button does (live/worker.js), resolving to the document it went into.
+ * Returns `accountChanged()`, which the account worker calls on every sign-in, sign-out and change of server.
  */
-export function serveLoop({ session, chosen, issuer, ready, inject, now = () => Date.now() }) {
+export function serveLoop({ session, chosen, issuer, ready, start, now = () => Date.now() }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
   if (!chrome.windows?.onFocusChanged || typeof chrome.runtime?.connectNative !== 'function') return null;
-  let conn = null; // { port, n, welcomed }
+
+  /**
+   * The channel: { port, n, issuer, phase: 'hello' | 'asserting' | 'asserted' | 'welcomed', rev, done }. `rev` numbers
+   * every snapshot sent on this channel, so an `own` names exactly one; `done` holds the commands run on it.
+   */
+  let conn = null;
   let n = 0;
-  let refusedUntil = 0;
-  /** The focused window's local tab: { windowId, tabId, bounds }, or null. */
+  let quietUntil = 0;
+  /** The focused window's local tab: { windowId, tabId, bounds }, or null; `focusGen` moves on every focus event. */
   let focus = null;
-  /** The pill's last state for the focused tab: { tabId, docId, selGen, rev, ... }. */
+  let focusGen = 0;
+  /** The snapshot last sent for the focused tab: { tabId, docId, rev, selGen, pillRev, ... }. */
   let snap = null;
-  /** Ownership: { ownerGen, tabId, docId, until }, or null. */
+  /** Ownership: { ownerGen, tabId, docId, rev, until }, or null. */
   let owner = null;
   /** The draw in flight: { drawId, docId, selGen, tabId }. */
   let drawing = null;
-  /** The last 20 commands' outcomes, by cmdId: a repeated command answers the same. */
-  const done = new Map();
+  /**
+   * While Loop's line has the keyboard (`holding`, a non-activating panel), Chrome losing focus to it isn't a blur: only
+   * for that ownership, and only while the last focused Chrome window is the one it held.
+   */
+  let holding = null; // { ownerGen, windowId }
+  /** Keeps sent and not yet answered, by txId. */
+  const keeps = new Map();
 
   const post = (message) => { try { conn?.port.postMessage(message); } catch { /* the channel went */ } };
-  const toPill = (tabId, liveLoop) => chrome.tabs.sendMessage(tabId, { liveLoop }, { frameId: 0 }).catch(() => undefined);
+  /** A message to the pill in exactly one document. */
+  const toPill = (tabId, docId, liveLoop) => chrome.tabs.sendMessage(tabId, { liveLoop }, { documentId: docId }).catch(() => undefined);
 
   function release() {
+    holding = null;
     if (!owner) return;
-    const { tabId } = owner;
+    const { tabId, docId } = owner;
     owner = null;
-    void toPill(tabId, { own: false });
+    if (drawing && conn) post({ type: 'cancel', drawId: drawing.drawId });
+    drawing = null;
+    void toPill(tabId, docId, { own: false });
   }
 
-  function close() {
+  function close(quiet = 0) {
     const was = conn;
+    release();
     conn = null;
     drawing = null;
-    release();
+    keeps.clear();
+    if (quiet) quietUntil = now() + quiet;
     try { was?.port.disconnect(); } catch { /* gone already */ }
   }
 
   function connect() {
-    if (conn || now() < refusedUntil) return;
+    if (conn || now() < quietUntil) return;
     let port;
-    try { port = chrome.runtime.connectNative(hostFor(issuer())); } catch { return; }
-    const mine = { port, n: ++n, welcomed: false };
+    const at = issuer();
+    try { port = chrome.runtime.connectNative(hostFor(at)); } catch { quietUntil = now() + ABSENT_MS; return; }
+    const mine = { port, n: ++n, issuer: at, phase: 'hello', rev: 0, done: new Map() };
     conn = mine;
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError; // no Loop installed, or it went: read so Chrome doesn't log it
-      if (conn === mine) { conn = null; drawing = null; release(); }
+      if (conn !== mine) return;
+      // A host that never welcomed us (not installed, or broken) isn't asked again for a while.
+      close(mine.phase === 'welcomed' ? 0 : ABSENT_MS);
     });
     port.onMessage.addListener((message) => { if (conn === mine) void heard(mine, message); });
+    setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
     post({ type: 'hello', protoMin: PROTO, protoMax: PROTO });
   }
 
-  const sendFocus = () => { if (conn?.welcomed && focus) post({ type: 'focus', windowBounds: focus.bounds }); };
+  const sendFocus = () => { if (conn?.phase === 'welcomed' && focus) post({ type: 'focus', windowBounds: focus.bounds }); };
   function sendState() {
-    if (!conn?.welcomed || !focus || snap?.tabId !== focus.tabId) return;
-    const { tabId, docId, selGen, rev, tabLabel, mode, pick, drawing: draw, versions, shownVariantId } = snap;
+    if (conn?.phase !== 'welcomed' || !focus || snap?.tabId !== focus.tabId) return;
+    snap.rev = ++conn.rev;
+    const { origin, tabId, docId, rev, selGen, tabLabel, mode, pick, versions, shownVariantId } = snap;
+    const ownerGen = owner?.tabId === tabId && owner.docId === docId ? owner.ownerGen : null;
     post({
-      type: 'state', conn: conn.n, tabId, docId, selGen, rev, ownerGen: owner?.tabId === tabId ? owner.ownerGen : null,
-      tabLabel, mode, ...(pick ? { pick } : {}), ...(draw ? { drawing: draw } : {}), versions, ...(shownVariantId ? { shownVariantId } : {}),
-      noteOn: false, engine: 'designer', designerConnected: true,
+      type: 'state', conn: conn.n, origin, tabId, docId, selGen, rev, ownerGen, tabLabel, mode, ...(pick ? { pick } : {}),
+      ...(drawing && drawing.docId === docId ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : {}),
+      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: false, engine: 'designer', designerConnected: true,
       capabilities: { instant: false, voice: false, designer: true, notes: false },
     });
   }
 
-  /** Whether `tabId` is still Loop's to command: a current, unexpired lease on the focused tab's same document. */
-  const owns = (tabId, docId) => Boolean(conn?.welcomed && owner && owner.until > now() && owner.tabId === tabId && focus?.tabId === tabId && owner.docId === docId);
+  /** Whether the tab is still Loop's to command: welcomed, an unexpired lease on the focused tab's same document. */
+  const owns = (tabId, docId) => Boolean(conn?.phase === 'welcomed' && owner && owner.until > now() && owner.tabId === tabId
+    && owner.docId === docId && focus?.tabId === tabId && conn.issuer === issuer());
 
   async function heard(mine, m) {
     if (!m || typeof m !== 'object') return;
-    if (m.type === 'refuse') { refusedUntil = now() + REFUSED_MS; close(); return; }
+    if (m.type === 'refuse') { close(REFUSED_MS); return; }
+    // The handshake, in order: one challenge, our assertion, then the welcome. Anything out of order ends the channel.
     if (m.type === 'challenge') {
-      if (!str(m.nonce, 512)) { close(); return; }
+      if (mine.phase !== 'hello' || !str(m.nonce, 64) || !NONCE.test(m.nonce)) { close(REFUSED_MS); return; }
+      mine.phase = 'asserting';
       const response = await session.live('/live/loop-assertion', { nonce: m.nonce }).catch(() => null);
       const assertion = response?.ok ? (await response.json().catch(() => null))?.assertion : null;
       if (conn !== mine) return;
-      if (!str(assertion, 4096)) { close(); return; }
+      if (!str(assertion, 4096) || mine.issuer !== issuer()) { close(REFUSED_MS); return; }
+      mine.phase = 'asserted';
       post({ type: 'assertion', assertion, nonce: m.nonce });
       return;
     }
     if (m.type === 'welcome') {
-      if (m.proto !== PROTO) { close(); return; }
-      mine.welcomed = true;
+      if (mine.phase !== 'asserted' || m.proto !== PROTO) { close(REFUSED_MS); return; }
+      mine.phase = 'welcomed';
       sendFocus();
       sendState();
       return;
     }
-    if (!mine.welcomed) return;
+    if (mine.phase !== 'welcomed') { close(REFUSED_MS); return; }
     if (m.type === 'own') {
-      // Only for the snapshot Loop was sent: the focused tab's, at this rev.
-      if (!Number.isInteger(m.ownerGen) || !focus || snap?.tabId !== focus.tabId || m.rev !== snap.rev) return;
-      const tabId = focus.tabId;
-      owner = { ownerGen: m.ownerGen, tabId, docId: snap.docId, until: now() + LEASE_MS };
-      // Live goes into the tab now, as the panel's Live button would put it there: not before Loop owns it.
-      await inject(tabId).catch(() => null);
-      if (owner?.ownerGen === m.ownerGen) await toPill(tabId, { own: true, ownerGen: m.ownerGen });
+      // Only for a snapshot this channel sent, of the tab that's focused now.
+      if (!Number.isInteger(m.ownerGen) || !focus || !snap || snap.tabId !== focus.tabId || m.rev !== snap.rev) return;
+      const { tabId, docId } = snap;
+      const ownerGen = m.ownerGen;
+      owner = { ownerGen, tabId, docId, until: now() + LEASE_MS };
+      // Live goes into the tab now, as the panel's Live button would put it there, and only into that document.
+      const into = await start(tabId).catch(() => null);
+      if (owner?.ownerGen !== ownerGen) return;
+      if (into !== docId || !owns(tabId, docId)) { release(); return; }
+      await toPill(tabId, docId, { own: true, ownerGen, until: LEASE_MS });
+      return;
+    }
+    if (m.type === 'holding') {
+      if (owner && m.ownerGen === owner.ownerGen && focus) holding = { ownerGen: m.ownerGen, windowId: focus.windowId };
+      return;
+    }
+    if (m.type === 'released') {
+      if (holding && m.ownerGen === holding.ownerGen) { holding = null; recheck(); }
       return;
     }
     if (m.type === 'showing') {
-      if (owner && m.ownerGen === owner.ownerGen && focus?.tabId === owner.tabId) owner.until = now() + LEASE_MS;
+      if (owner && m.ownerGen === owner.ownerGen && focus?.tabId === owner.tabId) {
+        owner.until = now() + LEASE_MS;
+        void toPill(owner.tabId, owner.docId, { renew: owner.ownerGen, until: LEASE_MS });
+      }
       return;
     }
-    if (m.type === 'cmd') { post({ type: 'ack', cmdId: m.cmdId, outcome: await command(m) }); return; }
+    if (m.type === 'cmd') { post({ type: 'ack', cmdId: m.cmdId, outcome: await command(mine, m) }); return; }
     if (m.type === 'versions') {
       const at = drawing;
       if (!at || m.drawId !== at.drawId || !owns(at.tabId, at.docId) || snap?.selGen !== at.selGen) return;
       const variants = Array.isArray(m.variants) ? m.variants.slice(0, VARIANTS_MAX) : [];
       const ok = variants.filter((v) => str(v?.id, 64) && Number.isInteger(v.n) && str(v.html, VARIANT_MAX) && (v.css === undefined || str(v.css, VARIANT_MAX)));
-      if (ok.length) await toPill(at.tabId, { versions: { drawId: at.drawId, variants: ok.map(({ id: vid, n: vn, html, css }) => ({ id: vid, n: vn, html, css: css ?? '' })) } });
+      if (ok.length) await toPill(at.tabId, at.docId, { versions: { drawId: at.drawId, ownerGen: owner.ownerGen, variants: ok.map(({ id, n: vn, html, css }) => ({ id, n: vn, html, css: css ?? '' })) } });
       return;
     }
     if (m.type === 'drawRefused') {
-      if (drawing && m.drawId === drawing.drawId) { await toPill(drawing.tabId, { drawRefused: { drawId: m.drawId, reason: String(m.reason ?? '').slice(0, 60) } }); drawing = null; }
+      const at = drawing;
+      if (at && m.drawId === at.drawId) { drawing = null; await toPill(at.tabId, at.docId, { drawRefused: { drawId: m.drawId } }); }
       return;
     }
     if (m.type === 'keepAck') {
-      if (owner && str(m.txId, 64) && ['sent', 'applied', 'refused'].includes(m.outcome)) await toPill(owner.tabId, { keepAck: { txId: m.txId, outcome: m.outcome } });
+      const kept = keeps.get(m.txId);
+      if (!kept || !['sent', 'applied', 'refused'].includes(m.outcome)) return;
+      if (m.outcome !== 'sent') keeps.delete(m.txId);
+      if (owns(kept.tabId, kept.docId)) await toPill(kept.tabId, kept.docId, { keepAck: { txId: m.txId, outcome: m.outcome, ownerGen: owner.ownerGen } });
     }
   }
 
-  /** One command from Loop: run only for what the person saw, and checked again once the pill has done it. */
-  async function command(m) {
-    if (!str(m.cmdId, 64) || !KINDS.has(m.kind)) return 'refused';
-    if (done.has(m.cmdId)) return done.get(m.cmdId);
-    const settle = (outcome) => {
-      done.set(m.cmdId, outcome);
-      if (done.size > 20) done.delete(done.keys().next().value);
+  /** One command from Loop: run once per cmdId on this channel, only for what the person saw, checked again after. */
+  function command(mine, m) {
+    if (!str(m.cmdId, 64) || !KINDS.has(m.kind)) return Promise.resolve('refused');
+    // Reserved before anything waits: a copy arriving meanwhile gets the same outcome, and runs nothing.
+    if (mine.done.has(m.cmdId)) return mine.done.get(m.cmdId);
+    const run = (async () => {
+      if (!owner || m.ownerGen !== owner.ownerGen || !snap) return 'refused';
+      const { tabId, docId, ownerGen } = owner;
+      if (!owns(tabId, docId) || snap.docId !== docId || m.docId !== docId || m.selGen !== snap.selGen) return 'stale';
+      if (m.kind === 'keep' && m.rev !== snap.rev) return 'stale';
+      const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}), ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000) } : {}) };
+      const answer = await toPill(tabId, docId, { cmd, ownerGen, selGen: m.selGen });
+      // Still Loop's, for the same document, once the pill answered: else nothing it did is claimed.
+      if (!owns(tabId, docId) || owner?.ownerGen !== ownerGen) return 'stale';
+      const outcome = ['done', 'stale', 'refused'].includes(answer?.outcome) ? answer.outcome : 'refused';
+      // Keep goes to the designer once the person's Keep is acknowledged: one transaction per command, for the current draw.
+      if (outcome === 'done' && m.kind === 'keep') {
+        if (!drawing || answer.drawId !== drawing.drawId) return 'stale';
+        const txId = uuid();
+        const drawId = drawing.drawId;
+        keeps.set(txId, { tabId, docId });
+        queueMicrotask(() => post({ type: 'keep', txId, drawId, variantId: cmd.variantId }));
+      }
       return outcome;
-    };
-    if (!owner || m.ownerGen !== owner.ownerGen || !snap) return settle('refused');
-    const { tabId, docId } = owner;
-    if (!owns(tabId, snap.docId) || m.docId !== snap.docId || m.selGen !== snap.selGen) return settle('stale');
-    if (m.kind === 'keep' && m.rev !== snap.rev) return settle('stale');
-    const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}), ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000) } : {}) };
-    const answer = await toPill(tabId, { cmd, ownerGen: m.ownerGen, selGen: m.selGen });
-    // Still Loop's, for the same document, once the pill answered: else nothing it did is claimed.
-    if (!owns(tabId, docId) || owner?.ownerGen !== m.ownerGen) return settle('stale');
-    return settle(['done', 'stale', 'refused'].includes(answer?.outcome) ? answer.outcome : 'refused');
+    })();
+    mine.done.set(m.cmdId, run);
+    if (mine.done.size > 200) mine.done.delete(mine.done.keys().next().value);
+    return run;
   }
 
-  /** The pill's own messages, only while Loop owns its tab, only from the document Loop owns. */
+  /** The pill's own messages, only from the document Loop owns, under the current ownership. */
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const m = message?.liveLoop;
     if (!m || sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id) || !isLoopLiveOrigin(sender.url ?? '')) return false;
     const tabId = sender.tab.id;
     const docId = sender.documentId;
+    if (!owns(tabId, docId) || m.ownerGen !== owner.ownerGen) { reply({ ok: false }); return false; }
     if (m.state) {
       const s = m.state;
-      snap = {
-        tabId, docId, selGen: Number(s.selGen) || 0, rev: Number(s.rev) || 0, tabLabel: String(sender.tab.title ?? '').slice(0, 200),
-        mode: ['pick', 'insert', 'remove', 'note'].includes(s.mode) ? s.mode : 'pick',
-        pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), rect: s.pick.rect } : null,
-        drawing: s.drawing && drawing?.drawId === s.drawing.drawId ? { drawId: s.drawing.drawId, engine: 'designer' } : null,
-        versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id), n: Number(v.n) })) : [],
-        shownVariantId: s.shownVariantId ? String(s.shownVariantId) : null,
-      };
+      // A pill's reports only move forward.
+      if (!Number.isInteger(s.rev) || (snap?.docId === docId && s.rev <= (snap.pillRev ?? 0))) { reply({ ok: false }); return false; }
+      snap = { ...stateOf(s, tabId, docId, sender.tab.title, sender.url), pillRev: s.rev };
       sendState();
       reply({ ok: true });
       return false;
     }
-    if (!owns(tabId, docId)) { reply({ ok: false }); return false; }
     if (m.draw) {
       const d = m.draw;
-      const draw = { type: 'draw', txId: id(), drawId: id(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000) };
-      if (JSON.stringify(draw).length > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
-      if (drawing && conn) post({ type: 'cancel', drawId: drawing.drawId });
+      const draw = { type: 'draw', txId: uuid(), drawId: uuid(), docId, selGen: snap.selGen, origin: new URL(sender.url).origin, element: d.element, steer: d.steer == null ? null : String(d.steer).slice(0, 2000) };
+      if (bytes(draw) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
+      if (drawing) post({ type: 'cancel', drawId: drawing.drawId });
       drawing = { drawId: draw.drawId, docId, selGen: snap.selGen, tabId };
       post(draw);
       reply({ ok: true, drawId: draw.drawId });
       return false;
     }
-    if (m.keep) {
-      const txId = id();
-      post({ type: 'keep', txId, drawId: String(m.keep.drawId), variantId: String(m.keep.variantId) });
-      reply({ ok: true, txId });
+    if (m.cancel) {
+      if (drawing && m.cancel === drawing.drawId) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
+      reply({ ok: true });
       return false;
     }
     reply({ ok: false });
     return false;
   });
 
+  /** A pill's state, cut to what Loop's line shows. */
+  function stateOf(s, tabId, docId, title, url) {
+    return {
+      // scheme://host[:port], default port dropped, host lowercase, IPv6 in brackets: as designer.sock names it.
+      origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200), mode: 'pick',
+      pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(s.pick.rect ? { rect: s.pick.rect } : {}) } : null,
+      versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id).slice(0, 64), n: Number(v.n) })) : [],
+      shownVariantId: s.shownVariantId ? String(s.shownVariantId).slice(0, 64) : null,
+    };
+  }
+
   /** Where focus is: the focused window's active tab, when it's the person's own app on loopback and Live is theirs. */
   async function check() {
+    const gen = ++focusGen;
+    const stale = () => gen !== focusGen;
     await chosen;
+    if (conn && conn.issuer !== issuer()) close();
     const win = await chrome.windows.getLastFocused({ populate: false }).catch(() => null);
-    const [tab] = win?.focused ? await chrome.tabs.query({ active: true, windowId: win.id }).catch(() => []) : [];
-    const local = tab && isLoopLiveOrigin(tab.url ?? '') && (await ready().catch(() => false));
-    const next = local ? { windowId: win.id, tabId: tab.id, bounds: { left: win.left, top: win.top, width: win.width, height: win.height } } : null;
+    // Loop's line holding this window counts as the window still having focus.
+    const held = Boolean(holding && owner?.ownerGen === holding.ownerGen && win?.id === holding.windowId);
+    const [tab] = win?.focused || held ? await chrome.tabs.query({ active: true, windowId: win.id }).catch(() => []) : [];
+    const local = Boolean(tab && isLoopLiveOrigin(tab.url ?? ''));
+    const eligible = local && (await ready().catch(() => false));
+    const frame = eligible ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null) : null;
+    if (stale()) return;
+    // Live no longer the person's (signed out, no Pro, not offered): the channel goes with it.
+    if (local && !eligible) { blur(); close(); return; }
+    if (!eligible || !frame?.documentId) { blur(); return; }
+    const next = { windowId: win.id, tabId: tab.id, bounds: { left: win.left, top: win.top, width: win.width, height: win.height } };
     const was = focus;
     focus = next;
-    if (!next) {
-      if (was && conn?.welcomed) post({ type: 'blur' });
-      release();
-      return;
-    }
-    if (owner && owner.tabId !== next.tabId) release();
-    // A tab Loop hasn't owned yet: its first snapshot is the document itself, nothing picked.
-    const frame = await chrome.webNavigation.getFrame({ tabId: next.tabId, frameId: 0 }).catch(() => null);
-    if (frame?.documentId && (snap?.tabId !== next.tabId || snap.docId !== frame.documentId)) {
-      snap = { tabId: next.tabId, docId: frame.documentId, selGen: 0, rev: 0, tabLabel: String(tab.title ?? '').slice(0, 200), mode: 'pick', pick: null, drawing: null, versions: [], shownVariantId: null };
+    if (owner && (owner.tabId !== next.tabId || owner.docId !== frame.documentId)) release();
+    if (snap?.tabId !== next.tabId || snap.docId !== frame.documentId) {
+      // The page as it is: an open pill's own state (it answers without being owned), else nothing picked yet.
+      const s = await toPill(next.tabId, frame.documentId, { report: true });
+      if (stale()) return;
+      snap = { ...stateOf(s?.state ?? {}, next.tabId, frame.documentId, tab.title, tab.url), pillRev: 0 };
     }
     connect();
     if (!was || was.tabId !== next.tabId || JSON.stringify(was.bounds) !== JSON.stringify(next.bounds)) sendFocus();
     sendState();
   }
 
-  chrome.windows.onFocusChanged.addListener(() => { void check(); });
-  chrome.windows.onBoundsChanged?.addListener(() => { void check(); });
-  chrome.tabs.onActivated.addListener(() => { void check(); });
-  chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === focus?.tabId || change.status === 'complete') void check(); });
+  function blur() {
+    const was = focus;
+    focus = null;
+    if (was && conn?.phase === 'welcomed') post({ type: 'blur' });
+    release();
+  }
+
+  // Coalesced: a burst of tab and window events is one check.
+  let pending = null;
+  const recheck = () => { focusGen++; clearTimeout(pending); pending = setTimeout(() => { void check(); }, 50); };
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId === chrome.windows.WINDOW_ID_NONE) {
+      // Focus went to Loop's own line, which holds this ownership in the window it was in: no blur.
+      if (holding && owner?.ownerGen === holding.ownerGen && focus?.windowId === holding.windowId) return;
+      // Chrome lost focus otherwise: at once, before any check can run.
+      blur();
+    } else if (holding && windowId !== holding.windowId) holding = null;
+    recheck();
+  });
+  chrome.windows.onBoundsChanged?.addListener(recheck);
+  chrome.tabs.onActivated.addListener(() => { release(); recheck(); });
+  chrome.tabs.onUpdated.addListener((tabId, change) => {
+    if (tabId !== focus?.tabId) return;
+    if (change.url || change.status === 'loading') release();
+    recheck();
+  });
   // The lease: Loop renews it every second while it shows this snapshot; past 3 s the pill has its bar again.
   setInterval(() => { if (owner && owner.until <= now()) release(); }, 500).unref?.();
   void check();
 
-  return { check, state: () => ({ connected: Boolean(conn?.welcomed), owner, focus }) };
+  return {
+    check,
+    accountChanged() { close(); snap = null; quietUntil = 0; recheck(); },
+    state: () => ({ connected: conn?.phase === 'welcomed', owner, focus }),
+  };
 }

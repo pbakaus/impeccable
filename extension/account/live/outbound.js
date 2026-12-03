@@ -10,7 +10,8 @@
 // Stated limit: ordinary page text goes as written; secrets inside text aren't detected.
 // A classic script for the content world; adds `outbound` to globalThis.ImpeccableLive.
 (() => {
-  const DROP = new Set(['script', 'noscript', 'template', 'iframe', 'object', 'embed', 'frame', 'frameset']);
+  // Plus every stylesheet, link, base and meta: CSS leaves only through `css`, and nothing in the copy loads or redirects.
+  const DROP = new Set(['script', 'noscript', 'template', 'iframe', 'object', 'embed', 'frame', 'frameset', 'style', 'link', 'base', 'meta']);
   // `type` beyond CHANNEL.md's list: what kind of control it is (a checkbox, a password), never a value.
   const KEEP = new Set(['class', 'id', 'style', 'role', 'alt', 'title', 'href', 'src', 'type']);
   const CAP = 200;
@@ -30,10 +31,16 @@
     try { return new URL(value, 'http://x.invalid/').pathname; } catch { return ''; }
   }
 
-  function cleanElement(el, secret) {
+  function cleanElement(el, secret, hidden) {
+    if (secret) {
+      // What CSS could name the secret field by: those selectors don't leave either (`css`).
+      if (el.id) hidden.add(`#${el.id}`);
+      for (const c of el.classList) hidden.add(`.${c}`);
+    }
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith('data-')) { el.setAttribute(attr.name, ''); continue; }
+      if (name.startsWith('data-')) { if (secret) el.removeAttribute(attr.name); else el.setAttribute(attr.name, ''); continue; }
+      if (name === 'style') { const kept = inline(attr.value); if (kept) el.setAttribute('style', kept.slice(0, CAP)); else el.removeAttribute('style'); continue; }
       const keep = KEEP.has(name) || name.startsWith('aria-');
       // A secret field keeps only what says what it is: no id, class, label or title can carry its value.
       if (!keep || (secret && !['role', 'style', 'type'].includes(name))) { el.removeAttribute(attr.name); continue; }
@@ -48,11 +55,11 @@
     if (secret) el.textContent = '';
   }
 
-  /** `source` (an element's HTML) as it may leave the extension. */
-  function html(source) {
+  /** `source` (an element's HTML) as it may leave the extension; `secret`: the element itself sits in a secret field. */
+  function html(source, { secret: rootSecret = false, hidden = new Set() } = {}) {
     const template = document.createElement('template');
     template.innerHTML = String(source ?? '');
-    const stack = [[template.content, false]];
+    const stack = [[template.content, rootSecret]];
     while (stack.length) {
       const [node, inSecret] = stack.pop();
       for (const child of [...node.childNodes]) {
@@ -60,7 +67,7 @@
         if (child.nodeType !== Node.ELEMENT_NODE) { if (inSecret) child.remove(); continue; }
         if (DROP.has(child.localName)) { child.remove(); continue; }
         const secret = inSecret || isSecret(child);
-        cleanElement(child, secret);
+        cleanElement(child, secret, hidden);
         stack.push([child, secret]);
       }
     }
@@ -82,15 +89,37 @@
     } catch { return null; }
   }
   const urls = (text) => text.replace(URL_TOKEN, (_, a, b, c) => { const u = urlOf(a ?? b ?? c ?? ''); return u === null ? 'none' : `url("${u.replace(/"/g, '%22')}")`; });
+  /** Functions that load by a bare string, not url(): a declaration holding one doesn't leave. */
+  const LOADS_BY_STRING = /(?:-webkit-)?image-set\s*\(|\bsrc\s*\(|@import|expression\s*\(|-moz-binding|behavior/i;
 
-  function walk(rules) {
+  /** One declaration block, every value through the same filter: loading functions out, url()s cut to their path. */
+  function decls(style) {
+    const out = [];
+    for (let i = 0; i < style.length; i++) {
+      const prop = style[i];
+      const value = style.getPropertyValue(prop);
+      if (LOADS_BY_STRING.test(value) || /\\/.test(value)) continue;
+      out.push(`${prop}: ${urls(value)}${style.getPropertyPriority(prop) ? ' !important' : ''};`);
+    }
+    return out.join(' ');
+  }
+  /** An inline style attribute, parsed (never applied) and filtered as a rule's declarations are. */
+  function inline(value) {
+    const probe = document.implementation.createHTMLDocument('').createElement('div');
+    probe.setAttribute('style', String(value));
+    return decls(probe.style);
+  }
+
+  function walk(rules, hidden) {
+    const names = (sel) => [...hidden].some((token) => new RegExp(`${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(sel));
     const out = [];
     for (const rule of rules) {
       if (rule instanceof CSSStyleRule) {
-        const sels = rule.selectorText.split(',').map((s) => s.trim()).filter((s) => s && !ATTR_VALUE.test(s));
-        if (sels.length && rule.style.cssText) out.push(`${sels.join(', ')} { ${urls(rule.style.cssText)} }`);
+        const sels = rule.selectorText.split(',').map((s) => s.trim()).filter((s) => s && !ATTR_VALUE.test(s) && !names(s));
+        const body = decls(rule.style);
+        if (sels.length && body) out.push(`${sels.join(', ')} { ${body} }`);
       } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
-        const inner = walk(rule.cssRules);
+        const inner = walk(rule.cssRules, hidden);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       }
@@ -100,11 +129,18 @@
   }
 
   /** `source` (the CSS that matches an element and its subtree, capture.js) as it may leave the extension. */
-  function css(source) {
+  function css(source, hidden = new Set()) {
     const sheet = new CSSStyleSheet();
     try { sheet.replaceSync(String(source ?? '')); } catch { return ''; }
-    return walk(sheet.cssRules).join('\n');
+    return walk(sheet.cssRules, hidden).join('\n');
   }
 
-  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, isSecret };
+  /** A picked element's HTML and CSS as they may leave, together: CSS naming a secret field in it is dropped too. */
+  function element(source, cssSource, { secret = false } = {}) {
+    const hidden = new Set();
+    const out = html(source, { secret, hidden });
+    return { html: out, css: css(cssSource, hidden) };
+  }
+
+  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret };
 })();

@@ -273,7 +273,7 @@
   }
 
   function stop() {
-    if (!LP) send({ stop: true });
+    if (LP) dropDraw(); else send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
@@ -532,52 +532,81 @@
   /* ------------------------------- Loop (REN-2916) ------------------------------- */
 
   // Loop's line stands in for the bar only while Loop owns this tab, and only the worker says so (account/live/loop.js).
-  // Until then, and from the moment it lapses, none of this runs: the pill is exactly the pill.
-  let LP = null; // { drawId, ids: the versions' ids, by number, last: the last state sent, rev }
+  // Until then, and from the moment its lease lapses here (the pill keeps its own clock), none of this runs: the pill
+  // is exactly the pill.
+  let LP = null; // { ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev }
   let selGen = 0;
+  let leaseTimer = 0;
   const O = () => L.outbound;
+  /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
+  const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
+
+  function stateNow() {
+    const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
+    return {
+      selGen, mode: 'pick',
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}) } : null,
+      versions: LP ? LP.ids.map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      shownVariantId: LP && S.cur ? LP.ids[S.cur - 1] ?? null : null,
+    };
+  }
 
   function report() {
-    const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
-    const state = {
-      selGen, mode: 'pick',
-      pick: S.el && S.pick ? { name: S.pick.label, rect: r ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null } : null,
-      drawing: S.mode === 'working' && LP.drawId ? { drawId: LP.drawId } : null,
-      versions: LP.ids.map((vid, i) => ({ id: vid, n: i + 1 })),
-      shownVariantId: S.cur ? LP.ids[S.cur - 1] ?? null : null,
-    };
+    const state = stateNow();
     const key = JSON.stringify(state);
     if (key === LP.last) return;
     LP.last = key;
     LP.rev++;
-    chrome.runtime.sendMessage({ liveLoop: { state: { ...state, rev: LP.rev } } }).catch(() => undefined);
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, state: { ...state, rev: LP.rev } } }).catch(() => undefined);
   }
 
-  function own() {
-    if (!LP) LP = { drawId: null, ids: [], last: '', rev: 0 };
+  /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
+  function dropDraw() {
+    if (!LP) return;
+    if (LP.drawId) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
+    LP.drawId = null;
+    LP.ids = [];
+  }
+
+  function own(ownerGen, ms) {
+    // Instant's own versions aren't Loop's: they go when Loop takes the tab.
+    if (!LP && (S.mode === 'working' || S.mode === 'ready')) { stop(); set('asking'); }
+    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0 };
+    clearInterval(leaseTimer);
+    leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
     if (S.mode === 'off') start();
     draw();
   }
 
   function unown() {
     if (!LP) return;
+    clearInterval(leaseTimer);
+    const designer = LP.drawId || LP.ids.length;
     LP = null;
-    // A designer's draw still under way is the designer's: the bar comes back where the person can ask again.
-    if (S.mode === 'working') { S.draw++; S.streaming = false; set('asking'); return; }
+    // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
+    // comes back where the person can ask again.
+    if (designer || S.mode === 'working' || S.mode === 'ready') {
+      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+      return;
+    }
     draw();
   }
 
   /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
   function loopDraw(steer) {
     if (!S.el || !S.pick) return 'stale';
+    dropDraw();
     S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
     L.render.restore();
-    LP.ids = []; LP.drawId = null;
     set('working');
-    const element = { name: S.pick.label, html: O().html(S.pick.html), css: O().css(S.pick.css) };
+    const out = O().element(S.pick.html, S.pick.css, { secret: inSecret() });
+    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
     const at = S.draw;
-    chrome.runtime.sendMessage({ liveLoop: { draw: { element, steer } } }).then((r) => {
-      if (!LP || S.draw !== at) return;
+    const gen = LP.ownerGen;
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer } } }).then((r) => {
+      if (!LP || LP.ownerGen !== gen || S.draw !== at) return;
       if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
     }, () => { if (LP && S.draw === at) fail('failed'); });
     return 'done';
@@ -585,7 +614,7 @@
 
   /** The designer's versions, rendered as data through the sanitizer and wrapper, as Instant's are. */
   function loopVersions({ drawId, variants }) {
-    if (!LP || drawId !== LP.drawId || S.mode !== 'working') return;
+    if (drawId !== LP.drawId || S.mode !== 'working') return;
     const sorted = [...variants].sort((a, b) => a.n - b.n);
     S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
     LP.ids = sorted.map((v) => v.id);
@@ -595,46 +624,50 @@
     draw();
   }
 
+  /** A command from Loop's line, run only for the selection it was sent for. */
   function loopCmd(cmd, atGen) {
-    if (atGen !== selGen) return 'stale';
-    if (cmd.kind === 'steer') return loopDraw(cmd.text);
+    if (atGen !== selGen) return { outcome: 'stale' };
+    if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
     if (cmd.kind === 'letGo') {
+      dropDraw();
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
-      LP.ids = []; LP.drawId = null;
       L.render.restore();
       set('picking');
-      return 'done';
+      return { outcome: 'done' };
     }
     const original = cmd.variantId === 'original' || cmd.variantId === '';
     const at = original ? 0 : LP.ids.indexOf(cmd.variantId) + 1;
-    if (!original && at === 0) return 'stale';
+    if (!original && at === 0) return { outcome: 'stale' };
     if (cmd.kind === 'version') {
       S.cur = at;
       if (at) showCurrent(); else L.render.restore();
       draw();
-      return 'done';
+      return { outcome: 'done' };
     }
     if (cmd.kind === 'keep') {
-      if (!at || !LP.drawId) return 'stale';
+      if (!at || !LP.drawId) return { outcome: 'stale' };
       S.cur = at; showCurrent();
-      // The version stays on the page until the designer says it applied it.
+      // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
       S.line = 'Sent to your designer';
-      chrome.runtime.sendMessage({ liveLoop: { keep: { drawId: LP.drawId, variantId: cmd.variantId } } }).catch(() => undefined);
       draw();
-      return 'done';
+      return { outcome: 'done', drawId: LP.drawId };
     }
-    return 'refused';
+    return { outcome: 'refused' };
   }
 
   // Only the worker reaches this listener (a page can't send to an extension's content world).
   globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
     const m = message?.liveLoop;
     if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
-    if ('own' in m) { if (m.own) own(); else unown(); reply({}); return false; }
-    if (!LP) { reply({ outcome: 'refused' }); return false; }
-    if (m.cmd) reply({ outcome: loopCmd(m.cmd, m.selGen) });
+    // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
+    if (m.report) { reply({ state: stateNow() }); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until); reply({}); return false; }
+    if (m.own === false) { unown(); reply({}); return false; }
+    if (!LP || (m.ownerGen ?? m.renew) !== LP.ownerGen) { reply({ outcome: 'refused' }); return false; }
+    if (m.renew !== undefined) { LP.until = Date.now() + m.until; reply({}); return false; }
+    if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
-    else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) fail('failed'); reply({}); }
+    else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
     else reply({});
     return false;

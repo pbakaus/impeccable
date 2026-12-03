@@ -13,7 +13,7 @@ import { faceOf, isLive } from '../walks/view.js';
 import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, checkIns } from './waiting.js';
-import { inject, liveState, serveLive } from './live/worker.js';
+import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
@@ -45,9 +45,9 @@ const session = createSession({
 });
 
 const agent = checkIns({ session, chrome, issuer: () => issuer });
-serveLive({ session, chosen, panel: PANEL });
+const live = serveLive({ session, chosen, panel: PANEL });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound; else nothing changes.
-serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', inject });
+const loop = serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', start: live.start });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
@@ -251,6 +251,8 @@ const ANSWERS = {
   // `connected`: the side panel says "You're connected" once, even when the sign-in started in the popup, which the sign-in window closes.
   async 'sign-in'() {
     const done = await session.signIn();
+    // Any channel to Loop was proved for the account before: it goes, and a new one proves this one.
+    loop?.accountChanged();
     if (!done.ok) return { ok: false, why: done.why };
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
@@ -263,11 +265,12 @@ const ANSWERS = {
     await chrome.tabs.create({ url: `${site}/app/-/billing/checkout?start=1`, active: true }).catch(() => undefined);
     return { ok: true };
   },
-  async 'sign-out'() { await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null }); return status(); },
+  async 'sign-out'() { loop?.accountChanged(); await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null }); return status(); },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     if (server !== issuer) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
     issuer = server;
+    loop?.accountChanged();
     await chrome.storage.local.set({ accountServer: server });
     return status().then(checkedIn);
   },

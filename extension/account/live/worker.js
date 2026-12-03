@@ -104,7 +104,7 @@ export async function* redrawVariant({ pick, variant, receipt, reasons, previous
  * never stranded. Only on the person's own app as they develop it (guard.js `isLocalApp`), and only into the document
  * that was checked. Resolves to that document's id, or null.
  */
-export async function inject(tabId) {
+async function inject(tabId) {
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
   if (!frame || !isLocalApp(frame.url)) return null;
   // A Chrome without document ids injects into frame 0 and checks again that it is still the same address after.
@@ -236,6 +236,14 @@ export function serveLive({ session, chosen, panel }) {
     port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
   }
 
+  /** Live into tab `tabId` and remembered as that tab's document, as the panel's start does: for Loop (account/live/loop.js). */
+  async function start(tabId) {
+    if ((await state()) !== 'ready') return null;
+    const id = await inject(tabId).catch(() => null);
+    if (id) await docs.set(tabId, id);
+    return id;
+  }
+
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'live') return;
     const sender = port.sender;
@@ -244,4 +252,5 @@ export function serveLive({ session, chosen, panel }) {
     else if (Number.isInteger(sender.tab?.id) && sender.frameId === 0 && typeof sender.documentId === 'string') fromPill(port, sender);
     else port.disconnect();
   });
+  return { start };
 }
