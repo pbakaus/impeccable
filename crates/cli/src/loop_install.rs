@@ -21,15 +21,20 @@ type Result<T> = std::result::Result<T, String>;
 /// built from the account's own app (production and staging have one); else it is named.
 /// macOS only; elsewhere, while sign-in is offered, the way on without the app (REN-2886): install, update, connect
 /// and status all say it. The day's cached answer decides, never a wait on the network.
+/// The way on is always named (captain-4, REN-2886): the public CLI keeps sign-in closed until launch, and a
+/// person off macOS still needs the command. Closed, the line names only the command, with no account or Loop page.
 fn platform(io: &Io, os: &str) -> Result<()> {
     check_platform(os).map_err(|e| {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
         } else {
-            e
+            format!("{e}\n{MCP_ONLY_CLOSED}")
         }
     })
 }
+
+/// Off macOS while sign-in is closed: the agents' tools without the app, and nothing about an account.
+const MCP_ONLY_CLOSED: &str = "Your agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.";
 
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
@@ -602,11 +607,10 @@ fn run_json(
         .map(String::as_str)
         .filter(|a| *a != "--json")
         .collect();
+    // Off macOS, the same error as the text form: while sign-in is offered it names connect --mcp-only (REN-2886).
+    let off_mac = platform(io, os).err();
     let (value, ok) = match (args.first().map(String::as_str), rest.as_slice()) {
-        _ if check_platform(os).is_err() => (
-            serde_json::json!({ "ok": false, "error": "Impeccable Loop is only available on macOS." }),
-            false,
-        ),
+        _ if off_mac.is_some() => (serde_json::json!({ "ok": false, "error": off_mac }), false),
         (Some("status"), []) => match crate::loop_connect::status(io) {
             Ok(v) => (v, true),
             Err(e) => (serde_json::json!({ "ok": false, "error": e }), false),

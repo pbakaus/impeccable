@@ -2801,9 +2801,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   exits 1 with usage.
 - Both commands open the installed app unless `--no-open` is passed. Other
   platforms exit non-zero with `Impeccable Loop is only available on macOS.`
-  (as do `loop connect` and `loop status` there),
-  and, while the day's cached sign-in offer is open, a second line naming
-  `npx impeccable loop connect --mcp-only`, with questions answered on the account's Loop page (`<app>/-/loop`, such as `https://app.impeccable.style/app/-/loop`; named without an address for a service with no app). Downloads require HTTPS, with local HTTP permitted
+  (as do `loop connect` and `loop status` there, and their `--json` forms, with the same text in `error`),
+  and always a second line naming `npx impeccable loop connect --mcp-only`. While the day's cached sign-in offer
+  is closed it reads ``Your agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.``,
+  with nothing about an account. While it is open it says questions are answered on the account's Loop page (`<app>/-/loop`, such as `https://app.impeccable.style/app/-/loop`; named without an address for a service with no app). Downloads require HTTPS, with local HTTP permitted
   only for `localhost` or `127.0.0.1` fixture servers via `IMPECCABLE_DOWNLOAD_BASE`.
 - SHA-256 pins in `crates/cli/loop-checksums.txt` are compiled into the engine.
   Missing pins or mismatches fail closed before extraction. The initial empty
