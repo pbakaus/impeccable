@@ -63,6 +63,10 @@ scopes=" $(printf '%s' "$meta" | jq -r '.scopes_supported|join(" ")') "
 case "$scopes" in *" rules:read "*) pass "preflight: staging offers rules:read" ;; *) fail "preflight: staging offers rules:read"; finish 2 ;; esac
 health=0
 case "$scopes" in *" health:write "*) pass "preflight: staging offers health:write"; health=1 ;; *) info "staging does not offer health:write; design health skipped" ;; esac
+# Sign-in is offered only while the service says so: off while staging is in maintenance, as production is
+# until launch (REN-2617, REN-2857). The lines that invite it follow the server's answer, never a fixed one.
+offered=$(printf '%s' "$meta" | jq -r '.impeccable_sign_in_offered // false')
+info "sign-in offered: $offered"
 critiques=0
 case "$scopes" in *" critiques:write "*) pass "preflight: staging offers critiques:write"; critiques=1 ;; *) info "staging does not offer critiques:write; critique saves skipped" ;; esac
 
@@ -82,7 +86,11 @@ git -C "$R2" add -A && git -C "$R2" -c user.email=e2e@example.invalid -c user.na
 check "install: the skill installs into the project" '[ $rc = 0 ] && [ -f "$R2/.claude/skills/impeccable/SKILL.md" ]'
 # init's sign-in line reads context's account line, so the agent spends no call on whoami.
 acct() { (cd "$R2" && IMPECCABLE_NO_UPDATE_CHECK=1 exec "$BIN" context) < /dev/null 2>/dev/null | grep '^ACCOUNT:'; }
-check "context: says a fresh install is not signed in" '[ "$(acct)" = "ACCOUNT: not signed in" ]'
+if [ "$offered" = true ]; then
+  check "context: says a fresh install is not signed in" '[ "$(acct)" = "ACCOUNT: not signed in" ]'
+else
+  check "context: no account line while sign-in isn't offered" '[ -z "$(acct)" ]'
+fi
 [ $rc = 0 ] || info "install said: $(tail -2 "$H/install.out" | tr '\n' ' ' | cut -c1-200)"
 # Every upload kind starts off until a person turns it on at their terminal (REN-2530). The
 # seeded test person's yes, saved as `impeccable uploads on all` saves it, so the sign-in's scan
@@ -105,7 +113,11 @@ for _ in $(seq 1 3100); do kill -0 "$login_pid" 2>/dev/null || break; sleep 0.2;
 if kill -0 "$login_pid" 2>/dev/null; then fail "login: the CLI finished signing in" "still running 620 s after the approval"; finish; fi
 wait "$login_pid"; rc=$?; login_pid=""
 check "login: the CLI finished signing in" '[ $rc = 0 ]'
-check "context: says the install is signed in" '[ "$(acct)" = "ACCOUNT: signed in" ]'
+if [ "$offered" = true ]; then
+  check "context: says the install is signed in" '[ "$(acct)" = "ACCOUNT: signed in" ]'
+else
+  check "context: still no account line while sign-in isn't offered" '[ -z "$(acct)" ]'
+fi
 if [ $health = 1 ] && [ -z "$HOME_URL" ]; then
   info "setup: the Home link check runs against staging's issuer only"
 elif [ $health = 1 ]; then
@@ -257,7 +269,7 @@ check "foundations-world: world $FW_WORLD writes DESIGN.md" '[ $rc = 0 ] && [ -s
 info "foundations-world: foundations exit $rc printed: $(tr '\n' ' ' < "$H/fw-found.out" | cut -c1-400)"
 info "foundations-world: foundations said: $(tr '\n' ' ' < "$H/fw-found.err" | cut -c1-400)"
 check "foundations-world: foundations scans the seeded folder" '[ $rc = 0 ] && grep -q "^Foundations: [0-9]* of [0-9]* in place" "$H/fw-found.out"'
-check "foundations-world: its upload lands (the city is founded)" 'grep -q "^Saved to Impeccable: .*foundations" "$H/fw-found.err" && ! grep -q "not saved to Impeccable" "$H/fw-found.err"'
+check "foundations-world: its upload lands" 'grep -q "^Saved to Impeccable: .*foundations" "$H/fw-found.err" && ! grep -q "not saved to Impeccable" "$H/fw-found.err"'
 
 # 5. Two sessions on one sign-in (pristine #4576): session B is a copy of A's stored
 #    sign-in. Each forced refresh rotates the refresh token, so B's second refresh
@@ -319,9 +331,13 @@ check "logout: exits 0" '[ $rc = 0 ]'
 check "logout: whoami says not signed in" 'grep -q "^Not signed in" "$H/whoami2.out"'
 if [ $critiques = 1 ]; then
   critique critique2; rc=$?
-  check "critique: a signed-out save suggests signing in" '[ $rc = 0 ] && [ "$(sed -n 2p "$H/critique2.out")" = "Keep this critique'"'"'s history: npx impeccable login" ]'
-  critique critique3
-  check "critique: the suggestion is once a day per project" '[ -z "$(sed -n 2p "$H/critique3.out")" ]'
+  if [ "$offered" = true ]; then
+    check "critique: a signed-out save suggests signing in" '[ $rc = 0 ] && [ "$(sed -n 2p "$H/critique2.out")" = "Keep this critique'"'"'s history: npx impeccable login" ]'
+    critique critique3
+    check "critique: the suggestion is once a day per project" '[ -z "$(sed -n 2p "$H/critique3.out")" ]'
+  else
+    check "critique: a signed-out save invites no sign-in while it isn't offered" '[ $rc = 0 ] && ! grep -q "npx impeccable login" "$H/critique2.out"'
+  fi
 fi
 expire "$B"; as_home "$B" whoami > "$H/sb3.out" 2>&1; rc=$?
 check "sibling: after sign-out, B's refresh is refused" '[ $rc != 0 ] && grep -q "^Your sign-in expired" "$H/sb3.out"'
