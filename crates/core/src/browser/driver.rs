@@ -3232,8 +3232,8 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
                 .filter(|f| rule_ok(&f.type_))
                 .collect();
         if !eyebrow.is_empty() {
-            if let Some(prev) = dom.previous_element_sibling(el) {
-                add_browser_findings(dom, &mut groups, prev, eyebrow);
+            if let Some(target) = ec::hero_eyebrow_target_dom(dom, el) {
+                add_browser_findings(dom, &mut groups, target, eyebrow);
             }
         }
     }

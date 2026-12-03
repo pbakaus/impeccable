@@ -341,4 +341,16 @@ fn sentence_case_icon_pill_above_hero_flags_and_passes_announcements() {
         of(&f, "kicker-above-heading").is_empty(),
         "no kicker-above-heading duplicates expected: {f:#?}"
     );
+    // When a pill sits inside a single-child wrapper div, the finding must land
+    // on the pill itself rather than the full-width wrapper.
+    let wrapped_selectors: Vec<&str> = of(&f, "hero-eyebrow-chip")
+        .iter()
+        .filter(|h| h.snippet.contains("Open source release orchestration"))
+        .filter_map(|h| h.extras.get("selector").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        wrapped_selectors,
+        vec!["#flag-wrapped-pill-inner"],
+        "wrapped pill should attach to the pill child, not the wrapper: {f:#?}"
+    );
 }

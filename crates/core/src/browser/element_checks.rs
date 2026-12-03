@@ -3857,6 +3857,15 @@ fn dom_is_icon_pill_eyebrow(
     true
 }
 
+/// The element `hero-eyebrow-chip` attaches its finding to for `h1` `el`:
+/// the pill child when `previous_element_sibling(el)` is a single-child
+/// wrapper around the pill (so selector and bounding rect land on the pill
+/// itself rather than a full-width wrapper), otherwise the sibling itself.
+pub fn hero_eyebrow_target_dom(dom: &dyn Dom, el: ElId) -> Option<ElId> {
+    let sibling = dom.previous_element_sibling(el)?;
+    Some(dom_resolve_hero_pill(dom, sibling).unwrap_or(sibling))
+}
+
 /// JS: checks.mjs#checkElementHeroEyebrowDOM(el)
 pub fn check_element_hero_eyebrow_dom(dom: &dyn Dom, el: ElId) -> Vec<RuleHit> {
     check_element_hero_eyebrow_dom_with_url(dom, el, None)
