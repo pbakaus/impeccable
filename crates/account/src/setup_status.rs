@@ -212,7 +212,8 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
             if crate::sign_in_offered_at_boot(io) {
                 io.err(&format!("{SIGN_IN_BRINGS}\n"));
             }
-            return 0;
+            // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
+            return i32::from(json);
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
