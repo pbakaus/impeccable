@@ -4,6 +4,6 @@
   "exit": 0,
   "signal": null,
   "files": {
-    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"g1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/components/Card.module.css\":{\"editCount\":1,\"findings\":[\"side-tab:border-left: 4px solid #6366f1#1\",\"gradient-text:background-clip: text + gradient#1\"]}},\"footerShown\":true}}}"
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"g1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/components/Card.module.css\":{\"editCount\":1,\"findings\":[\"side-tab:border-left: 4px solid #6366f1#1\",\"gradient-text:background-clip: text + gradient#1\"],\"mtimeMs\": <EPOCH>,\"contentHash\":\"6e8a343cacb4a20e\"}},\"footerShown\":true}}}"
   }
 }

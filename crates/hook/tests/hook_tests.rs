@@ -4421,6 +4421,69 @@ fn stop_adds_shell_written_files_to_the_cached_ones() {
 }
 
 #[test]
+fn stop_leaves_another_sessions_edits_to_that_session() {
+    // #1786: two chats in one project. One edits a page; the other edited
+    // nothing, so its Stop stays silent and records nothing. The editing
+    // chat's Stop still reports the page.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    let idle = uuid_v7(now_ms() - 120_000);
+    let editor = uuid_v7(now_ms() - 60_000);
+    let page = t.write("pricing.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &page, &editor));
+    let quiet = hook::run_stop_hook(&r, &codex_stop(&cwd, &idle));
+    assert_eq!(quiet.stdout, "", "{:?}", quiet.audit);
+    assert_eq!(audit_str(&quiet.audit, "skipped"), Some("no-touched-files"));
+    assert!(touched_files(&read_cache(&cwd), &idle).is_empty(), "nothing recorded for the idle session");
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &editor));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("pricing.css"), "{} {:?}", deep.stdout, deep.audit);
+}
+
+#[test]
+fn stop_discovery_keeps_a_shell_write_to_a_file_another_session_edited_earlier() {
+    // The other session edited the page a day ago and is busy with a
+    // different file now. This session's shell write to the page is its own;
+    // the file the other session just edited stays the other session's.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".impeccable/config.json", "{}");
+    let other = uuid_v7(now_ms() - 3 * 86_400_000);
+    let page = t.write("page.css", ".a { color: #333; }\n");
+    set_mtime(&page, now_ms() - 86_400_000);
+    hook::run_hook(&r, &edit_event(&cwd, &page, &other));
+    let card = t.write("card.css", SIDE_TAB_CSS);
+    hook::run_hook(&r, &edit_event(&cwd, &card, &other));
+    t.write("page.css", SIDE_TAB_CSS);
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("page.css"), "{} {:?}", deep.stdout, deep.audit);
+    assert!(!deep.stdout.contains("card.css"), "{}", deep.stdout);
+}
+
+#[test]
+fn stop_discovery_keeps_a_shell_write_in_the_same_mtime_tick_as_another_sessions_edit() {
+    // Where mtimes are coarse, a shell rewrite can land in the tick of the
+    // other session's edit: the mtime matches its stamp, the content does not.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".impeccable/config.json", "{}");
+    let other = uuid_v7(now_ms() - 120_000);
+    let page = t.write("page.css", ".a { color: #333; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &page, &other));
+    let cache = read_cache(&cwd);
+    let stamp = cache["sessions"][&other]["files"][&page]["mtimeMs"].as_u64().expect("the edit is stamped");
+    t.write("page.css", SIDE_TAB_CSS);
+    set_mtime(&page, stamp);
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("page.css"), "{} {:?}", deep.stdout, deep.audit);
+}
+
+#[test]
 fn stop_discovery_skips_dependency_and_hidden_dirs() {
     let t = Tmp::new();
     let cwd = t.path();

@@ -21,13 +21,20 @@
 //! home directory or a filesystem root (compared as real paths). It runs only
 //! in a project root, the rule the per-edit pass keys its cache by. Discovered files
 //! carry no baseline, so their findings keep the attribution-unknown note.
+//!
+//! A file another session edited through its edit tool, unchanged since, is
+//! that session's write, not a shell write of this one, so discovery leaves it
+//! out (#1786). The per-edit pass stamps each edited file with its mtime and
+//! a content fingerprint for this (`stamp_edit`).
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::hook_lib::{match_configured_extension, ExtensionEntry, ALLOWED_EXTS};
+use crate::hook_lib::{
+    ensure_file, match_configured_extension, sessions, Cache, ExtensionEntry, ALLOWED_EXTS,
+};
 use impeccable_common::jsp;
 use impeccable_core::js;
 
@@ -91,6 +98,55 @@ pub fn owning_project(dir: &str, home: &str) -> Option<String> {
         }
         dir = parent;
     }
+}
+
+/// The per-edit pass stamps each file a session edits with the file's mtime
+/// and a fingerprint of its content, right after that edit. The mtime alone
+/// is not enough: where mtimes are coarse (a second or two), a shell rewrite
+/// can land in the same tick as the edit before it.
+const EDIT_STAMP: &str = "mtimeMs";
+const EDIT_FINGERPRINT: &str = "contentHash";
+
+fn mtime_ms(path: &str) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// FNV-1a 64 of the file's bytes: the same on every build and toolchain,
+/// which `DefaultHasher` does not promise.
+fn fingerprint(path: &str) -> Option<String> {
+    let hash = std::fs::read(path).ok()?.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    Some(format!("{hash:016x}"))
+}
+
+/// Called by the per-edit pass for each file the session edited.
+pub fn stamp_edit(cache: &mut Cache, session_id: &str, file: &str) {
+    if let (Some(ms), Some(hash)) = (mtime_ms(file), fingerprint(file)) {
+        let entry = ensure_file(cache, session_id, file);
+        entry.insert(EDIT_STAMP.into(), Value::from(ms));
+        entry.insert(EDIT_FINGERPRINT.into(), Value::from(hash));
+    }
+}
+
+/// Files another session in `cache` edited that have not changed since: the
+/// mtime still equals that edit's stamp, and then the content its fingerprint.
+/// Any later write moves one or the other, so a shell write to a file another
+/// session edited earlier is still found. A stamp with no fingerprint (an
+/// older cache) claims nothing.
+pub fn edited_by_other_sessions(cache: &Cache, session_id: &str) -> Vec<String> {
+    let Some(all) = sessions(cache) else { return Vec::new() };
+    all.iter()
+        .filter(|(id, _)| id.as_str() != session_id)
+        .filter_map(|(_, session)| session.get("files")?.as_object())
+        .flatten()
+        .filter(|(path, file)| {
+            file.get(EDIT_STAMP).and_then(Value::as_u64).is_some_and(|stamp| mtime_ms(path) == Some(stamp))
+                && file.get(EDIT_FINGERPRINT).and_then(Value::as_str).is_some_and(|hash| fingerprint(path).as_deref() == Some(hash))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 /// UI files under `root` modified at or after `since_ms`, newest first,

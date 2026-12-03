@@ -5,6 +5,6 @@
   "signal": null,
   "files": {
     ".impeccable/config.json": "{\n  \"detector\": {\n    \"ignoreFiles\": [\n      \"src/vendor/**\"\n    ]\n  }\n}\n",
-    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/linked.html\":{\"editCount\":1,\"findings\":[],\"cleanAcked\":true}}}}}"
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/linked.html\":{\"editCount\":1,\"findings\":[],\"mtimeMs\": <EPOCH>,\"contentHash\":\"4befce0c3c864e56\",\"cleanAcked\":true}}}}}"
   }
 }
