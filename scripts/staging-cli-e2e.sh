@@ -298,6 +298,76 @@ if [ $critiques = 1 ]; then
   info "critique: the save said: ${saved:-nothing} $(head -c 200 "$H/critique1.err" | tr '\n' ' ')"
 fi
 
+# 5b. Loop's first minute (REN-2886): signed in, `loop connect --mcp-only` gives the agent the
+#     local server; the agent posts a card through it; the person answers it on the web (the
+#     host does, as the seeded test person, through `staging-admin loop-answer <id>`); the agent
+#     reads the answer. The agent here is this script speaking MCP to the server connect wrote,
+#     exactly as the agent's harness would start it.
+LH="$H/loop-home"; mkdir -p "$LH/.claude" "$H/loop-bin"
+cat > "$H/loop-bin/claude" <<'SH'
+#!/bin/sh
+if [ "$1" = mcp ] && [ "$2" = add-json ]; then printf '{"mcpServers":{"%s":%s}}\n' "$5" "$6" > "$HOME/.claude.json"; fi
+SH
+chmod +x "$H/loop-bin/claude"
+t0=$SECONDS
+env -u CLAUDE_CONFIG_DIR HOME="$LH" PATH="$H/loop-bin:$PATH" IMPECCABLE_CLAUDE_BIN="$H/loop-bin/claude" IMPECCABLE_CODEX_BIN="$H/loop-bin/no-codex" \
+  "$BIN" loop connect --mcp-only --agent claude --json > "$H/loop-connect.out" 2> "$H/loop-connect.err"; rc=$?
+check "loop: connect gives the agent Impeccable" '[ $rc = 0 ] && [ "$(jq -r ".agents[0].result" "$H/loop-connect.out" 2>/dev/null)" = connected ]'
+info "loop: connect took $((SECONDS - t0)) s"
+server=$(jq -c '.mcpServers.impeccable' "$LH/.claude.json" 2>/dev/null)
+if [ -z "$server" ] || [ "$server" = null ]; then
+  fail "loop: connect wrote the agent's server"
+else
+  mapfile -t sargs < <(jq -r '.args[]' <<<"$server")
+  senv=(); while IFS= read -r kv; do senv+=("$kv"); done < <(jq -r '(.env // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$server")
+  coproc MCP { exec env HOME="$LH" "${senv[@]}" "$(jq -r .command <<<"$server")" "${sargs[@]}" 2> "$H/loop-mcp.err"; }
+  mcp_send() { printf '%s\n' "$1" >&"${MCP[1]}"; }
+  # The reply to request $1 within $2 seconds; replies may come in any order.
+  mcp_reply() {
+    local want=$1 until=$((SECONDS + $2)) line
+    while [ $SECONDS -lt $until ]; do
+      IFS= read -r -t 5 line <&"${MCP[0]}" || { [ -n "${MCP_PID:-}" ] && kill -0 "$MCP_PID" 2>/dev/null && continue; return 1; }
+      [ "$(jq -r '.id // empty' <<<"$line" 2>/dev/null)" = "$want" ] && { printf '%s' "$line"; return 0; }
+    done
+    return 1
+  }
+  # A tool result's JSON: structured content when given, else the first text block.
+  mcp_result() { jq -c '.result.structuredContent // (.result.content[0].text | fromjson? ) // .result' 2>/dev/null; }
+  call() { jq -nc --argjson id "$1" --arg name "$2" --argjson args "$3" '{jsonrpc:"2.0",id:$id,method:"tools/call",params:{name:$name,arguments:$args}}'; }
+  mcp_send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"e2e"}}}'
+  r=$(mcp_reply 1 60); check "loop: the agent's server starts" '[ -n "$r" ] && [ "$(jq -r ".result.serverInfo.name // empty" <<<"$r")" != "" ]'
+  mcp_send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  mcp_send '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  r=$(mcp_reply 2 60); names=$(jq -r '[.result.tools[]?.name] | join(" ")' <<<"$r" 2>/dev/null)
+  check "loop: the agent is offered loop.post and loop.answer" '[[ " $names " == *" loop.post "* && " $names " == *" loop.answer "* ]]'
+  key="e2e-first-minute-$(date +%s)-$RANDOM"
+  post=$(jq -nc --arg key "$key" '{title:"Which accent should the first page use?",notes:"Both pass contrast on white. Violet matches the logo; teal reads calmer.",priority:"normal",target:{type:"none"},question_key:$key,request_id:$key,from:"first-minute",model:"e2e",effort_minutes:1,interaction:{kind:"choose",options:[{id:"violet",label:"Violet"},{id:"teal",label:"Teal"}],recommended:"violet"}}')
+  t1=$SECONDS
+  mcp_send "$(call 3 loop.post "$post")"
+  r=$(mcp_reply 3 60); posted=$(mcp_result <<<"$r"); card=$(jq -r '.id // empty' <<<"$posted" 2>/dev/null)
+  check "loop: the agent posts a card" '[[ "$card" =~ ^[0-9a-f-]{36}$ ]]'
+  [ -n "$card" ] || info "loop: post said: $(jq -c '.result // .error' <<<"$r" 2>/dev/null | cut -c1-300)"
+  info "loop: post took $((SECONDS - t1)) s; Loop connected: $(jq -r '.loop.connected | tostring' <<<"$posted" 2>/dev/null)"
+  if [[ "$card" =~ ^[0-9a-f-]{36}$ ]]; then
+    t2=$SECONDS
+    answer=$(cd "$PRISTINE" && bun run --silent staging-admin loop-answer "$card" 2>&1 | grep -E '^(answered|refused:)' | tail -1)
+    check "loop: the person answers it on the web" '[ "${answer%% *}" = answered ]'
+    info "loop: web said: ${answer:-nothing}; took $((SECONDS - t2)) s"
+    # The agent reads the answer the way it waits for one: loop.answer with wait_seconds.
+    t3=$SECONDS; got=""
+    for i in 1 2 3 4 5 6; do
+      mcp_send "$(call $((10 + i)) loop.answer "$(jq -nc --arg id "$card" '{id:$id,from:"first-minute",wait_seconds:20}')")"
+      r=$(mcp_reply $((10 + i)) 40); got=$(mcp_result <<<"$r")
+      tr -d '\n' <<<"$got" | grep -q '"violet"' && break
+    done
+    check "loop: the agent reads the person's answer" 'tr -d "\n" <<<"$got" | grep -q "\"violet\""'
+    info "loop: the agent read the answer $((SECONDS - t3)) s after the web sent it; it said $(jq -c '[.. | objects | select(has("state")) | .state] | unique' <<<"$got" 2>/dev/null | cut -c1-120)"
+    info "loop: first minute took $((SECONDS - t0)) s from connect to the agent holding the answer"
+  fi
+  exec {MCP[1]}>&-
+  wait "$MCP_PID" 2>/dev/null
+fi
+
 # 6. Sign out (A). That revokes the grant, so B's next refresh must fail too.
 "$BIN" logout > "$H/logout.out" 2>&1; rc=$?
 check "logout: exits 0" '[ $rc = 0 ]'
