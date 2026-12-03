@@ -226,26 +226,148 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The real path, and the one approval: Paul approves this job's deployment
-  # to the `release` environment. Every publishing step lives in this job, so
-  # nothing can publish without that approval, whatever secrets the repository
-  # holds, and a dry run never reaches it. The steps refuse until each is wired
-  # (REN-2842 build order), so nothing half-publishes.
+  # to the `release` environment. Every publishing step lives in this one job,
+  # so nothing can publish without that approval whatever secrets the
+  # repository holds, and a dry run never reaches it. It runs on Windows
+  # because signing needs Windows, and each further job on a protected
+  # environment would ask for another approval. Steps after the engine refuse
+  # until each is wired (REN-2842 build order).
+  #
+  # Rerun this job, not the workflow, after a failure: an engine release that
+  # already exists is reused (downloaded and verified), never re-signed or
+  # rebuilt, and published npm versions are skipped.
   publish:
     needs: [gates, build-engine, build-skill]
     # Only an explicit dispatch with dry_run false: an empty input (another
     # trigger added later) is never a real run.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     environment: release
+    permissions:
+      contents: write # the engine-v tag and GitHub release
+      id-token: write # Azure signing and npm trusted publishing, both OIDC
+    defaults:
+      run:
+        shell: bash
     env:
       VERSION: ${{ inputs.version }}
       ENGINE: ${{ inputs.engine_version || inputs.version }}
       SHA: ${{ needs.gates.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Only pbakaus/impeccable publishes
+      - name: Only pbakaus/impeccable publishes, and only from a protected environment
+        env:
+          # An environment variable set only on the real `release` environment,
+          # beside its required reviewer. GitHub creates a missing environment on
+          # first use with no protection; that one lacks this variable and stops here.
+          PROTECTED: ${{ vars.RELEASE_ENVIRONMENT_PROTECTED }}
         run: |
           [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
-      - name: publish-engine
+          [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: npm supports trusted publishing
         run: |
-          echo "::error title=publish-engine is not wired yet::REN-2842 wires the publish steps one at a time. Release ${VERSION} with scripts/release.mjs (CLAUDE.md Releases) until then."
+          v="$(npm --version)"
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v" \
+            || { echo "::error::npm $v predates trusted publishing (11.5.1)"; exit 1; }
+
+      - name: Does engine-v${{ env.ENGINE }} already exist?
+        id: existing
+        run: |
+          if gh release view "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::engine-v${ENGINE} exists: reusing its published assets"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # publish-engine, first run: sign, lay out, release.
+      - if: steps.existing.outputs.release == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: impeccable-*
+          path: artifacts
+      - if: steps.existing.outputs.release == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows-x64
+          path: unsigned
+      - name: Azure login (OIDC)
+        if: steps.existing.outputs.release == 'false'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the Windows engine
+        if: steps.existing.outputs.release == 'false'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: impeccable-signing
+          certificate-profile-name: impeccable-windows
+          files: ${{ github.workspace }}\unsigned\impeccable.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Impeccable engine
+          description-url: https://impeccable.style
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
+      - name: Verify the Windows signature
+        if: steps.existing.outputs.release == 'false'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signature = Get-AuthenticodeSignature -LiteralPath 'unsigned/impeccable.exe'
+          if ($signature.Status -ne 'Valid') { throw "Invalid Windows signature: $($signature.Status) $($signature.StatusMessage)" }
+          $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          if ($publisher -cne 'Renaissance Geek, Inc.') { throw "Unexpected Windows publisher: $publisher" }
+          if ($null -eq $signature.TimeStamperCertificate) { throw 'The Windows signature has no timestamp.' }
+          New-Item -ItemType Directory -Force -Path artifacts/impeccable-windows-x64 | Out-Null
+          Copy-Item unsigned/impeccable.exe artifacts/impeccable-windows-x64/impeccable.exe
+      - name: Publish the engine-v${{ env.ENGINE }} release
+        if: steps.existing.outputs.release == 'false'
+        run: |
+          set -euo pipefail
+          node scripts/release-publish-engine.mjs layout --artifacts artifacts --out out
+          # gh creates a draft, uploads every asset, then publishes, and deletes
+          # the draft if a step fails, so the release is never public half-filled.
+          gh release create "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "impeccable engine engine-v${ENGINE}" \
+            --notes "Prebuilt impeccable engine binaries (engine-v${ENGINE}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
+            out/*
+
+      # publish-engine, rerun: the release exists, so continue from its bits.
+      - name: Reuse the published engine-v${{ env.ENGINE }} assets
+        if: steps.existing.outputs.release == 'true'
+        run: node scripts/release-publish-engine.mjs reuse --engine "$ENGINE" --out out
+
+      - name: Publish the platform packages (npm trusted publishing)
+        run: node scripts/release-publish-engine.mjs npm --engine "$ENGINE" --assets out
+      - name: Record and check the engine checksums
+        run: |
+          set -euo pipefail
+          [ "$(tr -d '[:space:]' < ENGINE_VERSION)" = "$ENGINE" ] || { echo "::error::ENGINE_VERSION is not ${ENGINE}"; exit 1; }
+          node scripts/release-publish-engine.mjs checksums --engine "$ENGINE"
+          # The file must now name this engine (a no-op would leave the last one).
+          grep -q "^${ENGINE} impeccable-" skill/scripts/engine-checksums.txt || { echo "::error::engine-checksums.txt does not name ${ENGINE}"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-checksums
+          path: skill/scripts/engine-checksums.txt
+          if-no-files-found: error
+
+      - name: publish-skill
+        run: |
+          echo "::error title=publish-skill is not wired yet::Engine ${ENGINE} is released and its platform packages are on npm (checksums are this run's engine-checksums artifact). Finish ${VERSION} with scripts/release.mjs skill and cli (CLAUDE.md Releases); REN-2842 wires the rest next."
           exit 1

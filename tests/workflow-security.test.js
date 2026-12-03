@@ -47,8 +47,11 @@ describe('workflow execution boundaries', () => {
     expect(publish.environment).toBe('release');
     expect(publish.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(publish.if).toContain('inputs.dry_run == false');
+    // Only the approval-gated job may write or mint OIDC tokens, and only these.
+    expect(publish.permissions).toEqual({ contents: 'write', 'id-token': 'write' });
+    expect(JSON.stringify(publish.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
     for (const [name, job] of Object.entries(release.jobs)) {
-      expect(job.permissions, name).toBeUndefined();
+      if (name !== 'publish') expect(job.permissions, name).toBeUndefined();
       const text = JSON.stringify(job);
       // No job outside `publish` may name a secret or ask for an OIDC token.
       if (name !== 'publish') {
