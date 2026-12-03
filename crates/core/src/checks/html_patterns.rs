@@ -612,10 +612,10 @@ fn has_ident_token(haystack: &str, needle: &str) -> bool {
 fn strip_negation_pseudos(selector: &str) -> String {
     let lower = selector.to_ascii_lowercase();
     let bytes = lower.as_bytes();
-    let mut out = String::with_capacity(selector.len());
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
-        if lower[i..].starts_with(":not(") {
+        if bytes[i..].starts_with(b":not(") {
             let mut j = i + 5;
             let mut depth = 1i32;
             while j < bytes.len() && depth > 0 {
@@ -626,14 +626,14 @@ fn strip_negation_pseudos(selector: &str) -> String {
                 }
                 j += 1;
             }
-            out.push(' ');
+            out.push(b' ');
             i = j;
         } else {
-            out.push(bytes[i] as char);
+            out.push(bytes[i]);
             i += 1;
         }
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Whether a single CSS selector part names a data mark (progress/meter fill,
@@ -794,6 +794,7 @@ fn simple_selector_targets(selector: &str) -> Option<Vec<(bool, String)>> {
         }
         let cleaned = strip_negation_pseudos(p);
         let last_seg = cleaned
+            .trim()
             .rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
             .next()
             .unwrap_or("")
@@ -921,6 +922,92 @@ fn color_chroma(c: crate::color::Rgba) -> f64 {
     c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
 }
 
+fn normalize_gradient_args(s: &str) -> String {
+    crate::checks::css_scan::split_top_level(s, |c| c == ',')
+        .into_iter()
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// For a repeating gradient written in an inline `style="..."` attribute (no
+/// CSS selector), check whether every HTML element whose `style` carries that
+/// gradient sits inside a progress/meter/chart/legend data-mark container
+/// (within 2 ancestors).
+fn html_inline_gradient_elements_are_data_marks(html: &str, grad_args: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let my_norm = normalize_gradient_args(grad_args);
+    if my_norm.is_empty() {
+        return false;
+    }
+    const VOID_TAGS: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    ];
+    let mut stack: Vec<(String, bool)> = Vec::new();
+    let mut matched_any = false;
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(rel) = html[i..].find('<') else { break };
+        i += rel;
+        if html[i..].starts_with("<!--") {
+            match html[i + 4..].find("-->") {
+                Some(end) => {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let Some(gt_rel) = html[i..].find('>') else { break };
+        let tag_body = html[i + 1..i + gt_rel].trim();
+        i += gt_rel + 1;
+        if tag_body.is_empty() || tag_body.starts_with('!') || tag_body.starts_with('?') {
+            continue;
+        }
+        if let Some(close) = tag_body.strip_prefix('/') {
+            let cname = close.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if let Some(pos) = stack.iter().rposition(|(t, _)| *t == cname) {
+                stack.truncate(pos);
+            }
+            continue;
+        }
+        let self_closing = tag_body.ends_with('/');
+        let name_end = tag_body
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(tag_body.len());
+        let tag_name = tag_body[..name_end].to_ascii_lowercase();
+        let attrs = &tag_body[name_end..];
+        if matches!(tag_name.as_str(), "style" | "script") && !self_closing {
+            let closer = format!("</{tag_name}");
+            let lower_tail = html[i..].to_ascii_lowercase();
+            if let Some(end) = lower_tail.find(&closer) {
+                i += end;
+            }
+            continue;
+        }
+        let is_dm = html_tag_is_data_mark_container(&tag_name, attrs);
+        if let Some(style_val) = attr_value_ci(attrs, "style") {
+            let has_matching_grad = REPEATING_GRADIENT_RE
+                .find_iter(&style_val)
+                .any(|m| normalize_gradient_args(&style_val[m.end()..]) == my_norm);
+            if has_matching_grad {
+                matched_any = true;
+                let ancestor_dm = stack.iter().rev().take(2).any(|(_, dm)| *dm);
+                if !is_dm && !ancestor_dm {
+                    return false;
+                }
+            }
+        }
+        if !self_closing && !VOID_TAGS.contains(&tag_name.as_str()) {
+            stack.push((tag_name, is_dm));
+        }
+    }
+    matched_any
+}
+
 /// Whether the repeating-gradient starting at `grad_start` in `style_text`
 /// repeats a hatched pattern already used in a page key/legend (either via a
 /// legend CSS rule with the same normalized gradient, or via an SVG `<pattern>`
@@ -932,14 +1019,7 @@ fn repeating_gradient_matches_legend_pattern(
     grad_args: &str,
 ) -> bool {
     // 1. CSS-to-CSS: another legend/key/swatch rule carries the same normalized gradient.
-    let norm = |s: &str| -> String {
-        crate::checks::css_scan::split_top_level(s, |c| c == ',')
-            .into_iter()
-            .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    let my_norm = norm(grad_args);
+    let my_norm = normalize_gradient_args(grad_args);
     for m in REPEATING_GRADIENT_RE.find_iter(style_text) {
         if m.start() == grad_start {
             continue;
@@ -947,7 +1027,7 @@ fn repeating_gradient_matches_legend_pattern(
         if let Some(other_sel) = enclosing_css_selector(style_text, m.start()) {
             let ol = strip_negation_pseudos(&other_sel);
             if (has_ident_token(&ol, "legend") || has_ident_token(&ol, "swatch") || has_ident_token(&ol, "key"))
-                && norm(&style_text[m.end()..]) == my_norm
+                && normalize_gradient_args(&style_text[m.end()..]) == my_norm
             {
                 return true;
             }
@@ -1022,14 +1102,23 @@ fn repeating_gradient_matches_legend_pattern(
                 }
             }
         }
-        let stroke_hit = stripe_colors.iter().any(|&sc| {
-            pat_strokes.iter().any(|&ps| {
-                rgb_close(sc, ps)
-                    && (color_chroma(sc) >= 20.0
-                        || base_colors.iter().any(|&bc| pat_fills.iter().any(|&pf| rgb_close(bc, pf))))
-            })
-        });
-        if stroke_hit {
+        let stroke_hit = stripe_colors
+            .iter()
+            .any(|&sc| pat_strokes.iter().any(|&ps| rgb_close(sc, ps)));
+        // When the SVG `<pattern>` defines a ground `<rect fill="...">`, require
+        // the CSS hatch to carry the same ground color too so a single shared
+        // stroke hue never silences an unrelated decorative surface.
+        let ground_hit = if pat_fills.is_empty() {
+            stripe_colors
+                .iter()
+                .any(|&sc| color_chroma(sc) >= 20.0 && pat_strokes.iter().any(|&ps| rgb_close(sc, ps)))
+        } else {
+            base_colors
+                .iter()
+                .chain(stripe_colors.iter())
+                .any(|&gc| pat_fills.iter().any(|&pf| rgb_close(gc, pf)))
+        };
+        if stroke_hit && ground_hit {
             return true;
         }
     }
@@ -1050,6 +1139,8 @@ pub(crate) fn repeating_gradient_is_exempt(
         if html_elements_for_selector_are_data_marks(html, sel) {
             return true;
         }
+    } else if html_inline_gradient_elements_are_data_marks(html, grad_args) {
+        return true;
     }
     repeating_gradient_matches_legend_pattern(html, style_text, grad_start, grad_args)
 }
@@ -1649,6 +1740,29 @@ mod tests {
         assert!(has_stripes(
             r#"<style>section:not(.legend) { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
                <section><h1>Launch</h1></section>"#
+        ));
+        // Non-ASCII selector (e.g. `.café`) must never panic in `:not(...)` stripping.
+        assert!(has_stripes(
+            r#"<style>.café:not(.legend) { background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px) }</style>
+               <section class="café"><h1>Launch</h1></section>"#
+        ));
+        // Selector ending in `:not(...)` on a data-mark fill (`.fill:not(.disabled)`) stays exempt.
+        assert!(!has_stripes(
+            r#"<style>.fill:not(.disabled) { background: #edcb5f repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px) }</style>
+               <div role="progressbar" aria-valuenow="60"><div class="fill"></div></div>"#
+        ));
+        // Inline `style="..."` on a progressbar fill is exempt, while inline `style` on a decorative section still fires.
+        assert!(!has_stripes(
+            r##"<div role="progressbar" aria-valuenow="60"><div style="background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)"></div></div>"##
+        ));
+        assert!(has_stripes(
+            r##"<section style="background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 4px)"><h1>Launch</h1></section>"##
+        ));
+        // A referenced SVG `<pattern>` with a different ground color does NOT silence an unrelated decorative hero sharing only the stroke hue.
+        assert!(has_stripes(
+            r##"<style>.hero { background: #ffffff repeating-linear-gradient(45deg, transparent 0 8px, #2563eb 8px 16px) }</style>
+               <svg><defs><pattern id="water" width="10" height="10"><rect width="10" height="10" fill="#edcb5f"/><path d="M0 10L10 0" stroke="#2563eb"/></pattern></defs><rect fill="url(#water)" width="34" height="22"/></svg>
+               <section class="hero"><h1>Launch</h1></section>"##
         ));
     }
 
