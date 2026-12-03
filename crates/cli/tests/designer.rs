@@ -63,3 +63,21 @@ fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted(
     let _ = b.wait();
     std::fs::remove_dir_all(&root).ok();
 }
+
+// Catches (REN-2916 floor read, finding 1) a designer folder someone else could read: a session folder that isn't
+// private to this user is refused before any token is read or written.
+#[test]
+fn a_designer_folder_others_can_enter_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("impeccable-designer-perm-{}", std::process::id()));
+    let (repo, home) = (root.join("repo"), root.join("home"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(home.join("designer")).unwrap();
+    std::fs::set_permissions(home.join("designer"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let out = bin().args(["designer", "next"]).current_dir(&repo).env("IMPECCABLE_HOME", &home).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("isn't a private folder of yours"), "{err}");
+    std::fs::remove_dir_all(&root).ok();
+}
