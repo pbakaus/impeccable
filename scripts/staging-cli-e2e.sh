@@ -302,11 +302,12 @@ fi
 #     create, send, read the card back by its id and workspace, then withdraw it and delete the artifact.
 case "$scopes" in *" artifacts:write "*) artifacts=1 ;; *) artifacts=0; info "staging does not offer artifacts:write; artifact send skipped" ;; esac
 if [ $artifacts = 1 ]; then
-  # Two FIFOs, not coproc: the script also runs on macOS's bash 3.2.
-  mkfifo "$H/mcp.in" "$H/mcp.out"
-  (cd "$R2" && exec "$BIN" mcp < "$H/mcp.in" > "$H/mcp.out" 2> "$H/mcp-server.err") &
+  # Two FIFOs, not coproc: the script also runs on macOS's bash 3.2. Named apart from step 7's mcp.out, a plain file
+  # there: a write to a FIFO nobody reads waits forever.
+  mkfifo "$H/mcp-rpc.in" "$H/mcp-rpc.out"
+  (cd "$R2" && exec "$BIN" mcp < "$H/mcp-rpc.in" > "$H/mcp-rpc.out" 2> "$H/mcp-server.err") &
   mcp_pid=$!
-  exec 7> "$H/mcp.in" 8< "$H/mcp.out"
+  exec 7> "$H/mcp-rpc.in" 8< "$H/mcp-rpc.out"
   rpc_n=0
   # One request as id rpc_n (its callers count, since a pipe runs this in a subshell); prints the answer with that id,
   # skipping notifications. 60 s per line, never forever.
@@ -341,8 +342,8 @@ if [ $artifacts = 1 ]; then
     tool artifact.delete "$(jq -cn --arg id "$art" '{id:$id}')" > "$H/art-delete.out"
     check "artifacts: delete removes it" '! grep -qi "error\|refused" "$H/art-delete.out"'
   fi
-  # End it as a session does, by closing its stdin, so it clears its presence record under running/; a kill would
-  # leave the record, and `loop connect` below then waits on a session that isn't there. A kill only after 10 s.
+  # End it as a session does, by closing its stdin, so it clears its presence record under running/. A kill only
+  # after 10 s.
   exec 7>&-
   for _ in $(seq 1 50); do kill -0 "$mcp_pid" 2>/dev/null || break; sleep 0.2; done
   kill -0 "$mcp_pid" 2>/dev/null && { info "artifacts: the local MCP didn't end on EOF; killed"; kill "$mcp_pid"; }
