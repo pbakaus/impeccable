@@ -84,6 +84,15 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(promote.jobs.plan.if).toContain('inputs.dry_run == false');
+    // The tools that hold the secrets come from main at the dispatched commit;
+    // the release branch is a separate, pinned, read-only checkout (review).
+    expect(job.if).toContain("github.ref == 'refs/heads/main'");
+    const checkouts = job.steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(checkouts[0].with.ref).toBe('${{ github.sha }}');
+    expect(checkouts[0].with.path).toBeUndefined();
+    expect(checkouts[1].with).toMatchObject({ ref: '${{ needs.gates.outputs.sha }}', path: 'release-src' });
+    const run = job.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs run'));
+    expect(run.run).toContain('--root release-src --sha "$SHA"');
   });
 });
 

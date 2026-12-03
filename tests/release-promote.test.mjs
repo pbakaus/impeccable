@@ -114,29 +114,47 @@ describe('promotion pieces', () => {
 });
 
 /** An in-memory pbakaus/impeccable for the promote PR and the releases. */
-function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alreadyMerged = false } = {}) {
-  const s = { pkg: PKG, merged: alreadyMerged, prs: [], releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`cli-v${V}`]: { id: 2, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } }, patches: [], calls: [] };
+const PINNED = 'c'.repeat(40);
+const OWN = 'h'.repeat(40);
+function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alreadyMerged = false, moved = false, alreadyDropped = false, headPkg } = {}) {
+  const s = {
+    // package.json at each commit: the tag and the pinned head carry the beta publishConfig.
+    pkgs: { [TAG_SHA]: PKG, [PINNED]: PKG, ...(alreadyDropped ? { [OWN]: PKG_STABLE } : {}) },
+    head: alreadyDropped ? OWN : moved ? 'm'.repeat(40) : PINNED,
+    merged: alreadyMerged, prs: [], patches: [], calls: [],
+    releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`cli-v${V}`]: { id: 2, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
+  };
   const api = async (method, route, body) => {
     s.calls.push(`${method} ${route.split('?')[0]}`);
     if (method === 'GET' && route.startsWith('/repos/pbakaus/impeccable/compare/main...')) return { status: s.merged ? 'behind' : 'ahead' };
+    if (method === 'GET' && route.startsWith(`/repos/pbakaus/impeccable/compare/${PINNED}...`)) {
+      return s.head === OWN ? { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }] } : { status: 'diverged', ahead_by: 3, files: [{ filename: 'crates/x.rs' }] };
+    }
     if (method === 'GET' && route.startsWith(`/repos/pbakaus/impeccable/compare/${TAG_SHA}...`)) {
       return { files: ['skill/scripts/engine-checksums.txt', 'package.json', '.claude/skills/impeccable/SKILL.md', ...(extraFile ? [extraFile] : [])].map((filename) => ({ filename })) };
     }
-    if (method === 'GET' && route.includes('/contents/package.json')) return { content: Buffer.from(s.pkg).toString('base64'), sha: 'pkgsha' };
+    if (method === 'GET' && route.includes('/git/ref/heads/')) return { object: { sha: s.head } };
+    const pkgAt = route.match(/\/contents\/package\.json\?ref=(.+)$/);
+    if (method === 'GET' && pkgAt) {
+      const text = s.pkgs[decodeURIComponent(pkgAt[1])];
+      if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
+      return { content: Buffer.from(text).toString('base64'), sha: 'blob' };
+    }
     if (method === 'PUT' && route.endsWith('/contents/package.json')) {
-      s.pkg = Buffer.from(body.content, 'base64').toString('utf8');
-      return {};
+      s.pkgs[OWN] = headPkg ?? Buffer.from(body.content, 'base64').toString('utf8');
+      s.head = OWN;
+      return { commit: { sha: OWN, parents: [{ sha: PINNED }] } };
     }
     if (method === 'GET' && route.includes('/pulls?')) return s.prs;
     if (method === 'POST' && route.endsWith('/pulls')) {
-      const pr = { number: 9, node_id: 'PR_9', head: { sha: 'h'.repeat(40) } };
+      const pr = { number: 9, node_id: 'PR_9', head: { sha: s.head } };
       s.prs.push(pr);
       return pr;
     }
-    if (method === 'GET' && route.endsWith('/pulls/9')) return { ...s.prs[0], mergeable: !conflict, mergeable_state: conflict ? 'dirty' : 'clean', state: s.merged ? 'closed' : 'open', merged: s.merged };
+    if (method === 'GET' && route.endsWith('/pulls/9')) return { number: 9, node_id: 'PR_9', head: { sha: s.head }, mergeable: !conflict, mergeable_state: conflict ? 'dirty' : 'clean', state: s.merged ? 'closed' : 'open', merged: s.merged };
     if (method === 'GET' && route.includes('/check-runs')) return { check_runs: [{ name: 'test', status: 'completed', conclusion: checks }] };
     if (method === 'PUT' && route.endsWith('/pulls/9/merge')) {
-      assert.equal(body.sha, 'h'.repeat(40));
+      assert.equal(body.sha, s.head);
       assert.equal(body.merge_method, 'merge');
       s.merged = true;
       return {};
@@ -156,12 +174,12 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
 }
 
 describe('promotion run', () => {
-  const pr = (api, extra = {}) => promotePr(api, { version: V, branch: `release/skill-${V}`, tagSha: TAG_SHA, generated: GEN, ticket: 'REN-2843', ...quick, ...extra });
+  const pr = (api, extra = {}) => promotePr(api, { version: V, branch: `release/skill-${V}`, tagSha: TAG_SHA, pinnedSha: PINNED, generated: GEN, ticket: 'REN-2843', ...quick, ...extra });
 
-  it('drops publishConfig, opens the PR and merges the checked head', async () => {
+  it('drops publishConfig on the pinned commit, opens the PR and merges exactly that head', async () => {
     const { api, s } = fakeImpeccable();
     await pr(api);
-    assert.equal(s.pkg, PKG_STABLE);
+    assert.equal(s.pkgs[OWN], PKG_STABLE);
     assert.equal(s.merged, true);
   });
 
@@ -171,12 +189,30 @@ describe('promotion run', () => {
     assert.deepEqual(s.calls, [`GET /repos/pbakaus/impeccable/compare/main...release%2Fskill-${V}`]);
   });
 
-  it('a conflict, a red check or a stray file stops for a person and never merges', async () => {
-    for (const [opts, why] of [[{ conflict: true }, /does not merge cleanly/], [{ checks: 'failure' }, /checks failed/], [{ extraFile: 'crates/x.rs' }, /more than bookkeeping/]]) {
+  it('a rerun accepts only its own publishConfig commit on the pinned one', async () => {
+    const { api, s } = fakeImpeccable({ alreadyDropped: true });
+    await pr(api);
+    assert.equal(s.merged, true);
+    assert.ok(!s.calls.includes('PUT /repos/pbakaus/impeccable/contents/package.json'), 'not dropped twice');
+  });
+
+  it('a branch that moved after the gates, a conflict, a red check, a stray file or a changed package.json stops for a person and never merges', async () => {
+    for (const [opts, why] of [
+      [{ moved: true }, /moved since the gates checked it/],
+      [{ conflict: true }, /does not merge cleanly/],
+      [{ checks: 'failure' }, /checks failed/],
+      [{ extraFile: 'crates/x.rs' }, /more than bookkeeping/],
+      [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: V, scripts: { postinstall: 'x' } }, null, 2)}\n` }, /beyond publishConfig/],
+    ]) {
       const { api, s } = fakeImpeccable(opts);
-      await assert.rejects(pr(api), (e) => e instanceof NeedsPerson && why.test(e.message));
+      await assert.rejects(pr(api), (e) => e instanceof NeedsPerson && why.test(e.message), JSON.stringify(opts));
       assert.equal(s.merged, false);
     }
+  });
+
+  it('refuses to run without the commit the gates checked', async () => {
+    const { api } = fakeImpeccable();
+    await assert.rejects(pr(api, { pinnedSha: undefined }), /needs the commit the gates checked/);
   });
 
   it('makes the three releases full, skill-v latest, and a rerun changes only skill-v', async () => {

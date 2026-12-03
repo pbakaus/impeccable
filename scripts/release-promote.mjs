@@ -3,11 +3,17 @@
  * Stable promotion (REN-2843): moves stable to a release that is already on
  * beta. promote.yml runs `gates` before the approval and `run` after it.
  *
- *   node scripts/release-promote.mjs gates --version X.Y.Z [--branch release/skill-X.Y.Z] [--json]
- *   node scripts/release-promote.mjs run   --version X.Y.Z [--branch …] --notify true|false --ticket REN-N
+ *   node scripts/release-promote.mjs gates --version X.Y.Z --root <checkout> --sha <commit> [--branch release/skill-X.Y.Z] [--json]
+ *   node scripts/release-promote.mjs run   --version X.Y.Z --root <checkout> --sha <commit> [--branch …] --notify true|false --ticket REN-N
  *
- * gates (read-only; the working tree is a checkout of the release branch,
- * fetched with its tags):
+ * The script runs from the trusted revision promote.yml was dispatched from
+ * (main), never from the release branch: the release branch is a separate
+ * checkout at --root, pinned to --sha (fetched with its tags), and only read.
+ * The approved job holds the app key and the npm token, so nothing a push to
+ * the branch could change ever runs there, and the promote PR merges only the
+ * pinned commit plus the one commit the run adds.
+ *
+ * gates (read-only):
  *   tag          skill-vX.Y.Z exists and the branch head descends from it
  *   branch-diff  since the tag, the branch changed only bookkeeping: the
  *                recorded checksums, the generated copies, and package.json's
@@ -204,18 +210,35 @@ async function fileAt(api, file, ref) {
 }
 
 /** Step 1: the promote PR, release/… -> main, merged only clean and green. */
-export async function promotePr(api, { version, branch, tagSha, generated, ticket, log = console.log, ...time }) {
+export async function promotePr(api, { version, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
   if (!branch.startsWith('release/')) throw new Error(`${branch} is not a release/… branch`);
+  if (!/^[0-9a-f]{40}$/.test(pinnedSha ?? '')) throw new Error('promotePr needs the commit the gates checked');
   const merged = async () => ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
   if (await merged()) {
     log(`✓ main already contains ${branch}`);
     return;
   }
-  const pkg = await fileAt(api, 'package.json', branch);
+  // Only the commit the gates checked before the approval goes to main, plus the
+  // one commit this run adds. A push to the branch since then stops the run.
+  const head = (await api('GET', `/repos/${IMPECCABLE}/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
+  let expectedHead = pinnedSha;
+  const pkg = await fileAt(api, 'package.json', pinnedSha);
   const dropped = withoutPublishConfig(pkg.text);
-  if (dropped) {
-    await api('PUT', `/repos/${IMPECCABLE}/contents/package.json`, { message: `Promote ${version}: drop the beta publishConfig`, content: Buffer.from(dropped).toString('base64'), branch, sha: pkg.sha });
-    log(`✓ dropped publishConfig on ${branch}`);
+  if (head !== pinnedSha) {
+    // A rerun of this job after it already dropped publishConfig: the head is
+    // that one commit on the pinned one, changing package.json alone.
+    const since = await api('GET', `/repos/${IMPECCABLE}/compare/${pinnedSha}...${head}`);
+    const own = since.status === 'ahead' && since.ahead_by === 1 && (since.files ?? []).map((f) => f.filename).join() === 'package.json';
+    if (!own || withoutPublishConfig((await fileAt(api, 'package.json', head)).text) !== null) {
+      throw new NeedsPerson(`${branch} moved since the gates checked it (${pinnedSha}, now ${head}): rerun the whole workflow so the gates check the new head`);
+    }
+    expectedHead = head;
+    log(`✓ ${branch} already dropped publishConfig (${head})`);
+  } else if (dropped) {
+    const res = await api('PUT', `/repos/${IMPECCABLE}/contents/package.json`, { message: `Promote ${version}: drop the beta publishConfig`, content: Buffer.from(dropped).toString('base64'), branch, sha: pkg.sha });
+    if (res?.commit?.parents?.[0]?.sha !== pinnedSha) throw new NeedsPerson(`dropping publishConfig did not land directly on ${pinnedSha}: ${branch} moved; rerun the whole workflow`);
+    expectedHead = res.commit.sha;
+    log(`✓ dropped publishConfig on ${branch} (${expectedHead})`);
   }
   const open = await api('GET', `/repos/${IMPECCABLE}/pulls?state=open&base=main&head=${encodeURIComponent(`pbakaus:${branch}`)}`);
   let pr = open[0] ?? await api('POST', `/repos/${IMPECCABLE}/pulls`, {
@@ -230,7 +253,10 @@ export async function promotePr(api, { version, branch, tagSha, generated, ticke
     const cur = await api('GET', `/repos/${IMPECCABLE}/pulls/${pr.number}`);
     return cur.mergeable === null ? null : cur;
   }, opts(time, 15));
-  if (pr.mergeable === false || pr.mergeable_state === 'dirty') throw new NeedsPerson(`#${pr.number} does not merge cleanly into main: resolve the conflict on ${branch} (the run never does), then rerun this job`);
+  if (pr.head.sha !== expectedHead) throw new NeedsPerson(`#${pr.number}'s head is ${pr.head.sha}, not the checked ${expectedHead}: ${branch} moved; rerun the whole workflow`);
+  if (pr.mergeable === false || pr.mergeable_state === 'dirty') throw new NeedsPerson(`#${pr.number} does not merge cleanly into main: resolve the conflict on ${branch} (the run never does), then rerun the whole workflow`);
+  const [tagged, merging] = await Promise.all([fileAt(api, 'package.json', tagSha), fileAt(api, 'package.json', pr.head.sha)]);
+  if (!packageDiffOk(tagged.text, merging.text)) throw new NeedsPerson(`package.json at ${pr.head.sha} differs from skill-v${version}'s beyond publishConfig`);
   const diff = await api('GET', `/repos/${IMPECCABLE}/compare/${tagSha}...${pr.head.sha}`);
   const other = (diff.files ?? []).map((f) => f.filename).filter((f) => !bookkeeping(f, generated));
   if (other.length) throw new NeedsPerson(`${branch} changed more than bookkeeping since skill-v${version}: ${other.join(', ')}`);
@@ -240,7 +266,7 @@ export async function promotePr(api, { version, branch, tagSha, generated, ticke
     const bad = runs.filter((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
     return bad.length ? `checks failed: ${bad.map((r) => `${r.name} (${r.conclusion})`).join(', ')}` : 'success';
   }, opts(time, 120));
-  if (state !== 'success') throw new NeedsPerson(`#${pr.number}: ${state}. Fix it on ${branch}, then rerun this job`);
+  if (state !== 'success') throw new NeedsPerson(`#${pr.number}: ${state}. Fix it on ${branch}, then rerun the whole workflow`);
   await mergeOrEnqueue(api, IMPECCABLE, pr, { log, ...time });
   await until(`main to contain ${branch}`, merged, opts(time, 15));
 }
@@ -281,8 +307,8 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, tagSha, generated, impeccable, site, npm, log = console.log, ...time }) {
-  await promotePr(impeccable, { version, branch, tagSha, generated, ticket, log, ...time });
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, tagSha, pinnedSha, generated, impeccable, site, npm, log = console.log, ...time }) {
+  await promotePr(impeccable, { version, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
   await movePointer(site, { channel: 'stable', version, sha256, quiet: !notify, ticket, log, ...time });
@@ -302,8 +328,17 @@ async function main(argv) {
   const version = value('--version');
   if (!VERSION.test(version ?? '')) throw new Error('--version X.Y.Z');
   const branch = value('--branch') || defaultBranch(version);
-  const root = process.cwd();
-  const result = await gates({ version, deps: liveDeps(root) });
+  // The tools run from the trusted revision the workflow was dispatched from
+  // (this file's own checkout); the release branch is a separate checkout at
+  // --root, pinned to --sha, and is only ever read.
+  const trusted = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const root = path.resolve(value('--root') ?? process.cwd());
+  const pinned = value('--sha');
+  if (!/^[0-9a-f]{40}$/.test(pinned ?? '')) throw new Error('--sha <the 40-hex release branch commit to promote>');
+  const deps = liveDeps(root);
+  const at = deps.git('rev-parse', 'HEAD');
+  if (at !== pinned) throw new Error(`${root} is at ${at}, not the pinned ${pinned}`);
+  const result = await gates({ version, deps });
   if (command === 'gates') {
     if (rest.includes('--json')) console.log(JSON.stringify({ version, branch, ...result }, null, 2));
     else report(result);
@@ -312,7 +347,7 @@ async function main(argv) {
   if (command !== 'run') throw new Error('usage: release-promote.mjs <gates|run> --version X.Y.Z …');
   // The approval can come hours after the gates job: check again right before acting.
   report(result);
-  if (!result.gates.every((g) => g.ok)) throw new NeedsPerson('a promotion gate fails now (above); fix it, then rerun this job');
+  if (!result.gates.every((g) => g.ok)) throw new NeedsPerson('a promotion gate fails now (above); fix it, then rerun the whole workflow');
   const notify = value('--notify');
   if (!['true', 'false'].includes(notify ?? '')) throw new Error('--notify true|false');
   const ticket = value('--ticket');
@@ -325,7 +360,8 @@ async function main(argv) {
     sha256: result.sha256,
     engine: result.engine,
     tagSha: result.tagSha,
-    generated: generatedPaths(root),
+    pinnedSha: pinned,
+    generated: generatedPaths(trusted),
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
   });
