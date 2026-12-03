@@ -128,18 +128,27 @@ export function changelogPath(root) {
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-export function changelogGate(root, version) {
-  const file = changelogPath(root);
-  if (!file) return refuse('no changelog found (site/pages/changelog.astro here or in ../impeccable-site)');
+/**
+ * Both entries exist. `file` (--changelog) is either the source
+ * (site/pages/changelog.astro, `<span class="cf-version">v4.14.0</span>`) or
+ * the published page (https://impeccable.style/changelog, which renders each
+ * entry as `<article class="release" id="v4.14.0" …>` and `id="cli-v4.14.0"`),
+ * so the release workflow can check it without a private checkout.
+ */
+export function changelogGate(root, version, { file = changelogPath(root) } = {}) {
+  if (!file || !existsSync(file)) return refuse('no changelog found (pass --changelog, or have site/pages/changelog.astro here or in ../impeccable-site)');
   const html = readFileSync(file, 'utf8');
-  const missing = [`v${version}`, `CLI v${version}`].filter((label) => !html.includes(`<span class="cf-version">${label}</span>`));
+  const has = (label, id) =>
+    html.includes(`<span class="cf-version">${label}</span>`) || new RegExp(`<article class="release[^"]*" id="${id.replace(/\./g, '\\.')}"`).test(html);
+  const missing = [[`v${version}`, `v${version}`], [`CLI v${version}`, `cli-v${version}`]].filter(([label, id]) => !has(label, id)).map(([label]) => label);
   return missing.length
-    ? refuse(`no changelog entry labelled ${missing.map((m) => `"${m}"`).join(' or ')} in ${path.relative(root, file)}`)
+    ? refuse(`no changelog entry labelled ${missing.map((m) => `"${m}"`).join(' or ')} in ${path.isAbsolute(file) ? path.relative(root, file) || file : file}`)
     : pass(`skill and CLI entries for ${version}`);
 }
 
-export function tagsGate(root, version) {
-  const tags = ['engine-v', 'skill-v', 'cli-v'].map((p) => `${p}${version}`);
+export function tagsGate(root, version, { engineVersion } = {}) {
+  // Two-version mode tags the engine with its own number.
+  const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`, `cli-v${version}`];
   const taken = [];
   for (const tag of tags) {
     try {
@@ -194,7 +203,12 @@ export function branchGate(root, version) {
 // scripts/release-signed-out-allowlist.json. Inside a code span it quotes
 // engine output, which the engine gates itself.
 const OFFER = /\bimpeccable (?:login|logout|whoami)\b|\bsign(?:s|ed|ing)?[ -]?(?:in|up)\b(?=[^.\n]{0,60}\bImpeccable\b)|\b(?:to|into|with) Impeccable\b(?=[^.\n]{0,20}\bsign)|\bImpeccable (?:Pro|account)\b|\byour Impeccable (?:account|plan|subscription)\b|\bPro (?:plan|account|tier|subscription)\b/i;
-const ENGINE_LINE = /`[A-Z][A-Z_]{2,}:[^`]*`/;
+// The engine lines printed only when the account server says sign-in is open
+// (CLAUDE.md "Launch flags"). Any other directive says nothing about the flag,
+// so it cannot excuse an offer. Add a line here only when the engine prints it
+// solely behind that flag.
+export const FLAG_GATED_DIRECTIVES = ['ACCOUNT: not signed in'];
+const ENGINE_LINE = new RegExp(FLAG_GATED_DIRECTIVES.map((d) => `\`${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\``).join('|'));
 const CODE_SPAN = /`[^`\n]*`/g;
 
 function markdownFiles(dir) {
@@ -253,13 +267,13 @@ export function signedOutGate(root) {
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
-export function runGates(root, { version, engineVersion, channel = 'stable', cargo } = {}) {
+export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog } = {}) {
   const gates = [
     ['versions', () => versionsGate(root, version, { engineVersion })],
     ['lock', () => lockGate(root, { cargo })],
     ['pro-keyring', () => proKeyringGate(root)],
-    ['changelog', () => changelogGate(root, version)],
-    ['tags', () => tagsGate(root, version)],
+    ['changelog', () => changelogGate(root, version, changelog ? { file: changelog } : {})],
+    ['tags', () => tagsGate(root, version, { engineVersion })],
     ...(channel === 'beta' ? [['branch', () => branchGate(root, version)]] : []),
     ['signed-out', () => signedOutGate(root)],
   ];
@@ -286,7 +300,7 @@ function main(argv) {
     return 2;
   }
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--json]');
+    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--changelog <file>] [--json]');
     return 2;
   }
   if (!['stable', 'beta'].includes(channel)) {
@@ -296,7 +310,8 @@ function main(argv) {
   if (engineVersion) {
     console.error(`!! TWO-VERSION MODE: engine ${engineVersion}, skill and CLI ${version}. The versions gate checks each half against its own number; from 4.14.0 every field must name one version and --engine-version goes away.`);
   }
-  const results = runGates(ROOT, { version, engineVersion, channel });
+  const changelog = value('--changelog');
+  const results = runGates(ROOT, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog) });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {

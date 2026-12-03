@@ -77,6 +77,11 @@ jobs:
           node-version: 24
       - name: Install the pinned toolchain
         run: rustup show
+      # The changelog lives in the private impeccable-site repo. Its entry merges
+      # and deploys before the release, so the gate reads the public page and
+      # this job needs no credentials.
+      - name: Fetch the published changelog
+        run: curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html
       - name: Run every release gate
         # A dry run reports failing gates without stopping, so the rest of the
         # shape can still be proven; a real run stops here.
@@ -87,7 +92,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
         run: |
           set -uo pipefail
-          args=(--version "$VERSION" --channel "$CHANNEL" --json)
+          args=(--version "$VERSION" --channel "$CHANNEL" --changelog changelog.html --json)
           [ -z "$ENGINE" ] || args+=(--engine-version "$ENGINE")
           node scripts/release-gates.mjs "${args[@]}" > gates.json
           status=$?

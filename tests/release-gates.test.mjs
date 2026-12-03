@@ -150,6 +150,31 @@ describe('release gates', () => {
     assert.match(r.detail, /engine-v4\.14\.0 \(origin\)/);
   });
 
+  it('tags: two-version mode checks the engine tag at the engine version', () => {
+    const root = repo('tags-two', { mainFiles: agreeing() });
+    git(root, 'tag', 'engine-v0.1.36');
+    git(root, 'push', '-q', 'origin', 'engine-v0.1.36');
+    // The skill version's engine tag is free, but the real engine tag is taken.
+    assert.equal(tagsGate(root, '4.13.2').ok, true);
+    const r = tagsGate(root, '4.13.2', { engineVersion: '0.1.36' });
+    assert.equal(r.ok, false);
+    assert.match(r.detail, /engine-v0\.1\.36 \(origin\)/);
+    assert.doesNotMatch(r.detail, /engine-v4\.13\.2/);
+  });
+
+  it('changelog: reads the published page as well as the source', () => {
+    const root = fresh('changelog-page', agreeing());
+    const page = path.join(root, 'changelog.html');
+    fs.writeFileSync(page, `<article class="release" id="v${V}" data-release data-component="skill"></article>\n<article class="release" id="cli-v${V}" data-release data-component="cli"></article>`);
+    assert.equal(changelogGate(root, V, { file: page }).ok, true);
+    fs.writeFileSync(page, `<article class="release" id="v${V}" data-release data-component="skill"></article>`);
+    assert.match(changelogGate(root, V, { file: page }).detail, /"CLI v4\.14\.0"/);
+    // A lookalike version never counts (the dot is not a wildcard).
+    fs.writeFileSync(page, '<article class="release" id="v4x14x0"></article><article class="release" id="cli-v4x14x0"></article>');
+    assert.equal(changelogGate(root, V, { file: page }).ok, false);
+    assert.match(changelogGate(root, V, { file: path.join(root, 'missing.html') }).detail, /no changelog found/);
+  });
+
   it('branch (beta): an unmerged release branch with publishConfig beta passes; each leak refuses', () => {
     const stable = agreeing('4.13.0');
     const release = { ...agreeing(), 'package.json': { ...agreeing()['package.json'], publishConfig: { tag: 'beta' } } };
@@ -175,6 +200,12 @@ describe('release gates', () => {
     // Keyed on the engine's line: allowed.
     writeAll(root, { 'skill/reference/init.md': 'Intro.\n\nIf `impeccable context` printed `ACCOUNT: not signed in`, offer to sign in to Impeccable.\n' });
     assert.equal(signedOutGate(root).ok, true);
+    // A directive that does not depend on the launch flag excuses nothing.
+    writeAll(root, { 'skill/reference/shape.md': 'If `ANSWER: yes`, offer to sign in to Impeccable.\n' });
+    const unrelated = signedOutGate(root);
+    assert.equal(unrelated.ok, false);
+    assert.match(unrelated.detail, /skill\/reference\/shape\.md:1 "sign in"/);
+    fs.rmSync(path.join(root, 'skill/reference/shape.md'));
     // Quoted engine output in a code span: allowed.
     writeAll(root, { 'skill/reference/critique.md': 'Relay the line (`Keep this history: impeccable login`) word for word.\n' });
     assert.equal(signedOutGate(root).ok, true);
