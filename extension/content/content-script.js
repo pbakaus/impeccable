@@ -317,8 +317,14 @@
   // synchronous run so nothing scrolls between them, measured by the
   // offscreen core. Its own capture: a running scan's stays untouched.
   // The capture's caps (30,000 elements, 48 MB: snapshot.js) hold for both.
+  // A password, card or one-time-code field (the walks' `secret`, page-helpers.js): its text is never an element's in
+  // the capture, so no finding is labelled by it (REN-2053: an agent reads these findings).
+  const SECRET_KEYS = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
+  const isSecret = (el) => (el.tagName === 'INPUT' && (el.getAttribute('type') ?? '').toLowerCase() === 'password')
+    || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
+    || SECRET_KEYS.test(el.getAttribute('autocomplete') ?? '');
   function captureLayout() {
-    const cap = snapshot.capture({ exclude: isOwn });
+    const cap = snapshot.capture({ exclude: isOwn, secret: isSecret });
     if (cap.error) throw new Error(cap.error);
     const facts = snapshot.instrumentFacts(cap);
     if (facts.error) throw new Error(facts.error);
@@ -341,9 +347,11 @@
   // `id` for the picture the worker took: the picture never comes to the page, nor the snapshot to the worker.
   async function parkLayout(id) {
     const { json, facts } = captureLayout();
+    // Where the capture was taken: the worker draws it only over a picture of the same screen.
+    const at = { x: window.scrollX, y: window.scrollY, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight };
     const r = await send({ action: 'layout-park', id, snapshot: json, facts });
     if (!r?.ok) throw new Error(r?.error || 'the rule core did not answer');
-    return { ok: true };
+    return { ok: true, at };
   }
 
   // Listen for commands from the service worker

@@ -258,6 +258,7 @@ async function alignTab(tabId) {
 const LAYOUT_VIEWS = ['guides', 'boxes', 'gaps'];
 async function viewTab(tabId, kind, dataUrl) {
   let id = null;
+  let at;
   if (LAYOUT_VIEWS.includes(kind)) {
     const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
     if (!ok) return { ok: false, why: error || 'inject' };
@@ -266,6 +267,7 @@ async function viewTab(tabId, kind, dataUrl) {
       id = crypto.randomUUID();
       const r = await chrome.tabs.sendMessage(tabId, { action: 'layout', id });
       if (!r?.ok) return { ok: false, why: r?.error || 'The page did not answer.' };
+      at = r.at;
     } catch (err) {
       return { ok: false, why: err?.message || String(err) };
     }
@@ -273,7 +275,8 @@ async function viewTab(tabId, kind, dataUrl) {
   try {
     await ensureOffscreenDocument();
     const r = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'view', kind, dataUrl, id });
-    return r?.data ? { ok: true, data: r.data } : { ok: false, why: r?.error || 'draw' };
+    // `at`: where the page's capture was taken, for its caller to hold against its picture.
+    return r?.data ? { ok: true, data: r.data, ...(at ? { at } : {}) } : { ok: false, why: r?.error || 'draw' };
   } catch (err) {
     return { ok: false, why: err?.message || String(err) };
   }

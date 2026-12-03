@@ -85,7 +85,7 @@ pub fn tools() -> Vec<Value> {
         json!({ "name": "browser_look", "description": "Look at the open page: a screenshot, a zoomed region (x, y, w, h), a motion filmstrip, computed styles and tokens or ink edges of a ref or point, the tree, align (edges off by a few px, as JSON) or a view of the screen.",
             "inputSchema": { "type": "object", "properties": {
                 "kind": { "type": "string", "enum": ["screenshot", "zoom", "filmstrip", "styles", "ink", "tree", "align", "view"] },
-                "view": { "type": "string", "enum": ["squint", "gray", "notan", "weight", "mirror", "guides", "boxes", "gaps"] },
+                "view": { "type": "string", "enum": ["squint", "notan", "weight", "guides", "boxes", "gaps"] },
                 "ref": { "type": "integer" }, "x": num(), "y": num(), "w": num(), "h": num(), "seconds": num() }, "required": ["kind"] } }),
         json!({ "name": "browser_end", "description": "End your browser session and hand the tab back.",
             "inputSchema": { "type": "object", "properties": {} } }),

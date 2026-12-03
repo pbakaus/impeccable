@@ -34,6 +34,9 @@ const LOAD_MS = 30_000;
 const TREE_CHARS = 12_000;
 const FILM_FRAMES = 6;
 const ALIGN_FINDINGS = 20;
+/** The most characters of one string in a finding, and of the findings in all. */
+const ALIGN_CHARS = 160;
+const ALIGN_BUDGET = 8_000;
 
 /** The relay's port, while Chrome keeps the host running. */
 let port = null;
@@ -317,42 +320,41 @@ async function look(args) {
     return value ? text(JSON.stringify(value)) : refused('Nothing is at that point.');
   }
   if (kind === 'filmstrip') return filmstrip(Math.min(5, Math.max(0.5, Number(args.seconds) || 2)));
-  if (kind === 'align') {
-    const measured = await globalThis.impeccableLooks?.align(walk.tabId).catch(() => null);
-    return measured?.ok ? text(JSON.stringify(alignAnswer(measured.measurement))) : refused(UNMEASURED);
-  }
+  // Both through the driver's `measure`, behind the pause's barrier and its page checks, as every look is.
+  if (kind === 'align') return text(JSON.stringify(alignAnswer((await ops.measure({ what: 'align' })).value)));
   if (kind === 'view') {
     const name = String(args.view ?? '');
     if (!VIEWS.includes(name)) return refused(`view needs a view: ${VIEWS.join(', ')}.`);
-    // The agent's own picture, its secret fields covered (or none at all): never Chrome's capture of whatever tab
-    // is in front.
-    const { data } = (await ops.screenshot({ format: 'png' })).value;
-    const drawn = await globalThis.impeccableLooks?.view(walk.tabId, name, `data:image/png;base64,${data}`).catch(() => null);
-    return drawn?.ok ? image(drawn.data, 'image/jpeg') : refused(UNMEASURED);
+    return image((await ops.measure({ what: 'view', view: name })).value.data, 'image/jpeg');
   }
   return refused(`browser_look has no kind ${String(kind).slice(0, 30)}.`);
 }
 
-/** The views `browser_look view` draws: those of the CLI's `shot --view`. */
-const VIEWS = ['squint', 'gray', 'notan', 'weight', 'mirror', 'guides', 'boxes', 'gaps'];
-/** A page past the capture's caps (30,000 elements, 48 MB), or one that didn't answer. */
-const UNMEASURED = 'Couldn’t measure this page.';
+/** The views `browser_look view` draws: the CLI's `shot --view`, but for gray and mirror, which stay the CLI's alone (REN-2750). */
+const VIEWS = ['squint', 'notan', 'weight', 'guides', 'boxes', 'gaps'];
 /**
  * The align Measurement as the agent reads it: the CLI's `measure align --json` keys, each finding's element, the edge
  * that's off by how many px and which way, what it should meet and why; no crops, marks or boxes. The first
- * ALIGN_FINDINGS, then how many more of each check.
+ * ALIGN_FINDINGS within ALIGN_BUDGET characters, then how many more of each check.
  */
 export function alignAnswer(m) {
   const findings = Array.isArray(m?.findings) ? m.findings : [];
-  const who = (s) => (s ? { selector: s.selector, label: s.label } : undefined);
-  // The CLI's `fix` names the subject's selector again: only how far and which way.
-  const shown = findings.slice(0, ALIGN_FINDINGS).map((f) => ({
-    check: f.check, summary: f.summary, ...(f.fix ? { fix: { px: f.fix.px, direction: f.fix.direction } } : { measure: { value: f.measure?.value, unit: f.measure?.unit } }),
-    subject: who(f.subject), anchor: who(f.anchor), why: f.why,
-  }));
+  // Every string bounded, and the whole: a page's ids and classes are its own, however long.
+  const clip = (s) => (typeof s === 'string' && s.length > ALIGN_CHARS ? `${s.slice(0, ALIGN_CHARS - 1)}…` : s);
+  const who = (s) => (s ? { selector: clip(s.selector), label: clip(s.label) } : undefined);
+  const shown = [];
+  let size = 0;
   const more = {};
-  for (const f of findings.slice(ALIGN_FINDINGS)) more[f.check] = (more[f.check] ?? 0) + 1;
-  return { schema: m?.schema, instrument: 'align', findings: shown, ...(findings.length > ALIGN_FINDINGS ? { more } : {}) };
+  for (const f of findings) {
+    // The CLI's `fix` names the subject's selector again: only how far and which way.
+    const one = {
+      check: clip(f.check), summary: clip(f.summary), ...(f.fix ? { fix: { px: f.fix.px, direction: clip(f.fix.direction) } } : { measure: { value: f.measure?.value, unit: clip(f.measure?.unit) } }),
+      subject: who(f.subject), anchor: who(f.anchor), why: clip(f.why),
+    };
+    const cost = JSON.stringify(one).length;
+    if (shown.length < ALIGN_FINDINGS && size + cost <= ALIGN_BUDGET) { shown.push(one); size += cost; } else more[clip(f.check)] = (more[clip(f.check)] ?? 0) + 1;
+  }
+  return { schema: m?.schema, instrument: 'align', findings: shown, ...(Object.keys(more).length ? { more } : {}) };
 }
 
 /** A motion filmstrip: stills across `seconds`, as one contact sheet of three by two, oldest first. */

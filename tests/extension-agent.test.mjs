@@ -113,6 +113,7 @@ describe('agent session', () => {
     'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 50 ? { nodeName: 'INPUT', attributes: ['type', 'password'] } : { nodeName: 'BUTTON', attributes: [] } }),
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
+    'Page.getLayoutMetrics': () => ({ cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } }),
   };
   // The offscreen core and the agent's tab, as `browser_look align` and `view` reach them (service-worker.js): what
   // each was asked, and what it answers (as each test says).
@@ -290,6 +291,31 @@ describe('agent session', () => {
     assert.ok(said(result).length < 4500, `compact: ${said(result).length} chars`);
   });
 
+  it('measures nothing on a page it can’t check, as it pictures nothing there', async () => {
+    const { driver } = await loaded;
+    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, findings: [] } } : undefined);
+    const at = page.asked.length;
+    driver.walk.lost = true;
+    try {
+      for (const args of [{ kind: 'screenshot' }, { kind: 'align' }, { kind: 'view', view: 'boxes' }]) {
+        assert.equal((await call('browser_look', args)).isError, true, args.kind);
+      }
+    } finally {
+      driver.walk.lost = false;
+    }
+    assert.deepEqual(page.asked.slice(at), [], 'the tab was not asked');
+    page.answer = () => undefined;
+  });
+
+  it('keeps the align answer small whatever the page names its elements', async () => {
+    const { alignAnswer } = await import('../extension/walks/agent.js');
+    const long = `.${'x'.repeat(1_000_000)}`;
+    const f = { check: 'align.left', summary: `Move ${long} 2px left`, why: 'stacked', fix: { px: 2, direction: 'left' }, subject: { selector: long, label: long }, anchor: { selector: long, label: 'Pricing' } };
+    const answer = alignAnswer({ schema: 1, findings: Array.from({ length: 30 }, () => f) });
+    assert.ok(JSON.stringify(answer).length < 9_000, `${JSON.stringify(answer).length} chars`);
+    assert.equal(answer.findings.length + answer.more['align.left'], 30, 'every finding shown or counted');
+  });
+
   // Edge 2 of the approved design (Loop answer 01a234ac): a page past the capture's caps is a plain refusal.
   it('refuses plainly a page it couldn’t capture', async () => {
     for (const error of ['page has more than 30000 elements', 'snapshot is 50331649 bytes (limit 50331648)']) {
@@ -304,8 +330,8 @@ describe('agent session', () => {
 
   it('draws a view over its own covered screenshot, never Chrome’s capture of the tab in front', async () => {
     core.answer = (msg) => (msg.action === 'view' ? { data: btoa('drawn'), width: 800, height: 600 } : {});
-    page.answer = (msg) => (msg.action === 'layout' ? { ok: true } : undefined);
-    for (const view of ['squint', 'gray', 'notan', 'weight', 'mirror', 'guides', 'boxes', 'gaps']) {
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 0, w: 800, h: 600 } } : undefined);
+    for (const view of ['squint', 'notan', 'weight', 'guides', 'boxes', 'gaps']) {
       const [shots, asked, tabAsked] = [sent.filter((m) => m === 'Page.captureScreenshot').length, core.asked.length, page.asked.length];
       const result = await call('browser_look', { kind: 'view', view });
       assert.deepEqual(result.content, [{ type: 'image', data: btoa('drawn'), mimeType: 'image/jpeg' }], view);
@@ -318,8 +344,12 @@ describe('agent session', () => {
       else assert.deepEqual([parked.length, drawing.id], [0, null]);
     }
     assert.equal(visibleCaptures, 0);
-    const unknown = await call('browser_look', { kind: 'view', view: 'guides-hairlines' });
-    assert.equal(unknown.isError, true);
+    // Gray and mirror stay the CLI's alone (REN-2750).
+    for (const view of ['gray', 'mirror', 'guides-hairlines']) assert.equal((await call('browser_look', { kind: 'view', view })).isError, true, view);
+    // The page scrolled between the picture and its capture: no drawing of one over the other.
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 120, w: 800, h: 600 } } : undefined);
+    const moved = await call('browser_look', { kind: 'view', view: 'guides' });
+    assert.deepEqual([moved.isError, said(moved)], [true, 'The page moved while it was measured. Look again once it is still.']);
     core.answer = () => ({});
     page.answer = () => undefined;
   });
