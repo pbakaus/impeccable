@@ -19,6 +19,18 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Off macOS, while sign-in is offered: what the agents keep without the app (REN-2886). The Loop page's address is
 /// built from the account's own app (production and staging have one); else it is named.
+/// macOS only; elsewhere, while sign-in is offered, the way on without the app (REN-2886): install, update, connect
+/// and status all say it. The day's cached answer decides, never a wait on the network.
+fn platform(io: &Io, os: &str) -> Result<()> {
+    check_platform(os).map_err(|e| {
+        if impeccable_account::sign_in_offered_at_boot(io) {
+            format!("{e}\n{}", mcp_only(io))
+        } else {
+            e
+        }
+    })
+}
+
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
         .ok()
@@ -688,15 +700,15 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     }
     match args.first().map(String::as_str) {
         Some("connect") if args.len() == 1 => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::connect(io);
         }
         Some("status") if args.len() == 1 => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::status(io).map(|v| crate::loop_connect::status_text(&v));
         }
         Some("connect") if args.len() == 3 && args[1] == "--agent" => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::connect_only(io, Some(&args[2]));
         }
         Some("disconnect") if args.len() == 1 => {
@@ -725,14 +737,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             _ => return Err(format!("Unknown Loop argument: {arg}\n{USAGE}")),
         }
     }
-    // The way on without the app, only while sign-in is offered: the day's cached answer, never a wait on the network.
-    check_platform(os).map_err(|e| {
-        if impeccable_account::sign_in_offered_at_boot(io) {
-            format!("{e}\n{}", mcp_only(io))
-        } else {
-            e
-        }
-    })?;
+    platform(io, os)?;
     if !update {
         if let Some(app) = installed_app(io) {
             let _lock = install_lock(app.parent().unwrap_or(&app))?;
