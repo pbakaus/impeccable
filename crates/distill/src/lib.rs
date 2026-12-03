@@ -3981,5 +3981,96 @@ body { background: #030303; color: #f8fafc; }
             "expected named grid variant skip for Design 2: Grid Mask: {:?}",
             sd_res.skipped
         );
+
+        // (e) Greptile PR #1849 regressions:
+        // (1) Surviving `none` / `var(...)` layers must keep their paired `background-size` entries.
+        let none_layer_html = r#"<!doctype html><html><head><style>
+body { background: #050811; }
+.mixed-grid {
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    none,
+    url("a.png"),
+    url("b.png");
+  background-size: 56px 56px, 56px 56px, 10px 10px, 100px 100px, cover;
+}
+</style></head><body><div class="mixed-grid"></div></body></html>"#;
+        let (nl_out, nl_res) = process_source(none_layer_html, "none-layer.html", "html", Some(&grid_only));
+        assert!(nl_res.changed, "grid layer should strip while keeping none/url layers");
+        assert!(
+            nl_out.contains("background-size: 10px 10px, 100px 100px, cover;"),
+            "surviving none + 2 url layers must keep all 3 paired sizes: {nl_out}"
+        );
+
+        // (2) Competing fallback + winning `background-image` declarations: paired `background-size`
+        //     must use the winning (last) declaration's surviving layer indices, not the earlier fallback.
+        let fallback_bg_html = r#"<!doctype html><html><head><style>
+body { background: #050811; }
+.fallback-grid {
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    url("fallback.png");
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    url("modern.webp");
+  background-size: 56px 56px, 100px 100px, cover;
+}
+</style></head><body><div class="fallback-grid"></div></body></html>"#;
+        let (fb_out, fb_res) = process_source(fallback_bg_html, "fallback-bg.html", "html", Some(&grid_only));
+        assert!(fb_res.changed, "fallback + winning grid layers should strip");
+        assert!(
+            fb_out.contains("background-size: cover;"),
+            "paired background-size must match the winning (last) declaration (cover, not 100px 100px): {fb_out}"
+        );
+
+        // (3) Linked CSS painting `.hero-grid` (e.g. solid background in another stylesheet):
+        //     Pass 2 of `collapse_all_emptied_css_rules` must check `ctx.stylesheet_rules` and
+        //     keep `.hero-grid { position: absolute; inset: 0; }` alive when linked CSS paints it.
+        let dir = std::env::temp_dir().join(format!("distill-r3-linked-paint-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("index.html");
+        let linked_file = dir.join("theme.css");
+        std::fs::write(&linked_file, ".hero-grid { background: #1e293b; }\n").unwrap();
+        std::fs::write(
+            &html_file,
+            r#"<!doctype html><html><head><link rel="stylesheet" href="./theme.css"><style>
+body { background: #090d16; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  --grid-color: rgba(79, 79, 79, 0.18);
+  background-image:
+    linear-gradient(to right, var(--grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+@media (prefers-color-scheme: light) {
+  .hero-grid {
+    --grid-color: rgba(0, 0, 0, 0.1);
+  }
+}
+</style></head><body><div class="hero-grid"></div></body></html>"#,
+        )
+        .unwrap();
+        let opts = DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: Some(grid_only.clone()),
+            json: false,
+            ..Default::default()
+        };
+        let _ = execute(&opts).unwrap();
+        let new_html = std::fs::read_to_string(&html_file).unwrap();
+        assert!(
+            new_html.contains("position: absolute;") && new_html.contains("inset: 0;"),
+            "positioning on .hero-grid must stay intact when linked CSS paints it: {new_html}"
+        );
+        assert!(
+            !new_html.contains("@media (prefers-color-scheme: light)"),
+            "emptied @media rule must still be collapsed: {new_html}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

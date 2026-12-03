@@ -2273,6 +2273,10 @@ fn collapse_all_emptied_css_rules(
             !(other.rule_start == rule.rule_start && other.rule_end == rule.rule_end)
                 && !edit_covers_span(edits, other.rule_start, other.rule_end)
                 && selector_has_other_css_rules(rule, std::slice::from_ref(other), &[])
+        }) || ctx.stylesheet_rules.iter().any(|other| {
+            !rule_matches_in_slice(other, rules)
+                && !rule_matches_in_slice(other, std::slice::from_ref(rule))
+                && selector_has_other_css_rules(rule, std::slice::from_ref(other), &[])
         });
         if still_has_live_sibling {
             continue;
@@ -6366,6 +6370,14 @@ fn check_rule_radial_glow(
                 .any(|px| px > 0.0 && px <= 40.0)
     });
 
+    let last_bg_decl_start = rule
+        .decls
+        .iter()
+        .rev()
+        .find(|d| matches!(d.prop_lower.as_str(), "background" | "background-image"))
+        .map(|d| d.full_start);
+    let mut winning_paired_trim: Option<(Vec<usize>, &'static str)> = None;
+
     for d in &rule.decls {
         if !matches!(d.prop_lower.as_str(), "background" | "background-image") {
             continue;
@@ -6379,7 +6391,7 @@ fn check_rule_radial_glow(
 
         let layers = split_top_level_commas(&d.value_raw);
         let mut kept = Vec::new();
-        let mut kept_image_indices: Vec<usize> = Vec::new();
+        let mut kept_layer_indices: Vec<usize> = Vec::new();
         let mut matched_rule: Option<&'static str> = None;
 
         for (layer_idx, layer) in layers.iter().enumerate() {
@@ -6426,9 +6438,7 @@ fn check_rule_radial_glow(
                     continue;
                 }
             }
-            if lower.contains("gradient(") || lower.contains("url(") {
-                kept_image_indices.push(layer_idx);
-            }
+            kept_layer_indices.push(layer_idx);
             kept.push(trimmed.to_string());
         }
 
@@ -6545,10 +6555,17 @@ fn check_rule_radial_glow(
                 format!("strip decorative radial-gradient layer on {} (preserving base surface)", rule.selector),
                 edits,
             );
-            if layers.len() >= 2 && !kept_image_indices.is_empty() && kept_image_indices.len() < layers.len() {
-                trim_paired_background_layer_lists(rule, &kept_image_indices, rule_id, ctx, edits);
+            if last_bg_decl_start == Some(d.full_start)
+                && layers.len() >= 2
+                && !kept_layer_indices.is_empty()
+                && kept_layer_indices.len() < layers.len()
+            {
+                winning_paired_trim = Some((kept_layer_indices, rule_id));
             }
         }
+    }
+    if let Some((indices, rule_id)) = winning_paired_trim {
+        trim_paired_background_layer_lists(rule, &indices, rule_id, ctx, edits);
     }
 }
 
@@ -7364,6 +7381,13 @@ fn check_rule_grid_background(
 
     let mut removed_bg_image = false;
     let mut keeps_other_bg_image = false;
+    let last_bg_decl_start = rule
+        .decls
+        .iter()
+        .rev()
+        .find(|d| matches!(d.prop_lower.as_str(), "background" | "background-image"))
+        .map(|d| d.full_start);
+    let mut winning_paired_indices: Option<Vec<usize>> = None;
     for d in &rule.decls {
         if matches!(d.prop_lower.as_str(), "background" | "background-image")
             && d.value_raw.to_ascii_lowercase().contains("linear-gradient(")
@@ -7372,7 +7396,7 @@ fn check_rule_grid_background(
             let layers = split_top_level_commas(&d.value_raw);
             let mut stripped_any = false;
             let mut kept: Vec<String> = Vec::new();
-            let mut kept_image_indices: Vec<usize> = Vec::new();
+            let mut kept_layer_indices: Vec<usize> = Vec::new();
             for (layer_idx, l) in layers.iter().enumerate() {
                 if is_grid_line_gradient_layer(l) {
                     stripped_any = true;
@@ -7384,9 +7408,14 @@ fn check_rule_grid_background(
                 } else {
                     let t = l.trim();
                     if !t.is_empty() {
+                        kept_layer_indices.push(layer_idx);
                         let low = t.to_ascii_lowercase();
-                        if low.contains("url(") || low.contains("gradient(") {
-                            kept_image_indices.push(layer_idx);
+                        if low.contains("url(")
+                            || low.contains("gradient(")
+                            || low.contains("var(")
+                            || low.contains("image-set(")
+                        {
+                            keeps_other_bg_image = true;
                         }
                         kept.push(t.to_string());
                     }
@@ -7394,9 +7423,6 @@ fn check_rule_grid_background(
             }
             if !stripped_any {
                 continue;
-            }
-            if !kept_image_indices.is_empty() {
-                keeps_other_bg_image = true;
             }
             removed_bg_image = true;
             if kept.is_empty() {
@@ -7418,17 +7444,18 @@ fn check_rule_grid_background(
                     format!("strip decorative grid-line gradient layers on {}", rule.selector),
                     edits,
                 );
-                if layers.len() >= 2 && !kept_image_indices.is_empty() && kept_image_indices.len() < layers.len() {
-                    trim_paired_background_layer_lists(
-                        rule,
-                        &kept_image_indices,
-                        "codex-grid-background",
-                        ctx,
-                        edits,
-                    );
+                if last_bg_decl_start == Some(d.full_start)
+                    && layers.len() >= 2
+                    && !kept_layer_indices.is_empty()
+                    && kept_layer_indices.len() < layers.len()
+                {
+                    winning_paired_indices = Some(kept_layer_indices);
                 }
             }
         }
+    }
+    if let Some(indices) = winning_paired_indices {
+        trim_paired_background_layer_lists(rule, &indices, "codex-grid-background", ctx, edits);
     }
     if removed_bg_image && !keeps_other_bg_image {
         for d in &rule.decls {
