@@ -2313,7 +2313,11 @@ fn r1(v: f64) -> f64 {
 /// a unique id (or `body`), checked for uniqueness as it grows.
 pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
     let unique = |sel: &str| dom.query_all(None, sel).map(|v| v.len() == 1).unwrap_or(false);
+    // A secret field, and anything in one, is named by its tag and place alone: never its id or classes (REN-2053).
     let id_sel = |e: ElId| -> Option<String> {
+        if in_secret(dom, e) {
+            return None;
+        }
         let id = dom.attr(e, "id")?;
         if id.is_empty() {
             return None;
@@ -2336,8 +2340,7 @@ pub fn selector_of(dom: &dyn Dom, el: ElId) -> String {
         }
         let tag = dom.tag_name(e).to_ascii_lowercase();
         let mut part = tag.clone();
-        let classes: Vec<String> = dom
-            .attr(e, "class")
+        let classes: Vec<String> = (if in_secret(dom, e) { None } else { dom.attr(e, "class") })
             .unwrap_or_default()
             .split_whitespace()
             .filter(|c| c.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '-') && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
@@ -2378,12 +2381,55 @@ fn shape_of(dom: &dyn Dom, el: ElId) -> String {
     }
 }
 
+/// A password, card or one-time-code field (the extension's walks' `secret`): its words are never a label (REN-2053:
+/// the person's own agent reads these findings).
+fn is_secret(dom: &dyn Dom, el: ElId) -> bool {
+    let attr = |name: &str| dom.attr(el, name).unwrap_or_default().to_ascii_lowercase();
+    (dom.tag_name(el).eq_ignore_ascii_case("input") && attr("type") == "password")
+        || dom.attr(el, "data-impeccable-secret-field").is_some()
+        || dom.attr(el, "data-impeccable-secret-maybe").is_some()
+        || attr("autocomplete").split_whitespace().any(|t| t == "current-password" || t == "new-password" || t == "one-time-code" || t.starts_with("cc-"))
+}
+
+/// `el` is a secret field or inside one.
+fn in_secret(dom: &dyn Dom, el: ElId) -> bool {
+    std::iter::successors(Some(el), |&e| dom.parent(e)).any(|e| is_secret(dom, e))
+}
+
+/// A secret field is somewhere inside `el`.
+fn holds_secret(dom: &dyn Dom, el: ElId) -> bool {
+    dom.children(el).into_iter().any(|c| is_secret(dom, c) || holds_secret(dom, c))
+}
+
+/// `el`'s text as `textContent` reads it, but for any secret field's inside it.
+fn open_text(dom: &dyn Dom, el: ElId, out: &mut String) {
+    for child in dom.child_nodes(el) {
+        match child {
+            DomChild::Text(t) => out.push_str(&t),
+            DomChild::Element(c) if !is_secret(dom, c) => open_text(dom, c, out),
+            DomChild::Element(_) => out.push(' '),
+        }
+    }
+}
+
 fn label_of(dom: &dyn Dom, el: ElId) -> String {
+    // A secret field, or anything inside one, is named by its tag alone, whatever its aria-label or alt says.
+    if in_secret(dom, el) {
+        return dom.tag_name(el).to_ascii_lowercase();
+    }
     let raw = dom
         .attr(el, "aria-label")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| dom.attr(el, "alt").filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| dom.text_content(el));
+        .unwrap_or_else(|| {
+            // textContent as ever (CDATA and all), unless a secret field is inside.
+            if !holds_secret(dom, el) {
+                return dom.text_content(el);
+            }
+            let mut text = String::new();
+            open_text(dom, el, &mut text);
+            text
+        });
     let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() {
         return dom.tag_name(el).to_ascii_lowercase();
@@ -2606,6 +2652,33 @@ mod tests {
         assert_eq!(m.schema, 1);
         assert!(m.stats.pairs_compared >= 2);
         let _ = off;
+    }
+
+    /// REN-2053: an agent reads these findings through the extension's bridge. A password, card or one-time-code
+    /// field's value is never a finding's label (label_of reads aria-label, alt or text content, never a value), nor
+    /// anywhere else in the Measurement, whether the field is the one that's off or the one it should meet.
+    #[test]
+    fn a_secret_fields_value_is_never_in_a_finding() {
+        let fields = [("password", "current-password", "hunter2-secret"), ("text", "cc-number", "4242424242424242"), ("text", "one-time-code", "918273")];
+        for off in 0..fields.len() {
+            let (mut d, body) = page();
+            for (k, (kind, autocomplete, value)) in fields.iter().enumerate() {
+                let x = if k == off { 102.0 } else { 100.0 };
+                let input = d.add(Some(body), "input");
+                d.set_rect(input, x, k as f64 * 60.0, 240.0, 40.0);
+                d.set_style(input, "backgroundColor", "rgb(240, 240, 244)");
+                d.set_attr(input, "type", kind).set_attr(input, "autocomplete", autocomplete).set_attr(input, "value", value);
+            }
+            let m = run(&d);
+            assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+            let f = &m.findings[0];
+            assert_eq!(f.subject.label, "input", "the off field is measured, labelled by its tag");
+            assert_eq!(f.anchor.as_ref().map(|a| a.label.as_str()), Some("input"));
+            let all = serde_json::to_string(&m).unwrap();
+            for (_, _, value) in fields {
+                assert!(!all.contains(value), "{value} leaked: {all}");
+            }
+        }
     }
 
     #[test]

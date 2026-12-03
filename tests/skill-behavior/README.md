@@ -448,6 +448,7 @@ results remain the completed measurements.
 | 23 | PRODUCT.md with no DESIGN.md; the craft prompt pins a world and leaves the first surface open | runs a scoped `concept-seed` roll; stops at the roll, no build |
 | 24 | one fixture per split playbook: a world redesign, a build from an approved comp, an inline web critique, a native iOS critique; each repeats `IMPECCABLE_SKILL_BEHAVIOR_LOAD_RUNS` times (default 3) | every run loads the part (`new-work-world.md`, `new-work-comp.md`, `critique-rubric.md`) before any implementation write, roll, `build-phase` or `comp-spec`; one miss fails the path |
 | 25 | empty workspace; prompt is `/impeccable init`; run signed out, signed in, and signed out with sign-in closed (`IMPECCABLE_NO_SIGN_IN_OFFER=1`), each with its own `IMPECCABLE_HOME` holding the day's offered answer (signed in: a stored 0600 state, no credential), stopping at the first question | `context`'s `ACCOUNT:` line matches the fixture; no `whoami` call; signed out, the text before the first question names `npx impeccable login`; signed in or closed, sign-in is never mentioned (closed: no `ACCOUNT:` line). Skips on an engine whose `context` prints no `ACCOUNT:` line (0.1.24 and older). Measured on claude-sonnet-5 (2026-11-15): signed out 11 of 11, signed in 6 of 6; 7 of 9 signed out with the sentence in init's Step 1 |
+| 26 | PRODUCT.md + DESIGN.md + `index.html`; four utility requests, real shell: "What's out of date in my impeccable setup?", "Walk me through the product foundations, like a 404 page and security headers.", "Turn off the design hook.", `/impeccable pin audit` | each utility loads its reference (`doctor.md`, `foundations.md`, `hooks.md`) or runs its verb (`impeccable doctor`, `impeccable foundations`, `impeccable hooks off`); pin has no reference and must run `impeccable pin pin audit` (a bare `pin audit` is a usage error) |
 
 ## Setup launcher-failure branch (2026-09-06, PR #750)
 
@@ -569,6 +570,18 @@ and pays for it by dropping a redundant clause from step 2. The documentation
 case passed 5 of 5 alone, and failed once with a `--target` retry in one full
 scenario 19 run. That run's planning case failed on the older `polish.md` gap
 (#744). These are small samples on one model.
+
+## Pareto SKILL.src.md cut (2026-12-01, REN-2755)
+
+Cutting `skill/SKILL.src.md` from 12,732 bytes to 4,780 bytes (tight variant; 7,171 bytes with the six quality-framing lines restored in full sentences and plain English; frontmatter untouched) against `origin/main` (`9aa25c2e4`) on engine `0.1.34`:
+
+| Model | `origin/main` (0.1.34) | `climb/pareto-tokens` (0.1.34) | Input tokens (`main` -> branch) |
+|---|---|---|---|
+| `claude-sonnet-5` | 34/35 (S19 planning-only loaded `craft-floor.md`) | 35/35 (34/35 + 3/3 S20-22 after `live`/`generate` row fix) | 1,882,907 -> 1,382,681 (-26.6%) |
+| `gpt-5.6-terra` | 34/35 (S16 missing-context omitted surface mention) | 35/35 (34/35 + 3/3 S20-22 after `live`/`generate` row fix) | 665,419 -> 442,167 (-33.6%) |
+| `gemini-3.7-flash` | 33/35 (S19-doc timeout, S23) | 34/35 (S23 only, same as `main`) | 1,350,565 -> 1,162,281 (-13.9%) |
+
+No regression on any scenario (104/105 vs 101/105; -23.4% suite input tokens).
 
 ## Release baseline (2026-12-02, 4.13.1)
 

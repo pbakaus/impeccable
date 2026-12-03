@@ -481,9 +481,9 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
             Err(_) => None,
         };
         if let Some(result) = kept {
-            if got.is_ok() {
-                upstream.keep(kind, &result, by);
-            }
+            // The sign-in list too: a late "sign in first" is what the next list must offer, not an older list
+            // (REN-2878). `keep` holds it only for the sign-in that fetched it, while that sign-in is current.
+            upstream.keep(kind, &result, by);
             if flag.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Some(tx) = changed {
                     let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));

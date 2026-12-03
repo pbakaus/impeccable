@@ -381,18 +381,32 @@ fn render_guides_inner(base: &Image, dom: &dyn Dom, scale: f64, with_align_highl
     } else {
         None
     };
-    let visible_findings: Vec<&InstrumentFinding> = measurement
-        .as_ref()
-        .map(|m| {
-            m.findings
-                .iter()
-                .filter(|f| {
-                    let r = &f.subject.rect;
-                    r.w >= 1.0 && r.h >= 1.0 && r.x + r.w > 0.0 && r.y + r.h > 0.0 && r.x < css_w && r.y < css_h
-                })
-                .collect()
+    // `measure align` speaks document px; the picture is the viewport wherever the page is scrolled (the CLI's shot is
+    // at the top of the page, the agent's tab rarely is).
+    let (sx, sy) = (dom.scroll_x(), dom.scroll_y());
+    let in_picture: Vec<InstrumentFinding> = measurement
+        .map(|m| m.findings)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut f| {
+            let horizontal = align_pill_info(&f).1;
+            for s in std::iter::once(&mut f.subject).chain(f.anchor.as_mut()) {
+                s.rect.x -= sx;
+                s.rect.y -= sy;
+                if let Some(at) = s.at.as_mut() {
+                    *at -= if horizontal { sx } else { sy };
+                }
+            }
+            f
         })
-        .unwrap_or_default();
+        .collect();
+    let visible_findings: Vec<&InstrumentFinding> = in_picture
+        .iter()
+        .filter(|f| {
+            let r = &f.subject.rect;
+            r.w >= 1.0 && r.h >= 1.0 && r.x + r.w > 0.0 && r.y + r.h > 0.0 && r.x < css_w && r.y < css_h
+        })
+        .collect();
 
     let legend = if visible_findings.is_empty() {
         "GUIDES L:BLUE R:INDIGO C:VIOLET ROW:TEAL"

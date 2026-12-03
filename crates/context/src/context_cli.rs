@@ -820,9 +820,16 @@ pub fn js_parse_int(s: &str) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
-/// `/api/version`'s version for `channel` (`channel::version_field`), and whether
-/// it came from a real `beta` field rather than the fallback to `skills`.
-fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Option<(String, bool)> {
+/// What `/api/version` says for `channel`: the version (`channel::version_field`),
+/// whether it came from a real `beta` field rather than the fallback to `skills`,
+/// and `quiet`, the stable version promoted without a notice (REN-2843), if any.
+struct LatestSkill {
+    version: String,
+    via_beta: bool,
+    quiet: Option<String>,
+}
+
+fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Option<LatestSkill> {
     let host = env
         .get("IMPECCABLE_UPDATE_HOST")
         .filter(|v| !v.is_empty())
@@ -841,7 +848,8 @@ fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Op
     let data: Value = serde_json::from_str(&text).ok()?;
     let version = crate::channel::version_field(&data, channel)?;
     let via_beta = channel == crate::channel::Channel::Beta && data.get("beta").and_then(|v| v.as_str()) == Some(version.as_str());
-    Some((version, via_beta))
+    let quiet = data.get("quiet").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string);
+    Some(LatestSkill { version, via_beta, quiet })
 }
 
 /// The beta channel's own update cache, beside the stable one: `update-check.json`
@@ -900,18 +908,28 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telem
     if last_check == 0.0 || now - last_check > CHECK_INTERVAL_MS {
         let latest = fetch_latest_skill_version(env, channel);
         cache.insert("lastCheck".into(), Value::from(now as i64));
-        if let Some((l, via_beta)) = latest {
+        if let Some(LatestSkill { version: l, via_beta, quiet }) = latest {
             if !l.is_empty() {
                 cache.insert("latestVersion".into(), Value::String(l));
                 if beta {
                     cache.insert("viaBeta".into(), Value::Bool(via_beta));
                 }
+                // Each answer replaces the last: a notifying promote has no `quiet`.
+                match quiet {
+                    Some(q) => cache.insert("quietVersion".into(), Value::String(q)),
+                    None => cache.remove("quietVersion"),
+                };
             }
         }
         write_update_cache(&cache_path, &cache);
     }
     let latest = cache.get("latestVersion").and_then(|v| v.as_str()).map(|s| s.to_string())?;
     if latest.is_empty() || compare_semver(&latest, &local) <= 0 {
+        return None;
+    }
+    // A quiet promotion: no notice for exactly that version, and no notified mark,
+    // so a later notifying promote of the same or a newer version still announces.
+    if cache.get("quietVersion").and_then(|v| v.as_str()) == Some(latest.as_str()) {
         return None;
     }
     let notified = cache.get("notifiedVersion").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -2243,6 +2261,56 @@ mod update_check_tests {
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // A quiet promotion (REN-2843): /api/version names the quiet version, and the
+    // engine skips UPDATE_AVAILABLE for exactly that version without marking it
+    // notified. The next answer replaces the mark, so a notifying promote of the
+    // same version announces, and a pointer without the field is unchanged.
+    #[test]
+    fn a_quiet_version_is_not_announced_until_a_notifying_promote() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.14.0\n---\n").unwrap();
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        std::fs::write(tmp.join(".impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        let cache = tmp.join("update-check.json");
+        let boot = |host: &str| {
+            // Each call checks afresh, as a new day would.
+            let _ = std::fs::write(&cache, std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|mut v| {
+                v["lastCheck"] = Value::from(0);
+                v.to_string()
+            }).unwrap_or_else(|| "{}".to_string()));
+            let t = tmp.to_string_lossy().into_owned();
+            let env = Env::from([
+                ("HOME".to_string(), t.clone()),
+                ("USERPROFILE".to_string(), t.clone()),
+                ("IMPECCABLE_SKILL_DIR".to_string(), t),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), host.to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap() };
+
+        let quiet = version_server(r#"{"skills":"4.15.0","quiet":"4.15.0"}"#);
+        assert!(!boot(&quiet).contains("UPDATE_AVAILABLE"), "a quiet version is not announced");
+        assert_eq!(read()["quietVersion"], "4.15.0");
+        assert!(read().get("notifiedVersion").is_none(), "and not marked notified");
+
+        let loud = version_server(r#"{"skills":"4.15.0"}"#);
+        assert!(boot(&loud).contains("installed v4.14.0, latest v4.15.0"), "a notifying promote of it announces");
+        assert!(read().get("quietVersion").is_none(), "the field's absence clears the mark");
+
+        let _ = std::fs::remove_file(&cache);
+        let other = version_server(r#"{"skills":"4.16.0","quiet":"4.15.0"}"#);
+        assert!(boot(&other).contains("latest v4.16.0"), "quiet names one version, not the channel");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

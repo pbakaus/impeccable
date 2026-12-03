@@ -312,6 +312,38 @@ const cases = [
       IMPECCABLE_CHANNEL: channel,
     }),
   })),
+  // Quiet promotion (REN-2843). The host is unreachable, so the cache decides:
+  // quietVersion is what /api/version's `quiet` named at the last check. The
+  // quiet version prints no UPDATE_AVAILABLE and leaves no notified mark; a
+  // newer version than the quiet one is announced; a beta install honors it in
+  // its own cache. A cache without quietVersion (a pointer from before the
+  // field) is context-update-stable-unchanged-notice above, unchanged.
+  ...[
+    ['context-update-quiet', null, { latestVersion: '4.14.1', quietVersion: '4.14.1' }],
+    ['context-update-quiet-older-than-latest', null, { latestVersion: '4.14.2', quietVersion: '4.14.1' }],
+    ['context-update-quiet-beta', 'beta', { latestVersion: '4.14.1', viaBeta: true, quietVersion: '4.14.1' }],
+  ].map(([id, channel, cache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      write(ws, channel === 'beta' ? 'update-check-beta.json' : 'update-check.json', JSON.stringify({ lastCheck: 0, ...cache }));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+      IMPECCABLE_CHANNEL: channel,
+    }),
+    files: [channel === 'beta' ? 'update-check-beta.json' : 'update-check.json'],
+    normalize: [['"notifiedAt":\\d{10,}', 'g', '"notifiedAt":<EPOCH>']],
+  })),
   // The Windows .cmd launcher exports its own path as IMPECCABLE_SELF. A path
   // with spaces is printed with PowerShell's call operator (#744).
   { id: 'context-cmd-launcher-spaced-path', verb: 'context', workspace: 'ctx-empty', env: env({ IMPECCABLE_SELF: 'C:\\Users\\Oracle User\\skill\\scripts\\impeccable.cmd' }) },

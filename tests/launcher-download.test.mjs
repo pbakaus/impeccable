@@ -574,7 +574,7 @@ const SIBLING_DIR = ASSET.slice('impeccable-'.length).replace(/\.exe$/, '');
 // Args for a run that reaches the cached engine (a copy of cmd.exe on Windows).
 const CACHED_ARGS = WINDOWS ? ['/d', '/c', 'echo verified-engine'] : ['engine-probe'];
 
-async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'] }) {
+async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'], homeOnPath = false, homePathSpelling = d => d }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-sibling-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // A space and a parenthesis, as in C:\\Program Files (x86).
@@ -618,7 +618,7 @@ async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cache
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const env = {
-    PATH: WINDOWS ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : '/usr/bin:/bin',
+    PATH: [...(homeOnPath ? [homePathSpelling(path.dirname(sibling))] : []), WINDOWS ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : '/usr/bin:/bin'].join(path.delimiter),
     HOME: home,
     IMPECCABLE_HOME: cache,
     IMPECCABLE_DOWNLOAD_BASE: `http://127.0.0.1:${server.address().port}`,
@@ -656,6 +656,22 @@ test('launcher skips a home engine from another version and runs the cached one'
     assert.ok(result.stderr.includes(part), result.stderr);
   }
   assert.deepEqual(result.requests, []);
+});
+
+// Catches (REN-2878) a home engine the launcher has just skipped for its version, run anyway through PATH because
+// ~/.impeccable/bin is on PATH and the pinned cache is empty: the person reads "skipping" and gets the old engine.
+test('launcher never runs a skipped home engine through PATH', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-old', slot: 'home', homeOnPath: true });
+  assert.doesNotMatch(result.stdout, /impeccable-engine 0\.0\.0-old/, JSON.stringify(result));
+  assert.ok(result.stderr.includes('0.0.0-old'), result.stderr);
+  assert.notDeepEqual(result.requests, [], 'it fetches the pinned engine instead');
+});
+
+// Catches (#1827 review) the same check missing a skipped home engine that PATH spells another way (`bin/.`).
+test('launcher never runs a skipped home engine through another spelling of its folder', async t => {
+  const result = await runWithSibling(t, { version: '0.0.0-old', slot: 'home', homeOnPath: true, homePathSpelling: d => path.join(d, '.') + path.sep + '.' });
+  assert.doesNotMatch(result.stdout, /impeccable-engine 0\.0\.0-old/, JSON.stringify(result));
+  assert.notDeepEqual(result.requests, [], 'it fetches the pinned engine instead');
 });
 
 test('launcher runs a home engine that reports the pinned version', async t => {

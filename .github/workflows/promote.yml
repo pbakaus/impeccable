@@ -1,0 +1,220 @@
+name: promote
+# Stable promotion (REN-2843): one run and one approval move stable to a
+# release that is already on beta. release.yml put it there; this moves the
+# rest of the world to it:
+#
+#   gates -> promote (environment `release`: Paul's one approval)
+#   promote PR (release/… -> main) -> npm latest -> full GitHub releases -> stable pointer
+#
+# The promote PR brings the released versions, ENGINE_VERSION, the recorded
+# checksums and the regenerated copies to main, so marketplace and
+# `npx skills` installs follow stable, not every release. The run merges it
+# only when it merges cleanly with every check green; a conflict or a red
+# check stops the run with what is needed, and it never resolves either.
+# The stable pointer moves last, because it is what tells users. notify false
+# marks it quiet: engines that know the field skip the update notice for this
+# version, while older ones announce it as before.
+#
+# dry_run (the default) runs the gates and prints the plan. Every step of the
+# real run skips what is already done, so rerunning the promote job after a
+# stop picks up where it stopped; a stop that needs a change on the branch
+# needs the whole workflow again, so the gates check the new head.
+#
+# Trust: the tools always run from the revision this workflow was dispatched
+# from, and the approved job runs only from main. The release branch is a
+# second checkout (release-src), pinned to the commit the gates checked and
+# only read: nothing pushed to it can run next to the app key or npm token,
+# and the promote PR merges only that commit plus the one the run adds.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to promote to stable, X.Y.Z (already released to beta)
+        required: true
+        type: string
+      branch:
+        description: Its release branch, if not release/skill-X.Y.Z
+        required: false
+        type: string
+      notify:
+        description: Tell installed users (UPDATE_AVAILABLE); false promotes quietly for engines that know the quiet field
+        required: true
+        type: boolean
+        default: true
+      ticket:
+        description: The REN ticket carrying Paul's promotion decision; the promote and pointer PRs name it (decision-trace, REN-2151)
+        required: true
+        type: string
+      dry_run:
+        description: Run the gates and print the plan instead of promoting
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One release or promotion at a time: they share the release environment and the pointers.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    outputs:
+      branch: ${{ steps.inputs.outputs.branch }}
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Check the inputs
+        id: inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
+          TICKET: ${{ inputs.ticket }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          [[ "$TICKET" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must be a REN id, like REN-2843"; exit 1; }
+          branch="${BRANCH:-release/skill-${VERSION}}"
+          [[ "$branch" =~ ^release/[A-Za-z0-9._-]+$ ]] || { echo "::error::branch must be a release/… branch"; exit 1; }
+          if [ "$DRY" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+            echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+            exit 1
+          fi
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+      # The tools, from the dispatched revision.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release branch, read-only, with its tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.inputs.outputs.branch }}
+          path: release-src
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the release commit
+        id: pin
+        run: echo "sha=$(git -C release-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Run every promotion gate
+        # A dry run reports failing gates without stopping; a real run stops here.
+        continue-on-error: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ steps.inputs.outputs.branch }}
+          SHA: ${{ steps.pin.outputs.sha }}
+        run: |
+          set -uo pipefail
+          node scripts/release-promote.mjs gates --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$SHA" --json > gates.json
+          status=$?
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("gates.json", "utf8"));
+            const rows = r.gates.map((g) => `| ${g.ok ? "pass" : "FAIL"} | ${g.id} | ${g.detail.replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
+            console.log([`## Promotion gates for ${r.version} (${r.branch})`, "", "| | gate | detail |", "|---|---|---|", ...rows].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+  # The dry-run path: what the approval would do, printed.
+  plan:
+    needs: gates
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      BRANCH: ${{ needs.gates.outputs.branch }}
+      NOTIFY: ${{ inputs.notify }}
+    steps:
+      - name: What the approval would promote
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dry run: promote ${VERSION} to stable"
+            echo
+            echo "1. Promote PR: drop publishConfig on ${BRANCH}, open ${BRANCH} -> main, recheck that it changed only bookkeeping since skill-v${VERSION}, merge it only if it merges cleanly and every check passed (otherwise stop for a person)"
+            echo "2. npm: impeccable@${VERSION} becomes latest, and beta too if it is newer than the beta tag"
+            echo "3. GitHub: engine-v, cli-v${VERSION} and skill-v${VERSION} become full releases; skill-v${VERSION} is latest"
+            if [ "$NOTIFY" = "true" ]; then
+              echo "4. Stable pointer: site PR whose whole diff is published-skill.json naming ${VERSION}; merged when green; wait for /api/version skills == ${VERSION}. Every installed user is told once."
+            else
+              echo "4. Stable pointer, quiet: published-skill.json naming ${VERSION} with quiet; wait for /api/version skills == quiet == ${VERSION}. Engines that know the field show no notice; older ones announce it as before."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The real path, and the one approval: Paul approves this job's deployment
+  # to the `release` environment. Rerun this job, not the workflow, after a stop.
+  promote:
+    needs: gates
+    # Only from main: the tools that hold the secrets are main's, never a branch's.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      BRANCH: ${{ needs.gates.outputs.branch }}
+      SHA: ${{ needs.gates.outputs.sha }}
+      NOTIFY: ${{ inputs.notify }}
+      TICKET: ${{ inputs.ticket }}
+    steps:
+      - name: Only pbakaus/impeccable promotes, and only from a protected environment
+        env:
+          PROTECTED: ${{ vars.RELEASE_ENVIRONMENT_PROTECTED }}
+        run: |
+          [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot promote"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::promote runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
+          [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
+      # The tools, from main at the dispatched commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The release branch at exactly the commit the gates checked, read-only.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          path: release-src
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # The gates run again first: the approval can come hours after the gates job.
+      - name: Promote
+        env:
+          # The impeccable-release app, from which the script mints renewing
+          # tokens for pbakaus/impeccable and impeccable-site (scripts/lib/app-token.mjs).
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          # Moving npm's latest tag needs a publish token: trusted publishing covers
+          # only `npm publish`. Without one the run stops and names the one command.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set +e
+          node scripts/release-promote.mjs run --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$SHA" --notify "$NOTIFY" --ticket "$TICKET"
+          code=$?
+          if [ "$code" = 4 ]; then
+            {
+              echo "## Promotion needs a person"
+              echo
+              echo "See the error above: do what it names, then rerun this job. Steps already done are skipped."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+      - name: Promoted
+        run: |
+          {
+            echo "## ${VERSION} is stable"
+            echo
+            echo "- main carries ${BRANCH}: the copies git installs read follow stable"
+            echo "- impeccable@latest is ${VERSION}; skill-v${VERSION} is the latest GitHub release"
+            if [ "$NOTIFY" = "true" ]; then
+              echo "- The stable pointer serves ${VERSION}; installed users are told once"
+            else
+              echo "- The stable pointer serves ${VERSION}, quiet: no notice from engines that know the field"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
