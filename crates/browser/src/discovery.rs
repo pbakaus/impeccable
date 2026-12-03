@@ -166,20 +166,18 @@ fn cft_candidates_in(chrome_cache_dir: &Path, specs: &[CftSpec]) -> Vec<PathBuf>
     out
 }
 
-fn host_cft_specs() -> &'static [CftSpec] {
-    if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            &[CFT_MAC_ARM, CFT_MAC_X64]
-        } else {
-            &[CFT_MAC_X64]
-        }
-    } else if cfg!(target_os = "windows") {
-        &[CFT_WIN64, CFT_WIN32]
-    } else if cfg!(target_arch = "aarch64") {
-        &[CFT_LINUX_ARM, CFT_LINUX_X64]
-    } else {
-        &[CFT_LINUX_X64]
+fn cft_specs_for(os: &str, arch: &str) -> &'static [CftSpec] {
+    match (os, arch) {
+        ("macos", "aarch64") => &[CFT_MAC_ARM],
+        ("macos", _) => &[CFT_MAC_X64],
+        ("windows", _) => &[CFT_WIN64, CFT_WIN32],
+        (_, "aarch64") => &[CFT_LINUX_ARM],
+        _ => &[CFT_LINUX_X64],
     }
+}
+
+fn host_cft_specs() -> &'static [CftSpec] {
+    cft_specs_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn puppeteer_chrome_cache_dirs(env: &HashMap<String, String>) -> Vec<PathBuf> {
@@ -458,5 +456,15 @@ mod tests {
                 cache.join("win32-158.0.0.2").join(CFT_WIN32.rel_exe),
             ]
         );
+        // ARM64 hosts never fall back to x64 Chrome for Testing binaries that
+        // may not be executable without emulation.
+        assert_eq!(cft_specs_for("linux", "aarch64").len(), 1);
+        assert_eq!(cft_specs_for("linux", "aarch64")[0].prefix, "linux_arm-");
+        assert_eq!(cft_specs_for("linux", "x86_64").len(), 1);
+        assert_eq!(cft_specs_for("linux", "x86_64")[0].prefix, "linux-");
+        assert_eq!(cft_specs_for("macos", "aarch64").len(), 1);
+        assert_eq!(cft_specs_for("macos", "aarch64")[0].prefix, "mac_arm-");
+        assert_eq!(cft_specs_for("macos", "x86_64")[0].prefix, "mac-");
+        assert_eq!(cft_specs_for("windows", "x86_64").len(), 2);
     }
 }

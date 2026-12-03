@@ -482,4 +482,200 @@ mod tests {
             .expect("kernel lock acquired");
         drop(acquired);
     }
+
+    /// Subprocess helper for `separate_processes_share_two_slots_and_grandchild_does_not_inherit_lock`.
+    #[test]
+    fn multi_process_slot_helper() {
+        let Ok(mode) = std::env::var("IMPECCABLE_TEST_SLOT_HELPER_MODE") else {
+            return;
+        };
+        if mode == "grandchild-sleep" {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "GRANDCHILD_READY").unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+            return;
+        }
+        let slot_dir = std::env::var("IMPECCABLE_TEST_SLOT_DIR").expect("slot dir");
+        let cap: usize = std::env::var("IMPECCABLE_TEST_SLOT_CAP")
+            .expect("cap")
+            .parse()
+            .expect("cap usize");
+        let timeout_ms: u64 = std::env::var("IMPECCABLE_TEST_SLOT_TIMEOUT_MS")
+            .expect("timeout")
+            .parse()
+            .expect("timeout u64");
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        match acquire_os_slot(Path::new(&slot_dir), cap, deadline) {
+            Ok(Some(_held)) => {
+                if mode == "hold-with-grandchild" {
+                    let exe = std::env::current_exe().expect("current_exe");
+                    let mut sleeper = Command::new(exe)
+                        .args([
+                            "--exact",
+                            "launch_gate::tests::multi_process_slot_helper",
+                            "--nocapture",
+                        ])
+                        .env("IMPECCABLE_TEST_SLOT_HELPER_MODE", "grandchild-sleep")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .expect("spawn sleeper grandchild");
+                    let gc_out = sleeper.stdout.take().expect("gc stdout");
+                    let mut gc_reader = BufReader::new(gc_out);
+                    let mut gc_line = String::new();
+                    while gc_reader.read_line(&mut gc_line).unwrap_or(0) > 0 {
+                        if gc_line.contains("GRANDCHILD_READY") {
+                            break;
+                        }
+                        gc_line.clear();
+                    }
+                    drop(gc_reader);
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "HOLDING_PID={}", sleeper.id()).unwrap();
+                    out.flush().unwrap();
+                    // Wait until parent closes our stdin, then exit while sleeper stays alive.
+                    let mut buf = String::new();
+                    let _ = std::io::stdin().read_line(&mut buf);
+                } else if mode == "hold" {
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "HOLDING").unwrap();
+                    out.flush().unwrap();
+                    let mut buf = String::new();
+                    let _ = std::io::stdin().read_line(&mut buf);
+                } else if mode == "try-once" {
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "ACQUIRED").unwrap();
+                    out.flush().unwrap();
+                }
+            }
+            Ok(None) => {
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "FAIL_OPEN").unwrap();
+                out.flush().unwrap();
+            }
+            Err(e) => {
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "TIMEOUT={}", e.message).unwrap();
+                out.flush().unwrap();
+                std::process::exit(2);
+            }
+        }
+    }
+
+    #[test]
+    fn separate_processes_share_two_slots_and_grandchild_does_not_inherit_lock() {
+        if std::env::var("IMPECCABLE_TEST_SLOT_HELPER_MODE").as_deref() == Ok("grandchild-sleep") {
+            return;
+        }
+        let tmp = TmpDir::new("multiproc");
+        let slot_dir = tmp.0.join("slots");
+        let exe = std::env::current_exe().expect("current_exe");
+
+        let spawn_helper = |mode: &str, timeout_ms: u64| {
+            Command::new(&exe)
+                .args([
+                    "--exact",
+                    "launch_gate::tests::multi_process_slot_helper",
+                    "--nocapture",
+                ])
+                .env("IMPECCABLE_TEST_SLOT_HELPER_MODE", mode)
+                .env("IMPECCABLE_TEST_SLOT_DIR", &slot_dir)
+                .env("IMPECCABLE_TEST_SLOT_CAP", "2")
+                .env("IMPECCABLE_TEST_SLOT_TIMEOUT_MS", timeout_ms.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn helper")
+        };
+
+        // Process A holds slot 0 and spawns a grandchild that outlives Process A.
+        let mut proc_a = spawn_helper("hold-with-grandchild", 5000);
+        let mut reader_a = BufReader::new(proc_a.stdout.take().unwrap());
+        let mut line = String::new();
+        let mut grandchild_pid: Option<u32> = None;
+        while reader_a.read_line(&mut line).unwrap_or(0) > 0 {
+            if let Some(rest) = line.trim().strip_prefix("HOLDING_PID=") {
+                grandchild_pid = rest.parse().ok();
+                break;
+            }
+            line.clear();
+        }
+        let grandchild_pid = grandchild_pid.expect("proc A reported grandchild pid");
+        let _ = grandchild_pid;
+
+        // Process B holds slot 1.
+        let mut proc_b = spawn_helper("hold", 5000);
+        let mut reader_b = BufReader::new(proc_b.stdout.take().unwrap());
+        line.clear();
+        let mut b_ready = false;
+        while reader_b.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.contains("HOLDING") {
+                b_ready = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(b_ready, "proc B acquired slot 1");
+
+        // Process C (a third separate process) must block and time out while A & B hold both slots.
+        let proc_c = Command::new(&exe)
+            .args([
+                "--exact",
+                "launch_gate::tests::multi_process_slot_helper",
+                "--nocapture",
+            ])
+            .env("IMPECCABLE_TEST_SLOT_HELPER_MODE", "try-once")
+            .env("IMPECCABLE_TEST_SLOT_DIR", &slot_dir)
+            .env("IMPECCABLE_TEST_SLOT_CAP", "2")
+            .env("IMPECCABLE_TEST_SLOT_TIMEOUT_MS", "200")
+            .output()
+            .expect("run proc C");
+        assert!(!proc_c.status.success(), "proc C must not acquire a 3rd slot");
+        let c_out = String::from_utf8_lossy(&proc_c.stdout);
+        assert!(
+            c_out.contains("IMPECCABLE_MAX_CONCURRENT_BROWSERS"),
+            "proc C timeout should name env var: {c_out}"
+        );
+
+        // Exit Process A while its grandchild is still alive: slot 0 must free immediately
+        // because the grandchild did not inherit the lock fd (O_CLOEXEC / non-inheritable handle).
+        drop(proc_a.stdin.take());
+        let _ = proc_a.wait();
+
+        #[cfg(unix)]
+        {
+            // Verify grandchild is indeed still alive while Process D acquires slot 0.
+            let alive = unsafe { libc::kill(grandchild_pid as libc::pid_t, 0) } == 0;
+            assert!(alive, "grandchild pid {grandchild_pid} should still be alive");
+        }
+
+        let proc_d = Command::new(&exe)
+            .args([
+                "--exact",
+                "launch_gate::tests::multi_process_slot_helper",
+                "--nocapture",
+            ])
+            .env("IMPECCABLE_TEST_SLOT_HELPER_MODE", "try-once")
+            .env("IMPECCABLE_TEST_SLOT_DIR", &slot_dir)
+            .env("IMPECCABLE_TEST_SLOT_CAP", "2")
+            .env("IMPECCABLE_TEST_SLOT_TIMEOUT_MS", "2000")
+            .output()
+            .expect("run proc D");
+        let d_out = String::from_utf8_lossy(&proc_d.stdout);
+        assert!(
+            proc_d.status.success() && d_out.contains("ACQUIRED"),
+            "proc D should acquire slot freed by proc A even while grandchild lives: {d_out}"
+        );
+
+        // Clean up Process B and the sleeping grandchild.
+        drop(proc_b.stdin.take());
+        let _ = proc_b.wait();
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
 }
