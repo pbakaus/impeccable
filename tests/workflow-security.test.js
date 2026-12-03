@@ -61,5 +61,38 @@ describe('workflow execution boundaries', () => {
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
   });
+
+  // REN-2843: promotion moves stable only through the release environment,
+  // shares release.yml's concurrency group, and only the approval-gated job
+  // names a secret.
+  test('promote.yml promotes only from the release-environment job, and only on an explicit real dispatch', () => {
+    const promote = workflows['promote.yml'];
+    expect(promote.permissions).toEqual({ contents: 'read' });
+    expect(Object.keys(promote.on)).toEqual(['workflow_dispatch']);
+    expect(promote.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
+    expect(promote.concurrency.group).toBe(workflows['release.yml'].concurrency.group);
+    const job = promote.jobs.promote;
+    expect(job.environment).toBe('release');
+    expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(job.if).toContain('inputs.dry_run == false');
+    expect(JSON.stringify(job.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
+    for (const [name, j] of Object.entries(promote.jobs)) {
+      expect(j.permissions, name).toBeUndefined();
+      if (name !== 'promote') {
+        expect(JSON.stringify(j), name).not.toMatch(/secrets\./);
+        expect(j.environment, name).toBeUndefined();
+      }
+    }
+    expect(promote.jobs.plan.if).toContain('inputs.dry_run == false');
+    // The tools that hold the secrets come from main at the dispatched commit;
+    // the release branch is a separate, pinned, read-only checkout (review).
+    expect(job.if).toContain("github.ref == 'refs/heads/main'");
+    const checkouts = job.steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(checkouts[0].with.ref).toBe('${{ github.sha }}');
+    expect(checkouts[0].with.path).toBeUndefined();
+    expect(checkouts[1].with).toMatchObject({ ref: '${{ needs.gates.outputs.sha }}', path: 'release-src' });
+    const run = job.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs run'));
+    expect(run.run).toContain('--root release-src --sha "$SHA"');
+  });
 });
 
