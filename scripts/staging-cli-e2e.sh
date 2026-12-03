@@ -349,11 +349,27 @@ else
   [ -n "$card" ] || info "loop: post said: $(jq -c '.result // .error' <<<"$r" 2>/dev/null | cut -c1-300)"
   info "loop: post took $((SECONDS - t1)) s; Loop connected: $(jq -r '.loop.connected | tostring' <<<"$posted" 2>/dev/null)"
   if [[ "$card" =~ ^[0-9a-f-]{36}$ ]]; then
+    # The person answers on the web (the host, in the background) while the agent waits as it does after posting:
+    # loop.answer with wait_seconds, no id, again until it hears. The answer's own answeredAt, against the moment the
+    # wait returned, is how late the agent heard.
     t2=$SECONDS
-    answer=$(cd "$PRISTINE" && bun run --silent staging-admin loop-answer "$card" 2>&1 | grep -E '^(answered|refused:)' | tail -1)
+    (cd "$PRISTINE" && bun run --silent staging-admin loop-answer "$card" 2>&1 | grep -E '^(answered|refused:)' | tail -1) > "$H/loop-answer.out" &
+    answer_pid=$!
+    waited=""; heard_at=""
+    for i in 1 2 3 4 5 6; do
+      mcp_send "$(call $((20 + i)) loop.answer "$(jq -nc '{from:"first-minute",wait_seconds:25}')")"
+      r=$(mcp_reply $((20 + i)) 40); waited=$(mcp_result <<<"$r")
+      tr -d '\n' <<<"$waited" | grep -q '"violet"' && { heard_at=$(date -u +%s.%N); break; }
+    done
+    wait "$answer_pid"; answer=$(cat "$H/loop-answer.out")
     check "loop: the person answers it on the web" '[ "${answer%% *}" = answered ]'
     info "loop: web said: ${answer:-nothing}; took $((SECONDS - t2)) s"
-    # The agent reads the answer the way it waits for one: loop.answer with wait_seconds.
+    check "loop: the agent's wait hears the answer" '[ -n "$heard_at" ]'
+    answered_at=$(jq -r '[.. | objects | .answeredAt? // empty] | first // empty' <<<"$waited" 2>/dev/null)
+    if [ -n "$heard_at" ] && [ -n "$answered_at" ]; then
+      info "loop: the agent heard $(awk -v a="$(date -u -d "$answered_at" +%s.%N)" -v b="$heard_at" 'BEGIN{printf "%.1f", b-a}') s after the answer was saved"
+    fi
+    # Then by id, as an agent does to read one card in full.
     t3=$SECONDS; got=""
     for i in 1 2 3 4 5 6; do
       mcp_send "$(call $((10 + i)) loop.answer "$(jq -nc --arg id "$card" '{id:$id,from:"first-minute",wait_seconds:20}')")"
@@ -361,7 +377,7 @@ else
       tr -d '\n' <<<"$got" | grep -q '"violet"' && break
     done
     check "loop: the agent reads the person's answer" 'tr -d "\n" <<<"$got" | grep -q "\"violet\""'
-    info "loop: the agent read the answer $((SECONDS - t3)) s after the web sent it; it said $(jq -c '[.. | objects | select(has("state")) | .state] | unique' <<<"$got" 2>/dev/null | cut -c1-120)"
+    info "loop: reading the card by id took $((SECONDS - t3)) s; it said $(jq -c '[.. | objects | select(has("state")) | .state] | unique' <<<"$got" 2>/dev/null | cut -c1-120)"
     info "loop: first minute took $((SECONDS - t0)) s from connect to the agent holding the answer"
   fi
   exec {MCP[1]}>&-
