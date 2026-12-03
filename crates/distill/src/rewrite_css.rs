@@ -472,8 +472,31 @@ fn filter_decl_has_glow_drop_shadow(value_raw: &str, dark_page: bool) -> bool {
 /// Extract concrete animation names declared on `rule`'s `animation` / `animation-name` declarations.
 fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
     let mut out = Vec::new();
+    let mut push_unique = |name: &str| {
+        if !out.iter().any(|x: &String| x == name) {
+            out.push(name.to_string());
+        }
+    };
     for d in &rule.decls {
-        if !matches!(d.prop_lower.as_str(), "animation" | "animation-name") {
+        if d.prop_lower == "animation-name" {
+            for layer in split_top_level_commas(&d.value_raw) {
+                let trimmed = layer.trim().trim_matches('"').trim_matches('\'');
+                if trimmed.is_empty()
+                    || trimmed.starts_with("var(")
+                    || trimmed.contains('(')
+                    || trimmed.contains(')')
+                    || matches!(
+                        trimmed.to_ascii_lowercase().as_str(),
+                        "none" | "inherit" | "initial" | "unset" | "revert"
+                    )
+                {
+                    continue;
+                }
+                push_unique(trimmed);
+            }
+            continue;
+        }
+        if d.prop_lower != "animation" {
             continue;
         }
         for layer in split_top_level_commas(&d.value_raw) {
@@ -490,10 +513,19 @@ fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
             }
             for tok in cleaned.split_whitespace() {
                 let trimmed = tok.trim().trim_matches('"').trim_matches('\'');
+                let is_numeric_or_neg_num = trimmed.chars().next().is_some_and(|c| {
+                    c.is_ascii_digit()
+                        || c == '.'
+                        || (c == '-'
+                            && trimmed[1..]
+                                .chars()
+                                .next()
+                                .is_some_and(|n| n.is_ascii_digit() || n == '.'))
+                });
                 if trimmed.is_empty()
                     || trimmed.starts_with("var(")
-                    || trimmed.starts_with('-')
-                    || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+                    || trimmed.starts_with("--")
+                    || is_numeric_or_neg_num
                     || matches!(
                         trimmed.to_ascii_lowercase().as_str(),
                         "ease"
@@ -524,9 +556,7 @@ fn extract_rule_animation_names(rule: &CssRuleSpan) -> Vec<String> {
                 {
                     continue;
                 }
-                if !out.iter().any(|x| x == trimmed) {
-                    out.push(trimmed.to_string());
-                }
+                push_unique(trimmed);
             }
         }
     }
@@ -633,117 +663,129 @@ fn revert_partial_dark_glow_state_series(
         })
     };
 
-    // Collect `(stem, prop_lower)` pairs touched by `dark-glow` edits.
-    let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
-    for rule in rules {
-        let stems = extract_all_state_series_stems(&rule.selector);
-        if stems.is_empty() {
-            continue;
+    // Repeat until fixed point so rolling back a shared comma-separated rule (e.g. `.a, .b`)
+    // also rolls back sibling state rules in other families sharing that rule (e.g. `.b:hover`).
+    let mut logged: HashSet<usize> = HashSet::new();
+    loop {
+        if edits.is_empty() {
+            break;
         }
-        for prop in ["box-shadow", "text-shadow"] {
-            let rule_has_prop = rule.decls.iter().any(|d| d.prop_lower == prop);
-            if !rule_has_prop {
+        // Collect `(stem, prop_lower)` pairs touched by remaining `dark-glow` edits.
+        let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
+        for rule in rules {
+            let stems = extract_all_state_series_stems(&rule.selector);
+            if stems.is_empty() {
                 continue;
             }
-            if rule_prop_edited(rule, prop, edits) {
-                for stem in &stems {
-                    touched_families.insert((stem.clone(), prop));
+            for prop in ["box-shadow", "text-shadow"] {
+                let rule_has_prop = rule.decls.iter().any(|d| d.prop_lower == prop);
+                if !rule_has_prop {
+                    continue;
+                }
+                if rule_prop_edited(rule, prop, edits) {
+                    for stem in &stems {
+                        touched_families.insert((stem.clone(), prop));
+                    }
                 }
             }
         }
-    }
-    if touched_families.is_empty() {
-        return;
-    }
+        if touched_families.is_empty() {
+            break;
+        }
 
-    let mut rules_to_revert: Vec<(usize, usize, String, &'static str)> = Vec::new();
-    for (stem, prop) in touched_families {
-        let mut animated_state_glow = false;
-        let family: Vec<&CssRuleSpan> = rules
-            .iter()
-            .filter(|r| {
-                let stems = extract_all_state_series_stems(&r.selector);
-                if !stems.iter().any(|s| s == &stem) {
-                    return false;
-                }
-                let is_state_pseudo = without_state_pseudos(r.selector.trim()) != r.selector.trim();
-                let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
-                let has_direct_shadow = r.decls.iter().any(|d| {
-                    if d.prop_lower != prop
-                        || d.value_raw.eq_ignore_ascii_case("none")
-                        || is_all_zero_box_shadow(&d.value_raw)
-                    {
+        let mut rules_to_revert: Vec<(usize, usize, String, &'static str)> = Vec::new();
+        for (stem, prop) in touched_families {
+            let mut animated_state_glow = false;
+            let family: Vec<&CssRuleSpan> = rules
+                .iter()
+                .filter(|r| {
+                    let stems = extract_all_state_series_stems(&r.selector);
+                    if !stems.iter().any(|s| s == &stem) {
                         return false;
                     }
-                    // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
-                    // join the all-or-none series if the state rule itself carries a glow
-                    // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
-                    if is_state_pseudo && !edited_by_dark_glow {
-                        decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
-                    } else {
-                        true
-                    }
-                });
-                if has_direct_shadow {
-                    return true;
-                }
-                if !edited_by_dark_glow && rule_animates_glow_in_keyframes(r, prop, ctx) {
-                    animated_state_glow = true;
-                    return true;
-                }
-                false
-            })
-            .collect();
-        // Also revert if an edited rule itself runs a `@keyframes` animation painting a glow
-        // (removing the static shadow while keeping an animated glow leaves the glow active).
-        let self_animates_glow = family.iter().any(|r| {
-            rule_prop_edited(r, prop, edits) && rule_animates_glow_in_keyframes(r, prop, ctx)
-        });
-        if self_animates_glow {
-            animated_state_glow = true;
-        }
-        // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`), unless the edited rule itself runs a glow `@keyframes`.
-        let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
-        if distinct_sels.len() < 2 && !self_animates_glow {
-            continue;
-        }
-        let all_edited =
-            !self_animates_glow && family.iter().all(|r| rule_prop_edited(r, prop, edits));
-        if !all_edited {
-            let reason = if animated_state_glow {
-                "partial state/variant glow series (paired @keyframes animation paints glow; remove all or none)"
-            } else {
-                "partial state/variant glow series (sibling state rules keep theirs; remove all or none)"
-            };
-            for r in family {
-                rules_to_revert.push((r.rule_start, r.rule_end, r.selector.clone(), reason));
-            }
-        }
-    }
-
-    if rules_to_revert.is_empty() {
-        return;
-    }
-    let mut logged: HashSet<usize> = HashSet::new();
-    edits.retain(|e| {
-        if e.rule != "dark-glow" {
-            return true;
-        }
-        for (rs, re, sel, reason) in &rules_to_revert {
-            if (e.start <= *rs && e.end >= *re) || (e.start >= *rs && e.end <= *re) {
-                if logged.insert(*rs) {
-                    skipped.push(SkipRecord {
-                        rule: "dark-glow".to_string(),
-                        line: line_of_offset(ctx.file_source, *rs),
-                        snippet: sel.clone(),
-                        reason: (*reason).to_string(),
+                    let is_state_pseudo =
+                        without_state_pseudos(r.selector.trim()) != r.selector.trim();
+                    let edited_by_dark_glow = rule_prop_edited(r, prop, edits);
+                    let has_direct_shadow = r.decls.iter().any(|d| {
+                        if d.prop_lower != prop
+                            || d.value_raw.eq_ignore_ascii_case("none")
+                            || is_all_zero_box_shadow(&d.value_raw)
+                        {
+                            return false;
+                        }
+                        // For interactive state pseudos (`:hover`, `:focus`, `:active`), only
+                        // join the all-or-none series if the state rule itself carries a glow
+                        // (or `var(...)` shadow) rather than a neutral elevation drop shadow.
+                        if is_state_pseudo && !edited_by_dark_glow {
+                            decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
+                        } else {
+                            true
+                        }
                     });
+                    if has_direct_shadow {
+                        return true;
+                    }
+                    if !edited_by_dark_glow && rule_animates_glow_in_keyframes(r, prop, ctx) {
+                        animated_state_glow = true;
+                        return true;
+                    }
+                    false
+                })
+                .collect();
+            // Also revert if an edited rule itself runs a `@keyframes` animation painting a glow
+            // (removing the static shadow while keeping an animated glow leaves the glow active).
+            let self_animates_glow = family.iter().any(|r| {
+                rule_prop_edited(r, prop, edits) && rule_animates_glow_in_keyframes(r, prop, ctx)
+            });
+            if self_animates_glow {
+                animated_state_glow = true;
+            }
+            // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`), unless the edited rule itself runs a glow `@keyframes`.
+            let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
+            if distinct_sels.len() < 2 && !self_animates_glow {
+                continue;
+            }
+            let all_edited =
+                !self_animates_glow && family.iter().all(|r| rule_prop_edited(r, prop, edits));
+            if !all_edited {
+                let reason = if animated_state_glow {
+                    "partial state/variant glow series (paired @keyframes animation paints glow; remove all or none)"
+                } else {
+                    "partial state/variant glow series (sibling state rules keep theirs; remove all or none)"
+                };
+                for r in family {
+                    rules_to_revert.push((r.rule_start, r.rule_end, r.selector.clone(), reason));
                 }
-                return false;
             }
         }
-        true
-    });
+
+        if rules_to_revert.is_empty() {
+            break;
+        }
+        let before_len = edits.len();
+        edits.retain(|e| {
+            if e.rule != "dark-glow" {
+                return true;
+            }
+            for (rs, re, sel, reason) in &rules_to_revert {
+                if (e.start <= *rs && e.end >= *re) || (e.start >= *rs && e.end <= *re) {
+                    if logged.insert(*rs) {
+                        skipped.push(SkipRecord {
+                            rule: "dark-glow".to_string(),
+                            line: line_of_offset(ctx.file_source, *rs),
+                            snippet: sel.clone(),
+                            reason: (*reason).to_string(),
+                        });
+                    }
+                    return false;
+                }
+            }
+            true
+        });
+        if edits.len() == before_len {
+            break;
+        }
+    }
 }
 
 /// Annotate each CSS `dark-glow` edit's detail with whether a paired base /
@@ -4207,50 +4249,50 @@ fn strip_leading_css_comments(mut s: &str) -> &str {
     }
 }
 
-/// Returns `true` if a CSS `background` / `background-color` / `background-image`
-/// value paints a translucent fill (`0.02 < alpha < 0.85`), typical of glassmorphism
-/// panels (`0xDebabrata/commonplace`).
+/// Returns `true` if any layer in a CSS `background` / `background-color` /
+/// `background-image` value paints a translucent fill (`0.02 < alpha < 0.85`),
+/// typical of glassmorphism panels (`0xDebabrata/commonplace`).
 fn bg_value_has_translucent_fill(val: &str, rules: &[CssRuleSpan]) -> bool {
-    let lower = val.to_ascii_lowercase();
-    if lower.contains("gradient(") {
-        // Extract stops from gradient and check if any stop has translucent alpha.
-        let Some(g_idx) = lower.find("gradient(") else {
-            return false;
-        };
-        let open = g_idx + "gradient(".len();
-        let mut depth = 1usize;
-        let mut close = val.len();
-        for (off, ch) in val[open..].char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = open + off;
-                        break;
+    for layer in split_top_level_commas(val) {
+        let trimmed = layer.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find("gradient(") {
+            let open = pos + rel + "gradient(".len();
+            let mut depth = 1usize;
+            let mut close = trimmed.len();
+            for (off, ch) in trimmed[open..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = open + off;
+                            break;
+                        }
                     }
-                }
-                _ => {}
-            }
-        }
-        let inner = &val[open..close];
-        for part in split_top_level_commas(inner) {
-            for tok in split_shadow_tokens(part.trim()) {
-                if let Some(c) = parse_color_with_rules(tok, rules) {
-                    let a = c.alpha_or_one();
-                    if a > 0.02 && a < 0.85 {
-                        return true;
-                    }
+                    _ => {}
                 }
             }
+            let inner = &trimmed[open..close];
+            for part in split_top_level_commas(inner) {
+                for tok in split_shadow_tokens(part.trim()) {
+                    if let Some(c) = parse_color_with_rules(tok, rules) {
+                        let a = c.alpha_or_one();
+                        if a > 0.02 && a < 0.85 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            pos = (close + 1).min(trimmed.len());
         }
-        return false;
-    }
-    for tok in split_shadow_tokens(val.trim()) {
-        if let Some(c) = parse_color_with_rules(tok, rules) {
-            let a = c.alpha_or_one();
-            if a > 0.02 && a < 0.85 {
-                return true;
+        for tok in split_shadow_tokens(trimmed) {
+            if let Some(c) = parse_color_with_rules(tok, rules) {
+                let a = c.alpha_or_one();
+                if a > 0.02 && a < 0.85 {
+                    return true;
+                }
             }
         }
     }

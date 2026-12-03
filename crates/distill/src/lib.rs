@@ -3225,5 +3225,60 @@ body { background: #0d1117; color: #f8fafc; }
             "ancestor-state pair must annotate paired hover removal: {:?}",
             cm_res.edits
         );
+
+        // 4. Greptile P1 edge cases:
+        // (a) `animation-name: linear` and `-custom-glow` custom-ident animation names.
+        // (b) Shared comma-separated base rule `.a, .b` where `.a:hover` animates a glow and
+        //     `.b:hover` has a static glow must revert BOTH `.a, .b` AND `.b:hover` (fixed point).
+        // (c) Multi-layer background with translucent fill in a LATER gradient layer preserves glass inset.
+        let edge_html = r#"<!doctype html><html><head><style>
+body { background: #050816; color: #ffffff; }
+.animKeyword { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }
+.animKeyword:hover { animation-name: linear; animation-duration: 1s; }
+@keyframes linear { 50% { text-shadow: 0 0 30px rgba(0, 255, 255, 1); } }
+
+.animDash { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }
+.animDash:hover { animation: -cyan-pulse 1s ease infinite; }
+@keyframes -cyan-pulse { 50% { text-shadow: 0 0 30px rgba(0, 255, 255, 1); } }
+
+.sharedA, .sharedB { border: 1px solid #38bdf8; box-shadow: 0 0 20px rgba(0, 255, 255, 0.8); }
+.sharedA:hover { animation: -box-pulse 1s ease infinite; }
+@keyframes -box-pulse { 50% { box-shadow: 0 0 30px rgba(0, 255, 255, 1); } }
+.sharedB:hover { box-shadow: 0 0 28px rgba(0, 255, 255, 0.9); }
+
+.layeredGlass {
+  background: linear-gradient(transparent, transparent), linear-gradient(rgba(79, 98, 121, 0.45), rgba(79, 98, 121, 0.45));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 0 28px rgba(0, 255, 255, 0.5), inset 0 0 40px rgba(10, 129, 171, 0.25);
+}
+.plainGlow { border: 1px solid #38bdf8; box-shadow: 0 0 28px rgba(0, 255, 255, 0.5); }
+</style></head><body>
+  <span class="animKeyword">K</span>
+  <span class="animDash">D</span>
+  <div class="sharedA">A</div>
+  <div class="sharedB">B</div>
+  <div class="layeredGlass">Glass</div>
+  <div class="plainGlow">Plain</div>
+</body></html>"#;
+        let (e_out, e_res) = process_source(edge_html, "edge-cases.html", "html", Some(&glow_only));
+        assert!(e_res.changed, "expected outer glow stripped on .layeredGlass");
+        assert!(
+            e_out.contains(".animKeyword { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }"),
+            "`animation-name: linear` must resolve `@keyframes linear`: {e_out}"
+        );
+        assert!(
+            e_out.contains(".animDash { color: #ffffff; text-shadow: 0 0 20px rgba(0, 255, 255, 1); }"),
+            "dash-prefixed `@keyframes -cyan-pulse` must be resolved: {e_out}"
+        );
+        assert!(
+            e_out.contains(".sharedA, .sharedB { border: 1px solid #38bdf8; box-shadow: 0 0 20px rgba(0, 255, 255, 0.8); }")
+                && e_out.contains(".sharedB:hover { box-shadow: 0 0 28px rgba(0, 255, 255, 0.9); }"),
+            "reverting shared `.sharedA, .sharedB` must also revert `.sharedB:hover` via fixed-point loop: {e_out}"
+        );
+        assert!(
+            e_out.contains("box-shadow: inset 0 0 40px rgba(10, 129, 171, 0.25);")
+                && !e_out.contains("0 0 28px rgba(0, 255, 255, 0.5)"),
+            "multi-layer translucent background must preserve glass inset while stripping outer glow: {e_out}"
+        );
     }
 }
