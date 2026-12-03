@@ -3732,15 +3732,19 @@ saving back on, once per project per day. Signed-out hints stay unchanged.
 
 ## Journeys
 
-`impeccable journeys <workflow | "a goal"> (--url <address> | --pr <n>)`
-starts a journey: someone from the app's cast takes a saved workflow, or the
+`impeccable journeys <saved journey | "a goal"> (--url <address> | --pr <n>)`
+starts a journey: one of the app's personas takes a saved journey, or the
 goal, through the app at that address. The service runs it. In the person's
 own Chrome it runs through the Impeccable extension, which takes it over from
 the journey's page; `--cloud` runs it in the service's browser. The command
 opens that page, prints each step as it lands, then the result. `--help`
-prints the full usage, options and exit codes.
+prints the full usage, options and exit codes. It names the persona taking
+the journey by name and role (the one the service picked when `--as` is left
+out), and ends in the web's words: Got through, With friction or Got partway,
+after the persona's name ("Mira got through with friction").
 
-- `journeys workflows` lists the app's saved workflows.
+- `journeys personas` lists the app's personas by slug, name and role.
+- `journeys saved` lists the app's saved journeys.
 - `journeys status <id> [--wait <seconds>]` reads where a journey stands,
   following it for at most that long first.
 - `journeys stop <id>` calls one off.
@@ -3777,7 +3781,12 @@ Requests, all on the account service with the CLI grant:
   pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
   `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
-  device, page}`.
+  device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
+  null when the persona has none; `persona` null for a preset walk, when the
+  CLI names the slug it asked for); the status answer carries it too.
+- `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
+  [{slug, name, role, device?}]}`; `app` is required, and the refusals are
+  those of `/cli/v1/workflows`.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
