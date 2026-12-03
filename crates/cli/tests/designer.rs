@@ -65,7 +65,8 @@ fn a_page_served_from_outside_the_repository_is_refused_and_its_own_is_accepted(
 }
 
 // Catches (REN-2916 floor read, finding 1) a designer folder someone else could read: a session folder that isn't
-// private to this user is refused before any token is read or written.
+// private to this user is refused before any token is read or written. Loop, and so the designer, is macOS only.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_designer_folder_others_can_enter_is_refused() {
     use std::os::unix::fs::PermissionsExt;
