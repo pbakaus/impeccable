@@ -13,7 +13,7 @@ use crate::rewrite_css::{
     control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
     extreme_lightness_bg_note, infer_dark_page_from_css, is_decorative_radial_orb_element,
     min_text_contrast_for_element_with_rules, parent_heading_has_proven_readable_ink,
-    parse_tailwind_color_spec, resolve_bg_for_text, resolve_inherited_text_color,
+    parse_tailwind_color_spec_with_rules, resolve_bg_for_text, resolve_inherited_text_color,
     rewrite_css_rules, rewrite_inline_css_rule, shadow_is_sole_visible_edge_against_parent,
     strip_script_blocks, CssRewriteCtx,
 };
@@ -122,14 +122,37 @@ pub fn rewrite_html_file_with_options(
 
     let dark_page = infer_dark_page(&doc, &all_css_rules);
     let docs_slice = [&doc];
-    // Parse all cascaded stylesheet rules (both `<style>` and linked CSS) so
-    // custom-property reference checks, shadow-override checks, and gradient
-    // animation checks see the entire stylesheet set.
-    let cascaded_rules: Vec<CssRuleSpan> = if css.text.is_empty() {
-        Vec::new()
-    } else {
-        parse_css_rules_spanned(&css.text, 0)
-    };
+    // Parse all stylesheet rules (raw `<style>` blocks + raw linked local stylesheets
+    // + cascaded CSS text) so `@media (prefers-color-scheme: ...)` overrides stripped by
+    // `screen_styles` remain visible to custom-property and theme-conflict checks.
+    let mut cascaded_rules: Vec<CssRuleSpan> = all_css_rules.clone();
+    for link in doc.query_selector_all("link") {
+        let rel = link.get_attribute("rel").unwrap_or("");
+        let href = link.get_attribute("href").unwrap_or("");
+        if !rel.to_ascii_lowercase().contains("stylesheet")
+            || href.is_empty()
+            || href.starts_with("http://")
+            || href.starts_with("https://")
+            || href.starts_with("//")
+            || href.starts_with("data:")
+        {
+            continue;
+        }
+        let clean_href = href.split(['?', '#']).next().unwrap_or(href);
+        let candidate = file_dir.join(clean_href.trim_start_matches('/'));
+        let fallback = file_dir.join(clean_href);
+        let target = if fallback.exists() {
+            fallback
+        } else {
+            candidate
+        };
+        if let Ok(raw_css) = std::fs::read_to_string(&target) {
+            cascaded_rules.extend(parse_css_rules_spanned(&raw_css, 0));
+        }
+    }
+    if !css.text.is_empty() {
+        cascaded_rules.extend(parse_css_rules_spanned(&css.text, 0));
+    }
     let effective_full_css = if css.text.is_empty() {
         full_css.as_str()
     } else {
@@ -152,11 +175,7 @@ pub fn rewrite_html_file_with_options(
         dark_page,
         full_css: effective_full_css,
         is_inline: false,
-        stylesheet_rules: if cascaded_rules.is_empty() {
-            &all_css_rules
-        } else {
-            &cascaded_rules
-        },
+        stylesheet_rules: &cascaded_rules,
         extra_sources: &[],
         doc_ignores: &doc_ignores,
     };
@@ -1851,9 +1870,13 @@ fn decide_tailwind_gradient_fallback(
                 continue;
             }
             if let Some(spec) = tok.strip_prefix(prefix) {
-                if let Some(rgba) = parse_tailwind_color_spec(spec) {
+                if let Some(rgba) = parse_tailwind_color_spec_with_rules(spec, stylesheet_rules) {
                     if rgba.alpha_or_one() >= 0.5 {
-                        let clean_spec = spec.split('/').next().unwrap_or(spec);
+                        let clean_spec = if spec.starts_with('[') {
+                            spec.rfind(']').map_or(spec, |end| &spec[..=end])
+                        } else {
+                            spec.split('/').next().unwrap_or(spec)
+                        };
                         stops.push((format!("text-{clean_spec}"), rgba));
                     }
                 }
