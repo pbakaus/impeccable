@@ -361,11 +361,14 @@ else
       r=$(mcp_reply $((20 + i)) 40); waited=$(mcp_result <<<"$r")
       tr -d '\n' <<<"$waited" | grep -q '"violet"' && { heard_at=$(date -u +%s.%N); break; }
     done
-    wait "$answer_pid"; answer=$(cat "$H/loop-answer.out")
+    wait "$answer_pid"; host_done=$(date -u +%s.%N); answer=$(cat "$H/loop-answer.out")
+    # The host shoots the answered page (about 2 s) after the answer is accepted, so hearing up to then is hearing at once.
+    [ -n "$heard_at" ] && info "loop: the agent heard $(awk -v a="$host_done" -v b="$heard_at" 'BEGIN{d=b-a; printf "%.1f s %s", (d<0?-d:d), (d<0?"before":"after")}') the host finished answering
     check "loop: the person answers it on the web" '[ "${answer%% *}" = answered ]'
     info "loop: web said: ${answer:-nothing}; took $((SECONDS - t2)) s"
     check "loop: the agent's wait hears the answer" '[ -n "$heard_at" ]'
-    answered_at=$(jq -r '[.. | objects | .answeredAt? // empty] | first // empty' <<<"$waited" 2>/dev/null)
+    answered_at=$(jq -r '[.. | objects | (.answeredAt? // .answered_at? // .at?) // empty | strings] | first // empty' <<<"$waited" 2>/dev/null)
+    info "loop: the wait's reply has fields $(jq -c '[.. | objects | keys[]] | unique' <<<"$waited" 2>/dev/null | cut -c1-300)"
     if [ -n "$heard_at" ] && [ -n "$answered_at" ]; then
       info "loop: the agent heard $(awk -v a="$(date -u -d "$answered_at" +%s.%N)" -v b="$heard_at" 'BEGIN{printf "%.1f", b-a}') s after the answer was saved"
     fi
