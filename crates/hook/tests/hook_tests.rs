@@ -4464,6 +4464,26 @@ fn stop_discovery_keeps_a_shell_write_to_a_file_another_session_edited_earlier()
 }
 
 #[test]
+fn stop_discovery_keeps_a_shell_write_in_the_same_mtime_tick_as_another_sessions_edit() {
+    // Where mtimes are coarse, a shell rewrite can land in the tick of the
+    // other session's edit: the mtime matches its stamp, the content does not.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    t.write("package.json", "{}");
+    t.write(".impeccable/config.json", "{}");
+    let other = uuid_v7(now_ms() - 120_000);
+    let page = t.write("page.css", ".a { color: #333; }\n");
+    hook::run_hook(&r, &edit_event(&cwd, &page, &other));
+    let cache = read_cache(&cwd);
+    let stamp = cache["sessions"][&other]["files"][&page]["mtimeMs"].as_u64().expect("the edit is stamped");
+    t.write("page.css", SIDE_TAB_CSS);
+    set_mtime(&page, stamp);
+    let deep = hook::run_stop_hook(&r, &codex_stop(&cwd, &uuid_v7(now_ms() - 60_000)));
+    assert!(deep.stdout.contains("[side-tab]") && deep.stdout.contains("page.css"), "{} {:?}", deep.stdout, deep.audit);
+}
+
+#[test]
 fn stop_discovery_skips_dependency_and_hidden_dirs() {
     let t = Tmp::new();
     let cwd = t.path();
