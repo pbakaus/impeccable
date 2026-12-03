@@ -307,6 +307,10 @@ impl Lease {
             self.phase = Phase::Idle;
             return;
         };
+        // A claim restoring an old one keeps its proof a lease at most, however it got here (a lapse, a refused renewal).
+        if let Some(g) = &had {
+            self.proof_until.get_or_insert(now + g.lease);
+        }
         self.seq += 1;
         self.phase = Phase::Claiming { seq: self.seq, sent: now, had };
         out.push(Action::Send { seq: self.seq, req: Req::Claim { name } });
@@ -732,6 +736,24 @@ mod tests {
         let mut r = Run::holding();
         r.at(T0 + 10 * LEASE);
         let mut answered = 0;
+        r.ticks_for(LEASE * 3, |r| {
+            if r.sent.len() > answered {
+                answered = r.sent.len();
+                r.answer(Answer::Failed);
+            }
+        });
+        assert_eq!(r.done.iter().filter(|a| matches!(a, Action::RemoveProof { .. })).count(), 1);
+    }
+
+    #[test]
+    fn a_proof_kept_after_a_refused_renewal_goes_a_lease_later() {
+        // Catches (Greptile on 93d58c7b5): a refused renewal reclaiming without a proof deadline, so a long outage kept
+        // the old proof on disk for good.
+        let mut r = Run::holding();
+        r.at(T0 + 20_000);
+        r.answer(Answer::Lapsed);
+        let mut answered = r.sent.len();
+        r.answer(Answer::Failed);
         r.ticks_for(LEASE * 3, |r| {
             if r.sent.len() > answered {
                 answered = r.sent.len();

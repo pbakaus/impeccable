@@ -251,3 +251,32 @@ fn a_late_name_claims_and_a_conflict_is_told_once() {
     assert!(claims.instance().is_none());
     claims.stop();
 }
+
+// Catches (#1818 review) a later caller's wait counted against the door's own answers: after the first claim is
+// rejected (an answer the driver posts to itself), a post's `settle` must still wait for its own call to be taken in
+// and for the claim that call starts, not return at once with no instance.
+#[test]
+fn a_later_post_waits_for_its_own_claim_after_a_door_answer() {
+    let d = Dir::new("later-post");
+    let place = d.place(Some("web"));
+    let claims_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = claims_seen.clone();
+    let door = fake(move |b| {
+        if b["action"] != "claim" {
+            return grants(b);
+        }
+        if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Err(Answer::Rejected);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        grants(b)
+    });
+    let claims = Claims::start(door.clone(), { let p = place.clone(); move || Some(p) }).unwrap();
+    // The first claim is answered (rejected): the session rests until the agent's next call.
+    assert!(soon(|| actions(&door) == ["claim"] && claims.instance().is_none()));
+    std::thread::sleep(Duration::from_millis(100));
+    let ticket = claims.called();
+    claims.settle(ticket, Duration::from_secs(3));
+    assert!(claims.instance().is_some(), "settle returned before the post's own claim landed");
+    claims.stop();
+}

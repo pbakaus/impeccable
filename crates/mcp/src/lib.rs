@@ -315,10 +315,10 @@ pub fn serve_limited(
                             c.named(&from);
                         }
                     }
-                    let ticket = inbox.as_ref().filter(|_| is_needs_you_call(&request)).map(|c| c.called());
+                    let ticket = inbox.as_ref().filter(|_| is_loop_call(&request)).map(|c| c.called());
                     // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
                     // deliveries are receipted only under it: both wait (on their own thread) for a claim in flight.
-                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.post" | "needs_you.answer"));
+                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.post" | "needs_you.answer" | "loop.post" | "loop.answer"));
                     let settle = inbox.clone().zip(ticket).filter(|_| waits);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
@@ -399,15 +399,16 @@ pub fn serve_limited(
     }
 }
 
-fn is_needs_you_call(request: &Value) -> bool {
+/// A call to a Loop tool, by either name (`loop.*`, or `needs_you.*` until REN-2759).
+fn is_loop_call(request: &Value) -> bool {
     request.get("method").and_then(Value::as_str) == Some("tools/call")
-        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."))
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool)
 }
 
 /// A Needs-you reply as the agent reads it: with the claim's one line, if it has one to say. Returns the deliveries a
 /// `needs_you.answer` hands the agent.
 fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<String> {
-    if !is_needs_you_call(request) {
+    if !is_loop_call(request) {
         return Vec::new();
     }
     if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
@@ -416,7 +417,7 @@ fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<Strin
         }
     }
     match reply.get("result") {
-        Some(result) if request.pointer("/params/name") == Some(&json!("needs_you.answer")) => claims::deliveries(result),
+        Some(result) if matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.answer" | "loop.answer")) => claims::deliveries(result),
         _ => Vec::new(),
     }
 }

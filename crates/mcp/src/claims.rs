@@ -249,12 +249,21 @@ impl Driver {
             s.finding = false;
         }
         // Claimed at once when the inbox already has a name.
-        let mut queued = std::iter::once((In::Event(Event::Tick), 0)).chain(early.into_iter().map(|m| (m, 1)));
+        // Only what callers sent counts toward `seen`, which their tickets are measured against: the door's answers and
+        // receipt refusals the driver posts to itself never do.
+        let counts = |m: &In| u64::from(!matches!(m, In::Event(Event::Answer { .. } | Event::Receipt { .. })));
+        let mut queued = std::iter::once((In::Event(Event::Tick), 0)).chain(early.into_iter().map(|m| {
+            let n = counts(&m);
+            (m, n)
+        }));
         loop {
             let (msg, counted) = match queued.next() {
                 Some(m) => m,
                 None => match self.rx.recv_timeout(TICK) {
-                    Ok(m) => (m, 1),
+                    Ok(m) => {
+                        let n = counts(&m);
+                        (m, n)
+                    }
                     Err(RecvTimeoutError::Timeout) => (In::Event(Event::Tick), 0),
                     Err(RecvTimeoutError::Disconnected) => (In::Event(Event::Stop), 0),
                 },
