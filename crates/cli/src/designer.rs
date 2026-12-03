@@ -384,6 +384,36 @@ mod imp {
         Ok(dir)
     }
 
+    /// The serve socket's path. A Unix socket's path must fit in 104 bytes, so when the session folder's
+    /// is longer (a long IMPECCABLE_HOME, say under TMPDIR), it lives in macOS's own per-user temporary
+    /// folder instead, named for the session folder; the token stays in the session folder.
+    fn sock_path(dir: &Path) -> Result<PathBuf, String> {
+        use sha2::{Digest, Sha256};
+        const SUN_PATH_MAX: usize = 103;
+        let near = dir.join("serve.sock");
+        if near.as_os_str().len() <= SUN_PATH_MAX {
+            return Ok(near);
+        }
+        let mut buf = vec![0u8; 1024];
+        let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+        if n == 0 || n > buf.len() {
+            return Err("Couldn't find a short enough place for the designer's socket; set IMPECCABLE_HOME to a shorter folder.".into());
+        }
+        buf.truncate(n - 1);
+        let tmp = std::fs::canonicalize(String::from_utf8_lossy(&buf).as_ref()).map_err(|e| format!("Couldn't read your temporary folder: {e}"))?;
+        trusted_chain(&tmp)?;
+        let meta = std::fs::symlink_metadata(&tmp).map_err(|e| format!("Couldn't read {}: {e}", tmp.display()))?;
+        if meta.uid() != my_uid() || meta.mode() & 0o077 != 0 {
+            return Err(format!("{} isn't a private folder of yours, so the designer won't put its socket there.", tmp.display()));
+        }
+        let key = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let far = tmp.join(format!("impeccable-designer-{}.sock", key.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()));
+        if far.as_os_str().len() > SUN_PATH_MAX {
+            return Err("Couldn't find a short enough place for the designer's socket; set IMPECCABLE_HOME to a shorter folder.".into());
+        }
+        Ok(far)
+    }
+
     /// Opened without following a link at its name, created 0600.
     fn open_private(path: &Path, truncate: bool) -> std::io::Result<std::fs::File> {
         std::fs::OpenOptions::new().write(true).create(true).truncate(truncate).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)
@@ -451,7 +481,7 @@ mod imp {
     /// must answer to the token. `None` when no designer answers.
     fn ask(dir: &Path, req: &Value) -> Option<Value> {
         let secret = std::fs::read_to_string(dir.join("token")).ok()?;
-        let mut conn = UnixStream::connect(dir.join("serve.sock")).ok().filter(same_user)?;
+        let mut conn = UnixStream::connect(sock_path(dir).ok()?).ok().filter(same_user)?;
         let mut req = req.clone();
         req["token"] = Value::String(secret.trim().to_string());
         send_line(&mut conn, &req).ok()?;
@@ -638,8 +668,11 @@ mod imp {
             Ok(t) => t,
             Err(e) => return fail(&e),
         };
-        // The folder is 0700 and ours, so the socket is reachable by no one else even before its chmod.
-        let sock = dir.join("serve.sock");
+        // Its folder is 0700 and ours, so the socket is reachable by no one else even before its chmod.
+        let sock = match sock_path(&dir) {
+            Ok(p) => p,
+            Err(e) => return fail(&e),
+        };
         let _ = std::fs::remove_file(&sock);
         let listener = match UnixListener::bind(&sock) {
             Ok(l) => l,
@@ -759,7 +792,8 @@ mod imp {
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }
-        for f in ["serve.sock", "token", "ready"] {
+        let _ = std::fs::remove_file(&sock);
+        for f in ["token", "ready"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
         0
