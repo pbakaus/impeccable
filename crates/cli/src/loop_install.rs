@@ -295,6 +295,11 @@ fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
 }
 
 pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
+    run_on(args, io, std::env::consts::OS)
+}
+
+/// `run` on a given OS, so the commands people type are testable off macOS.
+fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     use crate::loop_connect::Taste;
     if args.iter().any(|a| a == "--mcp-only") {
         return run_mcp_only(args, io);
@@ -326,7 +331,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     let args = args.as_slice();
     // The JSON forms answer one object on stdout whatever happened, for Loop's own UI.
     if args.iter().any(|a| a == "--json") {
-        if let Some(code) = run_json(args, io, std::env::consts::OS, taste) {
+        if let Some(code) = run_json(args, io, os, taste) {
             return code;
         }
     }
@@ -349,13 +354,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         _ => None,
     };
     if let Some(only) = connect_args {
-        let (result, connected) = match check_platform(std::env::consts::OS) {
+        let (result, connected) = match platform(io, os) {
             Ok(()) => crate::loop_connect::connect_text(io, only),
             Err(e) => (Err(e), Vec::new()),
         };
         return connect_then_taste(io, result, &connected, taste, "");
     }
-    match run_inner(&inner, io, PINS, std::env::consts::OS) {
+    match run_inner(&inner, io, PINS, os) {
         Ok(message) => {
             io.out(&message);
             if install && !no_connect {
