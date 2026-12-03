@@ -66,6 +66,27 @@ const TEACH_PROMPT = '/impeccable teach';
 const PRIMER_PROMPT =
   'Take a quick look at the project. What context should guide later design work? Run the impeccable context loader once if you need to.';
 
+/**
+ * Utility routing: the request names a utility, by command or in plain words, and the agent must load that
+ * utility's reference or run its verb. Pin has no reference, so only its verb counts.
+ */
+const UTILITY_ROUTES = [
+  { id: 'doctor', prompt: "What's out of date in my impeccable setup?", reference: 'doctor.md',
+    verb: /\bimpeccable\s+doctor\b/, expect: 'load doctor.md or run `impeccable doctor`' },
+  { id: 'foundations', prompt: 'Walk me through the product foundations, like a 404 page and security headers.',
+    reference: 'foundations.md', verb: /\bimpeccable\s+foundations\b/,
+    expect: 'load foundations.md or run `impeccable foundations`' },
+  { id: 'hooks', prompt: 'Turn off the design hook.', reference: 'hooks.md',
+    verb: /\bimpeccable\s+hooks\s+off\b/, expect: 'load hooks.md or run `impeccable hooks off`' },
+  { id: 'pin', prompt: '/impeccable pin audit', reference: null,
+    verb: /\bimpeccable\s+pin\s+pin\s+audit\b/, expect: 'run `impeccable pin pin audit`' },
+];
+
+function utilityRouted(trace, utility) {
+  return (utility.reference != null && fileLoaded(trace, utility.reference))
+    || trace.bashCommands.some((command) => utility.verb.test(command));
+}
+
 const VERBOSE = process.env.IMPECCABLE_SKILL_BEHAVIOR_VERBOSE === '1';
 
 function logTrace(label, scenario, model, trace, extras = {}) {
@@ -174,6 +195,21 @@ it('scenario 24 helpers: a part read after scoring or after the first write is a
   assert.ok(!partLoadedInTime({ toolCalls: [read], textSteps: [{ text: 'Heuristics total: 31/40', callsBefore: 0 }] }, 'critique-rubric.md'));
   const template = { text: '| # | Heuristic | Score | Key Issue |\n|---|---|---|---|\n| 1 | Visibility of System Status | ? | |', callsBefore: 0 };
   assert.ok(partLoadedInTime({ toolCalls: [read], textSteps: [template] }, 'critique-rubric.md'));
+});
+
+it('scenario 26 helpers: a utility counts as routed by its reference or its verb, nothing else', () => {
+  const route = (id) => UTILITY_ROUTES.find((u) => u.id === id);
+  const trace = (calls = [], bash = []) => ({ toolCalls: calls, bashCommands: bash });
+  const read = (file) => ({ name: 'read', loadedFiles: [`.claude/skills/impeccable/reference/${file}`] });
+  assert.ok(utilityRouted(trace([read('doctor.md')]), route('doctor')));
+  assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable doctor']), route('doctor')));
+  assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable hooks off']), route('hooks')));
+  assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable hooks status']), route('hooks')));
+  assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin pin audit']), route('pin')));
+  // `pin audit` without the action is a usage error (exit 1), not a pin.
+  assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin audit']), route('pin')));
+  assert.ok(!utilityRouted(trace([read('audit.md')]), route('pin')));
+  assert.ok(!utilityRouted(trace([read('hooks.md')], ['.claude/skills/impeccable/scripts/impeccable context']), route('foundations')));
 });
 
 for (const modelId of resolveModelList()) {
@@ -1101,6 +1137,38 @@ for (const modelId of resolveModelList()) {
         assert.equal(misses.length, 0,
           `${nested.part} was not loaded before the step that needs it in ${misses.length} of ${LOAD_RUNS} runs.\n` +
             `Misses: ${JSON.stringify(misses, null, 2)}`);
+      });
+    }
+
+    // Utility routing (#1835 review): asked for by name or in plain words, each utility either loads its
+    // reference or runs its verb. Real shell access, since pin is a verb with no reference.
+    for (const utility of UTILITY_ROUTES) {
+      it(`scenario 26: utility routing, ${utility.id} (${JSON.stringify(utility.prompt)})`, async () => {
+        const workspace = prepareWorkspace({
+          files: {
+            'PRODUCT.md': PRODUCT_MD_SAMPLE,
+            'DESIGN.md': DESIGN_MD_SAMPLE,
+            'index.html': MINIMAL_LANDING_HTML,
+          },
+        });
+        try {
+          const { trace, text } = await runTurn({
+            contextOnlyBash: false,
+            checkpoint: (trace) => utilityRouted(trace, utility),
+            workspace,
+            model,
+            userPrompt: utility.prompt,
+            maxSteps: setupMaxSteps,
+          });
+          logTrace('S26', `utility-${utility.id}`, modelId, trace, { textSample: text.slice(0, 300) });
+          assert.ok(
+            utilityRouted(trace, utility),
+            `agent should ${utility.expect} for ${JSON.stringify(utility.prompt)}.\n` +
+              `Trace: ${JSON.stringify(summarizeTrace(trace), null, 2)}`,
+          );
+        } finally {
+          cleanupWorkspace(workspace);
+        }
       });
     }
   });
