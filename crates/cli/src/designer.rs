@@ -238,7 +238,7 @@ pub mod owner {
     }
 
     /// Pids of this user's processes holding a socket lsof selects, only those with a socket named `name`
-    /// when given. lsof exits 1 when it selects nothing, which is an empty answer, not a failure.
+    /// when given.
     fn lsof_pids(select: &[&str], name: Option<&str>) -> Result<Vec<u32>, String> {
         let out = Command::new("lsof")
             .args(["-nP", "-a", "-Fpn"])
@@ -246,7 +246,10 @@ pub mod owner {
             .output()
             .map_err(|_| "not-your-server: lsof isn't available to tell who serves the page".to_string())?;
         let text = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() && !text.trim().is_empty() {
+        // Complete answers only: exit 0 with nothing on stderr, or lsof's clean "selected nothing" (exit 1,
+        // no output at all). A signal, another code or any diagnostic may mean a partial list, so it refuses.
+        let clean = out.stderr.is_empty() && (out.status.code() == Some(0) || (out.status.code() == Some(1) && text.is_empty()));
+        if !clean {
             return refuse("lsof couldn't list who serves the page".into());
         }
         let (mut pids, mut pid) = (Vec::new(), None);

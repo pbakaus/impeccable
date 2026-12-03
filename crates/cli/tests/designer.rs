@@ -89,3 +89,24 @@ fn a_designer_folder_others_can_enter_is_refused() {
     assert!(err.contains("isn't a private folder of yours"), "{err}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+// Catches (REN-2916 floor read, round 3, finding 1) an lsof failure read as "nothing listens": a listing that
+// fails or complains refuses rather than passing with listeners missing.
+#[test]
+fn a_failing_listener_listing_refuses() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("impeccable-designer-lsof-{}", std::process::id()));
+    let (repo, bin_dir) = (root.join("repo"), root.join("bin"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("lsof");
+    std::fs::write(&fake, "#!/bin/sh\necho 'lsof: WARNING: partial list' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin", bin_dir.display());
+    let out = bin().args(["designer", "check-origin", "http://127.0.0.1:1"]).current_dir(&repo).env("PATH", path).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("lsof couldn't list who serves the page"), "{stdout}");
+    std::fs::remove_dir_all(&root).ok();
+}
