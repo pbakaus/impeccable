@@ -102,6 +102,8 @@ function planOf(plan) {
 /** Why creating a persona did not happen, by the server's answer. */
 const CREATE_WHY = { 404: 'unavailable', 409: 'limit', 429: 'quota' };
 /** The server's refusal of a person whose account has no Impeccable Pro: it decides on every request, never this code. */
+/** The plan in the server's words for a comped person ("Pro, on us until 16 May 2027"): one plain line, at most 120 characters. */
+const planLineOf = (line) => (typeof line === 'string' && line.trim() && line.length <= 120 && !/[\u0000-\u001F\u007F]/.test(line) ? { planLine: line.trim() } : {});
 const notPro = (answer) => answer?.status === 403 && answer.json?.error === 'not-pro';
 /** The server's refusals of a journey that the panel names in words of its own (walks/panel/copy.js `why`), not as a failure. */
 const NAMED_REFUSALS = ['not-team', 'not-enabled', 'no-persona', 'busy', 'not-started', 'bad-url', 'no-repo'];
@@ -420,7 +422,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async me() {
       const me = await read(issuer(), '/me');
-      return typeof me?.email === 'string' ? { email: me.email, name: typeof me.name === 'string' ? me.name : '', pro: me.pro === true, widths: me.widths === true, ownApp: me.ownApp === true, ownTraits: me.ownTraits === true } : null;
+      return typeof me?.email === 'string' ? { email: me.email, name: typeof me.name === 'string' ? me.name : '', pro: me.pro === true, widths: me.widths === true, ownApp: me.ownApp === true, ownTraits: me.ownTraits === true, ...planLineOf(me.planLine) } : null;
     },
 
     /**

@@ -557,6 +557,11 @@ describe('account worker', () => {
       globalThis.fetch = async (url, init = {}) => (url.startsWith(`${ISSUER}/extension/v1/me`) ? json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', ...said }) : served(url, init));
       assert.equal((await ask({ account: 'status' }, fromPopup)).pro, false, JSON.stringify(said));
     }
+    // REN-2886 item 11: a comped person's plan in the server's words, one plain line; anything else is left out.
+    for (const [planLine, shown] of [['Pro, on us until 16 May 2027', 'Pro, on us until 16 May 2027'], ['x'.repeat(121), undefined], ['Pro\non us', undefined]]) {
+      globalThis.fetch = async (url, init = {}) => (url.startsWith(`${ISSUER}/extension/v1/me`) ? json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', planLine }) : served(url, init));
+      assert.equal((await ask({ account: 'status' }, fromPopup)).planLine, shown);
+    }
     const { dispatch } = await import('../extension/walks/store.js');
     dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
     dispatch({ type: 'stop' });

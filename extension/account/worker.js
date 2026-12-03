@@ -81,7 +81,7 @@ async function account() {
   const me = await session.me();
   // `live`: `ready`, or `scope` when a sign-in would add Live's scope; left out when Live is not there.
   const live = me?.pro ? await liveState(session, me).catch(() => null) : null;
-  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(live ? { live } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
+  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...(live ? { live } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
 
 /** The website paired with the account server `at`: a fixed pair, as walks/handoff.js holds it too. */
