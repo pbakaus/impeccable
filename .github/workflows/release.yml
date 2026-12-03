@@ -3,13 +3,15 @@ name: release
 # Dispatch it on the release/… branch the cut produced; every job builds and
 # publishes that one commit. Stable promotion is a separate workflow (REN-2843).
 #
-#   gates -> build -> approve (environment `release`, Paul) -> publish-engine
-#   -> publish-skill -> pro -> beta-pointer -> checksums-to-main
+#   gates -> build -> publish (environment `release`: Paul's one approval):
+#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums-to-main
 #
-# This first version proves the shape: gates and build run for real, and with
-# dry_run (the default) the jobs after the approval print exactly what they
-# would publish. A real run stops at the first publish job until it is wired;
-# until then releases go through scripts/release.mjs (CLAUDE.md "Releases").
+# Every publishing step lives in the one `publish` job, so nothing publishes
+# without the `release` approval whatever secrets the repository holds, and
+# only an explicit dispatch with dry_run false reaches it. dry_run (the
+# default) runs the gates and builds for real and prints the publish plan.
+# A real run stops at the first publish step until it is wired; until then
+# releases go through scripts/release.mjs (CLAUDE.md "Releases").
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
@@ -181,85 +183,57 @@ jobs:
             exit 1
           fi
 
-  approve:
+  # The dry-run path: the approval page's text and every publish step's plan,
+  # printed. It runs no publishing code and is the only path a dry run takes.
+  publish-plan:
     needs: [gates, build-engine, build-skill]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
     runs-on: ubuntu-latest
-    # The one approval: Paul, on the `release` environment.
-    if: ${{ !inputs.dry_run }}
-    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - name: What this approval releases
-        env:
-          VERSION: ${{ inputs.version }}
-          ENGINE: ${{ inputs.engine_version || inputs.version }}
-          SHA: ${{ needs.gates.outputs.sha }}
-          DRY: ${{ inputs.dry_run }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          {
-            echo "## ${DRY:+Dry run: }approve ${VERSION} to beta"
-            echo
-            echo "- Commit: \`${SHA}\` on \`${GITHUB_REF_NAME}\`"
-            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
-            echo "- Gates and artifacts: ${RUN} (the release-gates summary above, the build artifacts below)"
-            echo "- Approving publishes the engine, platform packages, skill and CLI to beta, runs the Pro build, then moves the beta pointer."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  approve-dry-run:
-    needs: [gates, build-engine, build-skill]
-    runs-on: ubuntu-latest
-    # A dry run never touches the environment: it only shows the approval page's text.
-    if: ${{ inputs.dry_run }}
-    steps:
-      - name: What this approval releases
-        env:
-          VERSION: ${{ inputs.version }}
-          ENGINE: ${{ inputs.engine_version || inputs.version }}
-          SHA: ${{ needs.gates.outputs.sha }}
-          DRY: ${{ inputs.dry_run }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          {
-            echo "## ${DRY:+Dry run: }approve ${VERSION} to beta"
-            echo
-            echo "- Commit: \`${SHA}\` on \`${GITHUB_REF_NAME}\`"
-            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
-            echo "- Gates and artifacts: ${RUN} (the release-gates summary above, the build artifacts below)"
-            echo "- Approving publishes the engine, platform packages, skill and CLI to beta, runs the Pro build, then moves the beta pointer."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # The publish jobs. A dry run prints each one's plan; a real run refuses
-  # until the job is wired (REN-2842 build order), so nothing half-publishes.
-  publish:
-    needs: [gates, approve, approve-dry-run]
-    if: ${{ !cancelled() && needs.gates.result == 'success' && (needs.approve.result == 'success' || needs.approve-dry-run.result == 'success') }}
-    runs-on: ubuntu-latest
-    strategy:
-      max-parallel: 1
-      matrix:
-        job: [publish-engine, publish-skill, pro, beta-pointer, checksums-to-main]
-    steps:
-      - name: ${{ matrix.job }}
-        env:
-          JOB: ${{ matrix.job }}
-          VERSION: ${{ inputs.version }}
-          ENGINE: ${{ inputs.engine_version || inputs.version }}
-          SHA: ${{ needs.gates.outputs.sha }}
-          DRY: ${{ inputs.dry_run }}
+      - name: What the approval would release, and each publish step's plan
         run: |
           set -euo pipefail
-          case "$JOB" in
-            publish-engine) plan="sign the Windows binary (windows-signing); tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt" ;;
-            publish-skill) plan="build:release with the recorded checksums; sign universal.zip (release environment key); tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag" ;;
-            pro) plan="dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; dispatch cli-pro-release.yml engine=${ENGINE} target=staging, then production; require /cli/v1/manifest?engine=${ENGINE}&target=<t> for all five targets" ;;
-            beta-pointer) plan="require npm view impeccable@beta version == ${VERSION}; open the impeccable-site PR from skill:publish-pointer ${VERSION} --channel beta; auto-merge only if the diff is exactly published-skill-beta.json; wait for /api/version beta == ${VERSION}" ;;
-            checksums-to-main) plan="open the bot PR recording ${ENGINE}'s engine-checksums.txt on main; auto-merge only if that file is the whole diff" ;;
-          esac
-          if [ "$DRY" = "true" ]; then
-            echo "### ${JOB} (dry run)" >> "$GITHUB_STEP_SUMMARY"
-            echo "$plan" >> "$GITHUB_STEP_SUMMARY"
-            echo "dry run: $plan"
-            exit 0
-          fi
-          echo "::error title=${JOB} is not wired yet::REN-2842 wires the publish jobs one at a time. Release ${VERSION} with scripts/release.mjs (CLAUDE.md Releases) until then."
+          {
+            echo "## Dry run: approve ${VERSION} to beta"
+            echo
+            echo "- Commit: \`${SHA}\` on \`${GITHUB_REF_NAME}\`"
+            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
+            echo "- Gates and artifacts: ${RUN}"
+            echo
+            echo "### Publish plan"
+            echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
+            echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
+            echo "3. pro: dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; cli-pro-release.yml engine=${ENGINE} staging, then production; require /cli/v1/manifest for all five targets"
+            echo "4. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
+            echo "5. checksums-to-main: bot PR recording ${ENGINE}'s engine-checksums.txt on main, auto-merged only if that file is the whole diff"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The real path, and the one approval: Paul approves this job's deployment
+  # to the `release` environment. Every publishing step lives in this job, so
+  # nothing can publish without that approval, whatever secrets the repository
+  # holds, and a dry run never reaches it. The steps refuse until each is wired
+  # (REN-2842 build order), so nothing half-publishes.
+  publish:
+    needs: [gates, build-engine, build-skill]
+    # Only an explicit dispatch with dry_run false: an empty input (another
+    # trigger added later) is never a real run.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+    steps:
+      - name: Only pbakaus/impeccable publishes
+        run: |
+          [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
+      - name: publish-engine
+        run: |
+          echo "::error title=publish-engine is not wired yet::REN-2842 wires the publish steps one at a time. Release ${VERSION} with scripts/release.mjs (CLAUDE.md Releases) until then."
           exit 1
