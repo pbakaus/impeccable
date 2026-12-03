@@ -19,6 +19,18 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Off macOS, while sign-in is offered: what the agents keep without the app (REN-2886). The Loop page's address is
 /// built from the account's own app (production and staging have one); else it is named.
+/// macOS only; elsewhere, while sign-in is offered, the way on without the app (REN-2886): install, update, connect
+/// and status all say it. The day's cached answer decides, never a wait on the network.
+fn platform(io: &Io, os: &str) -> Result<()> {
+    check_platform(os).map_err(|e| {
+        if impeccable_account::sign_in_offered_at_boot(io) {
+            format!("{e}\n{}", mcp_only(io))
+        } else {
+            e
+        }
+    })
+}
+
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
         .ok()
@@ -283,6 +295,11 @@ fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
 }
 
 pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
+    run_on(args, io, std::env::consts::OS)
+}
+
+/// `run` on a given OS, so the commands people type are testable off macOS.
+fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     use crate::loop_connect::Taste;
     if args.iter().any(|a| a == "--mcp-only") {
         return run_mcp_only(args, io);
@@ -314,7 +331,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     let args = args.as_slice();
     // The JSON forms answer one object on stdout whatever happened, for Loop's own UI.
     if args.iter().any(|a| a == "--json") {
-        if let Some(code) = run_json(args, io, std::env::consts::OS, taste) {
+        if let Some(code) = run_json(args, io, os, taste) {
             return code;
         }
     }
@@ -337,13 +354,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         _ => None,
     };
     if let Some(only) = connect_args {
-        let (result, connected) = match check_platform(std::env::consts::OS) {
+        let (result, connected) = match platform(io, os) {
             Ok(()) => crate::loop_connect::connect_text(io, only),
             Err(e) => (Err(e), Vec::new()),
         };
         return connect_then_taste(io, result, &connected, taste, "");
     }
-    match run_inner(&inner, io, PINS, std::env::consts::OS) {
+    match run_inner(&inner, io, PINS, os) {
         Ok(message) => {
             io.out(&message);
             if install && !no_connect {
@@ -688,15 +705,15 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     }
     match args.first().map(String::as_str) {
         Some("connect") if args.len() == 1 => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::connect(io);
         }
         Some("status") if args.len() == 1 => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::status(io).map(|v| crate::loop_connect::status_text(&v));
         }
         Some("connect") if args.len() == 3 && args[1] == "--agent" => {
-            check_platform(os)?;
+            platform(io, os)?;
             return crate::loop_connect::connect_only(io, Some(&args[2]));
         }
         Some("disconnect") if args.len() == 1 => {
@@ -725,14 +742,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             _ => return Err(format!("Unknown Loop argument: {arg}\n{USAGE}")),
         }
     }
-    // The way on without the app, only while sign-in is offered: the day's cached answer, never a wait on the network.
-    check_platform(os).map_err(|e| {
-        if impeccable_account::sign_in_offered_at_boot(io) {
-            format!("{e}\n{}", mcp_only(io))
-        } else {
-            e
-        }
-    })?;
+    platform(io, os)?;
     if !update {
         if let Some(app) = installed_app(io) {
             let _lock = install_lock(app.parent().unwrap_or(&app))?;
