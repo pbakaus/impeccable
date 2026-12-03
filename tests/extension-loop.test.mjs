@@ -371,6 +371,17 @@ describe('Live via Loop: the extension’s end', () => {
     assert.equal(u.toLoop.filter((m) => m.type === 'cancel').length, 1, 'the old ownership’s draw is cancelled');
   });
 
+  it('notices the active tab arriving at the person’s app', async () => {
+    const w = world({ url: 'https://example.com/' });
+    await serve(w);
+    await tick(80);
+    assert.deepEqual(w.toLoop, [], 'not the person’s app: no channel');
+    w.tab.url = 'http://localhost:5173/';
+    for (const f of w.heard.updated) f(7, { url: w.tab.url }, { id: 7, active: true, url: w.tab.url });
+    await tick(100);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }]);
+  });
+
   it('hears no page, no other site, no other document and no older ownership', async () => {
     const w = world();
     await serve(w);

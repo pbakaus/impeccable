@@ -371,8 +371,9 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   });
   chrome.windows.onBoundsChanged?.addListener(recheck);
   chrome.tabs.onActivated.addListener(() => { lose(); recheck(); });
-  chrome.tabs.onUpdated.addListener((tabId, change) => {
-    if (tabId !== focus?.tabId) return;
+  chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+    // Another tab: only an active one that moved or loaded can become the person's own app now.
+    if (tabId !== focus?.tabId) { if (tab?.active && (change.url || change.status === 'complete')) recheck(); return; }
     if (change.url || change.status === 'loading') lose();
     recheck();
   });
