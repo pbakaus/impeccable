@@ -668,6 +668,7 @@ const KNOWN_VERBS: &[&str] = &[
     "sign-in-offer-refresh",
     "agents",
     "loop",
+    "designer",
     "switches",
     "switches-refresh",
     "walkthrough",
