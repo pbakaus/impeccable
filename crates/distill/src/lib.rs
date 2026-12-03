@@ -3822,4 +3822,255 @@ body { background: #ffffff; color: #cbd5e1; }
             "hover-only .text-primary:hover must not approve emitting text-primary: {ho_out}"
         );
     }
+
+    #[test]
+    fn round3_shared_multilayer_bg_lists_glow_orb_empty_media_rule_and_selectable_grid() {
+        let grid_only: HashSet<String> = ["codex-grid-background".to_string()].into_iter().collect();
+        let glow_and_radial: HashSet<String> = [
+            "dark-glow".to_string(),
+            "radial-halo".to_string(),
+            "radial-spotlight-glow".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        // (a) R3 Diff 15 (mxsm/rocketmq-rust auth.css): stripping 2 grid layers from a 4-layer
+        //     `background` MUST shorten paired `background-size`, `background-position`, and
+        //     `background-repeat` lists to match the surviving layer indices (and preserve formatting).
+        let multilayer_html = r#"<!doctype html><html><head><style>
+body { background: #050811; color: #f8fafc; }
+.auth-console-grid {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.08), transparent),
+    radial-gradient(circle at 50% 100%, rgba(15, 23, 42, 0.62), rgba(2, 6, 23, 0.2));
+  background-size: 56px 56px, 56px 56px, auto, auto;
+  background-position: 0 0, 0 0, center top, center bottom;
+  background-repeat: repeat, repeat, no-repeat, no-repeat;
+}
+</style></head><body><div class="auth-console-grid"></div></body></html>"#;
+        let (ml_out, ml_res) = process_source(multilayer_html, "auth.html", "html", Some(&grid_only));
+        assert!(ml_res.changed, "grid layers should be stripped from .auth-console-grid: {:?}", ml_res.skipped);
+        assert!(
+            !ml_out.contains("56px 56px"),
+            "paired background-size entries for removed grid layers must be dropped: {ml_out}"
+        );
+        assert!(
+            ml_out.contains("background-size: auto, auto;")
+                && ml_out.contains("background-position: center top, center bottom;")
+                && ml_out.contains("background-repeat: no-repeat, no-repeat;"),
+            "paired background-size/position/repeat lists must match the 2 surviving layers: {ml_out}"
+        );
+
+        // (b) R3 Diff 3 (AHMADMUGHAL322/CryptoPulseNextJs Hero.module.css): a dedicated glow-only
+        //     element (`.glowEffect` with `filter: blur(30px)`, `animation: pulse`, and responsive
+        //     `@media` sizing rules `.logoWrapper, .glowEffect`) must NOT lose its paint while
+        //     leaving behind an invisible blurred pulsing shell and orphaned `@media` sizing.
+        let orb_with_media_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.glowEffect {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 400px;
+  height: 400px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 104, 223, 0.4) 0%, rgba(0, 246, 255, 0.2) 50%, transparent 70%);
+  filter: blur(30px);
+  z-index: -1;
+  animation: pulse 6s infinite ease-in-out;
+  box-shadow: 0 0 80px rgba(91, 104, 223, 0.5);
+}
+@keyframes pulse {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.7; }
+  50% { transform: translate(-50%, -50%) scale(1.2); opacity: 0.4; }
+}
+@media (max-width: 768px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 250px;
+    height: 250px;
+  }
+}
+</style></head><body><div class="logoWrapper"><div class="glowEffect"></div></div></body></html>"#;
+        let (orb_out, orb_res) = process_source(orb_with_media_html, "hero-orb.html", "html", Some(&glow_and_radial));
+        assert!(
+            !orb_res.changed,
+            "dedicated glow-only element with @media sizing must be skipped instead of leaving a paintless animated/blurred shell: {orb_out}"
+        );
+        assert!(
+            orb_res.skipped.iter().any(|s| s.reason.contains("dedicated glow-only element")),
+            "expected dedicated glow-only element skip reason: {:?}",
+            orb_res.skipped
+        );
+
+        // (c) R3 Diff 19: an orphan custom-property cleanup inside `@media` MUST collapse
+        //     the emptied CSS rule (and empty `@media` if nothing remains) instead of leaving
+        //     `.hero-grid { }` behind.
+        let media_var_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #f8fafc; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  --grid-color: rgba(79, 79, 79, 0.18);
+  background-image:
+    linear-gradient(to right, var(--grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+@media (prefers-color-scheme: light) {
+  .other { background: #f0f0f0; }
+  .hero-grid {
+    --grid-color: rgba(0, 0, 0, 0.1);
+  }
+}
+</style></head><body><div class="hero-grid"></div><div class="other">Hi</div></body></html>"#;
+        let (mv_out, mv_res) = process_source(media_var_html, "media-var.html", "html", Some(&grid_only));
+        assert!(mv_res.changed, "decorative .hero-grid should be cleaned: {:?}", mv_res.skipped);
+        assert!(
+            !mv_out.contains(".hero-grid {"),
+            "emptied .hero-grid rule inside @media must be collapsed completely: {mv_out}"
+        );
+        assert!(
+            mv_out.contains(".other { background: #f0f0f0; }"),
+            "sibling rule inside @media must stay intact: {mv_out}"
+        );
+
+        // (d) R3 Diffs 11 & 19 (CubeSeven/tabplusplus ntp.css): a grid that defines a selectable
+        //     background design (`/* Design 2: Grid Mask */`, sibling of Design 1 and Design 3)
+        //     must be skipped as a named design/variant rather than stripped as decoration.
+        let selectable_design_html = r#"<!doctype html><html><head><style>
+body { background: #030303; color: #f8fafc; }
+/* Design 1: SVG Blobs Layer */
+.bg-layer-1 svg { filter: blur(40px); }
+
+/* Design 2: Grid Mask */
+.grid-mask-bg {
+  background: #000;
+}
+.grid-pattern {
+  position: absolute;
+  inset: 0;
+  --grid-color: rgba(79, 79, 79, 0.18);
+  background-image:
+    linear-gradient(to right, var(--grid-color) 2px, transparent 2px),
+    linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
+  background-size: 14px 24px;
+  mask-image: radial-gradient(ellipse 80% 50% at 50% 0%, #000 70%, transparent 110%);
+}
+
+/* Design 3: Grid SVG */
+.bg-layer-3 { background: #000; }
+
+@media (prefers-color-scheme: light) {
+  .grid-pattern {
+    --grid-color: rgba(0, 0, 0, 0.1);
+  }
+}
+</style></head><body><div class="bg-layer active grid-mask-bg"><div class="grid-pattern"></div></div></body></html>"#;
+        let (sd_out, sd_res) = process_source(selectable_design_html, "ntp.html", "html", Some(&grid_only));
+        assert!(
+            !sd_res.changed,
+            "selectable 'Design 2: Grid Mask' variant must be skipped completely: {sd_out}"
+        );
+        assert!(
+            sd_res.skipped.iter().any(|s| s.reason.contains("named grid variant")),
+            "expected named grid variant skip for Design 2: Grid Mask: {:?}",
+            sd_res.skipped
+        );
+
+        // (e) Greptile PR #1849 regressions:
+        // (1) Surviving `none` / `var(...)` layers must keep their paired `background-size` entries.
+        let none_layer_html = r#"<!doctype html><html><head><style>
+body { background: #050811; }
+.mixed-grid {
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    none,
+    url("a.png"),
+    url("b.png");
+  background-size: 56px 56px, 56px 56px, 10px 10px, 100px 100px, cover;
+}
+</style></head><body><div class="mixed-grid"></div></body></html>"#;
+        let (nl_out, nl_res) = process_source(none_layer_html, "none-layer.html", "html", Some(&grid_only));
+        assert!(nl_res.changed, "grid layer should strip while keeping none/url layers");
+        assert!(
+            nl_out.contains("background-size: 10px 10px, 100px 100px, cover;"),
+            "surviving none + 2 url layers must keep all 3 paired sizes: {nl_out}"
+        );
+
+        // (2) Competing fallback + winning `background-image` declarations: paired `background-size`
+        //     must use the winning (last) declaration's surviving layer indices, not the earlier fallback.
+        let fallback_bg_html = r#"<!doctype html><html><head><style>
+body { background: #050811; }
+.fallback-grid {
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    url("fallback.png");
+  background-image:
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    url("modern.webp");
+  background-size: 56px 56px, 100px 100px, cover;
+}
+</style></head><body><div class="fallback-grid"></div></body></html>"#;
+        let (fb_out, fb_res) = process_source(fallback_bg_html, "fallback-bg.html", "html", Some(&grid_only));
+        assert!(fb_res.changed, "fallback + winning grid layers should strip");
+        assert!(
+            fb_out.contains("background-size: cover;"),
+            "paired background-size must match the winning (last) declaration (cover, not 100px 100px): {fb_out}"
+        );
+
+        // (3) Linked CSS painting `.hero-grid` (e.g. solid background in another stylesheet):
+        //     Pass 2 of `collapse_all_emptied_css_rules` must check `ctx.stylesheet_rules` and
+        //     keep `.hero-grid { position: absolute; inset: 0; }` alive when linked CSS paints it.
+        let dir = std::env::temp_dir().join(format!("distill-r3-linked-paint-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("index.html");
+        let linked_file = dir.join("theme.css");
+        std::fs::write(&linked_file, ".hero-grid { background: #1e293b; }\n").unwrap();
+        std::fs::write(
+            &html_file,
+            r#"<!doctype html><html><head><link rel="stylesheet" href="./theme.css"><style>
+body { background: #090d16; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  --grid-color: rgba(79, 79, 79, 0.18);
+  background-image:
+    linear-gradient(to right, var(--grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+@media (prefers-color-scheme: light) {
+  .hero-grid {
+    --grid-color: rgba(0, 0, 0, 0.1);
+  }
+}
+</style></head><body><div class="hero-grid"></div></body></html>"#,
+        )
+        .unwrap();
+        let opts = DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: Some(grid_only.clone()),
+            json: false,
+            ..Default::default()
+        };
+        let _ = execute(&opts).unwrap();
+        let new_html = std::fs::read_to_string(&html_file).unwrap();
+        assert!(
+            new_html.contains("position: absolute;") && new_html.contains("inset: 0;"),
+            "positioning on .hero-grid must stay intact when linked CSS paints it: {new_html}"
+        );
+        assert!(
+            !new_html.contains("@media (prefers-color-scheme: light)"),
+            "emptied @media rule must still be collapsed: {new_html}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

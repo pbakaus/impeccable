@@ -347,7 +347,15 @@ pub fn rewrite_css_rules(
             &mut rule_edits,
             skipped,
         );
-        collapse_dead_css_rule(rule, &matched_els, ctx.file_source, rule_edits, edits);
+        collapse_dead_css_rule_with_context(
+            rule,
+            rules,
+            &matched_els,
+            ctx,
+            rule_edits,
+            edits,
+            skipped,
+        );
     }
 
     // Round 8 (#31 codecanary.org): enforce all-or-none on sibling `dark-glow`
@@ -362,12 +370,14 @@ pub fn rewrite_css_rules(
     // 3. Remove orphan `::before`/`::after` modifier rules whose base pseudo-element was deleted (#56).
     // 4. Remove orphan custom properties (`--*`) whose sole reference was deleted (#6, #23).
     // 5. Remove orphan `z-index` lift declarations left behind by a deleted `::before`/`::after` overlay (#2, #6).
+    // 6. Collapse any CSS rule (including rules inside `@media`) whose declarations were all deleted by passes 1-5 (R3 #19).
     cleanup_zero_hover_shadows(rules, ctx, edits);
     cleanup_orphan_animation_delays(rules, ctx, edits);
     cleanup_orphan_pseudo_modifiers(rules, ctx, edits);
     cleanup_orphan_tw_gradient_sibling_rules(rules, ctx, edits);
     cleanup_orphan_custom_props(rules, ctx, edits);
     cleanup_orphan_z_lifts(rules, ctx, edits);
+    collapse_all_emptied_css_rules(rules, ctx, edits);
 }
 
 static EXTRA_STATE_PSEUDO_RE: Lazy<Regex> = Lazy::new(|| {
@@ -2103,12 +2113,240 @@ fn cleanup_orphan_z_lifts(
 /// Dead-code cleanup (Item 4): never leave behind an empty `{ }` CSS rule, an
 /// orphan invisible `::before`/`::after` pseudo-element, or a paintless
 /// `pointer-events: none` absolute/fixed decorative overlay rule.
+/// Returns `true` if any other rule in `all_rules` or `stylesheet_rules` references
+/// a trailing class from `rule.selector` (e.g. responsive `@media` overrides like
+/// `.logoWrapper, .glowEffect { width: 250px; height: 250px; }`, R3 #3).
+fn selector_has_other_css_rules(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    stylesheet_rules: &[CssRuleSpan],
+) -> bool {
+    let mut classes: Vec<String> = Vec::new();
+    for part in split_top_level_commas(&rule.selector) {
+        let base = strip_all_state_pseudos(&part);
+        if let Some(last) = base
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            .filter(|s| !s.is_empty())
+            .last()
+        {
+            for cls in last.split('.').skip(1) {
+                let clean = cls.split([':', '[']).next().unwrap_or("");
+                if !clean.is_empty() {
+                    let dot = format!(".{clean}");
+                    if !classes.contains(&dot) {
+                        classes.push(dot);
+                    }
+                }
+            }
+        }
+    }
+    if classes.is_empty() {
+        return false;
+    }
+    let matches_other = |other: &CssRuleSpan| {
+        classes
+            .iter()
+            .any(|dot| count_ident_occurrences(&other.selector, dot) > 0)
+    };
+    all_rules.iter().any(|other| {
+        !(other.rule_start == rule.rule_start && other.rule_end == rule.rule_end)
+            && matches_other(other)
+    }) || stylesheet_rules.iter().any(|other| {
+        !rule_matches_in_slice(other, all_rules)
+            && !rule_matches_in_slice(other, std::slice::from_ref(rule))
+            && matches_other(other)
+    })
+}
+
+/// Collapse any CSS rule (including rules nested inside `@media` / `@supports`) whose
+/// declarations were all deleted by post-pass cleanups such as `cleanup_orphan_custom_props`
+/// or `cleanup_orphan_z_lifts` so empty `selector {}` blocks are never left behind (R3 #19).
+fn collapse_all_emptied_css_rules(
+    rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    if edits.is_empty() {
+        return;
+    }
+    // Pass 1: collapse any rule whose declarations are all covered by deletion edits.
+    for rule in rules {
+        if rule.decls.is_empty() || edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let has_nested_block = rule.block_open + 1 < rule.block_close
+            && rule.block_close <= ctx.file_source.len()
+            && ctx.file_source[rule.block_open + 1..rule.block_close].contains('{');
+        if has_nested_block {
+            continue;
+        }
+        let all_deleted = rule.decls.iter().all(|d| {
+            edits.iter().any(|e| {
+                e.replacement.is_empty() && e.start <= d.full_start && e.end >= d.full_end
+            })
+        });
+        if !all_deleted {
+            continue;
+        }
+        let first_inner = edits
+            .iter()
+            .find(|e| e.start >= rule.rule_start && e.end <= rule.rule_end)
+            .cloned();
+        let Some(primary) = first_inner else {
+            continue;
+        };
+        edits.retain(|e| !(e.start >= rule.rule_start && e.end <= rule.rule_end));
+        let (start, end) =
+            expand_css_rule_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+        let is_pseudo = rule.selector.contains("::before")
+            || rule.selector.contains("::after")
+            || rule.selector.contains(":before")
+            || rule.selector.contains(":after");
+        edits.push(SpanEdit {
+            start,
+            end,
+            replacement: String::new(),
+            rule: primary.rule,
+            line: line_of_offset(ctx.file_source, rule.rule_start),
+            action: if is_pseudo {
+                "remove-orphan-pseudo-rule".to_string()
+            } else {
+                "remove-empty-rule".to_string()
+            },
+            detail: format!("{} (removed emptied rule {})", primary.detail, rule.selector),
+        });
+    }
+
+    // Pass 2: if Pass 1 removed the last sibling `@media` rule (e.g. a `--grid-color`
+    // override) for a paintless decorative overlay rule like `.hero-grid { position: absolute; inset: 0; }`,
+    // collapse the now-dead overlay rule as well so no empty positioned shell remains.
+    for rule in rules {
+        if rule.decls.is_empty() || edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        let has_nested_block = rule.block_open + 1 < rule.block_close
+            && rule.block_close <= ctx.file_source.len()
+            && ctx.file_source[rule.block_open + 1..rule.block_close].contains('{');
+        if has_nested_block {
+            continue;
+        }
+        let inner_paint_edit = edits.iter().find(|e| {
+            e.start >= rule.rule_start
+                && e.end <= rule.rule_end
+                && matches!(
+                    e.rule.as_str(),
+                    "codex-grid-background" | "radial-halo" | "radial-spotlight-glow"
+                )
+        }).cloned();
+        let Some(primary) = inner_paint_edit else {
+            continue;
+        };
+        let remaining_decls: Vec<&crate::css_spans::CssDeclSpan> = rule
+            .decls
+            .iter()
+            .filter(|d| {
+                !edits.iter().any(|e| {
+                    e.replacement.is_empty() && e.start <= d.full_start && e.end >= d.full_end
+                })
+            })
+            .collect();
+        if remaining_decls.is_empty() {
+            continue;
+        }
+        let is_abs_or_fixed = remaining_decls.iter().any(|d| {
+            d.prop_lower == "position"
+                && (d.value_raw.eq_ignore_ascii_case("absolute")
+                    || d.value_raw.eq_ignore_ascii_case("fixed"))
+        });
+        let only_overlay = remaining_decls.iter().all(|d| {
+            matches!(
+                d.prop_lower.as_str(),
+                "position" | "inset" | "top" | "right" | "bottom" | "left"
+                    | "width" | "height" | "opacity" | "z-index" | "pointer-events"
+                    | "overflow" | "transform" | "will-change" | "display"
+            ) || d.prop_lower.starts_with("animation")
+        });
+        if !is_abs_or_fixed || !only_overlay {
+            continue;
+        }
+        let still_has_live_sibling = rules.iter().any(|other| {
+            !(other.rule_start == rule.rule_start && other.rule_end == rule.rule_end)
+                && !edit_covers_span(edits, other.rule_start, other.rule_end)
+                && selector_has_other_css_rules(rule, std::slice::from_ref(other), &[])
+        }) || ctx.stylesheet_rules.iter().any(|other| {
+            !rule_matches_in_slice(other, rules)
+                && !rule_matches_in_slice(other, std::slice::from_ref(rule))
+                && selector_has_other_css_rules(rule, std::slice::from_ref(other), &[])
+        });
+        if still_has_live_sibling {
+            continue;
+        }
+        let matched = match_rule_elements(ctx.docs, &rule.selector);
+        let all_empty = !matched.is_empty()
+            && matched.iter().all(|el| {
+                matches!(el.tag_lower().as_str(), "div" | "span")
+                    && el.children().is_empty()
+                    && el.text_content().trim().is_empty()
+            });
+        if !all_empty {
+            continue;
+        }
+        edits.retain(|e| !(e.start >= rule.rule_start && e.end <= rule.rule_end));
+        let (start, end) =
+            expand_css_rule_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+        edits.push(SpanEdit {
+            start,
+            end,
+            replacement: String::new(),
+            rule: primary.rule,
+            line: line_of_offset(ctx.file_source, rule.rule_start),
+            action: "remove-empty-rule".to_string(),
+            detail: format!("{} (removed emptied rule {})", primary.detail, rule.selector),
+        });
+    }
+}
+
 fn collapse_dead_css_rule(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
     file_source: &str,
     rule_edits: Vec<SpanEdit>,
     out: &mut Vec<SpanEdit>,
+) {
+    collapse_dead_css_rule_inner(rule, None, matched_els, file_source, &[], rule_edits, out, None);
+}
+
+fn collapse_dead_css_rule_with_context(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    matched_els: &[StaticElement<'_>],
+    ctx: &CssRewriteCtx<'_>,
+    rule_edits: Vec<SpanEdit>,
+    out: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    collapse_dead_css_rule_inner(
+        rule,
+        Some(all_rules),
+        matched_els,
+        ctx.file_source,
+        ctx.stylesheet_rules,
+        rule_edits,
+        out,
+        Some(skipped),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collapse_dead_css_rule_inner(
+    rule: &CssRuleSpan,
+    all_rules: Option<&[CssRuleSpan]>,
+    matched_els: &[StaticElement<'_>],
+    file_source: &str,
+    stylesheet_rules: &[CssRuleSpan],
+    rule_edits: Vec<SpanEdit>,
+    out: &mut Vec<SpanEdit>,
+    skipped: Option<&mut Vec<SkipRecord>>,
 ) {
     if rule_edits.is_empty() {
         return;
@@ -2171,6 +2409,14 @@ fn collapse_dead_css_rule(
         && remaining_decls.iter().any(|d| {
             d.prop_lower == "pointer-events" && d.value_raw.eq_ignore_ascii_case("none")
         });
+    let has_filter_blur = remaining_decls.iter().any(|d| {
+        matches!(d.prop_lower.as_str(), "filter" | "-webkit-filter")
+            && d.value_raw.to_ascii_lowercase().contains("blur(")
+    });
+    let has_animation = remaining_decls.iter().any(|d| {
+        matches!(d.prop_lower.as_str(), "animation" | "animation-name")
+            && !d.value_raw.trim().eq_ignore_ascii_case("none")
+    });
     // Also collapse an emptied absolute/fixed decorative box (e.g. `.hero-bg-grid`
     // left with only `position: absolute; inset: ...; animation: grid-drift ...`, #5)
     // when every matched DOM element is an empty `<div>`/`<span>`.
@@ -2194,14 +2440,65 @@ fn collapse_dead_css_rule(
                 | "display"
         ) || d.prop_lower.starts_with("animation")
     });
+    // A dedicated glow-orb shell (e.g. `.glowEffect` with `width/height/border-radius: 50%/
+    // filter: blur(30px)/animation: pulse`, R3 #3) exists solely to glow: stripping either
+    // its radial-gradient or its box-shadow without removing the whole element and its
+    // `@media` overrides leaves a broken half-stripped or paintless animated/blurred ghost.
+    let has_non_glow_paint = remaining_decls.iter().any(|d| {
+        let p = d.prop_lower.as_str();
+        let v = d.value_raw.trim();
+        if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
+            return false;
+        }
+        match p {
+            "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
+            | "border-inline-start" | "border-inline-end" | "outline" | "color" => true,
+            "background-color" => true,
+            "background" | "background-image" => !v.to_ascii_lowercase().contains("radial-gradient("),
+            _ => false,
+        }
+    });
+    let only_orb_shell_decls = remaining_decls.iter().all(|d| {
+        let p = d.prop_lower.as_str();
+        matches!(
+            p,
+            "position"
+                | "inset"
+                | "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "width"
+                | "height"
+                | "opacity"
+                | "z-index"
+                | "pointer-events"
+                | "overflow"
+                | "transform"
+                | "will-change"
+                | "display"
+                | "border-radius"
+                | "filter"
+                | "-webkit-filter"
+                | "mix-blend-mode"
+                | "isolation"
+                | "margin"
+                | "transition"
+                | "box-shadow"
+        ) || p.starts_with("animation")
+            || (matches!(p, "background" | "background-image")
+                && d.value_raw.to_ascii_lowercase().contains("radial-gradient("))
+    });
     let all_matched_empty_boxes = !matched_els.is_empty()
         && matched_els.iter().all(|el| {
             matches!(el.tag_lower().as_str(), "div" | "span")
                 && el.children().is_empty()
                 && el.text_content().trim().is_empty()
         });
+    let has_other_css_rules = all_rules
+        .is_some_and(|all| selector_has_other_css_rules(rule, all, stylesheet_rules));
     let is_empty_animated_overlay =
-        is_abs_or_fixed && only_overlay_decls && all_matched_empty_boxes;
+        is_abs_or_fixed && only_overlay_decls && all_matched_empty_boxes && !has_other_css_rules;
 
     let removed_paint = rule_edits.iter().any(|e| {
         matches!(
@@ -2221,12 +2518,66 @@ fn collapse_dead_css_rule(
         && rule.block_close <= file_source.len()
         && file_source[rule.block_open + 1..rule.block_close].contains('{');
 
+    // Dedicated glow-only element guard (R3 #3): if stripping glow paint touches a
+    // positioned orb shell carrying `filter: blur(...)`, `animation`, or sibling `@media`
+    // sizing rules (with no non-glow surface paint), either remove the whole empty element
+    // cleanly when ALL paint is gone and no other rules reference it, or skip completely.
+    let removed_glow_paint = rule_edits.iter().any(|e| {
+        matches!(
+            e.rule.as_str(),
+            "radial-halo" | "radial-spotlight-glow" | "dark-glow"
+        )
+    });
+    let is_dedicated_glow_orb_shell = removed_glow_paint
+        && !has_non_glow_paint
+        && !is_pseudo
+        && !all_deleted
+        && is_abs_or_fixed
+        && only_orb_shell_decls
+        && (has_filter_blur || has_animation || has_other_css_rules);
+
+    if is_dedicated_glow_orb_shell {
+        let can_remove_whole_orb = !has_nested_block
+            && !has_remaining_paint
+            && all_matched_empty_boxes
+            && !has_other_css_rules;
+        if can_remove_whole_orb {
+            let primary = &rule_edits[0];
+            let (start, end) =
+                expand_css_rule_deletion(file_source, rule.rule_start, rule.rule_end);
+            out.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: primary.rule.clone(),
+                line: line_of_offset(file_source, rule.rule_start),
+                action: "remove-empty-rule".to_string(),
+                detail: format!("{} (removed emptied rule {})", primary.detail, rule.selector),
+            });
+        } else if let Some(skip_vec) = skipped {
+            let mut seen_rules: HashSet<String> = HashSet::new();
+            let line = line_of_offset(file_source, rule.rule_start);
+            for e in &rule_edits {
+                if seen_rules.insert(e.rule.clone()) {
+                    skip_vec.push(SkipRecord {
+                        rule: e.rule.clone(),
+                        line,
+                        snippet: rule.selector.clone(),
+                        reason: "dedicated glow-only element cannot be removed whole (retains filter, animation, or responsive sizing)".to_string(),
+                    });
+                }
+            }
+        }
+        return;
+    }
+
     let should_delete_whole_rule = !has_nested_block
         && (all_deleted
             || (removed_paint && !has_remaining_paint && is_pseudo && has_empty_content)
             || (removed_paint
                 && !has_remaining_paint
-                && (is_decorative_overlay || is_empty_animated_overlay)));
+                && ((is_decorative_overlay && !has_other_css_rules)
+                    || is_empty_animated_overlay)));
 
     if should_delete_whole_rule {
         let primary = &rule_edits[0];
@@ -2436,7 +2787,30 @@ fn expand_css_rule_deletion(source: &str, rule_start: usize, rule_end: usize) ->
         let is_banner_or_directive = lower_comment.contains("impeccable-")
             || prev_trimmed.contains("===")
             || prev_trimmed.contains("---")
-            || prev_trimmed.contains("***");
+            || prev_trimmed.contains("***")
+            || {
+                let inner = lower_comment
+                    .trim_start_matches("/*")
+                    .trim_end_matches("*/")
+                    .trim();
+                let last_word = inner.split_whitespace().last().unwrap_or("");
+                matches!(
+                    last_word,
+                    "elements"
+                        | "styles"
+                        | "rules"
+                        | "section"
+                        | "sections"
+                        | "effects"
+                        | "animations"
+                        | "utilities"
+                        | "helpers"
+                        | "variants"
+                        | "states"
+                        | "classes"
+                        | "components"
+                )
+            };
         let preceded_by_boundary = if prev_line_start == 0 {
             true
         } else {
@@ -5996,6 +6370,14 @@ fn check_rule_radial_glow(
                 .any(|px| px > 0.0 && px <= 40.0)
     });
 
+    let last_bg_decl_start = rule
+        .decls
+        .iter()
+        .rev()
+        .find(|d| matches!(d.prop_lower.as_str(), "background" | "background-image"))
+        .map(|d| d.full_start);
+    let mut winning_paired_trim: Option<(Vec<usize>, &'static str)> = None;
+
     for d in &rule.decls {
         if !matches!(d.prop_lower.as_str(), "background" | "background-image") {
             continue;
@@ -6009,9 +6391,10 @@ fn check_rule_radial_glow(
 
         let layers = split_top_level_commas(&d.value_raw);
         let mut kept = Vec::new();
+        let mut kept_layer_indices: Vec<usize> = Vec::new();
         let mut matched_rule: Option<&'static str> = None;
 
-        for layer in &layers {
+        for (layer_idx, layer) in layers.iter().enumerate() {
             let trimmed = strip_leading_css_comments(layer).trim();
             if trimmed.is_empty() {
                 continue;
@@ -6055,6 +6438,7 @@ fn check_rule_radial_glow(
                     continue;
                 }
             }
+            kept_layer_indices.push(layer_idx);
             kept.push(trimmed.to_string());
         }
 
@@ -6165,13 +6549,23 @@ fn check_rule_radial_glow(
             push_value_replace(
                 ctx.file_source,
                 d,
-                kept.join(", "),
+                format_preserved_layer_list(&d.value_raw, &kept),
                 rule_id,
                 "strip-radial-glow-layer",
                 format!("strip decorative radial-gradient layer on {} (preserving base surface)", rule.selector),
                 edits,
             );
+            if last_bg_decl_start == Some(d.full_start)
+                && layers.len() >= 2
+                && !kept_layer_indices.is_empty()
+                && kept_layer_indices.len() < layers.len()
+            {
+                winning_paired_trim = Some((kept_layer_indices, rule_id));
+            }
         }
+    }
+    if let Some((indices, rule_id)) = winning_paired_trim {
+        trim_paired_background_layer_lists(rule, &indices, rule_id, ctx, edits);
     }
 }
 
@@ -6716,13 +7110,121 @@ fn is_thin_hairline_stripe(val: &str) -> bool {
 
 // ─── 8. codex-grid-background ─────────────────────────────────────────────────
 
-/// Returns `true` if `rule` defines a named `grid` variant of a component
-/// (e.g. `.snake-card-component--grid`, `[data-variant="grid"]`, or a BEM child
-/// `.snake-card-component__grid` paired with a sibling `.snake-card-component--grid`
-/// variant rule in the same stylesheet, R2 #24).
+/// When layers are stripped from a multi-layer `background` or `background-image`,
+/// shorten parallel comma-separated layer lists (`background-size`, `background-position`,
+/// `background-repeat`, etc.) to the exact surviving layer indices (R3 #15).
+fn trim_paired_background_layer_lists(
+    rule: &CssRuleSpan,
+    kept_image_indices: &[usize],
+    rule_id: &str,
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+) {
+    if kept_image_indices.is_empty() {
+        return;
+    }
+    for pd in &rule.decls {
+        if !matches!(
+            pd.prop_lower.as_str(),
+            "background-size"
+                | "background-position"
+                | "background-position-x"
+                | "background-position-y"
+                | "background-repeat"
+                | "background-origin"
+                | "background-clip"
+                | "background-attachment"
+        ) {
+            continue;
+        }
+        if edits.iter().any(|e| e.start <= pd.value_start && e.end >= pd.value_end) {
+            continue;
+        }
+        let vals = split_top_level_commas(&pd.value_raw);
+        if vals.len() < 2 {
+            continue;
+        }
+        let trimmed: Vec<String> = kept_image_indices
+            .iter()
+            .map(|&idx| vals[idx % vals.len()].trim().to_string())
+            .collect();
+        let replacement = format_preserved_layer_list(&pd.value_raw, &trimmed);
+        if replacement != pd.value_raw.trim() {
+            push_value_replace(
+                ctx.file_source,
+                pd,
+                replacement,
+                rule_id,
+                "trim-paired-background-layer-list",
+                format!("shorten paired `{}` to match surviving layers on {}", pd.prop_lower, rule.selector),
+                edits,
+            );
+        }
+    }
+}
+
+/// Returns `true` if a preceding CSS section/rule comment (up to 1 sibling rule back)
+/// marks `rule` as a selectable design, preset, theme, or variant option (e.g.
+/// `/* Design 2: Grid Mask */` sibling of `Design 1` / `Design 3`, R3 #11 & #19).
+fn preceding_comment_marks_selectable_variant(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    file_source: &str,
+) -> bool {
+    static VARIANT_COMMENT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"(?i)\b(?:design|variant|preset|option|theme|style|mode|pattern|background)\s*(?:#?\d+\b|:\s*[^*/\n]*\bgrid\b)")
+            .expect("VARIANT_COMMENT_RE")
+    });
+    let rule_idx = all_rules
+        .iter()
+        .position(|r| r.rule_start == rule.rule_start && r.rule_end == rule.rule_end);
+    // Inspect the gap immediately before `rule`, and if there is no comment there,
+    // also inspect the gap before the immediately preceding sibling rule (e.g.
+    // `/* Design 2: Grid Mask */ .grid-mask-bg { ... } .grid-pattern { ... }`).
+    let mut check_starts = vec![rule.rule_start];
+    if let Some(i) = rule_idx {
+        if i > 0 {
+            let prev = &all_rules[i - 1];
+            let between = &file_source[prev.rule_end..rule.rule_start];
+            if !between.contains("/*") && !between.contains('}') {
+                check_starts.push(prev.rule_start);
+            }
+        }
+    }
+    for (step, &target_start) in check_starts.iter().enumerate() {
+        let prev_end = if step == 0 {
+            rule_idx
+                .and_then(|i| i.checked_sub(1))
+                .map_or(0, |i| all_rules[i].rule_end)
+        } else {
+            rule_idx
+                .and_then(|i| i.checked_sub(2))
+                .map_or(0, |i| all_rules[i].rule_end)
+        };
+        if prev_end >= target_start || target_start > file_source.len() {
+            continue;
+        }
+        let gap = &file_source[prev_end..target_start];
+        if let (Some(cs), Some(ce)) = (gap.rfind("/*"), gap.rfind("*/")) {
+            if cs < ce {
+                let comment_body = &gap[cs + 2..ce];
+                if VARIANT_COMMENT_RE.is_match(comment_body) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `rule` defines a named `grid` variant or selectable background design
+/// (e.g. `.snake-card-component--grid`, `[data-variant="grid"]`, a BEM child
+/// `.snake-card-component__grid` paired with `.snake-card-component--grid` (R2 #24),
+/// or a selectable design option under `/* Design 2: Grid Mask */` / `.bg-layer-*`, R3 #11 & #19).
 fn selector_is_named_grid_variant(
     rule: &CssRuleSpan,
     all_rules: &[CssRuleSpan],
+    matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
 ) -> bool {
     let lower = rule.selector.to_ascii_lowercase();
@@ -6730,6 +7232,10 @@ fn selector_is_named_grid_variant(
         || lower.contains("[data-variant")
         || lower.contains("[data-pattern")
         || lower.contains("[data-background")
+        || lower.contains("[data-design")
+        || lower.contains("[data-theme")
+        || lower.contains("[data-preset")
+        || lower.contains("[data-mode")
     {
         return true;
     }
@@ -6740,6 +7246,27 @@ fn selector_is_named_grid_variant(
         {
             for cls in tok.split('.').skip(1) {
                 let clean = cls.split([':', '[']).next().unwrap_or("");
+                let clean_lower = clean.to_ascii_lowercase();
+                if matches!(
+                    clean_lower.as_str(),
+                    "variant-grid"
+                        | "grid-variant"
+                        | "theme-grid"
+                        | "grid-theme"
+                        | "preset-grid"
+                        | "grid-preset"
+                        | "design-grid"
+                        | "grid-design"
+                        | "option-grid"
+                        | "grid-option"
+                        | "mode-grid"
+                        | "grid-mode"
+                ) || clean_lower.starts_with("bg-layer-")
+                    || clean_lower.starts_with("design-")
+                    || clean_lower.starts_with("preset-")
+                {
+                    return true;
+                }
                 if let Some((block, elem)) = clean.split_once("__") {
                     if !block.is_empty() && elem.to_ascii_lowercase().starts_with("grid") {
                         let variant_prefix = format!(".{block}--grid").to_ascii_lowercase();
@@ -6755,6 +7282,36 @@ fn selector_is_named_grid_variant(
                     }
                 }
             }
+        }
+    }
+    if preceding_comment_marks_selectable_variant(rule, all_rules, ctx.file_source) {
+        return true;
+    }
+    for el in matched_els {
+        let mut cur = Some(*el);
+        for _ in 0..3 {
+            let Some(node) = cur else { break };
+            if node.get_attribute("data-variant").is_some()
+                || node.get_attribute("data-design").is_some()
+                || node.get_attribute("data-pattern").is_some()
+                || node.get_attribute("data-preset").is_some()
+                || node.get_attribute("data-bg").is_some()
+            {
+                return true;
+            }
+            if let Some(cls) = node.get_attribute("class") {
+                if cls.split_whitespace().any(|t| {
+                    let tl = t.to_ascii_lowercase();
+                    tl == "bg-layer"
+                        || tl.starts_with("bg-layer-")
+                        || tl.starts_with("design-")
+                        || tl.starts_with("preset-")
+                        || tl.contains("grid-mask-bg")
+                }) {
+                    return true;
+                }
+            }
+            cur = node.parent_element();
         }
     }
     false
@@ -6799,7 +7356,7 @@ fn check_rule_grid_background(
             .decls
             .iter()
             .any(|d| d.prop_lower == "overflow" && d.value_raw.eq_ignore_ascii_case("hidden"));
-    if selector_is_named_grid_variant(rule, all_rules, ctx) {
+    if selector_is_named_grid_variant(rule, all_rules, matched_els, ctx) {
         skipped.push(SkipRecord {
             rule: "codex-grid-background".to_string(),
             line,
@@ -6824,6 +7381,13 @@ fn check_rule_grid_background(
 
     let mut removed_bg_image = false;
     let mut keeps_other_bg_image = false;
+    let last_bg_decl_start = rule
+        .decls
+        .iter()
+        .rev()
+        .find(|d| matches!(d.prop_lower.as_str(), "background" | "background-image"))
+        .map(|d| d.full_start);
+    let mut winning_paired_indices: Option<Vec<usize>> = None;
     for d in &rule.decls {
         if matches!(d.prop_lower.as_str(), "background" | "background-image")
             && d.value_raw.to_ascii_lowercase().contains("linear-gradient(")
@@ -6832,7 +7396,8 @@ fn check_rule_grid_background(
             let layers = split_top_level_commas(&d.value_raw);
             let mut stripped_any = false;
             let mut kept: Vec<String> = Vec::new();
-            for l in &layers {
+            let mut kept_layer_indices: Vec<usize> = Vec::new();
+            for (layer_idx, l) in layers.iter().enumerate() {
                 if is_grid_line_gradient_layer(l) {
                     stripped_any = true;
                     if let Some(preserved) =
@@ -6843,18 +7408,21 @@ fn check_rule_grid_background(
                 } else {
                     let t = l.trim();
                     if !t.is_empty() {
+                        kept_layer_indices.push(layer_idx);
+                        let low = t.to_ascii_lowercase();
+                        if low.contains("url(")
+                            || low.contains("gradient(")
+                            || low.contains("var(")
+                            || low.contains("image-set(")
+                        {
+                            keeps_other_bg_image = true;
+                        }
                         kept.push(t.to_string());
                     }
                 }
             }
             if !stripped_any {
                 continue;
-            }
-            if kept.iter().any(|l| {
-                let low = l.to_ascii_lowercase();
-                low.contains("url(") || low.contains("gradient(")
-            }) {
-                keeps_other_bg_image = true;
             }
             removed_bg_image = true;
             if kept.is_empty() {
@@ -6870,14 +7438,24 @@ fn check_rule_grid_background(
                 push_value_replace(
                     ctx.file_source,
                     d,
-                    kept.join(", "),
+                    format_preserved_layer_list(&d.value_raw, &kept),
                     "codex-grid-background",
                     "strip-grid-background-layers",
                     format!("strip decorative grid-line gradient layers on {}", rule.selector),
                     edits,
                 );
+                if last_bg_decl_start == Some(d.full_start)
+                    && layers.len() >= 2
+                    && !kept_layer_indices.is_empty()
+                    && kept_layer_indices.len() < layers.len()
+                {
+                    winning_paired_indices = Some(kept_layer_indices);
+                }
             }
         }
+    }
+    if let Some(indices) = winning_paired_indices {
+        trim_paired_background_layer_lists(rule, &indices, "codex-grid-background", ctx, edits);
     }
     if removed_bg_image && !keeps_other_bg_image {
         for d in &rule.decls {
