@@ -2626,7 +2626,7 @@ fn run_checks_for_rule(
         check_rule_dark_glow(rule, all_rules, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("radial-halo") || ctx.allows("radial-spotlight-glow") {
-        check_rule_radial_glow(rule, matched_els, ctx, edits, skipped);
+        check_rule_radial_glow(rule, all_rules, matched_els, ctx, edits, skipped);
     }
     if ctx.allows("codex-grid-background") {
         check_rule_grid_background(rule, all_rules, matched_els, ctx, edits, skipped);
@@ -6350,11 +6350,13 @@ fn resolve_rule_bg_for_glow(matched_els: &[StaticElement<'_>], dark_page: bool) 
 
 fn check_rule_radial_glow(
     rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
     edits: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
 ) {
+    let mut is_selectable_variant: Option<bool> = None;
     let has_mask = rule.decls.iter().any(|d| {
         matches!(
             d.prop_lower.as_str(),
@@ -6500,6 +6502,18 @@ fn check_rule_radial_glow(
                 line: d_line,
                 snippet: rule.selector.clone(),
                 reason: "illustrative, section modifier, slider control, or brand gradient".to_string(),
+            });
+            continue;
+        }
+        let selectable_variant = *is_selectable_variant
+            .get_or_insert_with(|| elements_are_selectable_variant_layer(matched_els, all_rules, ctx));
+        if selectable_variant {
+            skipped.push(SkipRecord {
+                rule: rule_id.to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "selectable variant layer (sibling layers switched by CSS state, controls, or script)"
+                    .to_string(),
             });
             continue;
         }
@@ -7217,6 +7231,1365 @@ fn preceding_comment_marks_selectable_variant(
     false
 }
 
+/// Returns `true` if `cls` is a generic CSS/Tailwind layout, visual, state, or
+/// scroll-reveal utility class rather than a semantic layer-group or variant class.
+fn is_generic_layer_utility_class(cls: &str) -> bool {
+    let lower = cls.to_ascii_lowercase();
+    if lower.len() < 2 {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "absolute"
+            | "fixed"
+            | "relative"
+            | "static"
+            | "sticky"
+            | "inset-0"
+            | "inset-x-0"
+            | "inset-y-0"
+            | "top-0"
+            | "right-0"
+            | "bottom-0"
+            | "left-0"
+            | "w-full"
+            | "h-full"
+            | "w-screen"
+            | "h-screen"
+            | "min-h-screen"
+            | "min-w-full"
+            | "size-full"
+            | "pointer-events-none"
+            | "pointer-events-auto"
+            | "select-none"
+            | "overflow-hidden"
+            | "overflow-clip"
+            | "overflow-visible"
+            | "overflow-auto"
+            | "block"
+            | "inline"
+            | "inline-block"
+            | "flex"
+            | "inline-flex"
+            | "grid"
+            | "inline-grid"
+            | "hidden"
+            | "invisible"
+            | "visible"
+            | "active"
+            | "selected"
+            | "current"
+            | "open"
+            | "show"
+            | "shown"
+            | "is-active"
+            | "is-visible"
+            | "is-open"
+            | "is-selected"
+            | "on"
+            | "off"
+            | "transition"
+            | "transition-all"
+            | "transition-opacity"
+            | "transition-colors"
+            | "transition-transform"
+            | "ease-in"
+            | "ease-out"
+            | "ease-in-out"
+            | "ease-linear"
+            | "sr-only"
+            | "not-sr-only"
+            | "container"
+            | "mx-auto"
+            | "my-auto"
+            | "items-center"
+            | "justify-center"
+            | "flex-col"
+            | "flex-row"
+            | "flex-1"
+            | "grow"
+            | "shrink-0"
+            | "rounded"
+            | "rounded-none"
+            | "rounded-full"
+            | "border"
+            | "shadow"
+            | "blur"
+            | "backdrop-blur"
+            | "reveal"
+            | "scroll-reveal"
+            | "fade-in"
+            | "fade-up"
+            | "fade-down"
+            | "animate-on-scroll"
+            | "aos"
+            | "appear"
+            | "stagger"
+            | "parallax"
+            | "bg-transparent"
+            | "bg-black"
+            | "bg-white"
+            | "bg-current"
+            | "bg-inherit"
+            | "bg-none"
+    ) {
+        return true;
+    }
+    const UTILITY_PREFIXES: &[&str] = &[
+        "z-",
+        "opacity-",
+        "duration-",
+        "delay-",
+        "scale-",
+        "translate-",
+        "rotate-",
+        "skew-",
+        "origin-",
+        "top-",
+        "right-",
+        "bottom-",
+        "left-",
+        "inset-",
+        "w-",
+        "h-",
+        "min-w-",
+        "min-h-",
+        "max-w-",
+        "max-h-",
+        "size-",
+        "p-",
+        "px-",
+        "py-",
+        "pt-",
+        "pr-",
+        "pb-",
+        "pl-",
+        "m-",
+        "mx-",
+        "my-",
+        "mt-",
+        "mr-",
+        "mb-",
+        "ml-",
+        "gap-",
+        "space-",
+        "rounded-",
+        "border-",
+        "ring-",
+        "shadow-",
+        "blur-",
+        "backdrop-",
+        "mix-blend-",
+        "bg-blend-",
+        "bg-gradient-",
+        "bg-opacity-",
+        "bg-[",
+        "bg-slate-",
+        "bg-gray-",
+        "bg-zinc-",
+        "bg-neutral-",
+        "bg-stone-",
+        "bg-red-",
+        "bg-orange-",
+        "bg-amber-",
+        "bg-yellow-",
+        "bg-lime-",
+        "bg-green-",
+        "bg-emerald-",
+        "bg-teal-",
+        "bg-cyan-",
+        "bg-sky-",
+        "bg-blue-",
+        "bg-indigo-",
+        "bg-violet-",
+        "bg-purple-",
+        "bg-fuchsia-",
+        "bg-pink-",
+        "bg-rose-",
+        "from-",
+        "via-",
+        "to-",
+        "text-",
+        "font-",
+        "leading-",
+        "tracking-",
+        "sm:",
+        "md:",
+        "lg:",
+        "xl:",
+        "2xl:",
+        "dark:",
+        "hover:",
+        "focus:",
+        "group-hover:",
+        "peer-",
+        "data-[",
+        "aria-[",
+        "col-",
+        "row-",
+        "grid-cols-",
+        "grid-rows-",
+        "aspect-",
+        "object-",
+        "overflow-",
+        "cursor-",
+        "animate-",
+    ];
+    UTILITY_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Returns `true` when `el` is a visual/background/swatch layer rather than a
+/// prose-bearing content panel (such as a feature tab panel, carousel slide with
+/// marketing copy, form, or article).
+fn is_visual_variant_layer(el: &StaticElement<'_>, is_parent_wrapper: bool) -> bool {
+    let tag = el.tag_lower();
+    if matches!(
+        tag.as_str(),
+        "input"
+            | "label"
+            | "button"
+            | "select"
+            | "option"
+            | "optgroup"
+            | "textarea"
+            | "form"
+            | "fieldset"
+            | "legend"
+            | "script"
+            | "style"
+            | "link"
+            | "meta"
+            | "noscript"
+            | "template"
+            | "head"
+            | "title"
+            | "nav"
+            | "header"
+            | "footer"
+            | "main"
+            | "article"
+            | "aside"
+            | "table"
+            | "ul"
+            | "ol"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+    ) {
+        return false;
+    }
+    let max_text_len = if is_parent_wrapper { 40 } else { 60 };
+    if el.text_content().trim().len() > max_text_len {
+        return false;
+    }
+    let mut stack = el.children();
+    let mut visited = 0usize;
+    while let Some(child) = stack.pop() {
+        visited += 1;
+        if visited > 128 {
+            break;
+        }
+        let ct = child.tag_lower();
+        if ct == "svg" || ct == "canvas" || ct == "picture" || ct == "img" {
+            continue;
+        }
+        if matches!(
+            ct.as_str(),
+            "p" | "form"
+                | "table"
+                | "ul"
+                | "ol"
+                | "article"
+                | "textarea"
+                | "blockquote"
+                | "pre"
+                | "input"
+                | "select"
+                | "button"
+                | "nav"
+        ) {
+            return false;
+        }
+        if is_parent_wrapper
+            && matches!(ct.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "a")
+        {
+            return false;
+        }
+        stack.extend(child.children());
+    }
+    true
+}
+
+/// Extract the subject (rightmost) compound selector from a single CSS selector,
+/// respecting `[...]` attribute brackets and `(...)` functional pseudo-classes.
+fn last_compound_selector(sel: &str) -> &str {
+    let bytes = sel.as_bytes();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut last_split = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'+' | b'~'
+                if paren_depth == 0 && bracket_depth == 0 =>
+            {
+                last_split = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    sel[last_split..].trim()
+}
+
+struct ParsedSubject<'a> {
+    classes: Vec<&'a str>,
+    ids: Vec<&'a str>,
+    has_attr: bool,
+    has_pseudo_element: bool,
+    has_ephemeral_pseudo: bool,
+}
+
+fn parse_compound_subject(compound: &str) -> ParsedSubject<'_> {
+    let mut classes = Vec::new();
+    let mut ids = Vec::new();
+    let mut has_attr = false;
+    let mut has_pseudo_element = false;
+    let mut has_ephemeral_pseudo = false;
+    let bytes = compound.as_bytes();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0usize;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                in_quote = Some(b);
+                i += 1;
+            }
+            b'(' => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' if paren_depth == 0 => {
+                if bracket_depth == 0 {
+                    has_attr = true;
+                }
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' if paren_depth == 0 => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'.' if paren_depth == 0 && bracket_depth == 0 => {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && is_ident(bytes[end]) {
+                    end += 1;
+                }
+                if end > start {
+                    classes.push(&compound[start..end]);
+                }
+                i = end;
+            }
+            b'#' if paren_depth == 0 && bracket_depth == 0 => {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && is_ident(bytes[end]) {
+                    end += 1;
+                }
+                if end > start {
+                    ids.push(&compound[start..end]);
+                }
+                i = end;
+            }
+            b':' if paren_depth == 0 && bracket_depth == 0 => {
+                let double = bytes.get(i + 1) == Some(&b':');
+                let start = if double { i + 2 } else { i + 1 };
+                let mut end = start;
+                while end < bytes.len() && is_ident(bytes[end]) {
+                    end += 1;
+                }
+                let name = &compound[start..end];
+                if double
+                    || name.eq_ignore_ascii_case("before")
+                    || name.eq_ignore_ascii_case("after")
+                {
+                    has_pseudo_element = true;
+                } else if name.eq_ignore_ascii_case("hover")
+                    || name.eq_ignore_ascii_case("focus")
+                    || name.eq_ignore_ascii_case("focus-visible")
+                    || name.eq_ignore_ascii_case("focus-within")
+                    || name.eq_ignore_ascii_case("active")
+                {
+                    has_ephemeral_pseudo = true;
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    ParsedSubject {
+        classes,
+        ids,
+        has_attr,
+        has_pseudo_element,
+        has_ephemeral_pseudo,
+    }
+}
+
+fn strip_important_trimmed(val: &str) -> &str {
+    let t = val.trim();
+    if t.len() >= 10 && t[t.len() - 10..].eq_ignore_ascii_case("!important") {
+        t[..t.len() - 10].trim()
+    } else {
+        t
+    }
+}
+
+fn parse_opacity_number(val: &str) -> Option<f32> {
+    let v = strip_important_trimmed(val);
+    if let Some(pct) = v.strip_suffix('%') {
+        pct.trim().parse::<f32>().ok().map(|n| n / 100.0)
+    } else {
+        v.parse::<f32>().ok()
+    }
+}
+
+/// Returns `true` if `rule` hides its target element as a switcher base state
+/// (`display: none`, `visibility: hidden`, or `opacity: 0` without a scroll-reveal
+/// `transform: translate(...)` offset).
+fn css_rule_hides_layer(rule: &CssRuleSpan) -> bool {
+    let mut last_display: Option<&str> = None;
+    let mut last_visibility: Option<&str> = None;
+    let mut last_opacity: Option<f32> = None;
+    let mut is_abs_or_fixed = false;
+    let mut has_translate = false;
+    for d in &rule.decls {
+        let v = strip_important_trimmed(&d.value_raw);
+        match d.prop_lower.as_str() {
+            "display" => last_display = Some(v),
+            "visibility" => last_visibility = Some(v),
+            "opacity" => last_opacity = parse_opacity_number(v),
+            "position" => {
+                if v.eq_ignore_ascii_case("absolute") || v.eq_ignore_ascii_case("fixed") {
+                    is_abs_or_fixed = true;
+                }
+            }
+            "transform" => {
+                if v.to_ascii_lowercase().contains("translate") {
+                    has_translate = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if last_display.is_some_and(|v| v.eq_ignore_ascii_case("none")) {
+        return true;
+    }
+    if last_visibility
+        .is_some_and(|v| v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse"))
+    {
+        return true;
+    }
+    if last_opacity.is_some_and(|o| o <= 0.001) {
+        return is_abs_or_fixed || !has_translate;
+    }
+    false
+}
+
+/// Returns `true` if `rule` reveals its target element (`display != none`,
+/// `visibility: visible`, or `opacity > 0`).
+fn css_rule_reveals_layer(rule: &CssRuleSpan) -> bool {
+    let mut last_display: Option<&str> = None;
+    let mut last_visibility: Option<&str> = None;
+    let mut last_opacity: Option<f32> = None;
+    for d in &rule.decls {
+        let v = strip_important_trimmed(&d.value_raw);
+        match d.prop_lower.as_str() {
+            "display" => last_display = Some(v),
+            "visibility" => last_visibility = Some(v),
+            "opacity" => last_opacity = parse_opacity_number(v),
+            _ => {}
+        }
+    }
+    last_display.is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("none"))
+        || last_visibility.is_some_and(|v| v.eq_ignore_ascii_case("visible"))
+        || last_opacity.is_some_and(|o| o > 0.05)
+}
+
+fn selector_has_checked_combinator(sel: &str) -> bool {
+    let lower = sel.to_ascii_lowercase();
+    let Some(pos) = lower.find(":checked") else {
+        return false;
+    };
+    let after = &lower[pos + ":checked".len()..];
+    after.contains('~') || after.contains('+')
+}
+
+fn selector_has_non_color_scheme_data_attr(sel: &str) -> bool {
+    let lower = sel.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("[data-") {
+        let start = from + rel;
+        let rest = &lower[start..];
+        let end = rest.find(']').map_or(rest.len(), |i| i + 1);
+        let attr_sel = &rest[..end];
+        let is_color_scheme = attr_sel.contains("data-color-scheme")
+            || attr_sel.contains("data-theme=\"dark\"")
+            || attr_sel.contains("data-theme='dark'")
+            || attr_sel.contains("data-theme=\"light\"")
+            || attr_sel.contains("data-theme='light'");
+        if !is_color_scheme {
+            return true;
+        }
+        from = start + end;
+    }
+    false
+}
+
+fn subject_matches_element(subj: &ParsedSubject<'_>, el: &StaticElement<'_>) -> bool {
+    if subj.classes.is_empty() && subj.ids.is_empty() {
+        return false;
+    }
+    let el_id = el.id_attr();
+    for id in &subj.ids {
+        if el_id != *id {
+            return false;
+        }
+    }
+    if !subj.classes.is_empty() {
+        let el_classes: Vec<&str> = el.class_name().split_whitespace().collect();
+        for cls in &subj.classes {
+            if !el_classes.contains(cls) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Signal 1: CSS mutually-exclusive sibling layer stack — either a shared non-utility
+/// class hidden by default and revealed by a state qualifier (`.pane` -> `.pane.active`
+/// / `.pane[data-*]` / `:checked ~ .pane`), or `>= 2` sibling layers individually
+/// revealed by `:checked ~` or `[data-*]` state selectors.
+fn css_toggles_sibling_layers(
+    layer_idx: usize,
+    visual_siblings: &[StaticElement<'_>],
+    shared_classes: &[&str],
+    all_rules: &[CssRuleSpan],
+    stylesheet_rules: &[CssRuleSpan],
+) -> bool {
+    let mut hidden_shared: HashSet<&str> = HashSet::new();
+    let mut revealed_shared: HashSet<&str> = HashSet::new();
+    let mut hidden_sibs: HashSet<usize> = HashSet::new();
+    let mut checked_revealed_sibs: HashSet<usize> = HashSet::new();
+    let mut data_revealed_sibs: HashSet<usize> = HashSet::new();
+
+    for rule in all_rules.iter().chain(stylesheet_rules.iter()) {
+        let hides = css_rule_hides_layer(rule);
+        let reveals = css_rule_reveals_layer(rule);
+        if !hides && !reveals {
+            continue;
+        }
+        for part in split_top_level_commas(&rule.selector) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let compound = last_compound_selector(trimmed);
+            let subj = parse_compound_subject(compound);
+            if subj.has_pseudo_element || subj.has_ephemeral_pseudo {
+                continue;
+            }
+
+            if hides {
+                for &cls in shared_classes {
+                    if subj.classes.len() == 1
+                        && subj.classes[0] == cls
+                        && subj.ids.is_empty()
+                        && !subj.has_attr
+                    {
+                        hidden_shared.insert(cls);
+                    }
+                }
+                for (i, sib) in visual_siblings.iter().enumerate() {
+                    if subject_matches_element(&subj, sib) {
+                        hidden_sibs.insert(i);
+                    }
+                }
+            }
+
+            if reveals {
+                let is_checked = selector_has_checked_combinator(trimmed);
+                let has_data_attr = selector_has_non_color_scheme_data_attr(trimmed);
+                for &cls in shared_classes {
+                    if subj.classes.contains(&cls)
+                        && (subj.classes.len() >= 2 || subj.has_attr || is_checked)
+                    {
+                        revealed_shared.insert(cls);
+                    }
+                }
+                if is_checked {
+                    for (i, sib) in visual_siblings.iter().enumerate() {
+                        if subject_matches_element(&subj, sib) {
+                            checked_revealed_sibs.insert(i);
+                        }
+                    }
+                }
+                if has_data_attr {
+                    for (i, sib) in visual_siblings.iter().enumerate() {
+                        if subject_matches_element(&subj, sib) {
+                            data_revealed_sibs.insert(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if shared_classes
+        .iter()
+        .any(|cls| hidden_shared.contains(cls) && revealed_shared.contains(cls))
+    {
+        return true;
+    }
+    if checked_revealed_sibs.len() >= 2 && checked_revealed_sibs.contains(&layer_idx) {
+        return true;
+    }
+    if hidden_sibs.len() >= 2
+        && hidden_sibs.contains(&layer_idx)
+        && data_revealed_sibs.len() >= 2
+        && data_revealed_sibs.contains(&layer_idx)
+    {
+        return true;
+    }
+    false
+}
+
+fn is_framework_noise_data_attr(name_lower: &str) -> bool {
+    name_lower.starts_with("data-v-")
+        || name_lower.starts_with("data-astro-")
+        || name_lower.starts_with("data-svelte-")
+        || name_lower.starts_with("data-radix-")
+        || name_lower.starts_with("data-headlessui-")
+        || matches!(
+            name_lower,
+            "data-testid"
+                | "data-test-id"
+                | "data-cy"
+                | "data-qa"
+                | "data-slot"
+                | "data-state"
+                | "data-orientation"
+                | "data-side"
+                | "data-align"
+                | "data-aos"
+                | "data-scroll"
+                | "data-speed"
+                | "data-active"
+                | "data-open"
+                | "data-selected"
+                | "data-hidden"
+                | "data-visible"
+                | "data-impeccable-ignore"
+        )
+}
+
+fn is_trivial_switcher_value(val_lower: &str) -> bool {
+    val_lower.len() < 2
+        || matches!(
+            val_lower,
+            "true"
+                | "false"
+                | "yes"
+                | "no"
+                | "on"
+                | "off"
+                | "none"
+                | "auto"
+                | "default"
+                | "null"
+                | "undefined"
+                | "all"
+                | "active"
+                | "open"
+                | "closed"
+                | "hidden"
+                | "visible"
+        )
+}
+
+/// Extract common `-` or `_` separated prefixes shared by `>= 2` sibling identifiers
+/// (e.g. `pane-solid`, `pane-lines` -> suffixes `solid`, `lines` keyed by sibling index).
+fn collect_shared_prefix_suffixes(per_sib: &[Vec<String>]) -> Vec<(usize, String)> {
+    let mut by_prefix: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (i, idents) in per_sib.iter().enumerate() {
+        for ident in idents {
+            for sep in ['-', '_'] {
+                for (pos, _) in ident.match_indices(sep) {
+                    let prefix = &ident[..=pos];
+                    let suffix = &ident[pos + 1..];
+                    if prefix.len() >= 3
+                        && !is_trivial_switcher_value(suffix)
+                        && !is_generic_layer_utility_class(&format!("{prefix}x"))
+                    {
+                        by_prefix
+                            .entry(prefix.to_string())
+                            .or_default()
+                            .push((i, suffix.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for entries in by_prefix.values() {
+        let distinct_sibs: HashSet<usize> = entries.iter().map(|(i, _)| *i).collect();
+        let distinct_vals: HashSet<&str> = entries.iter().map(|(_, s)| s.as_str()).collect();
+        if distinct_sibs.len() >= 2 && distinct_vals.len() >= 2 {
+            out.extend(entries.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Signal 2: Interactive switcher controls (`<input type="radio">`, `<select><option>`,
+/// `<button>` / `[role="button"|"tab"|"radio"|"option"]`, `<label for>`) in the same
+/// document matching `>= 2` distinct visual sibling layers (including `layer_idx`)
+/// within one coherent control group.
+fn dom_switcher_controls_target_siblings(
+    layer_idx: usize,
+    visual_siblings: &[StaticElement<'_>],
+) -> bool {
+    let doc = visual_siblings[layer_idx].doc;
+
+    // 1. Collect sibling IDs, unique non-utility classes, and shared sibling `data-*` values.
+    let mut id_to_sib: HashMap<String, usize> = HashMap::new();
+    let mut class_counts: HashMap<String, usize> = HashMap::new();
+    let mut sib_classes: Vec<Vec<String>> = Vec::with_capacity(visual_siblings.len());
+    let mut sib_ids: Vec<Vec<String>> = Vec::with_capacity(visual_siblings.len());
+    let mut data_attr_entries: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+
+    for (i, sib) in visual_siblings.iter().enumerate() {
+        let id = sib.id_attr().trim().to_ascii_lowercase();
+        if !id.is_empty() {
+            id_to_sib.insert(id.clone(), i);
+            sib_ids.push(vec![id]);
+        } else {
+            sib_ids.push(Vec::new());
+        }
+        let mut classes = Vec::new();
+        for tok in sib.class_name().split_whitespace() {
+            if !is_generic_layer_utility_class(tok) {
+                let tl = tok.to_ascii_lowercase();
+                *class_counts.entry(tl.clone()).or_insert(0) += 1;
+                classes.push(tl);
+            }
+        }
+        sib_classes.push(classes);
+        for (k, v) in sib.attributes() {
+            let kl = k.to_ascii_lowercase();
+            let vl = v.trim().to_ascii_lowercase();
+            if kl.starts_with("data-") && !vl.is_empty() && !is_framework_noise_data_attr(&kl) {
+                data_attr_entries.entry(kl).or_default().push((i, vl));
+            }
+        }
+    }
+
+    // Unique non-utility class token per sibling (appears on exactly 1 sibling).
+    let mut key_to_sib: HashMap<String, usize> = HashMap::new();
+    let mut unique_sib_classes: Vec<Vec<String>> = Vec::with_capacity(visual_siblings.len());
+    for (i, classes) in sib_classes.iter().enumerate() {
+        let mut uniq = Vec::new();
+        for cls in classes {
+            if class_counts.get(cls).copied() == Some(1) {
+                uniq.push(cls.clone());
+                if cls.len() >= 3 && !is_trivial_switcher_value(cls) {
+                    key_to_sib.entry(cls.clone()).or_insert(i);
+                }
+            }
+        }
+        unique_sib_classes.push(uniq);
+    }
+    for (id, &i) in &id_to_sib {
+        if !is_trivial_switcher_value(id) {
+            key_to_sib.insert(id.clone(), i);
+        }
+    }
+    for (i, suffix) in collect_shared_prefix_suffixes(&sib_ids)
+        .into_iter()
+        .chain(collect_shared_prefix_suffixes(&unique_sib_classes))
+    {
+        key_to_sib.entry(suffix).or_insert(i);
+    }
+
+    // Shared `data-*` attributes present on `>= 2` siblings with distinct values.
+    let mut exact_data_map: HashMap<(String, String), usize> = HashMap::new();
+    for (attr, entries) in &data_attr_entries {
+        let distinct_sibs: HashSet<usize> = entries.iter().map(|(i, _)| *i).collect();
+        let distinct_vals: HashSet<&str> = entries.iter().map(|(_, v)| v.as_str()).collect();
+        if distinct_sibs.len() >= 2 && distinct_vals.len() >= 2 {
+            for (i, val) in entries {
+                exact_data_map.insert((attr.clone(), val.clone()), *i);
+                if !is_trivial_switcher_value(val) {
+                    key_to_sib.entry(val.clone()).or_insert(*i);
+                }
+            }
+        }
+    }
+
+    if id_to_sib.is_empty() && key_to_sib.is_empty() && exact_data_map.is_empty() {
+        return false;
+    }
+
+    // Group matched sibling indices by coherent control group so unrelated controls cannot combine.
+    let mut radio_groups: HashMap<String, HashSet<usize>> = HashMap::new();
+    let mut select_groups: HashMap<_, HashSet<usize>> = HashMap::new();
+    let mut button_groups: HashMap<String, HashSet<usize>> = HashMap::new();
+    let mut label_for_sibs: HashSet<usize> = HashSet::new();
+
+    let match_val_generic = |raw: &str| -> Option<usize> {
+        let clean = raw.trim().trim_start_matches(['#', '.']).to_ascii_lowercase();
+        if clean.is_empty() {
+            return None;
+        }
+        key_to_sib.get(&clean).copied()
+    };
+
+    for el in doc.all_elements() {
+        let tag = el.tag_lower();
+        match tag.as_str() {
+            "input" => {
+                if !el
+                    .get_attribute("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                {
+                    continue;
+                }
+                let group = el.get_attribute("name").unwrap_or("").trim().to_ascii_lowercase();
+                if group.is_empty() {
+                    continue;
+                }
+                if let Some(val) = el.get_attribute("value") {
+                    if let Some(sib_i) = match_val_generic(val) {
+                        radio_groups.entry(group.clone()).or_default().insert(sib_i);
+                    }
+                }
+                for (k, v) in el.attributes() {
+                    let kl = k.to_ascii_lowercase();
+                    if kl.starts_with("data-") && !is_framework_noise_data_attr(&kl) {
+                        let vl = v.trim().to_ascii_lowercase();
+                        if let Some(&sib_i) = exact_data_map.get(&(kl.clone(), vl)) {
+                            radio_groups.entry(group.clone()).or_default().insert(sib_i);
+                        } else if let Some(sib_i) = match_val_generic(v) {
+                            radio_groups.entry(group.clone()).or_default().insert(sib_i);
+                        }
+                    }
+                }
+            }
+            "option" => {
+                let mut cur = el.parent_element();
+                let mut select_id = None;
+                for _ in 0..2 {
+                    let Some(p) = cur else { break };
+                    if p.tag_lower() == "select" {
+                        select_id = Some(p.id());
+                        break;
+                    }
+                    cur = p.parent_element();
+                }
+                let Some(sel_id) = select_id else { continue };
+                if let Some(val) = el.get_attribute("value") {
+                    if let Some(sib_i) = match_val_generic(val) {
+                        select_groups.entry(sel_id).or_default().insert(sib_i);
+                    }
+                }
+                for (k, v) in el.attributes() {
+                    let kl = k.to_ascii_lowercase();
+                    if kl.starts_with("data-") && !is_framework_noise_data_attr(&kl) {
+                        let vl = v.trim().to_ascii_lowercase();
+                        if let Some(&sib_i) = exact_data_map.get(&(kl.clone(), vl)) {
+                            select_groups.entry(sel_id).or_default().insert(sib_i);
+                        } else if let Some(sib_i) = match_val_generic(v) {
+                            select_groups.entry(sel_id).or_default().insert(sib_i);
+                        }
+                    }
+                }
+            }
+            "label" => {
+                if let Some(f) = el.get_attribute("for") {
+                    let fl = f.trim().to_ascii_lowercase();
+                    if let Some(&sib_i) = id_to_sib.get(&fl) {
+                        label_for_sibs.insert(sib_i);
+                    }
+                }
+            }
+            _ => {
+                let is_button_control = tag == "button"
+                    || el.get_attribute("role").is_some_and(|r| {
+                        matches!(
+                            r.trim().to_ascii_lowercase().as_str(),
+                            "button" | "tab" | "radio" | "option"
+                        )
+                    });
+                if !is_button_control {
+                    continue;
+                }
+                if let Some(ac) = el.get_attribute("aria-controls") {
+                    for tok in ac.split_whitespace() {
+                        let tl = tok.to_ascii_lowercase();
+                        if let Some(&sib_i) = id_to_sib.get(&tl) {
+                            button_groups
+                                .entry("aria-controls".to_string())
+                                .or_default()
+                                .insert(sib_i);
+                        }
+                    }
+                }
+                if let Some(val) = el.get_attribute("value") {
+                    if let Some(sib_i) = match_val_generic(val) {
+                        button_groups
+                            .entry("value".to_string())
+                            .or_default()
+                            .insert(sib_i);
+                    }
+                }
+                for (k, v) in el.attributes() {
+                    let kl = k.to_ascii_lowercase();
+                    if kl.starts_with("data-") && !is_framework_noise_data_attr(&kl) {
+                        let vl = v.trim().to_ascii_lowercase();
+                        if let Some(&sib_i) = exact_data_map.get(&(kl.clone(), vl)) {
+                            button_groups.entry(kl).or_default().insert(sib_i);
+                        } else if let Some(sib_i) = match_val_generic(v) {
+                            button_groups.entry(kl).or_default().insert(sib_i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let group_matches = |s: &HashSet<usize>| s.len() >= 2 && s.contains(&layer_idx);
+    radio_groups.values().any(group_matches)
+        || select_groups.values().any(group_matches)
+        || button_groups.values().any(group_matches)
+        || group_matches(&label_for_sibs)
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+/// Find byte offsets of two-way DOM visibility/class/attribute toggle operations in
+/// inline JS. One-way `classList.add(...)` without a matching remove/toggle (e.g.
+/// scroll-reveal `IntersectionObserver`) is intentionally excluded.
+fn collect_js_toggle_offsets(js: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let has_add = js.contains("classList.add(");
+    let has_remove = js.contains("classList.remove(");
+    for (idx, _) in js.match_indices("classList.toggle(") {
+        offsets.push(idx);
+    }
+    for (idx, _) in js.match_indices("classList.replace(") {
+        offsets.push(idx);
+    }
+    if has_add && has_remove {
+        for (idx, _) in js.match_indices("classList.add(") {
+            offsets.push(idx);
+        }
+        for (idx, _) in js.match_indices("classList.remove(") {
+            offsets.push(idx);
+        }
+    }
+    for needle in [
+        ".style.display",
+        ".style.opacity",
+        ".style.visibility",
+        ".hidden",
+        ".className",
+    ] {
+        for (idx, _) in js.match_indices(needle) {
+            let after = js[idx + needle.len()..].trim_start();
+            if after.starts_with('=') && !after.starts_with("==") {
+                offsets.push(idx);
+            }
+        }
+    }
+    for needle in [".setAttribute(", ".removeAttribute(", ".toggleAttribute("] {
+        for (idx, _) in js.match_indices(needle) {
+            offsets.push(idx);
+        }
+    }
+    for (idx, _) in js.match_indices(".dataset.") {
+        let rest = &js[idx + ".dataset.".len()..];
+        let end = rest
+            .bytes()
+            .position(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'$')
+            .unwrap_or(rest.len());
+        let after = rest[end..].trim_start();
+        if end > 0 && after.starts_with('=') && !after.starts_with("==") {
+            offsets.push(idx);
+        }
+    }
+    offsets
+}
+
+/// Find byte offsets where `js` references a CSS class selector `.cls` inside a
+/// string/selector or via `getElementsByClassName('cls')`.
+fn find_js_class_selector_refs(js: &str, cls: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let bytes = js.as_bytes();
+    let dot_needle = format!(".{cls}");
+    for (idx, _) in js.match_indices(&dot_needle) {
+        let prev_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b'\'' | b'"' | b'`' | b' ' | b'\t' | b'>' | b'+' | b'~' | b',' | b'('
+            );
+        let after_idx = idx + dot_needle.len();
+        let next_ok = after_idx >= bytes.len() || !is_ident_byte(bytes[after_idx]);
+        if prev_ok && next_ok {
+            out.push(idx);
+        }
+    }
+    for q in ['\'', '"', '`'] {
+        let needle = format!("getElementsByClassName({q}{cls}{q}");
+        for (idx, _) in js.match_indices(&needle) {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+/// Find byte offsets where `js` references an identifier `ident` as a quoted string
+/// literal or `#ident` / `.ident` selector token.
+fn find_js_quoted_or_selector_refs(js: &str, ident: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let bytes = js.as_bytes();
+    for q in ['\'', '"', '`'] {
+        let needle = format!("{q}{ident}{q}");
+        for (idx, _) in js.match_indices(&needle) {
+            out.push(idx);
+        }
+    }
+    for prefix in ['#', '.'] {
+        let needle = format!("{prefix}{ident}");
+        for (idx, _) in js.match_indices(&needle) {
+            let prev_ok = idx == 0
+                || matches!(
+                    bytes[idx - 1],
+                    b'\'' | b'"' | b'`' | b' ' | b'\t' | b'>' | b'+' | b'~' | b',' | b'('
+                );
+            let after_idx = idx + needle.len();
+            let next_ok = after_idx >= bytes.len() || !is_ident_byte(bytes[after_idx]);
+            if prev_ok && next_ok {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+fn any_within_proximity(refs: &[usize], toggles: &[usize], js_len: usize) -> bool {
+    if refs.is_empty() || toggles.is_empty() {
+        return false;
+    }
+    if js_len <= 4000 {
+        return true;
+    }
+    const PROXIMITY: usize = 800;
+    refs.iter()
+        .any(|&r| toggles.iter().any(|&t| r.abs_diff(t) <= PROXIMITY))
+}
+
+/// Signal 3: Same-document inline `<script>` JS toggling a shared sibling layer
+/// class (`.pane`) or `>= 2` distinct sibling IDs/unique classes (including dynamic
+/// prefix interpolation like `` `pane-${i}` ``).
+fn inline_script_toggles_sibling_layers(
+    layer_idx: usize,
+    visual_siblings: &[StaticElement<'_>],
+    shared_classes: &[&str],
+) -> bool {
+    let doc = visual_siblings[layer_idx].doc;
+
+    let mut class_counts: HashMap<&str, usize> = HashMap::new();
+    for sib in visual_siblings {
+        for tok in sib.class_name().split_whitespace() {
+            if !is_generic_layer_utility_class(tok) {
+                *class_counts.entry(tok).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut sib_idents: Vec<Vec<String>> = Vec::with_capacity(visual_siblings.len());
+    for sib in visual_siblings {
+        let mut ids = Vec::new();
+        let id = sib.id_attr().trim();
+        if !id.is_empty() && !is_trivial_switcher_value(&id.to_ascii_lowercase()) {
+            ids.push(id.to_string());
+        }
+        for tok in sib.class_name().split_whitespace() {
+            if !is_generic_layer_utility_class(tok)
+                && class_counts.get(tok).copied() == Some(1)
+                && tok.len() >= 3
+                && !is_trivial_switcher_value(&tok.to_ascii_lowercase())
+            {
+                ids.push(tok.to_string());
+            }
+        }
+        sib_idents.push(ids);
+    }
+    // Common prefix shared by `>= 2` siblings (including `layer_idx`), e.g. `pane-` from `pane-0`/`pane-1`.
+    let mut prefix_sibs: HashMap<String, HashSet<usize>> = HashMap::new();
+    for (i, idents) in sib_idents.iter().enumerate() {
+        for ident in idents {
+            for sep in ['-', '_'] {
+                if let Some(pos) = ident.rfind(sep) {
+                    let prefix = &ident[..=pos];
+                    if prefix.len() >= 3
+                        && !is_generic_layer_utility_class(&format!("{prefix}x"))
+                    {
+                        prefix_sibs.entry(prefix.to_string()).or_default().insert(i);
+                    }
+                }
+            }
+        }
+    }
+    let shared_prefixes: Vec<String> = prefix_sibs
+        .into_iter()
+        .filter(|(_, set)| set.len() >= 2 && set.contains(&layer_idx))
+        .map(|(p, _)| p)
+        .collect();
+
+    for script in doc.query_selector_all("script") {
+        if let Some(ty) = script.get_attribute("type") {
+            let tl = ty.trim().to_ascii_lowercase();
+            if !tl.is_empty()
+                && !matches!(
+                    tl.as_str(),
+                    "text/javascript"
+                        | "application/javascript"
+                        | "module"
+                        | "text/ecmascript"
+                        | "application/ecmascript"
+                )
+            {
+                continue;
+            }
+        }
+        let js = script.direct_text();
+        let js_trimmed = js.trim_start();
+        if js_trimmed.is_empty()
+            || js_trimmed.starts_with("self.__next_f.push(")
+            || js_trimmed.starts_with("window.__NUXT__")
+            || js_trimmed.starts_with("window.__INITIAL_STATE__")
+            || js_trimmed.starts_with("window.__remixContext")
+        {
+            continue;
+        }
+        let toggles = collect_js_toggle_offsets(&js);
+        if toggles.is_empty() {
+            continue;
+        }
+
+        // 3a. Shared sibling class referenced + toggled in JS.
+        for &cls in shared_classes {
+            let refs = find_js_class_selector_refs(&js, cls);
+            if any_within_proximity(&refs, &toggles, js.len()) {
+                return true;
+            }
+        }
+
+        // 3b. `>= 2` distinct siblings (including `layer_idx`) each referenced near a toggle in JS.
+        let mut toggled_sibs: HashSet<usize> = HashSet::new();
+        for (i, idents) in sib_idents.iter().enumerate() {
+            let mut refs = Vec::new();
+            for ident in idents {
+                refs.extend(find_js_quoted_or_selector_refs(&js, ident));
+            }
+            if any_within_proximity(&refs, &toggles, js.len()) {
+                toggled_sibs.insert(i);
+            }
+        }
+        if toggled_sibs.len() >= 2 && toggled_sibs.contains(&layer_idx) {
+            return true;
+        }
+
+        // 3c. Dynamic template / string-concat prefix reference (e.g. `` `pane-${i}` `` or `'pane-' + i`).
+        for prefix in &shared_prefixes {
+            let mut refs = Vec::new();
+            for pat in [
+                format!("{prefix}${}", "{"),
+                format!("{prefix}' +"),
+                format!("{prefix}'+"),
+                format!("{prefix}\" +"),
+                format!("{prefix}\"+"),
+            ] {
+                for (idx, _) in js.match_indices(&pat) {
+                    let prev_ok = idx == 0
+                        || matches!(
+                            js.as_bytes()[idx - 1],
+                            b'\'' | b'"' | b'`' | b'#' | b'.' | b' ' | b'\t' | b'>'
+                        );
+                    if prev_ok {
+                        refs.push(idx);
+                    }
+                }
+            }
+            if any_within_proximity(&refs, &toggles, js.len()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Structural selectable-variant guard (name-independent complement to
+/// `selector_is_named_grid_variant`): returns `true` when any matched element (or
+/// its visual-layer wrapper) is one of `>= 2` visual sibling layers under the same
+/// parent, this rule styles only a strict subset of those siblings (not all of them),
+/// and a structural switcher chooses between them via:
+/// 1. CSS hidden-by-default + state-reveal rules (or pure-CSS `:checked ~` rules),
+/// 2. DOM switcher controls (radio group, `<select>`, buttons with `data-*` / `aria-controls`, `<label for>`), or
+/// 3. Inline `<script>` JS toggling the sibling layers' classes/visibility/attributes.
+fn elements_are_selectable_variant_layer(
+    matched_els: &[StaticElement<'_>],
+    all_rules: &[CssRuleSpan],
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    if matched_els.is_empty() {
+        return false;
+    }
+    let matched_ids: HashSet<(usize, _)> = matched_els
+        .iter()
+        .map(|e| (e.doc as *const StaticDocument as usize, e.id()))
+        .collect();
+
+    for el in matched_els {
+        let mut candidates: Vec<(StaticElement<'_>, bool)> = Vec::with_capacity(2);
+        if is_visual_variant_layer(el, false) {
+            candidates.push((*el, false));
+        }
+        if let Some(parent) = el.parent_element() {
+            if is_visual_variant_layer(&parent, true) {
+                candidates.push((parent, true));
+            }
+        }
+
+        for (layer_el, is_parent_wrapper) in candidates {
+            let Some(container) = layer_el.parent_element() else {
+                continue;
+            };
+            if matches!(container.tag_lower().as_str(), "html" | "head") {
+                continue;
+            }
+            let visual_siblings: Vec<StaticElement<'_>> = container
+                .children()
+                .into_iter()
+                .filter(|c| is_visual_variant_layer(c, is_parent_wrapper))
+                .collect();
+            if visual_siblings.len() < 2 {
+                continue;
+            }
+            let Some(layer_idx) = visual_siblings.iter().position(|s| s.id() == layer_el.id())
+            else {
+                continue;
+            };
+
+            let doc_key = layer_el.doc as *const StaticDocument as usize;
+            // The rule must style a strict subset of the sibling layers, not apply
+            // the same decorative grid/glow identically to every sibling.
+            let covered_count = visual_siblings
+                .iter()
+                .filter(|sib| {
+                    if is_parent_wrapper {
+                        matched_ids.contains(&(doc_key, sib.id()))
+                            || sib
+                                .children()
+                                .iter()
+                                .any(|c| matched_ids.contains(&(doc_key, c.id())))
+                    } else {
+                        matched_ids.contains(&(doc_key, sib.id()))
+                    }
+                })
+                .count();
+            if covered_count >= visual_siblings.len() {
+                continue;
+            }
+
+            // Collect non-utility classes shared between `layer_el` and at least one other visual sibling.
+            let shared_classes: Vec<&str> = layer_el
+                .class_name()
+                .split_whitespace()
+                .filter(|cls| !is_generic_layer_utility_class(cls))
+                .filter(|cls| {
+                    visual_siblings.iter().enumerate().any(|(i, sib)| {
+                        i != layer_idx
+                            && sib.class_name().split_whitespace().any(|other| other == *cls)
+                    })
+                })
+                .collect();
+
+            if css_toggles_sibling_layers(
+                layer_idx,
+                &visual_siblings,
+                &shared_classes,
+                all_rules,
+                ctx.stylesheet_rules,
+            ) || dom_switcher_controls_target_siblings(layer_idx, &visual_siblings)
+                || inline_script_toggles_sibling_layers(
+                    layer_idx,
+                    &visual_siblings,
+                    &shared_classes,
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `rule` defines a named `grid` variant or selectable background design
 /// (e.g. `.snake-card-component--grid`, `[data-variant="grid"]`, a BEM child
 /// `.snake-card-component__grid` paired with `.snake-card-component--grid` (R2 #24),
@@ -7362,6 +8735,16 @@ fn check_rule_grid_background(
             line,
             snippet: rule.selector.clone(),
             reason: "named grid variant or component modifier (grid defines the variant)"
+                .to_string(),
+        });
+        return;
+    }
+    if elements_are_selectable_variant_layer(matched_els, all_rules, ctx) {
+        skipped.push(SkipRecord {
+            rule: "codex-grid-background".to_string(),
+            line,
+            snippet: rule.selector.clone(),
+            reason: "selectable variant layer (sibling layers switched by CSS state, controls, or script)"
                 .to_string(),
         });
         return;

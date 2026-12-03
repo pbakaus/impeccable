@@ -4073,4 +4073,369 @@ body { background: #090d16; }
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn structural_selectable_variant_guard_protects_switched_layers() {
+        let grid_only: HashSet<String> = ["codex-grid-background".to_string()].into_iter().collect();
+        let radial_only: HashSet<String> = [
+            "radial-halo".to_string(),
+            "radial-spotlight-glow".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1. Signal 1a: CSS hidden-by-default + active reveal on generic sibling layers
+        //    (zero variant/design/bg-layer names anywhere; grid on child inside sibling wrapper).
+        let css_toggle_html = r#"<!doctype html><html><head><style>
+body { background: #030303; }
+.stage { position: fixed; inset: 0; }
+.pane { position: absolute; inset: 0; opacity: 0; visibility: hidden; }
+.pane.shown { opacity: 1; visibility: visible; }
+.lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(79, 79, 79, 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(79, 79, 79, 0.18) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+</style></head><body>
+  <div class="stage">
+    <div class="pane pane-a shown"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="30"/></svg></div>
+    <div class="pane pane-b"><div class="lines"></div></div>
+    <div class="pane pane-c"><svg viewBox="0 0 100 100"><rect width="40" height="40"/></svg></div>
+  </div>
+</body></html>"#;
+        let (out1, res1) = process_source(css_toggle_html, "css-toggle.html", "html", Some(&grid_only));
+        assert!(!res1.changed, "CSS-toggled sibling layer must be protected: {out1}");
+        assert!(
+            res1.skipped.iter().any(|s| s.reason.contains("selectable variant layer")),
+            "expected structural selectable variant skip: {:?}",
+            res1.skipped
+        );
+
+        // 2. Signal 1b: Pure-CSS `:checked ~` radio switcher (no shared base class).
+        let checked_css_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.surf-a, .surf-b { display: none; position: fixed; inset: 0; }
+#pick-a:checked ~ .surf-a { display: block; background: #111827; }
+#pick-b:checked ~ .surf-b { display: block; }
+.surf-b {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="picker">
+    <input type="radio" id="pick-a" name="surf" checked>
+    <input type="radio" id="pick-b" name="surf">
+    <div class="surf-a"></div>
+    <div class="surf-b"></div>
+  </div>
+</body></html>"#;
+        let (out2, res2) = process_source(checked_css_html, "checked-css.html", "html", Some(&grid_only));
+        assert!(!res2.changed, "pure-CSS :checked ~ sibling switcher must be protected: {out2}");
+        assert!(res2.skipped.iter().any(|s| s.reason.contains("selectable variant layer")));
+
+        // 3. Signal 2a: Radio input group matching sibling `data-*` attribute values.
+        let radio_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+</style></head><body>
+  <form>
+    <input type="radio" name="backdrop" value="plain" checked>
+    <input type="radio" name="backdrop" value="mesh">
+  </form>
+  <div class="stage">
+    <div class="opt-plain" data-backdrop="plain"></div>
+    <div class="opt-lines" data-backdrop="mesh"></div>
+  </div>
+</body></html>"#;
+        let (out3, res3) = process_source(radio_html, "radio.html", "html", Some(&grid_only));
+        assert!(!res3.changed, "radio-switched sibling layer must be protected: {out3}");
+        assert!(res3.skipped.iter().any(|s| s.reason.contains("selectable variant layer")));
+
+        // 4. Signal 2b: `<select><option>` switcher matching sibling unique class suffixes.
+        let select_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.canvas-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+</style></head><body>
+  <select aria-label="Surface">
+    <option value="solid">Solid</option>
+    <option value="lines">Lines</option>
+  </select>
+  <div class="stage">
+    <div class="canvas-solid"></div>
+    <div class="canvas-lines"></div>
+  </div>
+</body></html>"#;
+        let (out4, res4) = process_source(select_html, "select.html", "html", Some(&grid_only));
+        assert!(!res4.changed, "select-switched sibling layer must be protected: {out4}");
+        assert!(res4.skipped.iter().any(|s| s.reason.contains("selectable variant layer")));
+
+        // 5. Signal 2c: `<button data-pick="...">` switcher (also protects radial glow variant).
+        let button_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.opt-aurora {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.45), transparent 70%);
+}
+</style></head><body>
+  <div class="toolbar">
+    <button type="button" data-pick="0">Clean</button>
+    <button type="button" data-pick="1">Lines</button>
+    <button type="button" data-pick="2">Aurora</button>
+  </div>
+  <div class="stage">
+    <div class="opt-clean" data-pick="0"></div>
+    <div class="opt-lines" data-pick="1"></div>
+    <div class="opt-aurora" data-pick="2"></div>
+  </div>
+</body></html>"#;
+        let (out5a, res5a) = process_source(button_html, "button-grid.html", "html", Some(&grid_only));
+        assert!(!res5a.changed, "button data-attr switched grid layer must be protected: {out5a}");
+        let (out5b, res5b) = process_source(button_html, "button-radial.html", "html", Some(&radial_only));
+        assert!(!res5b.changed, "button data-attr switched radial layer must be protected: {out5b}");
+
+        // 6. Signal 3a: Inline `<script>` toggling shared `.pane` class (no CSS hide rule, no controls).
+        let js_shared_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.opt-lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="stage">
+    <div class="pane opt-solid"></div>
+    <div class="pane opt-lines"></div>
+  </div>
+  <script>
+    let current = 0;
+    const panes = document.querySelectorAll('.pane');
+    window.addEventListener('keydown', () => {
+      current = (current + 1) % panes.length;
+      panes.forEach((p, idx) => p.classList.toggle('is-on', idx === current));
+    });
+  </script>
+</body></html>"#;
+        let (out6, res6) = process_source(js_shared_html, "js-shared.html", "html", Some(&grid_only));
+        assert!(!res6.changed, "inline JS toggling shared sibling class must protect layer: {out6}");
+        assert!(res6.skipped.iter().any(|s| s.reason.contains("selectable variant layer")));
+
+        // 7. Signal 3b: Inline `<script>` toggling sibling IDs via template prefix + inline style grid.
+        let js_prefix_inline_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+</style></head><body>
+  <div class="stage">
+    <div id="layer-0" style="position:absolute;inset:0;background:#111;"></div>
+    <div id="layer-1" style="position:absolute;inset:0;background-image:linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px);background-size:24px 24px;"></div>
+  </div>
+  <script>
+    function showLayer(n) {
+      for (let i = 0; i < 2; i++) {
+        document.getElementById(`layer-${i}`).style.display = i === n ? 'block' : 'none';
+      }
+    }
+  </script>
+</body></html>"#;
+        let (out7, res7) =
+            process_source(js_prefix_inline_html, "js-inline.html", "html", Some(&grid_only));
+        assert!(
+            !res7.changed,
+            "inline style grid toggled by JS template prefix must be protected: {out7}"
+        );
+
+        // 8. Linked `.css` file verified against referencing HTML switcher page.
+        let dir = std::env::temp_dir().join(format!("distill-struct-variant-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_file = dir.join("index.html");
+        let css_file = dir.join("styles.css");
+        std::fs::write(
+            &css_file,
+            r#"body { background: #030303; }
+.pane { position: absolute; inset: 0; opacity: 0; visibility: hidden; }
+.pane.active { opacity: 1; visibility: visible; }
+.lines {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(79, 79, 79, 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(79, 79, 79, 0.18) 1px, transparent 1px);
+  background-size: 14px 24px;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &html_file,
+            r#"<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body>
+  <div class="stage">
+    <div class="pane pane-0 active"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg></div>
+    <div class="pane pane-1"><div class="lines"></div></div>
+  </div>
+</body></html>"#,
+        )
+        .unwrap();
+        let opts = DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: Some(grid_only.clone()),
+            json: false,
+            ..Default::default()
+        };
+        let outcome = execute(&opts).unwrap();
+        assert_eq!(
+            outcome.summary.total_edits, 0,
+            "linked CSS selectable variant layer must have zero edits: {:?}",
+            outcome.files
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 9. Negative / False-positive guards — ordinary decorative grids MUST STILL BE STRIPPED:
+        // (a) Decorative hero grid sitting next to a decorative orb + unrelated button + Next.js payload.
+        let hero_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.hero { position: relative; min-height: 400px; }
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.hero-orb { position: absolute; width: 300px; height: 300px; border-radius: 9999px; }
+</style></head><body>
+  <section class="hero">
+    <div class="hero-orb"></div>
+    <div class="hero-grid"></div>
+    <div class="hero-copy"><h1>Ship faster</h1><button data-open="true">Start</button></div>
+  </section>
+  <script>self.__next_f.push([1,"hero-grid hero-orb classList.toggle"])</script>
+</body></html>"#;
+        let (neg_a, res_neg_a) = process_source(hero_html, "hero-neg.html", "html", Some(&grid_only));
+        assert!(
+            res_neg_a.changed && !neg_a.contains("linear-gradient"),
+            "ordinary hero grid next to orb + Next.js payload must still be stripped: {neg_a}"
+        );
+
+        // (b) Decorative grid inside a prose-bearing content tab panel switched by role="tab".
+        let tab_panel_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; color: #fff; }
+.tab-panel { display: none; position: relative; }
+.tab-panel.active { display: block; }
+.panel-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div role="tablist">
+    <button role="tab" aria-controls="panel-1">Analytics</button>
+    <button role="tab" aria-controls="panel-2">Billing</button>
+  </div>
+  <div class="panels">
+    <div id="panel-1" class="tab-panel active">
+      <div class="panel-grid"></div>
+      <h2>Analytics</h2>
+      <p>Track all your production metrics in real time across every region.</p>
+    </div>
+    <div id="panel-2" class="tab-panel">
+      <h2>Billing</h2>
+      <p>Automated invoicing and usage-based metering out of the box.</p>
+    </div>
+  </div>
+</body></html>"#;
+        let (neg_b, res_neg_b) = process_source(tab_panel_html, "tabs-neg.html", "html", Some(&grid_only));
+        assert!(
+            res_neg_b.changed && !neg_b.contains("linear-gradient"),
+            "decorative grid inside prose-bearing content tab panel must still be stripped: {neg_b}"
+        );
+
+        // (c) One-way scroll-reveal IntersectionObserver on sibling decorative divs.
+        let scroll_reveal_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.reveal { opacity: 0; transform: translateY(20px); }
+.reveal.visible { opacity: 1; transform: none; }
+.grid-backdrop {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+</style></head><body>
+  <div class="hero">
+    <div class="reveal grid-backdrop"></div>
+    <div class="reveal orb-backdrop"></div>
+  </div>
+  <script>
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => { if (e.isIntersecting) e.target.classList.add('visible'); });
+    });
+    document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+  </script>
+</body></html>"#;
+        let (neg_c, res_neg_c) =
+            process_source(scroll_reveal_html, "scroll-neg.html", "html", Some(&grid_only));
+        assert!(
+            res_neg_c.changed && !neg_c.contains("linear-gradient"),
+            "scroll-reveal decorative grid must still be stripped: {neg_c}"
+        );
+
+        // (d) Identical decorative grid applied to ALL sibling panes (not a variant choice).
+        let uniform_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.pane {
+  display: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.pane.active { display: block; }
+</style></head><body>
+  <div class="stage">
+    <div class="pane active" id="p1"></div>
+    <div class="pane" id="p2"></div>
+  </div>
+</body></html>"#;
+        let (neg_d, res_neg_d) = process_source(uniform_html, "uniform-neg.html", "html", Some(&grid_only));
+        assert!(
+            res_neg_d.changed && !neg_d.contains("linear-gradient"),
+            "uniform grid applied to ALL siblings must still be stripped: {neg_d}"
+        );
+    }
 }
