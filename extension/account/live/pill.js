@@ -73,6 +73,7 @@
     [hidden] { display: none !important; }
     /* A picked picture is an ink ring with a paper halo, so it shows on any page. */
     .ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
+    .ring.rm { border-style: dashed; }
     .run { position: fixed; overflow: visible; }
     .run rect { fill: none; }
     .run .b { stroke: var(--paper); stroke-width: 4; opacity: .7; }
@@ -281,16 +282,31 @@
 
   /* ------------------------------ the person's moves ------------------------------ */
 
-  function pick(el) {
+  /** Where an insert goes against `el`, from the click (loop-mac, REN-2916): its top quarter before, its bottom quarter
+   * after, else inside where it can hold children, else after. */
+  const HOLDS_NONE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|iframe|video|audio|canvas|svg|select|textarea|button|object|picture)$/;
+  function placeOf(el, at) {
+    const r = el.getBoundingClientRect();
+    if (at && r.height > 0) {
+      if (at.y < r.top + r.height / 4) return 'before';
+      if (at.y > r.bottom - r.height / 4) return 'after';
+    }
+    const textOnly = el.children.length === 0 && el.textContent.trim() !== '';
+    return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
+  }
+
+  function pick(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
     selGen++;
+    if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
     S.counts = L.checks.count(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
-    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after.
-    if (LP) { loopDraw(null); return; }
+    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
+    // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
+    if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
 
@@ -376,7 +392,7 @@
     if (!e.isTrusted || !picking() || ours(e) || !pickable(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (e.type === 'click') pick(e.target);
+    if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
   function onKey(e) {
     if (!e.isTrusted || S.mode === 'off') return;
@@ -448,6 +464,7 @@
       S.fresh = 0;
     }
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
+    $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
     if (LP) report();
@@ -562,8 +579,11 @@
   function stateNow() {
     const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
     return {
-      selGen, mode: 'pick',
-      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}) } : null,
+      selGen, mode: LP?.mode ?? 'pick',
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
+        ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
+      // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
+      viewport: { w: innerWidth, h: innerHeight },
       versions: LP ? LP.ids.map((vid, i) => ({ id: vid, n: i + 1 })) : [],
       shownVariantId: LP && S.cur ? LP.ids[S.cur - 1] ?? null : null,
     };
@@ -596,7 +616,7 @@
       L.render.restore();
       set(S.el ? 'asking' : 'picking');
     }
-    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0 };
+    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
     if (S.mode === 'off') start();
@@ -649,9 +669,40 @@
     draw();
   }
 
+  /** The destination's answer to a removal: refused, the element stays as it was; else it collapses, and the line says where it went. */
+  function removed(outcome) {
+    if (!LP?.removing || !S.el) return;
+    LP.removing = false;
+    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
+    draw();
+  }
+
   /** A command from Loop's line, run only for the selection it was sent for. */
   function loopCmd(cmd, atGen) {
     if (atGen !== selGen) return { outcome: 'stale' };
+    if (cmd.kind === 'mode') {
+      // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
+      if (S.mode === 'working' || S.mode === 'ready') stop();
+      selGen++;
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false;
+      S.el = null; S.pick = null; S.line = '';
+      set('picking');
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
+    if (cmd.kind === 'place') {
+      if (LP.mode !== 'insert' || !S.el) return { outcome: 'stale' };
+      LP.place = cmd.place; draw();
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'remove') {
+      if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
+      // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
+      const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+      LP.removing = true;
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+    }
     if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
     if (cmd.kind === 'letGo') {
       dropDraw();
@@ -696,6 +747,7 @@
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
+    else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome); reply({}); }
     else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
     else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
     else reply({});

@@ -6,6 +6,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { hostFor, LEASE_MS } from '../extension/account/live/loop.js';
 import { isLoopLiveOrigin } from '../extension/walks/guard.js';
 
@@ -46,6 +47,8 @@ function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
     tabs: {
       onActivated: { addListener: (f) => heard.activated.push(f) }, onUpdated: { addListener: (f) => heard.updated.push(f) },
       async query() { return [{ ...tab }]; },
+      async get(tabId) { return { ...tab, id: tabId, windowId: win.id }; },
+      async captureVisibleTab() { return 'data:image/png;base64,AAAA'; },
       async sendMessage(tabId, message, options) { toPill.push([tabId, options?.documentId, message.liveLoop]); return pill.answer(message.liveLoop); },
     },
     webNavigation: { async getFrame({ tabId }) { return { url: tab.url, documentId: `doc-${tabId}` }; } },
@@ -61,12 +64,14 @@ function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
   };
   const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
   const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
-  return { heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1) };
+  return { crops: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1) };
 }
 
 async function serve(w, issuer = () => 'https://api.staging.impeccable.style') {
   const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
-  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, ready: w.ready, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, now: w.clock.now });
+  // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
+  const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
+  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, ready: w.ready, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, now: w.clock.now, crop });
   await tick(20);
   return served;
 }
@@ -549,11 +554,57 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.match(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.pa').textContent), /Bolder/, 'the asking card');
   });
 
+  it('takes a note’s picture for Loop to read in chunks, and removes an element as a Keep of its own', async () => {
+    await w.say({ type: 'own', ownerGen: 2, rev: w.lastState().rev });
+    await tick(50);
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 2, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    const ack = () => w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome;
+    const draws = () => w.toLoop.filter((m) => m.type === 'draw').length;
+    const box = await (await page.$('#hero')).boundingBox();
+    const pickHero = async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.click(box.x + 10, box.y + 10); await tick(100); };
+    await cmd('mode', { mode: 'note' });
+    await tick(50);
+    assert.deepEqual([ack(), w.lastState().mode], ['done', 'note']);
+    const before = draws();
+    await pickHero();
+    assert.equal(draws(), before, 'a note only picks: no draw');
+    const noteOn = w.lastState().noteOn;
+    assert.deepEqual([noteOn.name, noteOn.picture.state, noteOn.picture.bytes, noteOn.picture.w, noteOn.picture.h], ['Hero', 'ready', 600, 30, 20]);
+    assert.deepEqual(w.crops.at(-1).slice(1), [noteOn.rect, { x: 0, y: 0, w: 1024, h: 700 }], 'cropped to the pick on the screen it was measured on');
+    assert.equal(noteOn.picture.sha256, createHash('sha256').update(Uint8Array.from({ length: 600 }, (_, i) => i % 256)).digest('hex'));
+    await cmd('noteRead', { noteId: noteOn.noteId, captureId: noteOn.captureId, offset: 0, length: 512 });
+    const chunk = w.toLoop.at(-1);
+    assert.deepEqual([chunk.type, chunk.offset, chunk.total, chunk.sha256, Buffer.from(chunk.data, 'base64').length], ['noteChunk', 0, 600, noteOn.picture.sha256, 512]);
+    await cmd('noteRead', { noteId: noteOn.noteId, captureId: 'an-older-capture', offset: 0, length: 512 });
+    assert.equal(ack(), 'stale');
+    await cmd('transferred', { noteId: noteOn.noteId });
+    assert.equal(w.lastState().noteOn, null, 'sent: the picture is let go');
+    // Remove: the click picks, Loop's Delete removes, and the element is dashed until the designer answers.
+    await cmd('mode', { mode: 'remove' });
+    await tick(50);
+    await pickHero();
+    assert.equal(draws(), before, 'a removal only picks');
+    await cmd('remove');
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
+    assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['remove', null, null]);
+    assert.ok(keep.element.html.includes('<h1>Plans</h1>') && !keep.element.html.includes('hunter2'), keep.element.html);
+    const hero = () => page.evaluate(() => [ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm'), getComputedStyle(document.querySelector('#hero')).display]);
+    assert.deepEqual(await hero(), [true, 'block']);
+    await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'sent' });
+    await tick(50);
+    assert.deepEqual(await hero(), [false, 'none'], 'sent: it collapses');
+    await page.evaluate(() => document.querySelector('#hero').style.removeProperty('display'));
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+  });
+
   it('keeps its own lease clock, and names a secret pick by its tag', async () => {
     // From here the pill's messages are recorded, not sent to the worker.
     await page.evaluate(() => { window.__sent = []; window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dx' } : { ok: true }; }; });
     await direct({ ownerGen: 7, own: true, until: 500 });
-    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen: 1 }), { outcome: 'done' });
+    const { selGen } = (await direct({ report: true })).state;
+    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen }), { outcome: 'done' });
     const pw = await (await page.$('#pw')).boundingBox();
     await page.mouse.move(pw.x + 5, pw.y + 5);
     await page.mouse.click(pw.x + 5, pw.y + 5);

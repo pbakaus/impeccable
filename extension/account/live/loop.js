@@ -20,7 +20,15 @@ const ABSENT_MS = 30_000;
 /** A Loop that hasn't finished the handshake by then is let go. */
 const HANDSHAKE_MS = 10_000;
 const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
-const KINDS = new Set(['version', 'steer', 'keep', 'letGo']);
+const KINDS = new Set(['version', 'steer', 'keep', 'letGo', 'mode', 'engine', 'place', 'remove', 'noteRead', 'transferred']);
+const MODES = ['pick', 'insert', 'remove', 'note'];
+const ENGINES = ['designer', 'instant'];
+const PLACES = ['before', 'after', 'inside'];
+/** A note's picture: at most this many bytes, read by Loop in chunks of at most NOTE_CHUNK. */
+const NOTE_MAX = 20 * 1024 * 1024;
+const NOTE_CHUNK = 512 * 1024;
+/** How far the picked element may move while its picture is taken before the picture is dropped, in CSS pixels. */
+const NOTE_STILL_PX = 2;
 
 /**
  * The host Loop registers for the server the extension uses: production Loop's, staging Loop's, or, for a local stack,
@@ -32,6 +40,21 @@ export function hostFor(issuer) {
   return 'style.impeccable.loop_live_dev';
 }
 
+/**
+ * The part of a screenshot (a `data:` PNG of the visible tab) under `rect`, in the CSS pixels of `viewport`:
+ * `{ data, w, h }` as PNG bytes, or null when nothing of it is on screen.
+ */
+export async function cropShot(shot, rect, viewport) {
+  const bitmap = await createImageBitmap(await (await fetch(shot)).blob());
+  const scale = bitmap.width / viewport.w;
+  const x = Math.max(0, Math.floor(rect.x * scale)), y = Math.max(0, Math.floor(rect.y * scale));
+  const w = Math.min(bitmap.width - x, Math.ceil(rect.w * scale)), h = Math.min(bitmap.height - y, Math.ceil(rect.h * scale));
+  if (w <= 0 || h <= 0) return null;
+  const canvas = new OffscreenCanvas(w, h);
+  canvas.getContext('2d').drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+  return { data: new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer()), w, h };
+}
+
 const uuid = () => crypto.randomUUID();
 const str = (v, max) => typeof v === 'string' && v.length <= max;
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -41,7 +64,7 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
  * puts Live into the tab as the panel's Live button does (live/worker.js), resolving to the document it went into.
  * Returns `accountChanged()`, which the account worker calls on every sign-in, sign-out and change of server.
  */
-export function serveLoop({ session, chosen, issuer, ready, start, now = () => Date.now() }) {
+export function serveLoop({ session, chosen, issuer, ready, start, now = () => Date.now(), crop = cropShot }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
   if (!chrome.windows?.onFocusChanged || typeof chrome.runtime?.connectNative !== 'function') return null;
 
@@ -65,6 +88,9 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   let owner = null;
   /** The draw in flight: { drawId, docId, selGen, tabId }. */
   let drawing = null;
+  /** The engine Loop's line chose for the next draw, and the note being taken or held for Loop (its picture's bytes in `data`). */
+  let engine = 'designer';
+  let note = null;
   /**
    * While Loop's line has the keyboard (`holding`, a non-activating panel), Chrome losing focus to it isn't a blur: only
    * for that ownership, and only while the last focused Chrome window is the one it held.
@@ -80,6 +106,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   function release() {
     holding = null;
     keeps.clear();
+    note = null;
+    engine = 'designer';
     if (!owner) return;
     const { tabId, docId, ownerGen } = owner;
     owner = null;
@@ -126,8 +154,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       type: 'state', conn: conn.n, origin, tabId, docId, selGen, rev, ownerGen, tabLabel, mode, ...(pick ? { pick } : {}),
       // Drawing only while the designer works: once its versions are in, the line shows them, not a draw.
       ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : {}),
-      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: false, engine: 'designer', designerConnected: true,
-      capabilities: { instant: false, voice: false, designer: true, notes: false },
+      versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : null, engine, designerConnected: true,
+      capabilities: { instant: false, voice: false, designer: true, notes: true },
     });
   }
 
@@ -199,7 +227,11 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       }
       return;
     }
-    if (m.type === 'cmd') { const outcome = await command(mine, m); if (conn === mine) post({ type: 'ack', cmdId: m.cmdId, outcome }); return; }
+    if (m.type === 'cmd') {
+      const outcome = await command(mine, m);
+      if (conn === mine) post(typeof outcome === 'object' ? outcome : { type: 'ack', cmdId: m.cmdId, outcome });
+      return;
+    }
     if (m.type === 'versions') {
       const at = drawing;
       if (!at || m.drawId !== at.drawId || !owns(at.tabId, at.docId) || snap?.selGen !== at.selGen) return;
@@ -222,7 +254,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       if (!kept || !['sent', 'applied', 'refused'].includes(m.outcome)) return;
       if (m.outcome !== 'sent') keeps.delete(m.txId);
       // Only to the ownership and draw it was sent under: a Keep of another ownership says nothing to this one.
-      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, outcome: m.outcome } });
+      if (owns(kept.tabId, kept.docId) && owner.ownerGen === kept.ownerGen) await toPill(kept.tabId, kept.docId, owner.ownerGen, { keepAck: { txId: m.txId, drawId: kept.drawId, ...(kept.op ? { op: kept.op } : {}), outcome: m.outcome } });
     }
   }
 
@@ -247,11 +279,36 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       // Keep is for the draw on view now: the pill checks it is still that one.
       const drawId = drawing?.docId === docId ? drawing.drawId : null;
       if (m.kind === 'keep' && !drawId) return 'stale';
-      const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}), ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000) } : {}), ...(m.kind === 'keep' ? { drawId } : {}) };
+      // The note's picture is the worker's alone: read, or let go once Loop has sent it.
+      if (m.kind === 'noteRead') return noteChunk(m);
+      if (m.kind === 'transferred') {
+        if (!note || m.noteId !== note.noteId) return 'stale';
+        note = null; sendState();
+        return 'done';
+      }
+      if ((m.kind === 'mode' && !MODES.includes(m.mode)) || (m.kind === 'engine' && !ENGINES.includes(m.engine)) || (m.kind === 'place' && !PLACES.includes(m.place))) return 'refused';
+      if (m.kind === 'remove' && m.rev !== snap.rev) return 'stale';
+      const cmd = { kind: m.kind, ...(m.kind === 'version' || m.kind === 'keep' ? { variantId: String(m.variantId ?? '') } : {}), ...(m.kind === 'steer' ? { text: String(m.text ?? '').slice(0, 2000) } : {}), ...(m.kind === 'keep' ? { drawId } : {}),
+        ...(m.kind === 'mode' ? { mode: m.mode } : {}), ...(m.kind === 'engine' ? { engine: m.engine } : {}), ...(m.kind === 'place' ? { place: m.place } : {}) };
+      if (m.kind === 'mode') {
+        // A new mode drops the pick: the draw and the note go with it.
+        if (drawing) { post({ type: 'cancel', drawId: drawing.drawId }); drawing = null; }
+        note = null;
+      }
       const answer = await toPill(tabId, docId, ownerGen, { cmd, selGen: m.selGen });
       // Still Loop's, on this channel, under this ownership, for the same document: else nothing it did is claimed.
       if (conn !== mine || owner !== mineOwner || !owns(tabId, docId)) return 'stale';
       const outcome = ['done', 'stale', 'refused'].includes(answer?.outcome) ? answer.outcome : 'refused';
+      if (outcome === 'done' && m.kind === 'engine') { engine = m.engine; sendState(); }
+      // A removal is a Keep transaction of its own (CHANNEL.md): the element as it leaves, and where it is in the source.
+      if (outcome === 'done' && m.kind === 'remove') {
+        const element = answer.element;
+        if (!element || typeof element.html !== 'string' || bytes(element) > DRAW_MAX) return 'refused';
+        const txId = uuid();
+        keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'remove' });
+        const source = snap.pick?.source ?? null;
+        queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, op: 'remove', drawId: null, variantId: null, element: { name: String(element.name ?? '').slice(0, 120), html: element.html, css: String(element.css ?? '') }, source }); });
+      }
       // Keep goes to the designer once the person's Keep is acknowledged: one transaction, for the draw it was asked for.
       if (outcome === 'done' && m.kind === 'keep') {
         if (drawing?.drawId !== drawId || answer.drawId !== drawId) return 'stale';
@@ -277,7 +334,11 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       // A pill's reports only move forward.
       if (!Number.isInteger(s.rev) || (snap?.docId === docId && s.rev <= (snap.pillRev ?? 0))) { reply({ ok: false }); return false; }
       snap = { ...stateOf(s, tabId, docId, sender.tab.title, sender.url), pillRev: s.rev };
+      // In note mode, a new pick takes its picture; leaving note mode or the pick lets the note go.
+      const forNote = snap.mode === 'note' && snap.pick?.rect;
+      if (!forNote) note = null;
       sendState();
+      if (forNote && (!note || note.docId !== docId || note.selGen !== snap.selGen)) void takeNote(tabId, docId);
       reply({ ok: true });
       return false;
     }
@@ -303,12 +364,73 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     return false;
   });
 
+  /** A rect of whole CSS pixels, or null. */
+  function rectOf(r) {
+    return r && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(r[k])) ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) } : null;
+  }
+
+  /** The note as Loop's state carries it: never its bytes. */
+  function noteOf(n) {
+    const { noteId, captureId, name, source, rect, picture } = n;
+    return { noteId, captureId, name, ...(source ? { source } : {}), rect, picture: picture.state === 'ready' ? { state: 'ready', sha256: picture.sha256, bytes: picture.bytes, w: picture.w, h: picture.h } : { state: picture.state } };
+  }
+
+  /**
+   * The picture of the element picked for a note: the visible tab, cropped to the element. Taken only while nothing
+   * moves: the element's rect and the screen before and after must agree within NOTE_STILL_PX, under the same
+   * selection, else the picture is expired and Loop asks for it again. A newer capture makes this one moot.
+   */
+  async function takeNote(tabId, docId) {
+    const at = snap;
+    if (!at?.pick?.rect || !at.viewport || !owner) return;
+    const ownerGen = owner.ownerGen;
+    const noteId = note && note.docId === docId && note.selGen === at.selGen ? note.noteId : uuid();
+    const mineNote = { noteId, captureId: uuid(), tabId, docId, selGen: at.selGen, name: at.pick.name, source: at.pick.source, rect: at.pick.rect, picture: { state: 'taking' }, data: null };
+    note = mineNote;
+    sendState();
+    const expire = () => { if (note === mineNote) { mineNote.picture = { state: 'expired' }; sendState(); } };
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const shot = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    const after = (await toPill(tabId, docId, ownerGen, { report: true }))?.state;
+    if (note !== mineNote) return;
+    const r = rectOf(after?.pick?.rect);
+    const moved = !r || ['x', 'y', 'w', 'h'].some((k) => Math.abs(r[k] - at.pick.rect[k]) > NOTE_STILL_PX)
+      || after.viewport?.w !== at.viewport.w || after.viewport?.h !== at.viewport.h || after.selGen !== at.selGen;
+    if (!shot || moved || !owns(tabId, docId)) { expire(); return; }
+    try {
+      const cut = await crop(shot, r, at.viewport);
+      if (!cut || note !== mineNote) { expire(); return; }
+      const { data, w, h } = cut;
+      if (data.length > NOTE_MAX) { expire(); return; }
+      const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      mineNote.data = data;
+      mineNote.picture = { state: 'ready', sha256, bytes: data.length, w, h };
+      sendState();
+    } catch { expire(); }
+  }
+
+  /** A chunk of the note's picture for Loop, base64; else why not. */
+  function noteChunk(m) {
+    if (!note || m.noteId !== note.noteId) return 'refused';
+    if (m.captureId !== note.captureId || note.picture.state !== 'ready') return 'stale';
+    const total = note.data.length;
+    if (!Number.isInteger(m.offset) || !Number.isInteger(m.length) || m.offset < 0 || m.offset >= total || m.length <= 0 || m.length > NOTE_CHUNK) return 'refused';
+    const part = note.data.subarray(m.offset, Math.min(total, m.offset + m.length));
+    let text = '';
+    for (let i = 0; i < part.length; i += 0x8000) text += String.fromCharCode(...part.subarray(i, i + 0x8000));
+    return { type: 'noteChunk', cmdId: m.cmdId, noteId: note.noteId, captureId: note.captureId, offset: m.offset, total, sha256: note.picture.sha256, data: btoa(text) };
+  }
+
   /** A pill's state, cut to what Loop's line shows. */
   function stateOf(s, tabId, docId, title, url) {
     return {
       // scheme://host[:port], default port dropped, host lowercase, IPv6 in brackets: as designer.sock names it.
-      origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200), mode: 'pick',
-      pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(s.pick.rect ? { rect: s.pick.rect } : {}) } : null,
+      origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200),
+      mode: MODES.includes(s.mode) ? s.mode : 'pick',
+      pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(rectOf(s.pick.rect) ? { rect: rectOf(s.pick.rect) } : {}),
+        ...(s.mode === 'insert' && PLACES.includes(s.pick.place) ? { place: s.pick.place } : {}) } : null,
+      // The pill's screen, for a note's picture alone: never sent to Loop.
+      viewport: rectOf({ x: 0, y: 0, ...s.viewport }),
       versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id).slice(0, 64), n: Number(v.n) })) : [],
       shownVariantId: s.shownVariantId ? String(s.shownVariantId).slice(0, 64) : null,
     };
