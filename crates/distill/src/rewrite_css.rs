@@ -207,9 +207,80 @@ pub fn rewrite_inline_css_rule(
     run_checks_for_rule(rule, &[], &matched_els, &empty_set, &empty_set, &inline_ctx, edits, skipped);
 }
 
-/// Extract simple class names (e.g. `grid-bg`) whose sole CSS overlay rule was
-/// deleted via `remove-empty-rule` and no other rule in the stylesheet (or any
-/// sibling stylesheet / `<style>` block passed in `other_css_sources`) references,
+/// Return the effective selector text for `rule` after applying `edits`:
+/// `None` if `rule` was deleted whole, the replacement text if its selector prelude
+/// was pruned (e.g. `.logoWrapper, .glowEffect` -> `.logoWrapper`), or its original selector.
+pub(crate) fn rule_selector_after_edits<'a>(
+    rule: &'a CssRuleSpan,
+    edits: &'a [SpanEdit],
+) -> Option<&'a str> {
+    if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+        return None;
+    }
+    if let Some(sel_edit) = edits
+        .iter()
+        .find(|e| e.start == rule.selector_start && e.end == rule.selector_end)
+    {
+        return Some(sel_edit.replacement.as_str());
+    }
+    Some(rule.selector.as_str())
+}
+
+pub(crate) fn is_non_painting_overlay_utility(tok: &str) -> bool {
+    matches!(
+        tok,
+        "absolute"
+            | "fixed"
+            | "inset-0"
+            | "pointer-events-none"
+            | "overflow-hidden"
+            | "select-none"
+            | "block"
+    ) || tok.starts_with("inset-")
+        || tok.starts_with("opacity-")
+        || tok.starts_with("z-")
+        || tok.starts_with("-z-")
+}
+
+pub(crate) fn inline_style_is_non_painting_overlay(style_raw: &str) -> bool {
+    let trimmed = style_raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let decls = crate::css_spans::parse_inline_decls_spanned(trimmed, 0);
+    if decls.is_empty() {
+        return false;
+    }
+    decls.iter().all(|d| {
+        matches!(
+            d.prop_lower.as_str(),
+            "opacity"
+                | "transform"
+                | "will-change"
+                | "position"
+                | "inset"
+                | "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "z-index"
+                | "pointer-events"
+                | "display"
+                | "animation"
+                | "animation-delay"
+                | "animation-duration"
+                | "animation-name"
+                | "transition"
+                | "user-select"
+                | "overflow"
+                | "visibility"
+        )
+    })
+}
+
+/// Extract simple class names (e.g. `grid-bg`, `glowEffect`) whose CSS overlay rule was
+/// deleted via `remove-empty-rule` and no remaining post-edit rule in the stylesheet
+/// (or any sibling stylesheet / `<style>` block passed in `other_css_sources`) references,
 /// so referencing HTML files can also delete now-empty decorative overlay elements.
 pub fn extract_deleted_overlay_classes(
     css_source: &str,
@@ -229,8 +300,8 @@ pub fn extract_deleted_overlay_classes(
                     // stylesheet or any sibling stylesheet loaded by the page still references `.cls`.
                     let dot_cls = format!(".{cls}");
                     let still_referenced = parsed.iter().any(|other| {
-                        !edit_covers_span(edits, other.rule_start, other.rule_end)
-                            && count_ident_occurrences(&other.selector, &dot_cls) > 0
+                        rule_selector_after_edits(other, edits)
+                            .is_some_and(|sel| count_ident_occurrences(sel, &dot_cls) > 0)
                     }) || other_css_sources
                         .iter()
                         .any(|s| count_ident_occurrences(s, &dot_cls) > 0);
@@ -298,6 +369,10 @@ pub fn rewrite_css_rules(
         }
     }
 
+    // Track dedicated glow-only orb classes whose base rules were removed whole so
+    // sibling `@media` / comma-grouped selector references can be pruned atomically
+    // after `revert_partial_dark_glow_state_series`.
+    let mut removed_orb_classes: Vec<(String, String, usize, usize)> = Vec::new();
     for rule in rules {
         let matched_els = match_rule_elements(ctx.docs, &rule.selector);
 
@@ -355,6 +430,7 @@ pub fn rewrite_css_rules(
             rule_edits,
             edits,
             skipped,
+            &mut removed_orb_classes,
         );
     }
 
@@ -363,6 +439,11 @@ pub fn rewrite_css_rules(
     // if any sibling state rule kept its shadow, revert the whole family's `dark-glow` edits.
     revert_partial_dark_glow_state_series(rules, ctx, edits, skipped);
     annotate_dark_glow_pair_details(rules, edits);
+
+    // Whole-element glow-only orb cleanup: prune dead orb class selectors from all
+    // sibling `@media` / responsive rules (trimming comma-grouped selectors like
+    // `.logoWrapper, .glowEffect` -> `.logoWrapper` or deleting dedicated rules).
+    cleanup_removed_orb_sibling_rules(rules, &removed_orb_classes, ctx, edits, skipped);
 
     // Dead-code cleanup passes across the stylesheet:
     // 1. Remove zero `box-shadow: 0 0 0 0 ...` left on the base of a hover transition (#20).
@@ -2306,6 +2387,625 @@ fn collapse_all_emptied_css_rules(
     }
 }
 
+/// Split a raw CSS selector prelude into top-level comma-separated branches,
+/// respecting CSS backslash escapes, `/* ... */` comments, `"..."`/`'...'` strings, `(...)`, and `[...]`.
+fn split_css_selector_branches(raw_sel: &str) -> Vec<&str> {
+    let mut branches = Vec::new();
+    let bytes = raw_sel.as_bytes();
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut in_comment = false;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 1;
+                if let Some(ch) = raw_sel[i..].chars().next() {
+                    i += ch.len_utf8();
+                }
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            i += 1;
+            if let Some(ch) = raw_sel[i..].chars().next() {
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_comment = true;
+            i += 2;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b',' if paren == 0 && bracket == 0 => {
+                branches.push(&raw_sel[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    branches.push(&raw_sel[start..]);
+    branches
+}
+
+fn strip_css_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(q) = in_quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                if let Some(ch) = s[i + 1..].chars().next() {
+                    out.push(ch);
+                    i += 1 + ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == q {
+                in_quote = None;
+            }
+            if let Some(ch) = s[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            out.push('\\');
+            if let Some(ch) = s[i + 1..].chars().next() {
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            in_quote = Some(bytes[i]);
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if let Some(ch) = s[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Returns `true` when `branch` strictly targets `.{cls}` as its sole subject class
+/// (e.g. `.glowEffect`, `.hero .glowEffect`, `.glowEffect:nth-child(2)`) and NEVER uses
+/// `.{cls}` as an ancestor/sibling combinator (`.glowEffect + .title`, `.glowEffect .child`),
+/// inside `:has(.glowEffect)`/`:not(.glowEffect)`, or compounded with another class.
+fn selector_branch_strictly_targets_class(branch: &str, cls: &str) -> bool {
+    let clean = strip_css_comments(branch);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let dot_cls = format!(".{cls}");
+    let (prefix, subject) = split_selector_prefix_and_subject(trimmed);
+    if count_ident_occurrences(prefix, &dot_cls) > 0 {
+        return false;
+    }
+    let subj = parse_compound_subject(subject);
+    if subj.classes.len() != 1 || subj.classes[0] != cls || !subj.ids.is_empty() {
+        return false;
+    }
+    // Reject if `.{cls}` only appeared inside a functional pseudo-class or attribute
+    // selector on the subject, or if a non-div/span tag precedes `.{cls}`.
+    let tag_part = subject
+        .split(['.', '#', ':', '['])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !tag_part.is_empty()
+        && !tag_part.eq_ignore_ascii_case("div")
+        && !tag_part.eq_ignore_ascii_case("span")
+        && tag_part != "*"
+    {
+        return false;
+    }
+    true
+}
+
+/// Verify that a sibling rule referencing a glow-only orb introduces NO paint
+/// outside what the currently selected glow rules (`ctx.allows(...)`) would
+/// themselves completely delete. Pure geometry/sizing/filter/animation/display
+/// sibling rules pass immediately; any non-glow paint (`border*`, `outline`,
+/// `color`, `background-color`, non-empty `content`) is rejected; and any
+/// `background`/`background-image`/`box-shadow`/`text-shadow` declaration must
+/// be completely removed by the selected rewrite checks (so unselected rules
+/// and non-removable radial artwork are never deleted).
+fn sibling_rule_paint_is_selected_removable(
+    other: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    matched_els: &[StaticElement<'_>],
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    let mut glow_paint_decls: Vec<&CssDeclSpan> = Vec::new();
+    for d in &other.decls {
+        let p = d.prop_lower.as_str();
+        let v = d.value_raw.trim();
+        if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
+            continue;
+        }
+        match p {
+            "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "outline"
+            | "color"
+            | "background-color" => return false,
+            "content" => {
+                if !matches!(v, "\"\"" | "''" | "normal") {
+                    return false;
+                }
+            }
+            "background" | "background-image" | "box-shadow" | "text-shadow" => {
+                glow_paint_decls.push(d);
+            }
+            _ => {}
+        }
+    }
+    if glow_paint_decls.is_empty() {
+        return true;
+    }
+
+    let mut sib_edits: Vec<SpanEdit> = Vec::new();
+    let mut sib_skipped: Vec<SkipRecord> = Vec::new();
+    if ctx.allows("dark-glow") {
+        check_rule_dark_glow(other, all_rules, matched_els, ctx, &mut sib_edits, &mut sib_skipped);
+    }
+    if ctx.allows("radial-halo") || ctx.allows("radial-spotlight-glow") {
+        check_rule_radial_glow(other, all_rules, matched_els, ctx, &mut sib_edits, &mut sib_skipped);
+    }
+
+    glow_paint_decls.iter().all(|d| {
+        sib_edits.iter().any(|e| {
+            e.replacement.is_empty() && e.start <= d.full_start && e.end >= d.full_end
+        })
+    })
+}
+
+fn doc_scripts_mention_class(docs: &[&StaticDocument], cls: &str) -> bool {
+    for doc in docs {
+        for script in doc.query_selector_all("script") {
+            if count_ident_occurrences(&script.direct_text(), cls) > 0 {
+                return true;
+            }
+            for (_, v) in script.attributes() {
+                if count_ident_occurrences(v, cls) > 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Extract class names toggled by inline `<script>` in `docs`:
+/// - `classList.toggle('cls', ...)` / `.toggleClass('cls', ...)` (first string arg)
+/// - `classList.replace('old', 'new')` (both string args)
+/// - `classList.add('cls', ...)` / `.addClass('cls')` paired with
+///   `classList.remove('cls', ...)` / `.removeClass('cls')` in the same document
+///   (excluding one-way scroll-reveal `classList.add('reveal')` that never removes).
+fn collect_doc_script_toggled_classes(docs: &[&StaticDocument]) -> HashSet<String> {
+    let mut toggled = HashSet::new();
+    let push_lit = |raw_arg: &str, dst: &mut HashSet<String>| {
+        if let Some(lit) = parse_js_constant_literal(raw_arg) {
+            for tok in lit.split_whitespace() {
+                if !tok.is_empty() && !matches!(tok, "true" | "false" | "null" | "undefined") {
+                    dst.insert(tok.to_string());
+                }
+            }
+        }
+    };
+    for doc in docs {
+        let mut added = HashSet::new();
+        let mut removed = HashSet::new();
+        for script in doc.query_selector_all("script") {
+            let js = script.direct_text();
+            if js.is_empty() {
+                continue;
+            }
+            for needle in ["classList.toggle(", ".toggleClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        if let Some(first) = split_commas_quoted(inner).into_iter().next() {
+                            push_lit(&first, &mut toggled);
+                        }
+                    }
+                }
+            }
+            for (idx, _) in js.match_indices("classList.replace(") {
+                if let Some(inner) =
+                    extract_balanced_paren_inner(&js[idx + "classList.replace(".len()..])
+                {
+                    for arg in split_commas_quoted(inner).into_iter().take(2) {
+                        push_lit(&arg, &mut toggled);
+                    }
+                }
+            }
+            for needle in ["classList.add(", ".addClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        for arg in split_commas_quoted(inner) {
+                            push_lit(&arg, &mut added);
+                        }
+                    }
+                }
+            }
+            for needle in ["classList.remove(", ".removeClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        for arg in split_commas_quoted(inner) {
+                            push_lit(&arg, &mut removed);
+                        }
+                    }
+                }
+            }
+        }
+        for cls in added.intersection(&removed) {
+            toggled.insert(cls.clone());
+        }
+    }
+    toggled
+}
+
+fn selector_mentions_any_class(selector: &str, classes: &HashSet<String>) -> bool {
+    if classes.is_empty() {
+        return false;
+    }
+    classes.iter().any(|c| {
+        let dot = format!(".{c}");
+        count_ident_occurrences(selector, &dot) > 0
+    })
+}
+
+/// Returns `true` when `branch` is an interactive-state or script-toggled dynamic rule
+/// that must refuse whole-element glow-orb removal:
+/// - carries any interactive/form state pseudo-class (`:hover`, `:focus`, `:focus-within`,
+///   `:focus-visible`, `:active`, `:checked`, `:disabled`, `:target`, etc.) anywhere in the branch,
+/// - references a script-toggled state class (`classList.toggle`/`replace`/paired `add`+`remove`), or
+/// - matches zero elements in the static page DOM (catching runtime/external-JS state classes
+///   such as `.card.is-dragging .orb`, `.panel.open .orb`, or `[data-active="true"] .orb`).
+fn branch_is_interactive_or_dynamic_state(
+    branch: &str,
+    toggled_classes: &HashSet<String>,
+    matched_els: &[StaticElement<'_>],
+    docs: &[&StaticDocument],
+) -> bool {
+    let clean = strip_css_comments(branch);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if strip_all_state_pseudos(trimmed) != trimmed {
+        return true;
+    }
+    if selector_mentions_any_class(trimmed, toggled_classes) {
+        return true;
+    }
+    let matches_any_orb = docs.iter().any(|d| {
+        let doc_ptr = *d as *const StaticDocument as usize;
+        let cand_ids: Vec<_> = matched_els
+            .iter()
+            .filter(|e| e.doc as *const StaticDocument as usize == doc_ptr)
+            .map(|e| e.id())
+            .collect();
+        !cand_ids.is_empty()
+            && d.matching_ids_quiet(trimmed, &cand_ids)
+                .is_some_and(|ids| !ids.is_empty())
+    });
+    if !matches_any_orb {
+        return true;
+    }
+    false
+}
+
+/// Verify every invariant required to remove a dedicated glow-only orb whole (its base
+/// rule, all sibling `@media` / responsive selector references, orphaned `@keyframes`,
+/// and its empty DOM `<div>`/`<span>`):
+/// 1. Base selector targets a single clean class `.{cls}`.
+/// 2. Every `.{cls}` element across `ctx.docs` is in `matched_els`, is an empty
+///    `<div>`/`<span>` with no functional attrs (`id`/`role`/`tabindex`/`on*`), no
+///    painting inline style, and no non-utility extra classes (1:1 with HTML cleanup).
+/// 3. No `<script>` in `ctx.docs` mentions `cls`.
+/// 4. No OTHER stylesheet (`ctx.stylesheet_rules` outside `all_rules` or `ctx.extra_sources`)
+///    references `.{cls}`.
+/// 5. Every sibling rule in `all_rules` referencing `.{cls}` has no nested `{` block,
+///    introduces no non-glow surface paint, and every branch mentioning `.{cls}` strictly
+///    targets `.{cls}` as its sole subject class (never combinators like `.{cls} + .title`).
+fn can_remove_dedicated_glow_orb_whole_with_siblings(
+    rule: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    matched_els: &[StaticElement<'_>],
+    ctx: &CssRewriteCtx<'_>,
+) -> Option<String> {
+    if !ctx.has_dom() || matched_els.is_empty() {
+        return None;
+    }
+    let cls = extract_trailing_single_class(&rule.selector)?;
+    let dot_cls = format!(".{cls}");
+
+    if doc_scripts_mention_class(ctx.docs, &cls) {
+        return None;
+    }
+    let toggled_classes = collect_doc_script_toggled_classes(ctx.docs);
+    if branch_is_interactive_or_dynamic_state(&rule.selector, &toggled_classes, matched_els, ctx.docs) {
+        return None;
+    }
+
+    let matched_keys: HashSet<(usize, _)> = matched_els
+        .iter()
+        .map(|e| (e.doc as *const StaticDocument as usize, e.id()))
+        .collect();
+
+    let mut total_cls_els = 0usize;
+    for doc in ctx.docs {
+        let doc_key = *doc as *const StaticDocument as usize;
+        for el in doc.query_selector_all(&dot_cls) {
+            total_cls_els += 1;
+            if !matched_keys.contains(&(doc_key, el.id())) {
+                return None;
+            }
+            let tag = el.tag_lower();
+            if !matches!(tag.as_str(), "div" | "span")
+                || !el.children().is_empty()
+                || !el.text_content().trim().is_empty()
+            {
+                return None;
+            }
+            let class_raw = el.class_name();
+            if class_raw.contains('{') {
+                return None;
+            }
+            let has_functional_attr = el.get_attribute("id").is_some()
+                || el.get_attribute("role").is_some()
+                || el.get_attribute("tabindex").is_some()
+                || el
+                    .attributes()
+                    .any(|(k, _)| k.to_ascii_lowercase().starts_with("on"));
+            if has_functional_attr {
+                return None;
+            }
+            let other_classes_ok = class_raw
+                .split_whitespace()
+                .filter(|&c| c != cls.as_str())
+                .all(is_non_painting_overlay_utility);
+            if !other_classes_ok {
+                return None;
+            }
+            if let Some(style_val) = el.get_attribute("style") {
+                if !inline_style_is_non_painting_overlay(style_val) {
+                    return None;
+                }
+            }
+        }
+    }
+    if total_cls_els == 0 {
+        return None;
+    }
+
+    // Refuse if any OTHER stylesheet (`ctx.stylesheet_rules` outside `all_rules`,
+    // or sibling stylesheets / `<style>` blocks in `ctx.extra_sources`) references `.{cls}`.
+    let referenced_in_other_stylesheet = ctx.stylesheet_rules.iter().any(|other| {
+        !rule_matches_in_slice(other, all_rules)
+            && count_ident_occurrences(&other.selector, &dot_cls) > 0
+    }) || ctx
+        .extra_sources
+        .iter()
+        .any(|s| count_ident_occurrences(s, &dot_cls) > 0);
+    if referenced_in_other_stylesheet {
+        return None;
+    }
+
+    // Verify every sibling rule in `all_rules` referencing `.{cls}` can be cleanly pruned.
+    for other in all_rules {
+        if other.rule_start == rule.rule_start && other.rule_end == rule.rule_end {
+            continue;
+        }
+        if count_ident_occurrences(&other.selector, &dot_cls) == 0 {
+            continue;
+        }
+        let other_has_nested = other.block_open + 1 < other.block_close
+            && other.block_close <= ctx.file_source.len()
+            && ctx.file_source[other.block_open + 1..other.block_close].contains('{');
+        if other_has_nested {
+            return None;
+        }
+        if !sibling_rule_paint_is_selected_removable(other, all_rules, matched_els, ctx) {
+            return None;
+        }
+        if other.selector_end > ctx.file_source.len() || other.selector_start >= other.selector_end {
+            return None;
+        }
+        let raw_sel = &ctx.file_source[other.selector_start..other.selector_end];
+        let branches = split_css_selector_branches(raw_sel);
+        let mut saw_cls_branch = false;
+        for branch in branches {
+            if count_ident_occurrences(branch, &dot_cls) > 0 {
+                saw_cls_branch = true;
+                if !selector_branch_strictly_targets_class(branch, &cls)
+                    || branch_is_interactive_or_dynamic_state(branch, &toggled_classes, matched_els, ctx.docs)
+                {
+                    return None;
+                }
+            }
+        }
+        if !saw_cls_branch {
+            return None;
+        }
+    }
+
+    Some(cls)
+}
+
+/// Prune dead orb class selectors from all sibling rules in `rules` (including all
+/// `@media` / `@supports` blocks): deletes dedicated rules whole and trims dead
+/// branches from comma-grouped selector lists (e.g. `.logoWrapper,\n  .glowEffect` -> `.logoWrapper`).
+fn cleanup_removed_orb_sibling_rules(
+    rules: &[CssRuleSpan],
+    removed_orb_classes: &[(String, String, usize, usize)],
+    ctx: &CssRewriteCtx<'_>,
+    edits: &mut Vec<SpanEdit>,
+    skipped: &mut Vec<SkipRecord>,
+) {
+    // Only process orb classes whose base rule deletion survived `revert_partial_dark_glow_state_series`.
+    let active_orbs: Vec<(&str, &str)> = removed_orb_classes
+        .iter()
+        .filter(|(_, _, base_start, base_end)| edit_covers_span(edits, *base_start, *base_end))
+        .map(|(cls, rule_id, _, _)| (cls.as_str(), rule_id.as_str()))
+        .collect();
+    if active_orbs.is_empty() {
+        return;
+    }
+
+    for rule in rules {
+        if edit_covers_span(edits, rule.rule_start, rule.rule_end) {
+            continue;
+        }
+        if rule.selector_end > ctx.file_source.len() || rule.selector_start >= rule.selector_end {
+            continue;
+        }
+        let matching_orb = active_orbs.iter().find(|(cls, _)| {
+            let dot_cls = format!(".{cls}");
+            count_ident_occurrences(&rule.selector, &dot_cls) > 0
+        });
+        let Some(&(first_cls, primary_rule_id)) = matching_orb else {
+            continue;
+        };
+
+        let raw_sel = &ctx.file_source[rule.selector_start..rule.selector_end];
+        let branches = split_css_selector_branches(raw_sel);
+        let mut kept: Vec<&str> = Vec::new();
+        let mut removed_any: Vec<&str> = Vec::new();
+        for branch in branches {
+            let removed_by = active_orbs.iter().find(|(cls, _)| {
+                let dot_cls = format!(".{cls}");
+                count_ident_occurrences(branch, &dot_cls) > 0
+                    && selector_branch_strictly_targets_class(branch, cls)
+            });
+            if let Some(&(cls, _)) = removed_by {
+                if !removed_any.contains(&cls) {
+                    removed_any.push(cls);
+                }
+            } else {
+                let trimmed = branch.trim();
+                if !trimmed.is_empty() {
+                    kept.push(trimmed);
+                }
+            }
+        }
+        if removed_any.is_empty() {
+            continue;
+        }
+
+        let rule_line = line_of_offset(ctx.file_source, rule.rule_start);
+        if kept.is_empty() {
+            // Every selector branch in this rule targeted a removed orb class: delete whole rule.
+            edits.retain(|e| !(e.start >= rule.rule_start && e.end <= rule.rule_end));
+            skipped.retain(|s| !(s.line == rule_line && s.snippet == rule.selector));
+            let (start, end) =
+                expand_css_rule_deletion(ctx.file_source, rule.rule_start, rule.rule_end);
+            edits.push(SpanEdit {
+                start,
+                end,
+                replacement: String::new(),
+                rule: primary_rule_id.to_string(),
+                line: rule_line,
+                action: "remove-empty-rule".to_string(),
+                detail: format!(
+                    "remove dead responsive/sibling rule `{}` for removed glow-only orb `.{first_cls}`",
+                    rule.selector
+                ),
+            });
+        } else {
+            // Comma-grouped rule (e.g. `.logoWrapper,\n  .glowEffect`): prune only the dead orb selector(s).
+            let line_start = ctx.file_source[..rule.selector_start]
+                .rfind('\n')
+                .map_or(0, |p| p + 1);
+            let indent = &ctx.file_source[line_start..rule.selector_start];
+            let indent_ws: String = indent
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let sep = if raw_sel.contains('\n') {
+                format!(",\n{indent_ws}")
+            } else {
+                ", ".to_string()
+            };
+            let replacement = kept.join(&sep);
+            if replacement != raw_sel {
+                edits.push(SpanEdit {
+                    start: rule.selector_start,
+                    end: rule.selector_end,
+                    replacement,
+                    rule: primary_rule_id.to_string(),
+                    line: rule_line,
+                    action: "remove-dead-orb-selector".to_string(),
+                    detail: format!(
+                        "remove dead glow-only selector `.{}` from `{}`",
+                        removed_any.join("`, `."),
+                        rule.selector
+                    ),
+                });
+            }
+        }
+    }
+}
+
 fn collapse_dead_css_rule(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -2313,9 +3013,21 @@ fn collapse_dead_css_rule(
     rule_edits: Vec<SpanEdit>,
     out: &mut Vec<SpanEdit>,
 ) {
-    collapse_dead_css_rule_inner(rule, None, matched_els, file_source, &[], rule_edits, out, None);
+    collapse_dead_css_rule_inner(
+        rule,
+        None,
+        matched_els,
+        file_source,
+        &[],
+        None,
+        rule_edits,
+        out,
+        None,
+        None,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collapse_dead_css_rule_with_context(
     rule: &CssRuleSpan,
     all_rules: &[CssRuleSpan],
@@ -2324,6 +3036,7 @@ fn collapse_dead_css_rule_with_context(
     rule_edits: Vec<SpanEdit>,
     out: &mut Vec<SpanEdit>,
     skipped: &mut Vec<SkipRecord>,
+    removed_orb_classes: &mut Vec<(String, String, usize, usize)>,
 ) {
     collapse_dead_css_rule_inner(
         rule,
@@ -2331,9 +3044,11 @@ fn collapse_dead_css_rule_with_context(
         matched_els,
         ctx.file_source,
         ctx.stylesheet_rules,
+        Some(ctx),
         rule_edits,
         out,
         Some(skipped),
+        Some(removed_orb_classes),
     );
 }
 
@@ -2344,9 +3059,11 @@ fn collapse_dead_css_rule_inner(
     matched_els: &[StaticElement<'_>],
     file_source: &str,
     stylesheet_rules: &[CssRuleSpan],
+    ctx_opt: Option<&CssRewriteCtx<'_>>,
     rule_edits: Vec<SpanEdit>,
     out: &mut Vec<SpanEdit>,
     skipped: Option<&mut Vec<SkipRecord>>,
+    removed_orb_classes: Option<&mut Vec<(String, String, usize, usize)>>,
 ) {
     if rule_edits.is_empty() {
         return;
@@ -2537,11 +3254,33 @@ fn collapse_dead_css_rule_inner(
         && (has_filter_blur || has_animation || has_other_css_rules);
 
     if is_dedicated_glow_orb_shell {
-        let can_remove_whole_orb = !has_nested_block
+        let base_is_interactive_or_dynamic =
+            strip_all_state_pseudos(rule.selector.trim()) != rule.selector.trim()
+                || ctx_opt.is_some_and(|ctx| {
+                    let toggled = collect_doc_script_toggled_classes(ctx.docs);
+                    selector_mentions_any_class(&rule.selector, &toggled)
+                });
+        let can_remove_no_siblings = !has_nested_block
             && !has_remaining_paint
+            && !base_is_interactive_or_dynamic
             && all_matched_empty_boxes
             && !has_other_css_rules;
-        if can_remove_whole_orb {
+        let removable_with_siblings_cls = if !can_remove_no_siblings
+            && !has_nested_block
+            && !has_remaining_paint
+            && !base_is_interactive_or_dynamic
+            && all_matched_empty_boxes
+        {
+            match (all_rules, ctx_opt) {
+                (Some(all), Some(ctx)) => {
+                    can_remove_dedicated_glow_orb_whole_with_siblings(rule, all, matched_els, ctx)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if can_remove_no_siblings || removable_with_siblings_cls.is_some() {
             let primary = &rule_edits[0];
             let (start, end) =
                 expand_css_rule_deletion(file_source, rule.rule_start, rule.rule_end);
@@ -2554,6 +3293,9 @@ fn collapse_dead_css_rule_inner(
                 action: "remove-empty-rule".to_string(),
                 detail: format!("{} (removed emptied rule {})", primary.detail, rule.selector),
             });
+            if let (Some(cls), Some(orb_vec)) = (removable_with_siblings_cls, removed_orb_classes) {
+                orb_vec.push((cls, primary.rule.clone(), rule.rule_start, rule.rule_end));
+            }
         } else if let Some(skip_vec) = skipped {
             let mut seen_rules: HashSet<String> = HashSet::new();
             let line = line_of_offset(file_source, rule.rule_start);

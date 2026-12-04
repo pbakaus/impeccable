@@ -3866,8 +3866,9 @@ body { background: #050811; color: #f8fafc; }
 
         // (b) R3 Diff 3 (AHMADMUGHAL322/CryptoPulseNextJs Hero.module.css): a dedicated glow-only
         //     element (`.glowEffect` with `filter: blur(30px)`, `animation: pulse`, and responsive
-        //     `@media` sizing rules `.logoWrapper, .glowEffect`) must NOT lose its paint while
-        //     leaving behind an invisible blurred pulsing shell and orphaned `@media` sizing.
+        //     `@media` sizing rules `.logoWrapper, .glowEffect`) is removed whole when all paint
+        //     is stripped and the DOM element is cleanly removable, and skipped when only part of
+        //     its paint can be removed (e.g. `--rule dark-glow` alone).
         let orb_with_media_html = r#"<!doctype html><html><head><style>
 body { background: #090d16; color: #f8fafc; }
 .glowEffect {
@@ -3895,16 +3896,44 @@ body { background: #090d16; color: #f8fafc; }
     height: 250px;
   }
 }
-</style></head><body><div class="logoWrapper"><div class="glowEffect"></div></div></body></html>"#;
+</style></head><body><div class="imageContent"><div class="logoWrapper"></div><div class="glowEffect"></div></div></body></html>"#;
         let (orb_out, orb_res) = process_source(orb_with_media_html, "hero-orb.html", "html", Some(&glow_and_radial));
         assert!(
-            !orb_res.changed,
-            "dedicated glow-only element with @media sizing must be skipped instead of leaving a paintless animated/blurred shell: {orb_out}"
+            orb_res.changed,
+            "cleanly removable dedicated glow-only element should be removed whole (skipped={:?}): {orb_out}",
+            orb_res.skipped
         );
         assert!(
-            orb_res.skipped.iter().any(|s| s.reason.contains("dedicated glow-only element")),
-            "expected dedicated glow-only element skip reason: {:?}",
-            orb_res.skipped
+            !orb_out.contains("glowEffect") && !orb_out.contains("@keyframes pulse"),
+            "whole-element removal must remove rule, @keyframes pulse, @media selector, and div: {orb_out}"
+        );
+        assert!(
+            orb_out.contains(".logoWrapper {\n    width: 250px;"),
+            "surviving .logoWrapper @media sizing rule must remain intact: {orb_out}"
+        );
+        let dark_glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+        let (orb_partial_out, orb_partial_res) =
+            process_source(orb_with_media_html, "hero-orb-partial.html", "html", Some(&dark_glow_only));
+        assert!(
+            !orb_partial_res.changed,
+            "partial dark-glow-only run with remaining radial-gradient must still skip: {orb_partial_out}"
+        );
+        assert!(
+            orb_partial_res.skipped.iter().any(|s| s.reason.contains("dedicated glow-only element")),
+            "expected dedicated glow-only element skip reason on partial filter: {:?}",
+            orb_partial_res.skipped
+        );
+        // When nested inside `.logoWrapper`, `dark-glow` is waived by the brand/logo guard,
+        // leaving `box-shadow` intact -> whole-orb guard must still skip cleanly (no half-stripped orb).
+        let orb_in_logo_html = orb_with_media_html.replace(
+            "<div class=\"logoWrapper\"></div><div class=\"glowEffect\"></div>",
+            "<div class=\"logoWrapper\"><div class=\"glowEffect\"></div></div>",
+        );
+        let (_, orb_in_logo_res) =
+            process_source(&orb_in_logo_html, "hero-orb-logo.html", "html", Some(&glow_and_radial));
+        assert!(
+            !orb_in_logo_res.changed,
+            "orb whose box-shadow is waived by brand/logo guard must still skip cleanly"
         );
 
         // (c) R3 Diff 19: an orphan custom-property cleanup inside `@media` MUST collapse
@@ -4699,6 +4728,407 @@ body { background: #090d16; }
         assert!(
             !qc_res.changed,
             "quoted commas inside :is(.host[data-tags=\"a,b\"]) must keep switched layer protected: {qc_out}"
+        );
+    }
+
+    #[test]
+    fn glow_only_whole_element_removal_cleans_rule_media_keyframes_and_dom() {
+        let glow_and_radial: HashSet<String> = [
+            "dark-glow".to_string(),
+            "radial-halo".to_string(),
+            "radial-spotlight-glow".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1. Full 5-`@media` Hero.module.css reproduction in single-file HTML:
+        //    base `.glowEffect`, `@keyframes pulse`, `.glowEffect` in all 5 `@media` blocks,
+        //    and `<div class="glowEffect"></div>` are all cleanly removed while `.logoWrapper`
+        //    survives in all 5 `@media` blocks.
+        let five_media_css = r#"body { background: #090d16; color: #f8fafc; }
+.logoWrapper { position: relative; width: 400px; height: 400px; }
+.glowEffect {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 400px;
+  height: 400px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 104, 223, 0.4) 0%, rgba(0, 246, 255, 0.2) 50%, transparent 70%);
+  filter: blur(30px);
+  z-index: -1;
+  animation: pulse 6s infinite ease-in-out;
+  box-shadow: 0 0 80px rgba(91, 104, 223, 0.5);
+}
+@keyframes pulse {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.7; }
+  50% { transform: translate(-50%, -50%) scale(1.2); opacity: 0.4; }
+}
+@media (max-width: 1200px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 350px;
+    height: 350px;
+  }
+}
+@media (max-width: 992px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 300px;
+    height: 300px;
+  }
+}
+@media (max-width: 576px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 250px;
+    height: 250px;
+  }
+}
+@media (max-width: 480px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 220px;
+    height: 220px;
+  }
+}
+@media (max-width: 380px) {
+  .logoWrapper,
+  .glowEffect {
+    width: 200px;
+    height: 200px;
+  }
+}
+"#;
+        let five_media_html = format!(
+            "<!doctype html><html><head><style>\n{five_media_css}</style></head><body>\n  <div class=\"imageContent\">\n    <div class=\"logoWrapper\"><span>Logo</span></div>\n    <div class=\"glowEffect\"></div>\n  </div>\n</body></html>"
+        );
+        let (out1, res1) =
+            process_source(&five_media_html, "hero-5media.html", "html", Some(&glow_and_radial));
+        assert!(res1.changed, "5-media glowEffect must be removed whole");
+        assert!(
+            !out1.contains("glowEffect"),
+            "every trace of .glowEffect (rule, 5 @media selectors, and div) must be gone: {out1}"
+        );
+        assert!(
+            !out1.contains("@keyframes pulse"),
+            "orphaned @keyframes pulse must be deleted: {out1}"
+        );
+        for sz in ["350px", "300px", "250px", "220px", "200px"] {
+            assert!(
+                out1.contains(&format!("  .logoWrapper {{\n    width: {sz};")),
+                "expected clean surviving .logoWrapper rule at {sz}: {out1}"
+            );
+        }
+
+        // 2. Cross-file linked `.css` + `index.html`: removes base rule, all 5 `@media` selectors,
+        //    `@keyframes pulse` in `hero.css` AND deletes `<div class="glowEffect"></div>` in `index.html`.
+        let dir = std::env::temp_dir().join(format!("distill-glow-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let css_path = dir.join("hero.css");
+        let html_path = dir.join("index.html");
+        std::fs::write(&css_path, five_media_css).unwrap();
+        std::fs::write(
+            &html_path,
+            "<!doctype html><html><head><link rel=\"stylesheet\" href=\"hero.css\"></head><body>\n  <div class=\"imageContent\">\n    <div class=\"logoWrapper\"><span>Logo</span></div>\n    <div class=\"glowEffect\"></div>\n  </div>\n</body></html>\n",
+        )
+        .unwrap();
+        let outcome = execute(&DistillOptions {
+            paths: vec![dir.clone()],
+            write: true,
+            rules: Some(glow_and_radial.clone()),
+            json: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(outcome.summary.total_edits > 0, "expected cross-file glow-orb edits");
+        let new_css = std::fs::read_to_string(&css_path).unwrap();
+        let new_html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(
+            !new_css.contains("glowEffect") && !new_css.contains("@keyframes pulse"),
+            "linked hero.css must remove .glowEffect, 5 @media selectors, and @keyframes pulse: {new_css}"
+        );
+        assert!(
+            !new_html.contains("glowEffect"),
+            "referencing index.html must delete <div class=\"glowEffect\"></div>: {new_html}"
+        );
+        assert!(
+            new_html.contains("logoWrapper") && new_css.contains(".logoWrapper"),
+            "surviving .logoWrapper markup and rules must remain intact"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 3. Dedicated single-selector `@media` rule + leading/middle/single-line comma selectors:
+        let multi_pos_html = r#"<!doctype html><html><head><style>
+body { background: #090d16; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 104, 223, 0.4), transparent 70%);
+  filter: blur(24px);
+}
+@media (max-width: 900px) {
+  .orb {
+    width: 180px;
+    height: 180px;
+  }
+}
+@media (max-width: 600px) {
+  .orb, .card {
+    opacity: 0.8;
+  }
+  .a,
+  .orb,
+  .b {
+    transform: scale(0.9);
+  }
+}
+</style></head><body><div class="orb"></div><div class="card">hi</div><div class="a">a</div><div class="b">b</div></body></html>"#;
+        let (out3, res3) =
+            process_source(multi_pos_html, "orb-multi.html", "html", Some(&glow_and_radial));
+        assert!(res3.changed && !out3.contains(".orb") && !out3.contains("class=\"orb\""), "orb must be fully removed: {out3}");
+        assert!(!out3.contains("@media (max-width: 900px)"), "emptied @media (max-width: 900px) must collapse: {out3}");
+        assert!(out3.contains("  .card {\n    opacity: 0.8;"), "leading comma trim must leave .card cleanly: {out3}");
+        assert!(out3.contains("  .a,\n  .b {\n    transform: scale(0.9);"), "middle comma trim must leave .a, .b cleanly: {out3}");
+
+        // 4. Refusal / safety guards — MUST STILL SKIP cleanly (zero ghosts):
+        // (a) Functional `id` attribute on DOM element.
+        let id_orb = five_media_html.replace(
+            "<div class=\"glowEffect\"></div>",
+            "<div id=\"hero-glow\" class=\"glowEffect\"></div>",
+        );
+        let (_, r_id) = process_source(&id_orb, "orb-id.html", "html", Some(&glow_and_radial));
+        assert!(!r_id.changed, "orb with functional id attribute must skip whole-element removal");
+
+        // (b) Non-utility extra class on DOM element (e.g. `bgElement` + `parallax`).
+        let extra_cls_orb = five_media_html.replace(
+            "<div class=\"glowEffect\"></div>",
+            "<div class=\"bgElement glowEffect parallax\"></div>",
+        );
+        let (_, r_cls) =
+            process_source(&extra_cls_orb, "orb-extra-cls.html", "html", Some(&glow_and_radial));
+        assert!(!r_cls.changed, "orb with non-utility extra class must skip whole-element removal");
+
+        // (c) Inline `<script>` referencing class name.
+        let script_orb = five_media_html.replace(
+            "</body>",
+            "<script>document.querySelector('.glowEffect').style.opacity = '0.5';</script></body>",
+        );
+        let (_, r_js) =
+            process_source(&script_orb, "orb-script.html", "html", Some(&glow_and_radial));
+        assert!(!r_js.changed, "orb referenced in <script> must skip whole-element removal");
+
+        // (d) Sibling combinator rule `.glowEffect + .title` (deleting div would break layout!).
+        let comb_orb = five_media_html.replace(
+            "@media (max-width: 380px)",
+            ".glowEffect + .logoWrapper { margin-top: 2rem; }\n@media (max-width: 380px)",
+        );
+        let (_, r_comb) =
+            process_source(&comb_orb, "orb-comb.html", "html", Some(&glow_and_radial));
+        assert!(!r_comb.changed, "orb used in sibling combinator rule must skip whole-element removal");
+
+        // (e) Non-glow paint in sibling `@media` rule (`border: 1px solid #ccc`).
+        let paint_orb = five_media_html.replace(
+            "@media (max-width: 380px)",
+            "@media (prefers-color-scheme: light) { .glowEffect { border: 1px solid #ccc; } }\n@media (max-width: 380px)",
+        );
+        let (_, r_paint) =
+            process_source(&paint_orb, "orb-paint.html", "html", Some(&glow_and_radial));
+        assert!(!r_paint.changed, "orb with non-glow paint in sibling rule must skip whole-element removal");
+
+        // (f) Another linked stylesheet also references `.glowEffect`.
+        let dir2 = std::env::temp_dir().join(format!("distill-glow-other-css-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        let _ = std::fs::create_dir_all(&dir2);
+        std::fs::write(dir2.join("hero.css"), five_media_css).unwrap();
+        std::fs::write(dir2.join("extra.css"), ".glowEffect { opacity: 0.4; }\n").unwrap();
+        std::fs::write(
+            dir2.join("index.html"),
+            "<!doctype html><html><head><link rel=\"stylesheet\" href=\"hero.css\"><link rel=\"stylesheet\" href=\"extra.css\"></head><body><div class=\"logoWrapper\"></div><div class=\"glowEffect\"></div></body></html>\n",
+        )
+        .unwrap();
+        let outcome2 = execute(&DistillOptions {
+            paths: vec![dir2.clone()],
+            write: true,
+            rules: Some(glow_and_radial.clone()),
+            json: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            outcome2.summary.total_edits, 0,
+            "orb referenced in another linked stylesheet must skip whole-element removal"
+        );
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        // (g) Greptile PR #1857 P1: unselected rule in sibling `@media` (`box-shadow` when only
+        //     `radial-spotlight-glow` is selected) must refuse whole-orb removal.
+        let radial_only: HashSet<String> = ["radial-spotlight-glow".to_string()].into_iter().collect();
+        let unselected_shadow_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .orb {
+    box-shadow: 0 0 60px rgba(56, 189, 248, 0.6);
+  }
+}
+</style></head><body><div class="orb"></div></body></html>"#;
+        let (_, r_unsel) =
+            process_source(unselected_shadow_html, "orb-unsel.html", "html", Some(&radial_only));
+        assert!(
+            !r_unsel.changed,
+            "sibling @media box-shadow must block whole-orb removal when dark-glow is not selected"
+        );
+
+        // (h) Greptile PR #1857 P1: non-removable radial artwork in sibling `@media` (rich opaque
+        //     multi-stop sphere preserved by `check_rule_radial_glow`) must refuse whole-orb removal.
+        let artwork_sibling_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .orb {
+    background: radial-gradient(circle at 30% 30%, #fde68a 0%, #f59e0b 45%, #78350f 100%);
+  }
+}
+</style></head><body><div class="orb"></div></body></html>"#;
+        let (_, r_art) =
+            process_source(artwork_sibling_html, "orb-art.html", "html", Some(&glow_and_radial));
+        assert!(
+            !r_art.changed,
+            "rich opaque radial-gradient artwork in sibling @media must block whole-orb removal"
+        );
+
+        // (i) Greptile PR #1857 P2: escaped comma in comma-grouped sibling selector (`.card\,wide, .orb`)
+        //     must NOT split on `\,` — surviving selector must remain `.card\,wide`.
+        let escaped_comma_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .card\,wide, .orb {
+    width: 200px;
+  }
+}
+</style></head><body><div class="card,wide">hi</div><div class="orb"></div></body></html>"#;
+        let (esc_out, r_esc) =
+            process_source(escaped_comma_html, "orb-esc.html", "html", Some(&glow_and_radial));
+        assert!(r_esc.changed, "orb with escaped-comma sibling should still be cleanly removed");
+        assert!(
+            esc_out.contains(".card\\,wide {"),
+            "escaped comma in surviving selector must stay intact without inserting space: {esc_out}"
+        );
+        assert!(
+            !esc_out.contains(".card\\, wide"),
+            "escaped comma must never be split into descendant selector: {esc_out}"
+        );
+
+        // (j) Interactive-state refusal: sibling `:hover`/`:focus`/`:active` rule on the orb
+        //     or an ancestor (like Case 7 `.s404-char-2:hover .s404-zero-glow`) must refuse removal.
+        let hover_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage:hover .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage"><div class="zero-glow"></div><span>0</span></div></body></html>"#;
+        let (_, r_hover) =
+            process_source(hover_orb_html, "orb-hover.html", "html", Some(&glow_and_radial));
+        assert!(
+            !r_hover.changed,
+            "orb with ancestor :hover interactive sibling rule must refuse whole-element removal"
+        );
+
+        // (k) Interactive-state refusal: script-toggled state class on an ancestor (both when
+        //     initially present in DOM and toggled via `classList.toggle`, and when absent from
+        //     static DOM like `.card.is-dragging .zero-glow` toggled by inline or external JS).
+        let script_state_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage.is-active .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage is-active"><div class="zero-glow"></div><span>0</span></div><script>document.querySelector('.stage').classList.toggle('is-active');</script></body></html>"#;
+        let (_, r_script_state) = process_source(
+            script_state_orb_html,
+            "orb-script-state.html",
+            "html",
+            Some(&glow_and_radial),
+        );
+        assert!(
+            !r_script_state.changed,
+            "orb with script-toggled ancestor state class must refuse whole-element removal"
+        );
+
+        let dynamic_unmatched_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage.is-dragging .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage"><div class="zero-glow"></div><span>0</span></div></body></html>"#;
+        let (_, r_dyn) = process_source(
+            dynamic_unmatched_orb_html,
+            "orb-dyn-state.html",
+            "html",
+            Some(&glow_and_radial),
+        );
+        assert!(
+            !r_dyn.changed,
+            "orb with runtime-only ancestor state class (.is-dragging) must refuse whole-element removal"
         );
     }
 }
