@@ -202,9 +202,26 @@ fn offer(io: &mut Io, question: &str, yes: (&str, &str), later: &str) -> bool {
 /// agent's other servers are never touched. A sign-in to a service other than production
 /// or staging (a local rehearsal) adds none and says nothing: agents never point at it.
 pub(crate) fn add_mcp(io: &mut Io) {
-    if !crate::loop_connect::known_account(io) {
-        return;
+    // The tools serve the account just signed in to, never the one Loop happens to use.
+    let Some(service) = signed_in_service(&io.env) else { return };
+    let before = io.env.insert(ACCOUNT_VAR.into(), service);
+    if crate::loop_connect::known_account(io) {
+        connect_mcp_and_say(io);
     }
+    match before {
+        Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),
+        None => io.env.remove(ACCOUNT_VAR),
+    };
+}
+
+const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
+
+/// The service a sign-in from this environment goes to: `IMPECCABLE_ACCOUNT_URL`, else production.
+fn signed_in_service(env: &std::collections::HashMap<String, String>) -> Option<String> {
+    impeccable_account::config::Account::from_env(env).ok().map(|a| a.issuer)
+}
+
+fn connect_mcp_and_say(io: &mut Io) {
     let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
     match connected {
         Ok(text) => io.err(&text),
@@ -338,6 +355,19 @@ mod tests {
                 "{flags:?} {terminal} {ci}"
             );
         }
+    }
+
+    // Catches (#1859 review): login signing in to production while the tools it adds
+    // follow the staging service Loop uses.
+    #[test]
+    fn the_tools_serve_the_service_signed_in_to() {
+        let env = |url: Option<&str>| {
+            let mut e: std::collections::HashMap<String, String> = [("HOME".to_string(), "/tmp/h".to_string())].into();
+            if let Some(u) = url { e.insert(ACCOUNT_VAR.into(), u.into()); }
+            e
+        };
+        assert_eq!(signed_in_service(&env(None)).as_deref(), Some(impeccable_account::config::DEFAULT_ACCOUNT_URL));
+        assert_eq!(signed_in_service(&env(Some("https://api.staging.impeccable.style"))).as_deref(), Some("https://api.staging.impeccable.style"));
     }
 
     // Catches the MCP step's rerun hint shown when there is no agent to connect.
