@@ -29,6 +29,8 @@ impl Box {
         fs::create_dir_all(root.join("bin")).unwrap();
         let mut env = HashMap::new();
         env.insert("HOME".into(), root.join("home").display().to_string());
+        // The binary refuses any agent configuration under the real home (its test guard).
+        env.insert("IMPECCABLE_TEST_REAL_HOME".into(), std::env::var("HOME").unwrap_or_default());
         env.insert(
             "IMPECCABLE_HOME".into(),
             root.join("home/.impeccable").display().to_string(),
@@ -179,6 +181,17 @@ fn connect_refuses_plainly_without_loop() {
         !b.home().join(".claude/settings.json").exists(),
         "nothing written"
     );
+}
+
+#[test]
+fn the_binary_refuses_agent_configuration_under_the_real_home() {
+    // Catches (4 Dec): a test whose agent configuration resolves under the person's own home.
+    let mut b = Box::new("guard");
+    b.env.insert("IMPECCABLE_TEST_REAL_HOME".into(), b.home().display().to_string());
+    let out = b.run(&["loop", "connect", "--mcp-only"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("test guard"), "{}", text(&out));
+    assert!(!b.home().join(".claude.json").exists(), "nothing written");
 }
 
 #[test]
