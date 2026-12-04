@@ -146,8 +146,8 @@ fn form_encode(s: &str) -> String {
 /// The roll request. It carries no key: the URL holds only the scope, the
 /// round and the filters, and `deal` (the roll's random deal value,
 /// `Ledger::deal`) travels in a header, for the server to deal from and keep
-/// nothing of.
-fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, deal: Option<&str>, mode: Option<&str>, grain: Option<&str>, platform: Option<&str>, reroll: usize, settled: bool) -> Option<Value> {
+/// nothing of. `deal` is asked only once the request is certain to be made.
+fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, deal: impl FnOnce() -> Option<String>, mode: Option<&str>, grain: Option<&str>, platform: Option<&str>, reroll: usize, settled: bool) -> Option<Value> {
     let mut params = vec![("scope", scope.to_string()), ("reroll", reroll.to_string())];
     if let Some(m) = mode {
         params.push(("mode", m.to_string()));
@@ -166,8 +166,8 @@ fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, deal: O
         return None;
     }
     let mut req = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &telemetry::client_header(env, cwd));
-    if let Some(d) = deal.filter(|d| telemetry::valid_hex32(d)) {
-        req = req.set(telemetry::DEAL_HEADER, d);
+    if let Some(d) = deal().filter(|d| telemetry::valid_hex32(d)) {
+        req = req.set(telemetry::DEAL_HEADER, &d);
     }
     let res = req.call().ok()?;
     if res.status() < 200 || res.status() >= 300 {
@@ -206,7 +206,8 @@ enum PingOutcome {
 /// the round for `--from <key>` (the `--reroll` round, else the latest), that
 /// record fills `reroll` and the dealt catalog ids, a `chosenId` outside
 /// them is dropped (the kind still goes), and a round whose report was
-/// already sent (by the decision page or an earlier run) sends nothing. With
+/// already sent or is being sent (by the decision page or another run) sends
+/// nothing: the round is claimed under the ledger lock before the send. With
 /// no record there is no dealt list, so no `chosenId` goes either. The key
 /// only finds the ledger round; it is never sent.
 fn ping_chosen(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &PingArgs) -> PingOutcome {
@@ -241,7 +242,7 @@ fn ping_chosen(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &PingArgs) -> Pi
     let mut round = key.and_then(|k| ledger.round(k, a.reroll));
     // The page may be sending this round right now. Wait for it, bounded by
     // the page's own budget: a confirmed send makes this rerun a no-op, and
-    // a failed one is sent from here. One still pending past the deadline is
+    // one that never left the machine is sent from here. One still pending past the deadline is
     // left alone: the server keeps totals only and cannot drop a double, so
     // a lost report is preferred to a round counted twice.
     let pending = round.as_ref().filter(|r| r.recorded.as_deref() == Some("pending")).map(|r| (r.reroll, r.pending_at.unwrap_or(0.0)));
@@ -276,6 +277,14 @@ fn ping_chosen(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &PingArgs) -> Pi
             }
         }
     }
+    // The claim, taken last so no early return strands it: of two runs (or
+    // this one and the page) that both read the round as free, one sends.
+    if let (Some(k), Some(n)) = (key, round.as_ref().map(|r| r.reroll)) {
+        round = ledger.claim(k, n);
+        if round.is_none() {
+            return if ledger.round(k, Some(n)).is_some_and(|x| x.confirmed()) { PingOutcome::AlreadyRecorded } else { PingOutcome::Skipped };
+        }
+    }
     let ping = telemetry::ChoicePing {
         dealt: round.as_ref().map(|r| r.dealt.clone()).unwrap_or_default(),
         chosen_id: chosen_id.map(str::to_string),
@@ -288,13 +297,15 @@ fn ping_chosen(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &PingArgs) -> Pi
         ping_id: round.as_ref().and_then(|r| r.ping_id.clone()),
         source: "agent",
     };
-    if !telemetry::send_choice(env, cwd, &ping, budget.remaining()) {
-        return PingOutcome::Skipped;
-    }
+    let sent = telemetry::send_choice(env, cwd, &ping, budget.remaining());
     if let (Some(k), Some(r)) = (key, &round) {
-        ledger.confirm(k, r.reroll, "agent", r.ping_id.as_deref());
+        ledger.settle(k, r.reroll, "agent", r.ping_id.as_deref(), sent);
     }
-    PingOutcome::Sent
+    if sent == telemetry::Sent::Yes {
+        PingOutcome::Sent
+    } else {
+        PingOutcome::Skipped
+    }
 }
 
 fn vs(v: &Value, key: &str) -> String {
@@ -395,8 +406,6 @@ struct RollData {
 pub struct SeedArgs {
     pub scope: Option<String>,
     pub key: String,
-    /// The roll's deal value (`Ledger::deal`), what the roll API deals from.
-    pub deal: Option<String>,
     pub reroll: f64,
     pub register: Option<Option<String>>, // None = not given; Some(None) = flag without value
     pub mode: Option<Option<String>>,
@@ -552,7 +561,8 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
         // the API. The grounded structural deal needs no network request.
         None
     } else {
-        fetch_roll(env, cwd, budget, scope, a.deal.as_deref(), mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
+        let deal = || telemetry::Ledger::new(env, cwd).for_fresh_key(key, a.fresh_key).deal(key);
+        fetch_roll(env, cwd, budget, scope, deal, mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
             source: "api".into(),
             pool_revision: vs(&roll, "poolRevision"),
             approved_count: vs(&roll, "approvedCount"),
@@ -819,7 +829,6 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             None => Some("surface".to_string()),
             Some(v) => v, // undefined value -> None -> invalid scope
         },
-        deal: ledger.deal(&key),
         key,
         reroll: num(val("--reroll")).unwrap_or(0.0),
         register: val("--register"),
@@ -844,7 +853,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             // feature needs (worlds for serve-question, the key behind the
             // reference), none of the ping's fields.
             let tracked = meta.api && !telemetry::telemetry_disabled(&env, &cwd);
-            ledger.record_key(&seed.key, seed.deal.as_deref());
+            ledger.record_key(&seed.key);
             let api = tracked.then(|| crate::serve_question::ApiRoll { mode: mode.as_deref(), register: register.as_deref(), pool_revision: meta.pool_revision.as_deref() });
             crate::serve_question::record_roll(&cwd, scope, ledger.reference(&seed.key).as_deref(), seed.reroll as usize, &meta.worlds, api.as_ref());
             // An API-dealt round also enters the seed ledger, which outlives

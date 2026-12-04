@@ -332,8 +332,10 @@ pub struct SeedRound {
     pub pool_revision: Option<String>,
     /// The catalog ids the round printed as challengers, in print order.
     pub dealt: Vec<String>,
-    /// The round's choice state: `pending` while the page's send is in
-    /// flight, `picker` or `agent` once a send was confirmed.
+    /// The round's choice state: `pending` while a send is in flight,
+    /// `picker` or `agent` once a send was confirmed, `attempted` when a
+    /// send left the machine and no reply came back. Any state stops a
+    /// second send.
     pub recorded: Option<String>,
     /// When the pending send began (epoch ms), while `recorded` is `pending`.
     pub pending_at: Option<f64>,
@@ -540,18 +542,10 @@ impl Ledger {
     }
 
     /// Records the key behind a reference, for every roll whatever the
-    /// telemetry setting: it is what makes the reference usable. `deal` is
-    /// the deal value the roll request carried, kept so a re-roll or a
-    /// reproduction of this roll on this machine sends the same one; a deal
-    /// already recorded is never replaced.
-    pub fn record_key(&self, key: &str, deal: Option<&str>) {
+    /// telemetry setting: it is what makes the reference usable.
+    pub fn record_key(&self, key: &str) {
         self.update(key, |l| {
             l.insert("key".into(), Value::String(key.to_string()));
-            if let Some(d) = deal.filter(|d| valid_hex32(d)) {
-                if !l.get("deal").and_then(Value::as_str).is_some_and(valid_hex32) {
-                    l.insert("deal".into(), Value::String(d.to_string()));
-                }
-            }
         });
         self.prune();
     }
@@ -563,14 +557,23 @@ impl Ledger {
     /// nobody who holds a key, a published one included, can compute it.
     /// `None` only when the OS generator fails; the server then deals from
     /// its own randomness.
+    ///
+    /// Read or made and saved in one step under the ledger lock, right before
+    /// the request that carries it, so parallel first rolls of one key all
+    /// send the value the ledger keeps, and one already kept is never
+    /// replaced. A ledger that cannot be written keeps nothing, and each roll
+    /// then gets a value of its own.
     pub fn deal(&self, key: &str) -> Option<String> {
-        if self.fresh.as_deref() != Some(key) {
-            let recorded = Self::read_file(&self.file(key)).and_then(|l| l.get("deal").and_then(Value::as_str).filter(|d| valid_hex32(d)).map(str::to_string));
-            if recorded.is_some() {
-                return recorded;
+        let fresh = impeccable_common::seed::random_hex32()?;
+        let kept = self.update(key, |l| {
+            if let Some(d) = l.get("deal").and_then(Value::as_str).filter(|d| valid_hex32(d)) {
+                return d.to_string();
             }
-        }
-        impeccable_common::seed::random_hex32()
+            l.insert("key".into(), Value::String(key.to_string()));
+            l.insert("deal".into(), Value::String(fresh.clone()));
+            fresh.clone()
+        });
+        Some(kept.unwrap_or(fresh))
     }
 
     /// Records an API-dealt round, replacing an earlier record of the same
@@ -624,9 +627,10 @@ impl Ledger {
         .flatten()
     }
 
-    /// The page's claim on a round before it sends: a round with no choice
-    /// state becomes `pending`. Returns the round (with its `pingId`) when
-    /// the claim took; `None` when the round is unknown or already claimed.
+    /// A sender's claim on a round before it sends, the page's or the
+    /// agent's: a round with no choice state becomes `pending`. Returns the
+    /// round (with its `pingId`) when the claim took; `None` when the round
+    /// is unknown or another sender owns it.
     pub fn claim(&self, key: &str, reroll: usize) -> Option<SeedRound> {
         self.with_round(key, reroll, |r| {
             if r.contains_key("recorded") {
@@ -657,9 +661,9 @@ impl Ledger {
         });
     }
 
-    /// A send of the report `ping_id` that failed: a still-pending round
-    /// goes back to no state, so the agent's rerun sends it. Ignored when
-    /// the round now names another report.
+    /// A send of the report `ping_id` that never left the machine: a
+    /// still-pending round goes back to no state, so the agent's rerun sends
+    /// it. Ignored when the round now names another report.
     pub fn release(&self, key: &str, reroll: usize, ping_id: Option<&str>) {
         self.with_round(key, reroll, |r| {
             if Self::same_report(r, ping_id) && r.get("recorded").and_then(Value::as_str) == Some("pending") {
@@ -667,6 +671,29 @@ impl Ledger {
                 r.remove("pendingAt");
             }
         });
+    }
+
+    /// A send of the report `ping_id` that left the machine and got no
+    /// reply: the server may have counted it, so the round stays claimed for
+    /// good as `attempted` and nothing sends it again. Ignored when the
+    /// round now names another report.
+    pub fn attempted(&self, key: &str, reroll: usize, ping_id: Option<&str>) {
+        self.with_round(key, reroll, |r| {
+            if Self::same_report(r, ping_id) && r.get("recorded").and_then(Value::as_str) == Some("pending") {
+                r.insert("recorded".into(), Value::String("attempted".into()));
+                r.remove("pendingAt");
+            }
+        });
+    }
+
+    /// Closes a claimed round by how its send ended, the one rule both
+    /// senders follow.
+    pub fn settle(&self, key: &str, reroll: usize, by: &str, ping_id: Option<&str>, sent: Sent) {
+        match sent {
+            Sent::Yes => self.confirm(key, reroll, by, ping_id),
+            Sent::No => self.release(key, reroll, ping_id),
+            Sent::Unknown => self.attempted(key, reroll, ping_id),
+        }
     }
 
     /// Drops the rounds of ledgers untouched for `SEED_TTL_MS`, keeping the
@@ -760,20 +787,34 @@ impl ChoicePing {
     }
 }
 
+/// How a round report's send ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sent {
+    /// The server answered 2xx.
+    Yes,
+    /// The request never left the machine, so sending again cannot double.
+    No,
+    /// The request went out and no 2xx came back (a timeout, a dropped
+    /// connection, an error status): the server may have counted it.
+    Unknown,
+}
+
 /// POSTs the round report to `/api/round` within `timeout`. Never fails the
-/// caller: any error is a false. Sent at most once per round: the server
-/// keeps totals only and cannot drop a duplicate.
-pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> bool {
+/// caller. Sent at most once per round: the server keeps totals only and
+/// cannot drop a duplicate, so only a failure before any request byte was
+/// written (name lookup, connect, TLS or proxy setup) is a `Sent::No`.
+pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> Sent {
     if timeout.is_zero() {
-        return false;
+        return Sent::No;
     }
     let url = format!("{}/round", api_base(env));
-    agent(&url, timeout)
-        .post(&url)
-        .set("Content-Type", "application/json")
-        .set(CLIENT_HEADER, &client_header(env, cwd))
-        .send_string(&json_compact(&ping.body()))
-        .is_ok()
+    let res = agent(&url, timeout).post(&url).set("Content-Type", "application/json").set(CLIENT_HEADER, &client_header(env, cwd)).send_string(&json_compact(&ping.body()));
+    use ureq::ErrorKind as K;
+    match res {
+        Ok(_) => Sent::Yes,
+        Err(ureq::Error::Transport(t)) if matches!(t.kind(), K::InvalidUrl | K::UnknownScheme | K::Dns | K::ConnectionFailed | K::InvalidProxyUrl | K::ProxyConnect | K::ProxyUnauthorized) => Sent::No,
+        Err(_) => Sent::Unknown,
+    }
 }
 
 // ---- the picker's choice -----------------------------------------------------
@@ -1017,22 +1058,97 @@ mod tests {
     fn a_roll_keeps_one_random_deal_value_that_no_key_can_produce() {
         let cwd = temp_dir("ledger-deal");
         let l = test_ledger(&cwd);
-        // Nothing recorded: every ask is a new random value.
-        let (a, b) = (l.deal("k1").unwrap(), l.deal("k1").unwrap());
-        assert!(valid_hex32(&a) && valid_hex32(&b) && a != b, "{a} {b}");
-        // Once the roll is recorded, its rounds and reproductions share it.
-        l.record_key("k1", Some(&a));
+        // The first ask makes the value and saves it; every later ask, the
+        // roll's rounds and reproductions included, reads it back.
+        let a = l.deal("k1").unwrap();
+        assert!(valid_hex32(&a), "{a}");
         assert_eq!(l.deal("k1").as_deref(), Some(a.as_str()));
-        l.record_key("k1", Some(&b));
-        assert_eq!(l.deal("k1").as_deref(), Some(a.as_str()), "a recorded deal is never replaced");
+        assert_eq!(l.resolve(&l.reference("k1").unwrap()).as_deref(), Ok("k1"), "the ledger it made names its key");
+        l.record_key("k1");
+        assert_eq!(l.deal("k1").as_deref(), Some(a.as_str()), "recording the roll keeps it");
         // Another machine (another ledger folder) with the same key deals from another value.
         let other = test_ledger(&temp_dir("ledger-deal-other"));
         assert_ne!(other.deal("k1").unwrap(), a);
-        // A key this run generated has no ledger to read.
-        assert_ne!(test_ledger(&cwd).for_fresh_key("k1", true).deal("k1").unwrap(), a);
-        // A malformed deal is never stored or returned.
-        l.record_key("k2", Some("not-hex"));
-        assert!(!std::fs::read_to_string(l.file("k2")).unwrap().contains("deal"));
+        // A malformed deal is never returned.
+        l.record_key("k2");
+        std::fs::write(l.file("k2"), r#"{"key":"k2","deal":"not-hex"}"#).unwrap();
+        assert!(valid_hex32(&l.deal("k2").unwrap()));
+    }
+
+    #[test]
+    fn parallel_first_rolls_of_one_key_share_one_deal_value() {
+        let cwd = temp_dir("ledger-deal-race");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let cwd = cwd.clone();
+                std::thread::spawn(move || test_ledger(&cwd).deal("k1").unwrap())
+            })
+            .collect();
+        let mut got: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        got.dedup();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(std::fs::read_to_string(test_ledger(&cwd).file("k1")).unwrap().contains(&got[0]), "the value sent is the value kept");
+    }
+
+    #[test]
+    fn a_round_has_one_sender_and_an_uncertain_send_stays_claimed() {
+        let cwd = temp_dir("ledger-claim");
+        let l = test_ledger(&cwd);
+        l.record_round("k1", &round(0, &["a"]));
+        // Eight senders claim the same round at once: one wins.
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let cwd = cwd.clone();
+                std::thread::spawn(move || test_ledger(&cwd).claim("k1", 0))
+            })
+            .collect();
+        let won: Vec<SeedRound> = handles.into_iter().filter_map(|h| h.join().unwrap()).collect();
+        assert_eq!(won.len(), 1);
+        let id = won[0].ping_id.as_deref();
+        // The request went out and no reply came: claimed for good.
+        l.settle("k1", 0, "picker", id, Sent::Unknown);
+        let r = l.round("k1", Some(0)).unwrap();
+        assert_eq!((r.recorded.as_deref(), r.pending_at, r.confirmed()), (Some("attempted"), None, false));
+        assert_eq!(l.claim("k1", 0), None);
+        l.release("k1", 0, id);
+        assert_eq!(l.round("k1", Some(0)).unwrap().recorded.as_deref(), Some("attempted"), "nothing frees it");
+        // One that never left the machine is free again; a confirmed one is not.
+        l.record_round("k1", &round(1, &["a"]));
+        let c = l.claim("k1", 1).unwrap();
+        l.settle("k1", 1, "agent", c.ping_id.as_deref(), Sent::No);
+        let c = l.claim("k1", 1).expect("released");
+        l.settle("k1", 1, "agent", c.ping_id.as_deref(), Sent::Yes);
+        assert_eq!((l.round("k1", Some(1)).unwrap().recorded.as_deref(), l.claim("k1", 1)), (Some("agent"), None));
+    }
+
+    #[test]
+    fn only_a_send_that_never_left_the_machine_is_a_no() {
+        let cwd = temp_dir("send-outcomes");
+        let ping = ChoicePing { source: "agent", ..Default::default() };
+        let send = |url: &str, ms: u64| send_choice(&env(&[("IMPECCABLE_API_URL", url)]), &cwd, &ping, Duration::from_millis(ms));
+        assert_eq!(send("http://127.0.0.1:9/api", 0), Sent::No, "no budget");
+        assert_eq!(send("http://127.0.0.1:9/api", 2000), Sent::No, "refused connection");
+        // A server that takes the request and never answers, and one that answers 500.
+        let serve = |reply: Option<u16>| {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let base = format!("http://127.0.0.1:{}/api", server.server_addr().to_ip().unwrap().port());
+            std::thread::spawn(move || {
+                for mut req in server.incoming_requests() {
+                    let mut body = String::new();
+                    let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
+                    match reply {
+                        Some(code) => {
+                            let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(code));
+                        }
+                        None => std::thread::sleep(Duration::from_millis(1500)),
+                    }
+                }
+            });
+            base
+        };
+        assert_eq!(send(&serve(None), 300), Sent::Unknown, "lost reply");
+        assert_eq!(send(&serve(Some(500)), 2000), Sent::Unknown, "error status");
+        assert_eq!(send(&serve(Some(200)), 2000), Sent::Yes);
     }
 
     pub(crate) fn test_ledger(cwd: &str) -> Ledger {
@@ -1165,7 +1281,7 @@ mod tests {
     fn a_stale_lock_is_taken_over() {
         let cwd = temp_dir("ledger-stale");
         let l = test_ledger(&cwd);
-        l.record_key("k1", None);
+        l.record_key("k1");
         let lock_path = format!("{}.lock", l.file("k1"));
         std::fs::write(&lock_path, "").unwrap();
         let old = std::time::SystemTime::now() - Duration::from_secs(60);
@@ -1185,12 +1301,12 @@ mod tests {
         // A pending send keeps its rounds even on an old file.
         l.claim("k1", 0).unwrap();
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
-        l.record_key("other", None);
+        l.record_key("other");
         assert!(l.round("k1", Some(0)).is_some(), "a pending round is never pruned");
         let id = l.round("k1", Some(0)).unwrap().ping_id;
         l.release("k1", 0, id.as_deref());
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
-        l.record_key("other", None);
+        l.record_key("other");
         assert_eq!(l.round("k1", None), None, "old rounds go");
         assert_eq!(l.resolve(&l.reference("k1").unwrap()).unwrap(), "k1", "the reference still resolves");
     }
@@ -1358,7 +1474,7 @@ mod tests {
         // A key resolves to itself; a reference only once this machine recorded its key.
         assert_eq!(l.resolve("k1").unwrap(), "k1");
         assert_eq!(l.resolve(&r), Err(r.clone()));
-        l.record_key("3f9a1c2e", None);
+        l.record_key("3f9a1c2e");
         assert_eq!(l.resolve(&r).unwrap(), "3f9a1c2e");
         // The key record carries no telemetry round.
         assert_eq!(l.round("3f9a1c2e", None), None);
@@ -1539,14 +1655,14 @@ mod tests {
         std::fs::write(&blocked, "").unwrap();
         let sandboxed = Ledger::new(&env(&[("HOME", blocked.as_str()), ("USERPROFILE", blocked.as_str())]), &cwd);
         let old = sandboxed.reference("k1").unwrap();
-        sandboxed.record_key("k1", None);
+        sandboxed.record_key("k1");
         // A stray home salt appears later (another tool, a restored backup).
         std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
         std::fs::write(format!("{}/.impeccable/seed-salt", home), "0123456789abcdef0123456789abcdef\n").unwrap();
         let l = Ledger::new(&e, &cwd);
         let new = l.reference("k2").unwrap();
         assert_ne!(impeccable_common::seed::parse_reference(&new), None);
-        l.record_key("k2", None);
+        l.record_key("k2");
         assert_eq!(l.resolve(&old).unwrap(), "k1", "the project salt's reference still resolves");
         assert_eq!(l.resolve(&new).unwrap(), "k2");
     }

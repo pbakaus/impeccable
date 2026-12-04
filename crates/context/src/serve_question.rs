@@ -1887,7 +1887,8 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             // rejected by a re-roll.
             // The round is claimed (pending) before the answer is written, so
             // the agent's `--kind` rerun, which only runs once it has the
-            // answer, waits for this send and sends itself only if it fails.
+            // answer, waits for this send and sends itself only if this one
+            // never left the machine.
             let picker_ping = if crate::telemetry::telemetry_disabled(&env, &st.cwd) {
                 None
             } else {
@@ -1917,18 +1918,16 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
                 let _ = io.stdout.flush();
             }
             // Sent after the answer is on disk, off the request loop, within
-            // the API budget; a ping that fails clears its mark so the
-            // agent's rerun may still send it. Never fails the round.
+            // the API budget; a ping that never left the machine clears its
+            // mark so the agent's rerun may still send it, and one that went
+            // out with no reply keeps it (`Ledger::settle`). Never fails the round.
             let ping_thread = picker_ping.map(|ping| {
                 let (env, cwd) = (env.clone(), st.cwd.clone());
                 std::thread::spawn(move || {
                     let ledger = crate::telemetry::Ledger::new(&env, &cwd);
                     let (key, reroll) = (ping.key.clone().unwrap_or_default(), ping.reroll.unwrap_or(0));
-                    if crate::telemetry::send_choice(&env, &cwd, &ping, crate::telemetry::api_timeout(&env)) {
-                        ledger.confirm(&key, reroll, "picker", ping.ping_id.as_deref());
-                    } else {
-                        ledger.release(&key, reroll, ping.ping_id.as_deref());
-                    }
+                    let sent = crate::telemetry::send_choice(&env, &cwd, &ping, crate::telemetry::api_timeout(&env));
+                    ledger.settle(&key, reroll, "picker", ping.ping_id.as_deref(), sent);
                 })
             });
             if !((is_reroll || followup_open) && st.detached_key.is_some()) {
@@ -4005,6 +4004,11 @@ mod tests {
 
     /// A stand-in `/api/round`: records each body with its client header.
     fn chosen_api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        slow_api(0)
+    }
+
+    /// `chosen_api` that holds each reply for `delay_ms` after reading the request.
+    fn slow_api(delay_ms: u64) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}/api", server.server_addr().to_ip().unwrap().port());
         let seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>> = Default::default();
@@ -4015,6 +4019,7 @@ mod tests {
                 let mut body = String::new();
                 let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
                 log.lock().unwrap().push((header, body));
+                sleep_ms(delay_ms);
                 let _ = req.respond(tiny_http::Response::from_string("{}"));
             }
         });
@@ -4109,7 +4114,7 @@ mod tests {
         // What concept-seed leaves after an API roll, then what --start does with it.
         let ledger = crate::telemetry::Ledger::new(&Env::from([("IMPECCABLE_SEED_SALT".to_string(), "test-salt".to_string())]), &cwd);
         let deal = |n: usize| {
-            ledger.record_key("seed-1", None);
+            ledger.record_key("seed-1");
             record_roll(&cwd, "direction", ledger.reference("seed-1").as_deref(), n, worlds.as_array().unwrap(), Some(&ApiRoll { mode: Some("persuade"), register: None, pool_revision: Some("0123456789ab") }));
             ledger.record_round("seed-1", &round(n));
             let roll = read_roll(&qdir);
@@ -4193,6 +4198,29 @@ mod tests {
         deal(2);
         answer_on_page(&dir, &payload, "assigned", &[("IMPECCABLE_API_URL", "http://127.0.0.1:9/api"), ("IMPECCABLE_API_TIMEOUT", "300")]);
         assert_eq!(ledger.round("seed-1", Some(2)).unwrap().recorded, None);
+
+        // A ping the server took but whose reply never came keeps its mark:
+        // the server may have counted it, so the agent's rerun sends nothing.
+        let (lost, lost_seen) = slow_api(1500);
+        deal(6);
+        answer_on_page(&dir, &payload, "assigned", &[("IMPECCABLE_API_URL", &lost), ("IMPECCABLE_API_TIMEOUT", "300")]);
+        assert_eq!(ledger.round("seed-1", Some(6)).unwrap().recorded.as_deref(), Some("attempted"));
+        assert_eq!(agent(&[("IMPECCABLE_API_URL", &lost)], &["--kind", "assigned", "--from", "seed-1", "--scope", "direction", "--reroll", "6"]), "choice ping skipped\n");
+        assert_eq!(lost_seen.lock().unwrap().len(), 1);
+
+        // Two agent runs for one unrecorded round: one claims and sends, the
+        // other sends nothing (it waited for the first, or lost the claim).
+        let (slow, slow_seen) = slow_api(400);
+        deal(7);
+        let run = || agent(&[("IMPECCABLE_API_URL", &slow)], &["--kind", "assigned", "--from", "seed-1", "--scope", "direction", "--reroll", "7"]);
+        let mut outs = std::thread::scope(|s| {
+            let (a, b) = (s.spawn(run), s.spawn(run));
+            vec![a.join().unwrap(), b.join().unwrap()]
+        });
+        outs.sort();
+        assert!(outs[1] == "choice recorded\n" && ["choice already recorded\n", "choice ping skipped\n"].contains(&outs[0].as_str()), "{outs:?}");
+        assert_eq!(slow_seen.lock().unwrap().len(), 1);
+        assert_eq!(ledger.round("seed-1", Some(7)).unwrap().recorded.as_deref(), Some("agent"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
