@@ -734,7 +734,7 @@
       S.cur = at; showCurrent();
       const v = S.versions[at - 1];
       const out = O().element(v.html, v.css, { secret: inSecret(), hidden: secretNames() });
-      S.line = 'Sent to your designer';
+      S.line = 'Sent to your agent';
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
@@ -743,7 +743,7 @@
       if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
       S.cur = at; showCurrent();
       // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
-      S.line = 'Sent to your designer';
+      S.line = 'Sent to your agent';
       draw();
       return { outcome: 'done', drawId: LP.drawId };
     }
@@ -767,7 +767,7 @@
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
     else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
-    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
+    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your agent didn’t take it' : 'Sent to your agent'; draw(); reply({}); }
     else reply({});
     return false;
   });
