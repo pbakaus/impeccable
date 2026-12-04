@@ -130,7 +130,7 @@ if [ $health = 1 ] && [ -f "$local_id" ]; then
   check "carry: the pushed repository's scan runs" '[ $rc = 0 ] || [ $rc = 2 ]'
   check "carry: the service answered the scan naming its local key (saved id settled)" '[ ! -e "$local_id" ]'
   info "carry: repository label $carry"
-  while IFS= read -r line; do info "carry stderr: $line"; done < <(grep -E "^(Saved|Not saved|Design health|Foundations|This scan|Impeccable|Couldn)" "$H/carry.err" | cut -c1-200)
+  while IFS= read -r line; do info "carry stderr: $line"; done < <(grep -E "^(Saved|Not saved|Design health|Foundations|This scan|Impeccable|Couldn|Next to fix)" "$H/carry.err" | cut -c1-200)
 elif [ $health = 1 ]; then
   fail "carry: login's scan left a local id for the repository with no remote"
 fi
@@ -169,7 +169,7 @@ else
   info "dispatch (not required): $([ -n "$installed" ] && echo 'a Pro build is installed' || echo 'no Pro build installed'). $(grep -m1 'Pro rules' "$H/detect.err" | cut -c1-120)"
 fi
 # The scan's notices (no secrets: product lines only), so a failure shows its cause.
-while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules)" "$H/detect.err" | cut -c1-200)
+while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules|Next to fix)" "$H/detect.err" | cut -c1-200)
 if [ $health = 1 ]; then
   # The notice is once per sign-in: step 1b's scan may have shown it first.
   check "health: the one-time notice was shown" 'cat "$H/detect.err" "$H/carry.err" 2>/dev/null | grep -q "^Saved this scan.s counts to "'

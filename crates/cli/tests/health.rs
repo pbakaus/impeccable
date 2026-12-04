@@ -102,6 +102,45 @@ fn run(env: &HashMap<String, String>, cwd: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn health_next_is_carried_verbatim_in_detect_json_without_a_second_receipt() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.health = true;
+        k.foundations = true;
+    }
+    let env = fake.env("health-next");
+    login(&env);
+    let root = repo(&env, Some("https://github.com/acme/site"));
+    let next = serde_json::json!([
+        {"id": "side-tab", "name": "Side tab", "findings": 3,
+         "ask": "Fix the 3 issues impeccable detect finds for \"Side tab\". Keep this text."},
+        {"id": "cream-palette", "name": "Cream palette", "findings": 1, "ask": "Fix the palette."}
+    ]);
+    fake.route("POST", "/cli/v1/foundations", 200, vec![], serde_json::json!({
+        "outcome": "recorded", "next": [{"id": "contrast", "name": "Contrast", "ask": "Fix contrast."}]
+    }).to_string());
+    for returned in [Some(next.clone()), None, Some(serde_json::json!("invalid")), Some(serde_json::json!([]))] {
+        let mut answer = serde_json::json!({"outcome": "recorded", "new": 1, "fixed": 0});
+        if let Some(value) = &returned { answer["next"] = value.clone(); }
+        fake.route("POST", "/cli/v1/health/scans", 200, vec![], answer.to_string());
+        for flag in ["--json", "-json"] {
+            let out = run(&env, &root, &["detect", flag, "."]);
+            let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(printed.get("healthNext"), returned.as_ref().filter(|v| v.is_array()));
+            assert!(printed["findings"].is_array());
+            assert_eq!(printed["nextToFix"]["id"], "contrast");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Next to fix"));
+        }
+        let out = run(&env, &root, &["detect", "."]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.matches("Next to fix").count(), 1, "{stderr}");
+        assert!(stderr.contains("Next to fix: Contrast. For your agent: Fix contrast."));
+        assert!(!stderr.contains("Side tab"));
+    }
+}
+
+#[test]
 fn sign_in_asks_for_health_write_only_where_the_service_offers_it() {
     // Catches: production sign-in failing with invalid_scope while design health is off there.
     let fake = Fake::start();

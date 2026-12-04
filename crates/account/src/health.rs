@@ -152,13 +152,15 @@ pub fn can_record(io: &Io) -> bool {
 }
 
 /// What [`after_scan`] got the service to record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Synced {
     /// The foundations states landed, which also founds a Pro or Team
     /// city and records the repository.
     pub foundations: bool,
     /// The health counts landed, which records the repository too.
     pub health: bool,
+    /// The health page's next findings to fix, in the service's order.
+    pub health_next: Option<Vec<Value>>,
     /// The repository's name went with them; it has one only from a remote.
     pub named: bool,
 }
@@ -313,6 +315,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
     match Client::with_deadline(&account, DEADLINE).post_json(&url, &token, body) {
         Ok(answer) => {
             synced.health = true;
+            synced.health_next = answer["next"].as_array().cloned();
             Was::settled(repo.was.as_ref());
             crate::receipt::saved(io, crate::receipt::landed(&answer, crate::receipt::page(&account, "design-health", None)), quiet);
             let fresh = Local::read(&io.env).unwrap_or_default();

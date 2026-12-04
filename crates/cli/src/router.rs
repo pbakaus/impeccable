@@ -29,7 +29,8 @@ pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if buffers_upload_json(args, io) {
         let (mut capture, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
-        let (code, mut urls) = impeccable_account::receipt::capture(|| run_inner(args, io, pack));
+        let mut health_next = None;
+        let (code, mut urls) = impeccable_account::receipt::capture(|| run_inner(args, io, pack, &mut health_next));
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
         let mut next = impeccable_account::receipt::take_next();
         if args.iter().any(|a| matches!(a.as_str(), "--quiet" | "--github")) {
@@ -63,15 +64,19 @@ pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 if value.is_array() { value = serde_json::json!({"findings": value}); }
                 if value.is_object() { value["nextToFix"] = next; }
             }
+            if let Some(next) = health_next {
+                if value.is_array() { value = serde_json::json!({"findings": value}); }
+                if value.is_object() { value["healthNext"] = serde_json::json!(next); }
+            }
             io.out(&format!("{}\n", serde_json::to_string_pretty(&value).unwrap()));
         } else { io.out(&String::from_utf8_lossy(&out)); }
         return code;
     }
-    run_inner(args, io, pack)
+    run_inner(args, io, pack, &mut None)
 }
 
 
-fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
+fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mut Option<Vec<serde_json::Value>>) -> i32 {
     pack.install();
     let html = impeccable_html::StaticHtmlEngine {
         static_rule_pack: pack.static_rule_pack,
@@ -152,7 +157,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
-        "detect" => detect(rest, io, &engines, pack.rule_pack),
+        "detect" => detect(rest, io, &engines, pack.rule_pack, health_next),
         "foundations" => crate::foundations::run(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
@@ -400,7 +405,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         // `npx impeccable src/` shorthand: a path-shaped, flag, URL, or existing
         // first arg is a detect target (cli.js looksLikeDetectTarget).
         v if impeccable_detect::looks_like_detect_target(v, &io.cwd.to_string_lossy()) => {
-            detect(args, io, &engines, pack.rule_pack)
+            detect(args, io, &engines, pack.rule_pack, health_next)
         }
         "init" => {
             io.err(impeccable_detect::INIT_MESSAGE);
@@ -416,13 +421,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
 }
 
 /// `detect`, then design health's upload of a full scan once the output is
-/// out (`impeccable_account::health`: it never changes the output or the
-/// exit code). Hook scans don't come through here.
+/// out. The sync result adds healthNext to JSON; the exit code is unchanged.
+/// Hook scans don't come through here.
 fn detect(
     args: &[String],
     io: &mut Io,
     engines: &impeccable_detect::Engines,
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
+    health_next: &mut Option<Vec<serde_json::Value>>,
 ) -> i32 {
     use std::io::Write;
     let wants_help = args.iter().any(|a| a == "--help");
@@ -471,7 +477,7 @@ fn detect(
         let quiet = args
             .iter()
             .any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
-        impeccable_account::health::after_scan(io, &scan, quiet);
+        *health_next = impeccable_account::health::after_scan(io, &scan, quiet).health_next;
     }
     code
 }
