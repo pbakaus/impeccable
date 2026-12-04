@@ -13,8 +13,14 @@ fn command_with_non_utf8_env() -> Command {
 
 #[test]
 fn context_ignores_non_utf8_environment_values() {
+    // A home that answered the usage question, so `context` runs instead of asking.
+    let home = std::env::temp_dir().join(format!("impeccable-non-utf8-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+    std::fs::write(home.join(".impeccable/config.json"), "{\"telemetry\": true}\n").unwrap();
     let output = command_with_non_utf8_env()
         .arg("context")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .output()
         .expect("run context");
 

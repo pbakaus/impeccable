@@ -212,6 +212,9 @@ mod tests {
             ("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into()),
             ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
         ]);
+        // The usage question is answered, so context runs rather than stopping to ask.
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::write(home.join(".impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
         let path = home.join("taste.json");
         assert!(block(&env).is_none());
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();

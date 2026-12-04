@@ -120,27 +120,19 @@ pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
     opt_out_reason(env, cwd).is_some()
 }
 
-/// Whether the user was already told about usage data: an opt-out (`off`, from
+/// Whether the user has answered the usage question: an opt-out (`off`, from
 /// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
-/// user config, which install's answer or `context`'s notice writes.
+/// user config, which the person's answer writes (or an older `context` notice did).
 pub fn choice_recorded(env: &Env, off: bool) -> bool {
     off || config_choice(&user_config_path(env)).is_some()
 }
 
-/// `context`'s one-time notice for a user nobody has told yet, `verb` being how
-/// this install runs `impeccable telemetry`. Printing it records the user as told
-/// (`"telemetry": true`), so no later boot repeats it and the agent never has to
-/// stop the user to ask. None in CI (`1`, `true`, `yes` or `on`, as install reads
-/// it), once told, or when an answer lands while it records. A config it cannot
-/// write still gets the notice, which then repeats until the file is fixed.
-pub fn notice_directive(env: &Env, off: bool, verb: &str) -> Option<String> {
-    if crate::util::truthy_env(env, "CI") || choice_recorded(env, off) {
-        return None;
-    }
-    if let Ok(Recorded::Kept) = record_choice(env, true, false) {
-        return None;
-    }
-    Some(format!("TELEMETRY_NOTICE: The user has not been told about the usage data Impeccable collects yet. End your first reply to the user with this paragraph, word for word, after your own content: \"{}\" Do not ask about it, wait for an answer, or say it again. Carry on with the task. If the user asks to opt out, run `{verb} off`.", crate::usage_question::AGENT_NOTICE))
+/// Whether `context` stops to have the agent ask the person the usage question
+/// (`usage_question::first_use_ask`): nobody has answered it and no opt-out applies
+/// (`off`). Never in CI (`1`, `true`, `yes` or `on`, as install reads it). It
+/// records nothing, so it asks again until an answer is saved.
+pub fn must_ask(env: &Env, off: bool) -> bool {
+    !crate::util::truthy_env(env, "CI") && !choice_recorded(env, off)
 }
 
 /// What `record_choice` did with the user config.
@@ -1322,28 +1314,40 @@ mod tests {
         assert_eq!(opt_out_reason(&base(&[]), &cwd).as_deref(), Some("\"telemetry\": false in .impeccable/config.json"));
     }
 
+    // Catches the first-use ask recording an answer the person never gave, or
+    // showing in CI or over an opt-out.
     #[test]
-    fn the_notice_never_undoes_an_opt_out_and_still_shows_when_it_cannot_save() {
-        let cwd = temp_dir("notice");
+    fn the_first_use_ask_holds_until_an_answer_is_saved_and_writes_nothing() {
+        let cwd = temp_dir("first-use-ask");
         let home = format!("{}/home", cwd);
-        let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+        let e = |pairs: &[(&str, &str)]| {
+            let mut e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            e.extend(env(pairs));
+            e
+        };
+        let asks = |e: &Env| must_ask(e, telemetry_disabled(e, &cwd));
         let config = format!("{}/.impeccable/config.json", home);
+        assert!(asks(&e(&[])));
+        assert!(asks(&e(&[])), "asked again: nothing was recorded");
+        assert!(!std::path::Path::new(&format!("{}/.impeccable", home)).exists());
+        assert!(!asks(&e(&[("CI", "1")])));
+        assert!(asks(&e(&[("CI", "0")])));
+        assert!(!asks(&e(&[("DO_NOT_TRACK", "1")])));
+        assert!(!asks(&e(&[("IMPECCABLE_NO_TELEMETRY", "1")])));
         std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
-        // An opt-out saved by another process after `context` checked: the notice's
-        // "told" marker leaves it alone, and no notice prints over it.
-        std::fs::write(&config, r#"{"telemetry": false}"#).unwrap();
-        assert!(matches!(record_choice(&e, true, false), Ok(Recorded::Kept)));
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), r#"{"telemetry": false}"#);
-        // A config the user must fix: the notice still shows, the file is untouched.
+        // A config the user must fix: still asked, and the file is untouched.
         std::fs::write(&config, "[1]").unwrap();
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_some_and(|d| d.contains(crate::usage_question::AGENT_NOTICE)));
+        assert!(asks(&e(&[])));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "[1]");
-        // Untold: shown once, written whole, no temp or lock file left behind.
+        for answer in ["true", "false"] {
+            std::fs::write(&config, format!("{{\"telemetry\": {answer}}}")).unwrap();
+            assert!(!asks(&e(&[])), "{answer}");
+        }
+        // A project opt-out counts too.
         std::fs::remove_file(&config).unwrap();
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_some());
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_none());
-        let left: Vec<_> = std::fs::read_dir(format!("{}/.impeccable", home)).unwrap().map(|d| d.unwrap().file_name()).collect();
-        assert_eq!(left, ["config.json"]);
+        std::fs::create_dir_all(format!("{}/.impeccable", cwd)).unwrap();
+        std::fs::write(format!("{}/.impeccable/config.json", cwd), r#"{"telemetry": false}"#).unwrap();
+        assert!(!asks(&e(&[])));
     }
 
     // Catches an unreadable config being treated as missing and replaced, dropping

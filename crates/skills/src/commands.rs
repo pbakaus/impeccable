@@ -1002,7 +1002,7 @@ fn agent_must_ask(io: &Io, yes: bool) -> bool {
 /// Install's (and link's and update's) exit code when everything is in place and the agent still
 /// has to ask the person the usage question. Callers treat it as installed (browser setup runs)
 /// but skip what follows a finished install.
-pub const EXIT_ASK_PERSON: i32 = 2;
+pub use impeccable_context::usage_question::EXIT_ASK_PERSON;
 
 /// Everything is installed; the agent asks the usage question, saves the answer,
 /// then offers the setup guide, whose skipped steps `guide_skip` names. Exit 2 keeps
