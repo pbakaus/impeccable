@@ -40,7 +40,8 @@ pub(crate) fn parse(body: &Value) -> Option<Remote> {
 /// Best-effort session guidance. Bound credential lookup, DNS and the whole GET together.
 /// Expired tokens are left to the normal account workers; this path never refreshes.
 /// Cache entries live for one day, allowing offline work without keeping old guidance indefinitely.
-pub fn cached_read(io: &Io, key: Option<&str>) -> Option<Remote> {
+/// `deadline` is the caller's whole budget, started before its own work (the repository lookup).
+pub fn cached_read(io: &Io, key: Option<&str>, deadline: std::time::Instant) -> Option<Remote> {
     use std::time::Duration;
     let account = Account::from_env(&io.env).ok()?;
     // Keys are hashes made by repo_key, never paths supplied by a service.
@@ -53,8 +54,17 @@ pub fn cached_read(io: &Io, key: Option<&str>) -> Option<Remote> {
         let at = v["fetchedAt"].as_u64()?;
         let now = crate::session::now();
         if v["issuer"] != account.issuer || at > now || now - at >= 86400 { return None; }
+        // Never another sign-in's choices: an account switched to on the same service doesn't get
+        // the last one's. Signed out, the day-old copy still serves (offline sessions).
+        if let Some(current) = crate::store::Store::new(&account).state().filter(|s| s.signed_in) {
+            if v["login"].as_u64() != Some(current.login) { return None; }
+        }
         parse(&v["remote"])
     };
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if left < Duration::from_millis(150) {
+        return cached();
+    }
     let worker_account = account.clone();
     let key = key.map(str::to_owned);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -62,7 +72,7 @@ pub fn cached_read(io: &Io, key: Option<&str>) -> Option<Remote> {
         let result = (|| {
             let session = Session::load_for_upload(&worker_account, Duration::from_millis(100))?;
             let token = session.existing_access_token()?;
-            let client = crate::http::Client::with_deadline(&worker_account, Duration::from_millis(1400));
+            let client = crate::http::Client::with_deadline(&worker_account, left.saturating_sub(Duration::from_millis(100)));
             let url = match key {
                 Some(k) => format!("{}/cli/v1/agents?repo={k}", worker_account.issuer),
                 None => format!("{}/cli/v1/agents", worker_account.issuer),
@@ -70,13 +80,13 @@ pub fn cached_read(io: &Io, key: Option<&str>) -> Option<Remote> {
             let body = client.get_json(&url, Some(token)).ok()?;
             parse(&body)?;
             session.store.state().filter(|s| s.signed_in && s.login == session.state.login)?;
-            Some(body)
+            Some((body, session.state.login))
         })();
         let _ = tx.send(result);
     });
-    match rx.recv_timeout(Duration::from_millis(1500)).ok().flatten() {
-        Some(body) => {
-            let entry = json!({"issuer": account.issuer, "fetchedAt": crate::session::now(), "remote": body});
+    match rx.recv_timeout(left).ok().flatten() {
+        Some((body, login)) => {
+            let entry = json!({"issuer": account.issuer, "login": login, "fetchedAt": crate::session::now(), "remote": body});
             if crate::store::private_dir(&account.dir()).is_ok() {
                 let _ = crate::store::write_private(&path, entry.to_string().as_bytes());
             }
@@ -159,15 +169,30 @@ mod tests {
         let body = json!({"rev":7,"team":["a11y"],"me":["taste"],"teamSet":true});
         let mut entry = json!({"issuer":account.issuer,"fetchedAt":crate::session::now(),"remote":body});
         crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
-        assert!(cached_read(&io, Some(&key)).unwrap().team_set);
-        assert!(cached_read(&io, Some(&"b".repeat(64))).is_none());
-        assert!(cached_read(&io, None).is_none());
+        // No budget left: the cache alone, no network.
+        let spent = || std::time::Instant::now();
+        assert!(cached_read(&io, Some(&key), spent()).unwrap().team_set);
+        assert!(cached_read(&io, Some(&"b".repeat(64)), spent()).is_none());
+        assert!(cached_read(&io, None, spent()).is_none());
         io.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://other.example".into());
-        assert!(cached_read(&io, Some(&key)).is_none());
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
         io.env.remove("IMPECCABLE_ACCOUNT_URL");
+        // Catches (#1862 review): another sign-in on the same service getting this one's choices.
+        let state = crate::store::State {
+            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            generation: 1, signed_in: true, backend: crate::store::Backend::File,
+            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
+        };
+        crate::store::Store::new(&account).write_state(&state).unwrap();
+        entry["login"] = json!(1);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
+        entry["login"] = json!(2);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key), spent()).unwrap().team_set);
         entry["fetchedAt"] = json!(crate::session::now() - 86400);
         crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
-        assert!(cached_read(&io, Some(&key)).is_none());
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
         std::fs::remove_dir_all(home).unwrap();
     }
 

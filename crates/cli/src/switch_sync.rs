@@ -107,6 +107,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let mut changed = false;
     // An agent connected to Loop on this machine keeps the Loop line whatever the page holds, so a
     // `loop connect` is never undone in silence by the next refresh (impeccable-lead, REN-2877).
+    // Held through the writes below, so a `loop connect` finishing meanwhile can't be undone by
+    // a connection list read before it.
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return "skipped: loop connect is running" };
     let loop_agents = loop_connected_agents(io);
     for (agent, file) in agent_block::user_rule_files(io) {
         if !link.still_current() { return "skipped: not signed in"; }
@@ -137,21 +140,53 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
 
 /// Use the same complete manifest check as hooks status. Codex's manifest has no
 /// SessionStart, so its personal fallback must stay in place.
+/// Whether the user-level ~/.claude/CLAUDE.md block may go: only while Claude Code's
+/// SessionStart hook is wired at user level, so every repository's sessions get the lines (a
+/// hook in one project is not enough), and while opencode isn't reading that file as its
+/// fallback (it does when its own global AGENTS.md is missing).
 fn claude_session_hook_wired(io: &Io) -> bool {
     use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
     let cwd = io.cwd.to_string_lossy();
-    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str))
-        || !impeccable_hook::hook_lib::read_config(&cwd).enabled { return false; }
+    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
+    if let Some(home) = io.home() {
+        let opencode = home.join(".config/opencode");
+        if opencode.is_dir() && !opencode.join("AGENTS.md").exists() { return false; }
+    }
     let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
     let expected = (target.manifest)();
-    manifest_is_wired(&io.cwd.join(target.dest_rel).to_string_lossy(), &expected)
-        || target.shared_dest_rel.is_some_and(|rel| manifest_is_wired(&io.cwd.join(rel).to_string_lossy(), &expected))
-        || impeccable_context::context_cli::user_hook_manifest("claude-code", &cwd, &io.env)
-            .is_some_and(|path| manifest_is_wired(&path, &expected))
+    impeccable_context::context_cli::user_hook_manifest("claude-code", &cwd, &io.env)
+        .is_some_and(|path| manifest_is_wired(&path, &expected))
 }
 
 #[cfg(test)]
 mod tests {
+    // Catches (#1862 review): a hook in one project clearing the user-level block every other
+    // repository's Claude sessions read, or clearing it while opencode falls back to that file.
+    #[test]
+    fn only_a_user_level_hook_lets_the_shared_claude_block_go() {
+        use impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS;
+        let root = std::env::temp_dir().join(format!("impeccable-shared-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
+        let manifest = serde_json::to_string(&(target.manifest)()).unwrap();
+        let write = |path: std::path::PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &manifest).unwrap();
+        };
+        let env: std::collections::HashMap<String, String> = [("HOME".to_string(), home.display().to_string())].into();
+        let (io, _) = impeccable_common::Io::captured("", project.clone(), env);
+        write(project.join(target.dest_rel));
+        assert!(!super::claude_session_hook_wired(&io), "a project hook alone keeps the block");
+        write(home.join(".claude/settings.json"));
+        assert!(super::claude_session_hook_wired(&io));
+        std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        assert!(!super::claude_session_hook_wired(&io), "opencode reads ~/.claude/CLAUDE.md");
+        std::fs::write(home.join(".config/opencode/AGENTS.md"), "Mine.\n").unwrap();
+        assert!(super::claude_session_hook_wired(&io));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
     // page's set lacks Loop, also where the SessionStart hook tells the rest.
     #[test]

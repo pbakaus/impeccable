@@ -15,9 +15,11 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.err(&format!("Unknown option: {a}\n{USAGE}"));
         return 1;
     }
+    // One budget for the whole read, the repository lookup included (an agent's session waits on it).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     let cwd = io.cwd.to_string_lossy().into_owned();
     let key = impeccable_account::health::repo_key(&cwd, &io.env).map(|(k, _)| k);
-    let remote = impeccable_account::switches::cached_read(io, key.as_deref());
+    let remote = impeccable_account::switches::cached_read(io, key.as_deref(), deadline);
     let Some(remote) = remote else {
         if json {
             io.out(&format!("{}\n", json!({ "lines": [], "from": null })));

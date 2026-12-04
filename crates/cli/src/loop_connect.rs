@@ -1702,6 +1702,16 @@ fn support_dir(home: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// For a rule-file refresh: connect's own lock while Loop's folder exists (none without Loop),
+/// so the refresh's read of who is connected and its writes happen between connects.
+pub(crate) fn connect_guard(io: &Io) -> Result<Option<fs::File>> {
+    let Some(home) = io.home() else { return Ok(None) };
+    let mut dir = home.join(SUPPORT_PARENT);
+    for part in SUPPORT { dir.push(part); }
+    if !dir.is_dir() { return Ok(None); }
+    lock(&dir).map(Some)
+}
+
 /// One connect or disconnect at a time, across the engine, the agents' MCP entries and
 /// the helper's records.
 fn lock(support: &Path) -> Result<fs::File> {
