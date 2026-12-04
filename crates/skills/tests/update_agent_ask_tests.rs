@@ -66,9 +66,8 @@ fn update(fx: &Fixture, extra: &[&str]) -> (i32, String, String) {
 fn assert_asks(code: i32, stdout: &str, stderr: &str) {
     assert_eq!(code, 2, "{stdout}\n{stderr}");
     assert!(stderr.contains("Almost done: Impeccable needs the person's answer"), "{stderr}");
-    assert!(stderr.contains("Help improve Impeccable?"), "{stderr}");
-    assert!(stderr.contains("Show me what you'd share first"), "{stderr}");
-    assert!(stderr.contains("npx impeccable telemetry on (yes) or npx impeccable telemetry off (no)"), "{stderr}");
+    // The question itself, word for word, as `telemetry ask` prints it.
+    assert!(stderr.contains(&impeccable_context::usage_question::agent_block()), "{stderr}");
     assert!(stderr.contains("skip its install and usage question: Impeccable is installed and the question is answered"), "{stderr}");
     assert!(stderr.contains("curl -fsSL https://impeccable.style/prompts/agent-setup.md"), "{stderr}");
 }

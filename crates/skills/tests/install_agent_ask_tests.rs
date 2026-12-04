@@ -61,9 +61,8 @@ fn an_agents_install_with_no_answer_installs_then_hands_over_the_questions() {
     assert_eq!(code, 2, "{stdout}\n{stderr}");
     assert!(installed(&fx), "{stdout}");
     assert!(stderr.contains("Almost done: Impeccable needs the person's answer"), "{stderr}");
-    assert!(stderr.contains("Help improve Impeccable?"), "{stderr}");
-    assert!(stderr.contains("Show me what you'd share first"), "{stderr}");
-    assert!(stderr.contains("npx impeccable telemetry on (yes) or npx impeccable telemetry off (no)"), "{stderr}");
+    // The question itself, word for word, as `telemetry ask` prints it.
+    assert!(stderr.contains(&impeccable_context::usage_question::agent_block()), "{stderr}");
     assert!(stderr.contains("Ready to level up your project's design? I'll show you where to start."), "{stderr}");
     assert!(stderr.contains("curl -fsSL https://impeccable.style/prompts/agent-setup.md"), "{stderr}");
     assert!(!stdout.contains("Now type /impeccable init"), "{stdout}");

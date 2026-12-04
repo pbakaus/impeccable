@@ -1007,14 +1007,14 @@ pub const EXIT_ASK_PERSON: i32 = 2;
 /// Everything is installed; the agent asks the usage question, saves the answer,
 /// then offers the setup guide, whose skipped steps `guide_skip` names. Exit 2 keeps
 /// it from reporting the install as done.
+/// The usage question itself is `usage_question::agent_block`, which `telemetry ask` prints too.
 fn agent_ask(io: &mut Io, guide_skip: &str) -> R<()> {
-    use impeccable_context::telemetry::{notice, SHARE_LIST, THANKS};
-    err(io, &format!("{AGENT_ASK_HEAD}{}{AGENT_ASK_OPTIONS}{SHARE_LIST}\nSave their answer: npx impeccable telemetry on (yes) or npx impeccable telemetry off (no). Then say \"{THANKS}\" for yes, or \"Telemetry is off. You can turn it back on any time by asking me.\" for no.\n{AGENT_ASK_SETUP}If they say yes, follow the setup guide ({guide_skip}):\n  curl -fsSL https://impeccable.style/prompts/agent-setup.md\n", notice()));
+    let block = impeccable_context::usage_question::agent_block();
+    err(io, &format!("{AGENT_ASK_HEAD}{block}{AGENT_ASK_SETUP}If they say yes, follow the setup guide ({guide_skip}):\n  curl -fsSL https://impeccable.style/prompts/agent-setup.md\n"));
     Err(Flow::Exit(EXIT_ASK_PERSON))
 }
 
-const AGENT_ASK_HEAD: &str = "\nAlmost done: Impeccable needs the person's answer to one question before setup is finished.\n\nIf you're an AI agent, ask them this, word for word, and wait for their answer:\n\n";
-const AGENT_ASK_OPTIONS: &str = "\nHelp improve Impeccable?\n  - Yes (recommended)\n  - Show me what you'd share first\n  - No, opt out (turns off world building and auto updates)\n\nIf they pick \"Show me what you'd share first\", show this, then ask again with Yes (recommended) / No, opt out:\n\n";
+const AGENT_ASK_HEAD: &str = "\nAlmost done: Impeccable needs the person's answer to one question before setup is finished.\n\n";
 const AGENT_ASK_SETUP: &str = "\nThen ask them this, word for word, and wait for their answer:\n\nReady to level up your project's design? I'll show you where to start.\n  - Yes, let's do it\n  - Not now\n\n";
 const INSTALL_GUIDE_SKIP: &str = "skip its install and usage question, both are done";
 /// Update found Impeccable already installed, so "both are done" would claim an

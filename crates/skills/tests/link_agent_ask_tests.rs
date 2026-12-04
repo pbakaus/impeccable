@@ -66,9 +66,8 @@ fn an_agents_link_with_no_answer_links_then_hands_over_the_questions() {
     assert!(linked(&fx), "{stdout}");
     assert!(stdout.contains("Linked impeccable into: .claude"), "{stdout}");
     assert!(stderr.contains("Almost done: Impeccable needs the person's answer"), "{stderr}");
-    assert!(stderr.contains("Help improve Impeccable?"), "{stderr}");
-    assert!(stderr.contains("Show me what you'd share first"), "{stderr}");
-    assert!(stderr.contains("npx impeccable telemetry on (yes) or npx impeccable telemetry off (no)"), "{stderr}");
+    // The question itself, word for word, as `telemetry ask` prints it.
+    assert!(stderr.contains(&impeccable_context::usage_question::agent_block()), "{stderr}");
     assert!(stderr.contains("Ready to level up your project's design? I'll show you where to start."), "{stderr}");
     assert!(stderr.contains("skip its install and usage question: the skills are linked and the question is answered"), "{stderr}");
     assert!(stderr.contains("curl -fsSL https://impeccable.style/prompts/agent-setup.md"), "{stderr}");

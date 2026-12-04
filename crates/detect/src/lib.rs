@@ -75,7 +75,7 @@ Commands:
   link                             Symlink skills from a local checkout or submodule
   update                           Update skills to the latest version
   check                            Check if skill updates are available
-  telemetry off|on|status          Turn the roll API's anonymous usage data off or on, or show it
+  telemetry off|on|status|ask      Turn the roll API's anonymous usage data off or on, show it, or print the question for an agent
   login                            Set up: installs the skills if needed, then signs in
   logout                           Sign out on this machine
   taste                            Read your taste for the kind of work (--focus web|slides|motion)
