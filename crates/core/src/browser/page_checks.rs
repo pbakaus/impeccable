@@ -5674,6 +5674,443 @@ pub fn check_first_viewport_column_overflow_dom(dom: &dyn Dom) -> Vec<ElFinding>
     findings
 }
 
+#[derive(Clone, Copy)]
+struct NestedBoxBoundary {
+    has_non_bg_edge: bool,
+    has_bg_image: bool,
+    bg_color: Option<Rgba>,
+}
+
+impl NestedBoxBoundary {
+    fn is_visible(self) -> bool {
+        self.has_non_bg_edge || self.bg_color.is_some()
+    }
+}
+
+fn composited_color_distance(fg: Rgba, backdrop: Rgba) -> f64 {
+    let eff = if fg.alpha_or_one() < 0.999 {
+        composite_color_over(&fg, &backdrop)
+    } else {
+        fg
+    };
+    color_distance_rgb(eff, backdrop)
+}
+
+fn is_device_mockup_class(dom: &dyn Dom, el: ElId) -> bool {
+    let cls = class_attr(dom, el);
+    if cls.is_empty() {
+        return false;
+    }
+    crate::checks::decorative_text::token_parts(&cls).into_iter().any(|tok| {
+        matches!(
+            tok.as_str(),
+            "phone" | "iphone" | "smartphone" | "handset" | "mockup" | "ipad" | "macbook" | "browserframe"
+        )
+    })
+}
+
+/// Whether a `box-shadow` draws a visible perimeter around corners (not merely
+/// a 1px directional `inset 0 1px 0 0 ...` top/bottom hairline highlight).
+fn box_shadow_frames_corners(box_shadow: &str) -> bool {
+    if !crate::checks::measures::box_shadow_paints(box_shadow) {
+        return false;
+    }
+    crate::checks::measures::parse_shadow_layers(box_shadow)
+        .into_iter()
+        .any(|l| {
+            if l.alpha <= 0.04 {
+                return false;
+            }
+            if !l.inset {
+                return true;
+            }
+            l.blur >= 1.0 || l.spread.abs() >= 0.5
+        })
+}
+
+fn nested_box_boundary(dom: &dyn Dom, el: ElId, tag: &str, backdrop: Option<Rgba>) -> NestedBoxBoundary {
+    let replaced_media = matches!(tag, "img" | "video" | "canvas" | "picture");
+    let bg_img = dom.style(el, "backgroundImage");
+    let bg_img_trimmed = bg_img.trim();
+    let has_bg_image = !bg_img_trimmed.is_empty() && bg_img_trimmed != "none";
+    let has_shadow = box_shadow_frames_corners(&dom.style(el, "boxShadow"));
+    let mut border_sides = 0usize;
+    for side in ["Top", "Right", "Bottom", "Left"] {
+        let bw = style_px(dom, el, &format!("border{side}Width"));
+        if bw < 0.5 {
+            continue;
+        }
+        let bs = dom.style(el, &format!("border{side}Style"));
+        if bs.is_empty() || bs == "none" || bs == "hidden" {
+            continue;
+        }
+        let bc = dom.style(el, &format!("border{side}Color"));
+        if let Some(c) = parse_any_color(Some(&bc)) {
+            if c.alpha_or_one() <= 0.04 {
+                continue;
+            }
+            // A whisper-faint border whose composited color sits close to the
+            // backdrop (e.g. `border-slate-100` on `#fff` or `#1a1a1a` on
+            // `#0d0f12`) draws no clear visible corner boundary at 1x.
+            if backdrop.is_some_and(|back| composited_color_distance(c, back) <= 20.0) {
+                continue;
+            }
+            border_sides += 1;
+        }
+    }
+    let bg_color = parse_any_color(Some(&dom.style(el, "backgroundColor")))
+        .filter(|c| c.alpha_or_one() > 0.04)
+        .filter(|c| backdrop.is_none_or(|back| composited_color_distance(*c, back) > 16.0));
+    let has_non_bg_edge = replaced_media || has_bg_image || has_shadow || border_sides >= 2;
+    NestedBoxBoundary {
+        has_non_bg_edge,
+        has_bg_image,
+        bg_color,
+    }
+}
+
+fn has_rotated_or_skewed_transform(dom: &dyn Dom, el: ElId) -> bool {
+    let t = dom.style(el, "transform");
+    let trimmed = t.trim();
+    if trimmed.is_empty() || trimmed == "none" {
+        return false;
+    }
+    if trimmed.starts_with("matrix3d(") {
+        return true;
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("matrix(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let nums: Vec<f64> = inner
+            .split(',')
+            .map(|p| parse_float(p.trim()))
+            .collect();
+        if nums.len() == 6 {
+            return nums[1].abs() > 0.01 || nums[2].abs() > 0.01;
+        }
+    }
+    false
+}
+
+/// Resolve and CSS-clamp all four corner radii (`[TL, TR, BR, BL]`) per
+/// CSS Backgrounds & Borders Level 3 §5.5.
+fn clamped_corner_radii(dom: &dyn Dom, el: ElId, rect: Rect) -> Option<[f64; 4]> {
+    let raw = dom.style(el, "borderRadius");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0px" || trimmed == "none" {
+        return None;
+    }
+    let fs = style_px(dom, el, "fontSize");
+    let em_px = if fs > 0.0 { fs } else { 16.0 };
+    let min_dim = rect.width.min(rect.height);
+    let c = crate::checks::measures::parse_radius_corners_em(Some(trimmed), min_dim, em_px)?;
+    let (tl, tr, br, bl) = (c.top_left, c.top_right, c.bottom_right, c.bottom_left);
+    let mut f = 1.0_f64;
+    for (sum, dim) in [
+        (tl + tr, rect.width),
+        (bl + br, rect.width),
+        (tl + bl, rect.height),
+        (tr + br, rect.height),
+    ] {
+        if sum > dim && sum > 0.0 {
+            f = f.min(dim / sum);
+        }
+    }
+    Some([tl * f, tr * f, br * f, bl * f])
+}
+
+fn color_distance_rgb(a: Rgba, b: Rgba) -> f64 {
+    let dr = a.r - b.r;
+    let dg = a.g - b.g;
+    let db = a.b - b.b;
+    (dr * dr + dg * dg + db * db).sqrt()
+}
+
+fn nearest_opaque_backdrop_color(dom: &dyn Dom, el: ElId) -> Option<Rgba> {
+    let mut cur = dom.parent(el);
+    while let Some(anc) = cur {
+        let bg_img = dom.style(anc, "backgroundImage");
+        let bg_img_trimmed = bg_img.trim();
+        if !bg_img_trimmed.is_empty() && bg_img_trimmed != "none" {
+            return None;
+        }
+        if let Some(c) = parse_any_color(Some(&dom.style(anc, "backgroundColor"))) {
+            if c.alpha_or_one() >= 0.99 {
+                return Some(c);
+            }
+        }
+        cur = dom.parent(anc);
+    }
+    Some(Rgba {
+        r: 255.0,
+        g: 255.0,
+        b: 255.0,
+        a: Some(1.0),
+    })
+}
+
+fn format_px_compact(v: f64) -> String {
+    let rounded = (v * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        number_to_string(rounded.round())
+    } else {
+        number_to_string(rounded)
+    }
+}
+
+/// Optical alignment check: a visibly bounded rounded box nested tightly inside
+/// a visibly bounded rounded ancestor with equal, larger, or barely reduced
+/// `border-radius`, so the diagonal gap between their corners visibly balloons.
+pub fn check_nested_border_radius_dom(dom: &dyn Dom) -> Vec<ElFinding> {
+    use std::collections::HashMap;
+
+    struct BestHit {
+        child: ElId,
+        outer_r: f64,
+        inner_r: f64,
+        inset: f64,
+        expected: f64,
+        diag_ratio: f64,
+        count: usize,
+    }
+
+    const SQRT_2: f64 = std::f64::consts::SQRT_2;
+    let mut by_parent: HashMap<ElId, usize> = HashMap::new();
+    let mut hits: Vec<(ElId, BestHit)> = Vec::new();
+
+    for el in dom.query_all(None, "*").unwrap_or_default() {
+        if Some(el) == dom.document_element() || Some(el) == dom.body() {
+            continue;
+        }
+        if dom.namespace_uri(el) == "http://www.w3.org/2000/svg" {
+            continue;
+        }
+        let tag = tag_lower(dom, el);
+        if matches!(
+            tag.as_str(),
+            "head" | "script" | "style" | "noscript" | "template" | "meta" | "link" | "title"
+        ) {
+            continue;
+        }
+        if !is_rendered_for_browser_rule(dom, el) || effective_opacity_dom(dom, el) < 0.05 {
+            continue;
+        }
+        let rect = dom.rect(el);
+        if !rect.all_finite() || rect.width < 24.0 || rect.height < 24.0 || rect.width > 1280.0 {
+            continue;
+        }
+        if has_rotated_or_skewed_transform(dom, el) || is_device_mockup_class(dom, el) {
+            continue;
+        }
+        let Some(child_radii) = clamped_corner_radii(dom, el, rect) else {
+            continue;
+        };
+        let child_max_r = child_radii.iter().copied().fold(0.0_f64, f64::max);
+        let child_min_dim = rect.width.min(rect.height);
+        // Pills and circles (`border-radius: 9999px` / `50%`) are intentional
+        // capsule/circular shapes, not concentric corners tracking a parent box.
+        if child_max_r < 6.0 || child_max_r >= child_min_dim * 0.45 {
+            continue;
+        }
+        let child_raw_b = nested_box_boundary(dom, el, &tag, None);
+        if !child_raw_b.is_visible() {
+            continue;
+        }
+
+        // Walk up 1..=3 ancestors looking for the nearest visible bounded ancestor.
+        let mut cur = dom.parent(el);
+        let mut depth = 0usize;
+        while let Some(parent) = cur {
+            if depth >= 3 {
+                break;
+            }
+            depth += 1;
+            if Some(parent) == dom.document_element() || Some(parent) == dom.body() {
+                break;
+            }
+            if has_rotated_or_skewed_transform(dom, parent) {
+                break;
+            }
+            if !is_rendered_for_browser_rule(dom, parent) {
+                cur = dom.parent(parent);
+                continue;
+            }
+            let p_rect = dom.rect(parent);
+            if !p_rect.all_finite()
+                || p_rect.width < rect.width + 6.0
+                || p_rect.height < rect.height + 6.0
+                || rect.left < p_rect.left - 0.5
+                || rect.top < p_rect.top - 0.5
+                || rect.right > p_rect.right + 0.5
+                || rect.bottom > p_rect.bottom + 0.5
+            {
+                cur = dom.parent(parent);
+                continue;
+            }
+            let p_tag = tag_lower(dom, parent);
+            let parent_backdrop = nearest_opaque_backdrop_color(dom, parent);
+            let parent_b = nested_box_boundary(dom, parent, &p_tag, parent_backdrop);
+            if !parent_b.is_visible() {
+                cur = dom.parent(parent);
+                continue;
+            }
+            // Nearest visible bounded ancestor found: evaluate concentricity here and stop.
+            let Some(parent_radii) = clamped_corner_radii(dom, parent, p_rect) else {
+                break;
+            };
+            let parent_max_r = parent_radii.iter().copied().fold(0.0_f64, f64::max);
+            let parent_min_dim = p_rect.width.min(p_rect.height);
+            if parent_max_r < 8.0 || parent_max_r >= parent_min_dim * 0.45 {
+                break;
+            }
+            // Resolve the effective surface behind the child (parent's fill
+            // composited over its backdrop when solid/translucent, unless the
+            // parent paints a background-image) and verify the child's own
+            // corner edge actually separates from that surface.
+            let child_backdrop = if parent_b.has_bg_image {
+                None
+            } else {
+                match (
+                    parse_any_color(Some(&dom.style(parent, "backgroundColor")))
+                        .filter(|c| c.alpha_or_one() > 0.04),
+                    parent_backdrop,
+                ) {
+                    (Some(pb), Some(back)) if pb.alpha_or_one() < 0.999 => {
+                        Some(composite_color_over(&pb, &back))
+                    }
+                    (Some(pb), _) if pb.alpha_or_one() >= 0.999 => Some(pb),
+                    (None, back) => back,
+                    _ => None,
+                }
+            };
+            let child_b = nested_box_boundary(dom, el, &tag, child_backdrop);
+            if !child_b.is_visible() {
+                break;
+            }
+
+            let dx_l = rect.left - p_rect.left;
+            let dx_r = p_rect.right - rect.right;
+            let dy_t = rect.top - p_rect.top;
+            let dy_b = p_rect.bottom - rect.bottom;
+            let full_w = dx_l >= 3.0 && dx_r >= 3.0 && (dx_l - dx_r).abs() <= 2.5 && rect.width >= 80.0;
+            let full_h =
+                dy_t >= 3.0 && dy_b >= 3.0 && (dy_t - dy_b).abs() <= 2.5 && rect.height >= 80.0 && rect.width >= 80.0;
+
+            let corners = [
+                (parent_radii[0], child_radii[0], dx_l, dy_t),
+                (parent_radii[1], child_radii[1], dx_r, dy_t),
+                (parent_radii[2], child_radii[2], dx_r, dy_b),
+                (parent_radii[3], child_radii[3], dx_l, dy_b),
+            ];
+            let mut clashing_corners = 0usize;
+            let mut worst: Option<(f64, f64, f64, f64, f64)> = None;
+            for (outer_r, inner_r, dx, dy) in corners {
+                if outer_r < 8.0 || inner_r < 6.0 {
+                    continue;
+                }
+                if dx < 3.0 || dy < 3.0 {
+                    continue;
+                }
+                // Concentric corner framing requires a uniform bezel on both
+                // edges meeting the corner (asymmetric margins read as separate
+                // placement, not a tight nested frame).
+                let inset = dx.min(dy);
+                let max_gap = dx.max(dy);
+                if (max_gap - inset) > 2.5 || max_gap / inset > 1.35 {
+                    continue;
+                }
+                if !(4.0..=24.0).contains(&inset) {
+                    continue;
+                }
+                let expected = (outer_r - inset).max(0.0);
+                let excess = inner_r - expected;
+                let diag_ratio = SQRT_2 + ((inner_r - outer_r) / inset) * (SQRT_2 - 1.0);
+                // Soft pill-like buttons / near-circular small badges (e.g. a
+                // 36px control with 14–16px radius) read as intentional pills
+                // when already stepped down below the outer radius.
+                let near_pill_control = child_min_dim <= 48.0 && inner_r >= child_min_dim * 0.35;
+                // 1. Inner corner sits strictly inside the outer corner arc
+                //    (concentric target >= 2px), with equal/larger radius or a
+                //    visible >= 28% diagonal gap bulge.
+                let inside_arc_clash = inset <= outer_r - 2.0
+                    && ((inner_r >= outer_r - 0.5 && excess >= 3.0)
+                        || (!near_pill_control && diag_ratio >= 1.28 && excess >= 4.0));
+                // 2. Full-span nested panel/bar/media whose equal or larger
+                //    radius hugs the outer frame within outer_r + 3.5px.
+                let full_span_equal = (full_w || full_h)
+                    && inset <= outer_r + 3.5
+                    && inner_r >= outer_r - 0.5
+                    && excess >= 4.0;
+                if inside_arc_clash || full_span_equal {
+                    clashing_corners += 1;
+                    if worst.is_none_or(|w| diag_ratio > w.4) {
+                        worst = Some((outer_r, inner_r, inset, expected, diag_ratio));
+                    }
+                }
+            }
+
+            if clashing_corners >= 2 {
+                if let Some((outer_r, inner_r, inset, expected, diag_ratio)) = worst {
+                    if let Some(&idx) = by_parent.get(&parent) {
+                        let entry = &mut hits[idx].1;
+                        entry.count += 1;
+                        if diag_ratio > entry.diag_ratio {
+                            entry.child = el;
+                            entry.outer_r = outer_r;
+                            entry.inner_r = inner_r;
+                            entry.inset = inset;
+                            entry.expected = expected;
+                            entry.diag_ratio = diag_ratio;
+                        }
+                    } else {
+                        by_parent.insert(parent, hits.len());
+                        hits.push((
+                            parent,
+                            BestHit {
+                                child: el,
+                                outer_r,
+                                inner_r,
+                                inset,
+                                expected,
+                                diag_ratio,
+                                count: 1,
+                            },
+                        ));
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    hits.into_iter()
+        .map(|(parent, hit)| {
+            let extra = if hit.count > 1 {
+                format!(" (+{} more in container)", hit.count - 1)
+            } else {
+                String::new()
+            };
+            ElFinding {
+                el: Some(hit.child),
+                finding: BrowserFinding::new(
+                    "nested-border-radius",
+                    format!(
+                        "{} > {} — nested radius {}px inside {}px with {}px inset (concentric: {}px){}",
+                        class_selector(dom, parent),
+                        class_selector(dom, hit.child),
+                        format_px_compact(hit.inner_r),
+                        format_px_compact(hit.outer_r),
+                        format_px_compact(hit.inset),
+                        format_px_compact(hit.expected),
+                        extra,
+                    ),
+                ),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10132,5 +10569,292 @@ mod tests {
         d.set_running_animations(bubble, &["opacity"]);
         d.set_styles(bubble, &[("animationIterationCount", "1"), ("animationFillMode", "forwards"), ("animationDirection", "reverse")]);
         assert_eq!(measure_hidden_text_dom(&d).hidden_chars, 18.0);
+    }
+
+    #[test]
+    fn nested_border_radius_flags_concentric_clashes_and_skips_safe_shapes() {
+        let setup_pair = |parent_cls: &str,
+                          parent_rect: (f64, f64, f64, f64),
+                          parent_r: &str,
+                          parent_bg: &str,
+                          child_cls: &str,
+                          child_rect: (f64, f64, f64, f64),
+                          child_r: &str,
+                          child_bg: &str,
+                          child_border: Option<&str>| {
+            let mut d = FakeDom::new();
+            let html = d.add(None, "html");
+            let body = d.add(Some(html), "body");
+            d.document_element = Some(html);
+            d.body = Some(body);
+            d.set_style(body, "backgroundColor", "rgb(240, 241, 245)");
+            let p = d.add(Some(body), "div");
+            d.set_attr(p, "class", parent_cls);
+            d.set_rect(p, parent_rect.0, parent_rect.1, parent_rect.2, parent_rect.3);
+            d.set_styles(
+                p,
+                &[
+                    ("display", "block"),
+                    ("opacity", "1"),
+                    ("visibility", "visible"),
+                    ("borderRadius", parent_r),
+                    ("backgroundColor", parent_bg),
+                ],
+            );
+            let c = d.add(Some(p), "div");
+            d.set_attr(c, "class", child_cls);
+            d.set_rect(c, child_rect.0, child_rect.1, child_rect.2, child_rect.3);
+            d.set_styles(
+                c,
+                &[
+                    ("display", "block"),
+                    ("opacity", "1"),
+                    ("visibility", "visible"),
+                    ("borderRadius", child_r),
+                    ("backgroundColor", child_bg),
+                ],
+            );
+            if let Some(bc) = child_border {
+                for side in ["Top", "Right", "Bottom", "Left"] {
+                    d.set_style(c, &format!("border{side}Width"), "1px");
+                    d.set_style(c, &format!("border{side}Style"), "solid");
+                    d.set_style(c, &format!("border{side}Color"), bc);
+                }
+            }
+            mark_body_descendants(&mut d);
+            for el in [html, body, p, c] {
+                d.add_selector(el, "*");
+            }
+            (d, c)
+        };
+
+        // Flag 1: equal 16px radii with 8px inset on all 4 corners -> concentric 8px.
+        let (d, child) = setup_pair(
+            "outer-eq",
+            (0.0, 0.0, 320.0, 160.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-eq",
+            (8.0, 8.0, 304.0, 144.0),
+            "16px",
+            "rgb(30, 41, 59)",
+            None,
+        );
+        let hits = check_nested_border_radius_dom(&d);
+        assert_eq!(hits.len(), 1, "equal nested radii should flag: {hits:?}");
+        assert_eq!(hits[0].el, Some(child));
+        assert_eq!(hits[0].finding.type_, "nested-border-radius");
+        assert!(hits[0].finding.detail.contains("concentric: 8px"), "{}", hits[0].finding.detail);
+
+        // Flag 2: inner radius larger than outer radius (14px outer, 12px inset, 18px inner).
+        let (d, _) = setup_pair(
+            "outer-big",
+            (0.0, 0.0, 340.0, 120.0),
+            "14px",
+            "rgb(255, 255, 255)",
+            "inner-big",
+            (12.0, 12.0, 316.0, 96.0),
+            "18px",
+            "rgb(238, 242, 255)",
+            None,
+        );
+        assert_eq!(check_nested_border_radius_dom(&d).len(), 1, "inner > outer should flag");
+
+        // Flag 3: severe concentric bulge inside outer arc (28px outer, 20px inset, 24px inner).
+        let (d, _) = setup_pair(
+            "outer-bulge",
+            (0.0, 0.0, 360.0, 160.0),
+            "28px",
+            "rgb(15, 23, 42)",
+            "inner-bulge",
+            (20.0, 20.0, 320.0, 120.0),
+            "24px",
+            "rgb(30, 41, 59)",
+            None,
+        );
+        assert_eq!(check_nested_border_radius_dom(&d).len(), 1, "severe bulge should flag");
+
+        // Pass 1: properly concentric (16px outer, 8px inset, 8px inner).
+        let (d, _) = setup_pair(
+            "outer-ok",
+            (0.0, 0.0, 320.0, 160.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-ok",
+            (8.0, 8.0, 304.0, 144.0),
+            "8px",
+            "rgb(30, 41, 59)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "concentric radii must pass");
+
+        // Pass 2: deeply inset child beyond the outer arc (8px outer, 24px inset, 8px inner).
+        let (d, _) = setup_pair(
+            "outer-deep",
+            (0.0, 0.0, 340.0, 140.0),
+            "8px",
+            "rgb(255, 255, 255)",
+            "inner-deep",
+            (24.0, 24.0, 292.0, 92.0),
+            "8px",
+            "rgb(226, 232, 240)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "deeply inset child must pass");
+
+        // Pass 3: pill button / circle nested inside a rounded container.
+        let (d, _) = setup_pair(
+            "outer-pill",
+            (0.0, 0.0, 320.0, 52.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-pill",
+            (8.0, 8.0, 120.0, 36.0),
+            "9999px",
+            "rgb(17, 24, 39)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "pill child must pass");
+
+        // Pass 4: gently stepped craft radius (12px outer, 8px inset, 8px inner -> diag ratio 1.21x).
+        let (d, _) = setup_pair(
+            "outer-craft",
+            (0.0, 0.0, 340.0, 120.0),
+            "12px",
+            "rgb(255, 255, 255)",
+            "inner-craft",
+            (8.0, 8.0, 324.0, 104.0),
+            "8px",
+            "rgb(241, 245, 249)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "gently stepped craft radius must pass");
+
+        // Pass 5: same opaque background color with no border or shadow (invisible inner edge).
+        let (d, _) = setup_pair(
+            "outer-same",
+            (0.0, 0.0, 320.0, 120.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-same",
+            (8.0, 8.0, 304.0, 104.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "invisible same-bg child must pass");
+
+        // Pass 6: single-corner floating tag (only TL corner near parent edge).
+        let (d, _) = setup_pair(
+            "outer-tag",
+            (0.0, 0.0, 320.0, 160.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-tag",
+            (8.0, 8.0, 96.0, 32.0),
+            "16px",
+            "rgb(219, 234, 254)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "single-corner tag must pass");
+
+        // Pass 7: same opaque bg WITH a visible border IS visible and DOES flag.
+        let (d, _) = setup_pair(
+            "outer-same-bdr",
+            (0.0, 0.0, 320.0, 120.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            "inner-same-bdr",
+            (8.0, 8.0, 304.0, 104.0),
+            "16px",
+            "rgb(255, 255, 255)",
+            Some("rgb(203, 213, 225)"),
+        );
+        assert_eq!(check_nested_border_radius_dom(&d).len(), 1, "same-bg child with visible border should flag");
+
+        // Pass 8: small icon tile (36x36) inside wide row where inset > outerR (0px concentric would degrade UI).
+        let (d, _) = setup_pair(
+            "outer-icon-row",
+            (0.0, 0.0, 400.0, 60.0),
+            "8px",
+            "rgb(255, 255, 255)",
+            "inner-icon-tile",
+            (12.0, 12.0, 36.0, 36.0),
+            "8px",
+            "rgb(45, 212, 191)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "small icon tile beyond outer arc must pass");
+
+        // Pass 9: asymmetric corner inset (dx=8, dy=4 -> 2x ratio) is not a tight uniform bezel.
+        let (d, _) = setup_pair(
+            "outer-asym",
+            (0.0, 0.0, 360.0, 40.0),
+            "8px",
+            "rgb(21, 21, 21)",
+            "inner-asym",
+            (320.0, 4.0, 32.0, 32.0),
+            "8px",
+            "rgb(0, 0, 0)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "asymmetric inset must pass");
+
+        // Pass 10: outer fill barely distinguishable from backdrop with no border/shadow.
+        let (d, _) = setup_pair(
+            "outer-faint",
+            (0.0, 0.0, 320.0, 160.0),
+            "16px",
+            "rgb(244, 245, 248)",
+            "inner-faint",
+            (8.0, 8.0, 304.0, 144.0),
+            "16px",
+            "rgb(30, 41, 59)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "barely visible outer fill must pass");
+
+        // Pass 11: translucent white-on-white outer bar (`white/80` + `white/60` border over `#fff`).
+        let (mut d, _) = setup_pair(
+            "outer-white-on-white",
+            (0.0, 0.0, 320.0, 160.0),
+            "16px",
+            "rgba(255, 255, 255, 0.8)",
+            "inner-white-on-white",
+            (8.0, 8.0, 304.0, 144.0),
+            "16px",
+            "rgb(30, 41, 59)",
+            None,
+        );
+        d.set_style(d.body.unwrap(), "backgroundColor", "rgb(255, 255, 255)");
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "white/80 on white must pass");
+
+        // Pass 12: physical device bezel mockup (`class="phone"`) inside showcase card.
+        let (d, _) = setup_pair(
+            "outer-showcase",
+            (0.0, 0.0, 500.0, 360.0),
+            "18px",
+            "rgb(27, 33, 64)",
+            "phone",
+            (20.0, 20.0, 150.0, 320.0),
+            "22px",
+            "rgb(243, 234, 214)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "device mockup bezel must pass");
+
+        // Pass 13: soft near-pill button already stepped down below outer radius (20px -> 14px on 36px height).
+        let (d, _) = setup_pair(
+            "outer-soft-card",
+            (0.0, 0.0, 320.0, 120.0),
+            "20px",
+            "rgb(255, 255, 255)",
+            "inner-soft-btn",
+            (17.0, 17.0, 286.0, 36.0),
+            "14px",
+            "rgb(16, 185, 129)",
+            None,
+        );
+        assert!(check_nested_border_radius_dom(&d).is_empty(), "stepped-down near-pill button must pass");
     }
 }

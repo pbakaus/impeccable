@@ -38,6 +38,7 @@ use crate::js;
 pub const DROP_RULES: &[&str] = &[
     "low-contrast",
     "nested-cards",
+    "nested-border-radius",
     "tiny-text",
     "undersized-ui-text",
     "cramped-padding",

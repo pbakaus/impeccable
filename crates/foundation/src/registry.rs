@@ -371,6 +371,16 @@ pub static ANTIPATTERNS: &[Antipattern] = &[
         skill_guideline: None,
     },
     Antipattern {
+        id: "nested-border-radius",
+        category: "quality",
+        scopes: Some(&["layout"]),
+        severity: None,
+        name: "Non-concentric nested border radius",
+        description: "A rounded element nested tightly inside a rounded container uses an equal, larger, or barely reduced border-radius, so the gap between their corners visibly balloons along the diagonal. Match concentric corners by setting the inner radius to roughly the outer radius minus the inset (padding + outer border).",
+        skill_section: Some("Layout & Space"),
+        skill_guideline: None,
+    },
+    Antipattern {
         id: "text-occlusion",
         category: "quality",
         scopes: Some(&["layout"]),
@@ -849,7 +859,7 @@ mod tests {
 
     #[test]
     fn registry_shape() {
-        assert_eq!(ANTIPATTERNS.len(), 62);
+        assert_eq!(ANTIPATTERNS.len(), 63);
         assert!(is_advisory_rule("hard-offset-shadow"));
         assert_eq!(get_antipattern("hard-offset-shadow").unwrap().category, "quality");
         assert!(!IMMEDIATE_TIER_RULES.contains(&"hard-offset-shadow"));

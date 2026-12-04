@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Nested border radius fixture (browser-only)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, sans-serif;
+      margin: 0;
+      padding: 24px;
+      color: #16181d;
+      background: #f3f4f6;
+      display: grid;
+      grid-template-columns: 560px 560px;
+      gap: 32px;
+    }
+    h1 { grid-column: 1 / -1; margin: 0 0 8px; font-size: 20px; }
+    h2 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; color: #374151; }
+    .col { display: flex; flex-direction: column; }
+
+    /* ─── SHOULD FLAG (4 distinct shapes) ─────────────────────────────── */
+
+    /* 1. Equal 16px radii on a tightly framed 4-corner media card (8px pad -> concentric 8px) */
+    .flag-equal-card {
+      width: 320px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .flag-equal-card-inner {
+      width: 302px;
+      height: 140px;
+      border-radius: 16px;
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 16px;
+    }
+
+    /* 2. Segmented-control track (12px) with active tab button (12px) at 5px inset (2 corners) */
+    .flag-segmented-track {
+      width: 300px;
+      height: 46px;
+      padding: 5px;
+      border-radius: 12px;
+      background: #1f242d;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .flag-segmented-active {
+      width: 140px;
+      height: 36px;
+      border: 0;
+      border-radius: 12px;
+      background: #1d4ed8;
+      color: #ffffff;
+      font-size: 14px;
+    }
+
+    /* 3. Inner radius larger than outer radius (14px outer, 12px pad, 18px inner) */
+    .flag-larger-inner {
+      width: 340px;
+      padding: 12px;
+      border-radius: 14px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+    }
+    .flag-larger-inner-box {
+      width: 314px;
+      height: 84px;
+      border-radius: 18px;
+      background: #eef2ff;
+      border: 1px solid #c7d2fe;
+      padding: 12px;
+    }
+
+    /* 4. Unreduced large radius inside outer arc (28px outer, 20px pad -> expected 8px, inner 24px, diag ratio 1.33x) */
+    .flag-bulge-outer {
+      width: 360px;
+      padding: 20px;
+      border-radius: 28px;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    .flag-bulge-inner {
+      width: 320px;
+      height: 120px;
+      border-radius: 24px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      padding: 16px;
+    }
+
+    /* ─── SHOULD PASS (6 false-positive shapes) ───────────────────────── */
+
+    /* 1. Properly concentric radii (outer 16px - pad 8px = inner 8px) */
+    .pass-concentric {
+      width: 320px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .pass-concentric-inner {
+      width: 302px;
+      height: 120px;
+      border-radius: 8px;
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 16px;
+    }
+
+    /* 2. Deeply inset child beyond the outer corner arc (outer 8px, pad 24px, inner 8px) */
+    .pass-deep-inset {
+      width: 340px;
+      padding: 24px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .pass-deep-inset-inner {
+      width: 290px;
+      height: 80px;
+      border-radius: 8px;
+      background: #e2e8f0;
+      padding: 12px;
+    }
+
+    /* 3. Pill button & circular avatar nested inside a rounded card */
+    .pass-pill-outer {
+      width: 320px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .pass-pill-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #2563eb;
+    }
+    .pass-pill-btn {
+      height: 36px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 9999px;
+      background: #111827;
+      color: #ffffff;
+      font-size: 14px;
+    }
+
+    /* 4. Gently stepped craft radius (outer 12px, pad 8px, inner 8px -> diag ratio 1.21x) */
+    .pass-stepped-craft {
+      width: 340px;
+      padding: 8px;
+      border-radius: 12px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .pass-stepped-craft-inner {
+      width: 322px;
+      height: 100px;
+      border-radius: 8px;
+      background: #f1f5f9;
+      padding: 12px;
+    }
+
+    /* 5. Invisible same-color inner fill (no border, no shadow, exact same opaque background) */
+    .pass-same-bg {
+      width: 320px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .pass-same-bg-inner {
+      width: 302px;
+      height: 90px;
+      border-radius: 16px;
+      background: #ffffff;
+      padding: 12px;
+    }
+
+    /* 6. Single-corner floating tag (only 1 corner near the outer box edge) */
+    .pass-single-corner {
+      width: 320px;
+      height: 110px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+    }
+    .pass-single-corner-tag {
+      width: 96px;
+      height: 32px;
+      border-radius: 16px;
+      background: #dbeafe;
+      color: #1e40af;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Nested border radius — optical concentricity fixture</h1>
+
+  <div class="col">
+    <h2>Flag 1: Equal 16px radii with 8px padding</h2>
+    <div class="flag-equal-card">
+      <div class="flag-equal-card-inner">Inner box shares 16px radius with 16px parent.</div>
+    </div>
+
+    <h2>Flag 2: Segmented track and active button both 12px</h2>
+    <div class="flag-segmented-track">
+      <button class="flag-segmented-active" type="button">Monthly</button>
+    </div>
+
+    <h2>Flag 3: Inner radius larger than outer radius</h2>
+    <div class="flag-larger-inner">
+      <div class="flag-larger-inner-box">Inner 18px inside outer 14px with 12px padding.</div>
+    </div>
+
+    <h2>Flag 4: Severe concentric bulge inside outer arc</h2>
+    <div class="flag-bulge-outer">
+      <div class="flag-bulge-inner">Inner 24px inside outer 28px with 20px padding.</div>
+    </div>
+  </div>
+
+  <div class="col">
+    <h2>Pass 1: Concentric inner radius (outer minus padding)</h2>
+    <div class="pass-concentric">
+      <div class="pass-concentric-inner">16px outer minus 8px padding equals 8px inner.</div>
+    </div>
+
+    <h2>Pass 2: Deeply inset child beyond the outer arc</h2>
+    <div class="pass-deep-inset">
+      <div class="pass-deep-inset-inner">24px inset exceeds 8px outer radius; corners are independent.</div>
+    </div>
+
+    <h2>Pass 3: Pill button and circular avatar inside rounded card</h2>
+    <div class="pass-pill-outer">
+      <div class="pass-pill-avatar"></div>
+      <button class="pass-pill-btn" type="button">Subscribe</button>
+    </div>
+
+    <h2>Pass 4: Gently stepped craft radius (12px to 8px)</h2>
+    <div class="pass-stepped-craft">
+      <div class="pass-stepped-craft-inner">Reduced inner radius stays well below the bulge floor.</div>
+    </div>
+
+    <h2>Pass 5: Invisible inner box matching parent background</h2>
+    <div class="pass-same-bg">
+      <div class="pass-same-bg-inner">Same opaque white fill with no border or shadow draws no visible corner.</div>
+    </div>
+
+    <h2>Pass 6: Floating badge touching only one corner</h2>
+    <div class="pass-single-corner">
+      <div class="pass-single-corner-tag">Featured</div>
+    </div>
+  </div>
+</body>
+</html>

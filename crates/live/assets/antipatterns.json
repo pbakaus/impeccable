@@ -212,6 +212,12 @@
     "description": "Cards inside a horizontal scroller or tab panel sit flush against the container edge at rest while keeping a gutter on the other side, so their edges and rounded corners get cut off. Usually the panel is sized wider than its clip box. Keep a consistent inset on both sides."
   },
   {
+    "id": "nested-border-radius",
+    "name": "Non-concentric nested border radius",
+    "category": "quality",
+    "description": "A rounded element nested tightly inside a rounded container uses an equal, larger, or barely reduced border-radius, so the gap between their corners visibly balloons along the diagonal. Match concentric corners by setting the inner radius to roughly the outer radius minus the inset (padding + outer border)."
+  },
+  {
     "id": "text-occlusion",
     "name": "Text occluded by an overlapping element",
     "category": "quality",

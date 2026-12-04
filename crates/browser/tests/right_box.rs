@@ -242,3 +242,29 @@ fn focusable_regions_and_code_runs_are_not_undersized_controls() {
         "undersized-ui-text",
     );
 }
+
+#[test]
+fn nested_border_radius_flags_non_concentric_nested_corners() {
+    let Some(engine) = engine() else { return };
+    let port = serve();
+    let found = findings(&engine, port, "nested-border-radius.html", "nested-border-radius");
+    assert_cases(
+        &found,
+        &[
+            "flag-equal-card-inner",
+            "flag-segmented-active",
+            "flag-larger-inner-box",
+            "flag-bulge-inner",
+        ],
+        &[
+            "pass-concentric",
+            "pass-deep-inset",
+            "pass-pill",
+            "pass-stepped-craft",
+            "pass-same-bg",
+            "pass-single-corner",
+        ],
+        "nested-border-radius",
+    );
+    assert_eq!(found.len(), 4, "{found:?}");
+}

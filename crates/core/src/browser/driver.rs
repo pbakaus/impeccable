@@ -3325,6 +3325,7 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
     el_pass(&mut groups, pc::check_layout(dom));
     el_pass(&mut groups, pc::check_heading_rhythm_dom(dom));
     el_pass(&mut groups, pc::check_edge_flush_cards_dom(dom));
+    el_pass(&mut groups, pc::check_nested_border_radius_dom(dom));
     el_pass(&mut groups, pc::check_text_occlusion_dom(dom));
     el_pass(&mut groups, pc::check_first_viewport_column_overflow_dom(dom));
 
