@@ -7,6 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
+import { PICTURES, playJourneys, sizeTags, journeysRunning } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -33,7 +34,7 @@ let hereUrl = '';
  * Before a walk: the personas, the one picked, the task, and where the person is (`home`, `make`, `planning`, `plan`).
  * `sees`: how the persona sees the page on this journey; Make a persona's description, and who it made.
  */
-const pre = { personas: undefined, pick: 0, task: '', screen: 'home', plan: null, note: '', width: 'desktop', sees: 'normal', describe: '', making: false, made: null, signingIn: false, menu: false, connected: false };
+const pre = { personas: undefined, pick: 0, task: '', screen: 'home', plan: null, note: '', width: 'desktop', sees: 'normal', describe: '', making: false, made: null, signingIn: false, menu: false, connected: false, out: 'home' };
 /**
  * "Use a persona from your app", a modal over Make a persona (`modal`): the apps, the one picked (`workspace/repo/app`),
  * whether its dropdown is open, and that app's personas. The home's own are the app's at the tab's address (or the app
@@ -332,6 +333,7 @@ function leaveLens() {
   pre.lens = 'design';
 }
 function scan() {
+  delete document.getElementById('findings-list')?.dataset.labelSlop;
   const back = () => { leaveLens(); pre.screen = pre.back ?? 'home'; render(); };
   const lens = pre.lens ?? 'design';
   return [
@@ -454,7 +456,7 @@ function leaveViews() {
 const overPage = (view) => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-show', tabId: viewed.tab, dataUrl: view.dataUrl })).catch(() => undefined); };
 const offPage = () => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-hide', tabId: viewed.tab })).catch(() => undefined); };
 
-function viewsBox() {
+function viewsBox(kinds = null) {
   // Another tab or another page: its own views, never the old page's.
   const moved = viewed && viewed.tab !== null && viewed.state !== 'drawing'
     && ((here !== undefined && viewed.tab !== here) || pageOf(hereUrl) !== viewed.page);
@@ -462,7 +464,7 @@ function viewsBox() {
   const state = viewed?.state ?? 'drawing';
   return el('div', { class: 'views', 'data-state': state },
     el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
-    state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.map((view) => {
+    state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.filter((view) => !kinds || kinds.includes(view.kind)).map((view) => {
       const [name, line] = COPY.views.kinds[view.kind] ?? [view.kind, ''];
       return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view), onmouseleave: offPage, onfocus: () => overPage(view), onblur: offPage },
         el('img', { src: view.dataUrl, alt: '' }), el('b', { text: name }), el('small', { text: line }));
@@ -1450,13 +1452,76 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
   el('h2', { class: 'hd', text: COPY.connected.line }),
   account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null)];
 
+/**
+ * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
+ * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
+ * squint and notan views), Align check (the align instrument). The feel: Heat map (the weight view) and Journeys, which
+ * is Pro: its dark foot is the panel's own Sign in with Pro.
+ */
+const OUT_TOOLS = { slop: 'design', focus: 'views', align: 'alignment', heat: 'views' };
+/** The views each tool shows of the three the core draws. */
+const OUT_VIEWS = { focus: ['squint', 'notan'], heat: ['weight'] };
+/** A tool's screen that draws an Alignment or Views lens; the rest have none. */
+const outLens = () => (['views', 'alignment'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
+
+function openTool(tool) {
+  pre.out = tool;
+  pre.menu = false;
+  render();
+  // Slop check scans the front tab at once, through the detector's own Scan this page (popup/popup.js), which knows the
+  // pages it can't scan. The lenses check or draw as they open.
+  if (tool === 'slop') document.getElementById('btn-scan')?.click();
+  if (tool === 'align') void checkAlign();
+  if (tool === 'focus' || tool === 'heat') void drawViews();
+}
+function leaveTool() {
+  const was = pre.out;
+  leaveLens();
+  pre.out = 'home';
+  render();
+  app.querySelector(`[data-act="out-${was}"]`)?.focus();
+}
+
+/** A tile: its name and line, and its picture (static markup from tiles.js, never page data). */
+function tile(tool, cls) {
+  const [name, line] = COPY.out[tool];
+  const made = el('button', { class: `out-tile t-${tool} ${cls}`, type: 'button', 'data-act': `out-${tool}`, onclick: () => openTool(tool) },
+    el('span', { class: 'out-nm' }, el('b', { text: name }), el('small', { text: line })));
+  made.insertAdjacentHTML?.('beforeend', PICTURES[tool]);
+  return made;
+}
+const group = (name) => el('div', { class: 'out-grp' }, el('h2', { text: name }), el('i'));
+
 function signedOut() {
-  const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
-  // The cog where the home has it: the way to report a problem, for someone who can't sign in. Under Scan, one line on
-  // what Pro adds and its button (only where the build signs in: without the account the panel shows `terminal`).
-  return [scanTop({ withCog: true }), scanBox(), el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${COPY.signedOut.more}` })),
-    signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
-    pre.signingIn ? el('p', { class: 'task', role: 'status', text: COPY.signedOut.signingIn }) : null)];
+  if (pre.out !== 'home') return outScreen();
+  const [name, line] = COPY.out.journeys;
+  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(journeys); } },
+    el('span', { class: 'out-head' }, el('b', { text: name }), el('span', { class: 'out-chip', text: COPY.out.pro })), el('small', { text: line }));
+  journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
+  journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
+  // The cursor tags fit their names once the tile is in the panel and its font is in.
+  queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
+  playJourneys(() => app.querySelector('.t-journeys'));
+  return [scanTop({ withCog: true }), el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
+    group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'wide'), tile('focus', 'half'), tile('align', 'half')),
+    group(COPY.out.feel), el('div', { class: 'out-feel' }, tile('heat', 'tall'), journeys),
+    signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: COPY.signedOut.failed }) : null,
+    pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null];
+}
+
+/** A tool's screen: Back and the page it is on, the tool's name in the home's headline voice, then what it found. */
+function outScreen() {
+  const host = hostOf(hereUrl);
+  // The detector's list names its first group in the panel's words, not the shared list's "AI tells" (asked for before
+  // scanBox takes the detector out of the page and into this screen).
+  const list = document.getElementById('findings-list');
+  if (list) list.dataset.labelSlop = COPY.out.slopGroup;
+  const box = pre.out === 'slop' ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
+  return [el('div', { class: 'top out-top' },
+    el('button', { class: 'out-back', type: 'button', 'data-act': 'out-back', onclick: leaveTool }, icon('back'), el('span', { text: COPY.top.back })),
+    el('span', { class: 'grow' }), host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null),
+  el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
+  el('div', { class: `out-body out-${pre.out}` }, box)];
 }
 
 /** Signed out from the panel: the account as the worker then says it, else simply signed out. */
@@ -1551,7 +1616,7 @@ function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
-  if (shown !== 'scan' && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
+  if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
   // The account popover belongs to the home, and signed out to that screen: another screen closes it.
   if (shown !== 'home' && shown !== 'loading' && shown !== 'signed-out') pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -1569,7 +1634,7 @@ function render() {
   app.className = `screen screen-${shown}`;
   // Scan's box lives in the page, not in a screen: put it back in the body before the screens are swapped, or it goes with them.
   // The Alignment lens draws in its place, so it goes back too.
-  if (!SCANS.has(shown) || (shown === 'scan' && (pre.lens ?? 'design') !== 'design')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
+  if (!SCANS.has(shown) || (shown === 'scan' && (pre.lens ?? 'design') !== 'design') || (shown === 'signed-out' && pre.out !== 'slop')) { const box = document.getElementById('panel-scan'); if (box && box !== app) { box.hidden = true; if (box.parentElement !== document.body) document.body.append(box); } }
   // A step list the person scrolled away from its top (the current step) stays where they put it as new steps come.
   const list = app.querySelector('.sofar');
   const kept = list && list.scrollTop > 4 ? { top: list.scrollTop, height: list.scrollHeight } : null;

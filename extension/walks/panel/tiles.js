@@ -1,0 +1,103 @@
+/**
+ * The signed-out home's pictures (locked 4 December 2026, build/extension-captures/styles/panel-mock.html): pure ink on
+ * white, gold only on the one thing that matters. Each is static SVG markup, made here and never from page data, so the
+ * panel sets it as HTML. Their motion is in panel.css ("signed-out home"): the look's tiles play on hover, Journeys
+ * plays by itself (`playJourneys`).
+ */
+
+const I = '#171614';
+const svg = (cls, viewBox, body, extra = '') => `<svg class="${cls}" viewBox="${viewBox}" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"${extra}>${body}</svg>`;
+
+/* Slop check, "live dot": a page with a pill above its headline holding one gold dot; on hover a lens moves onto the
+   pill and shows it bigger, and the dot pings twice. */
+const PILL = '<rect x="42" y="29.5" width="40" height="10" rx="5" fill="#fff"/><circle class="ping" cx="48.5" cy="34.5" r="2.6" stroke-width=".8"/><circle class="gold" cx="48.5" cy="34.5" r="2.6" stroke-width="1"/><path d="M55 34.5h21" stroke-width="1.4"/>';
+const SLOP = `<rect x="28" y="22" width="118" height="76" rx="8" fill="#fff"/>${PILL}
+  <rect x="42" y="45" width="62" height="9" rx="2" fill="${I}" stroke="none"/><path d="M42 62h82M42 70.5h66"/><rect x="42" y="79" width="36" height="11" rx="5.5"/>
+  <g class="lens"><clipPath id="out-lc"><circle cx="150" cy="78" r="18.2"/></clipPath>
+  <path class="halo" d="M163.5 91.5 176 104" stroke="#fff" stroke-width="8.5"/><circle class="glass" cx="150" cy="78" r="19" fill="#fff"/>
+  <g class="mag" clip-path="url(#out-lc)"><g transform="translate(150 78) scale(1.7) translate(-50 -34.5)" style="transform-box:view-box;transform-origin:0 0">${PILL}</g></g>
+  <circle cx="150" cy="78" r="19"/><path d="M163.5 91.5 176 104" stroke-width="4.2"/></g>`;
+
+/* Focus check, "camera focus": a page with a gold button; on hover the viewfinder corners snap onto the button. */
+const FOCUS = `<rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/><rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/>
+  <path d="M34 34h70M34 42h54"/><rect x="98" y="52" width="38" height="28" rx="3" fill="#fff"/><path d="M98 76l11-10 8 7 7-6 13 10"/>
+  <rect class="gold" x="34" y="56" width="32" height="11" rx="5.5"/>
+  <g stroke-width="2.2"><path class="b1" d="M28 20v-8h8"/><path class="b2" d="M142 20v-8h-8"/><path class="b3" d="M28 78v8h8"/><path class="b4" d="M142 78v8h-8"/></g>`;
+
+/* Align check, "gap closes": a block a few pixels off the guide, the gap gold; on hover it slides into line. */
+const ALIGN = `<path d="M40 4v92" stroke-dasharray="3 3"/>
+  <rect x="40" y="12" width="98" height="32" rx="4" fill="#fff"/><rect x="50" y="21" width="40" height="7" rx="1.5" fill="${I}" stroke="none"/><path d="M50 35h58"/>
+  <rect class="acc gap" x="40" y="54" width="8" height="34" stroke="none"/>
+  <g class="off"><rect x="48" y="54" width="90" height="34" rx="4" fill="#fff"/><path d="M58 65h50M58 74h36"/></g>`;
+
+/* Heat map, halftone with two spots (top left, lower right): dots grow with attention, only the upper spot reaches gold;
+   on hover they swell outward from it. */
+const SPOTS = [[66, 50, 1, 20], [90, 140, .75, 17]];
+const heatOf = (x, y) => Math.min(1, SPOTS.reduce((s, [hx, hy, w, r]) => s + w * Math.exp(-((x - hx) ** 2 + (y - hy) ** 2) / (2 * r * r)), 0));
+const DOTS = [...Array(17)].flatMap((_, row) => [...Array(9)].map((_, col) => {
+  const x = 32 + col * 11, y = 16 + row * 11.6, h = heatOf(x, y);
+  if (h < .25) return '';
+  const paint = h > .8 ? 'class="ht gold" stroke-width=".8"' : `class="ht" fill="${I}" stroke="none"`;
+  return `<circle ${paint} style="--d:${Math.hypot(x - SPOTS[0][0], y - SPOTS[0][1]) | 0}" cx="${x}" cy="${+y.toFixed(1)}" r="${(.5 + 3.5 * h).toFixed(2)}"/>`;
+})).join('');
+const HEAT = `<rect x="22" y="6" width="106" height="200" rx="9" fill="#fff"/><clipPath id="out-hc"><rect x="22" y="6" width="106" height="200" rx="9"/></clipPath>
+  <g clip-path="url(#out-hc)">${DOTS}</g><rect x="22" y="6" width="106" height="200" rx="9"/>`;
+
+/* Journeys: a page like Focus check's with three persona cursors drawn like FigJam's (a dart and a plain name tag). Each
+   run they move; Milo clicks the gold button and his tag turns into his question. All ink, the button the only gold. */
+const ARROW = 'M0 0L12.4 4.8L6.9 6.9L4.8 12.4Z';
+const cursor = ({ n, x, y, dx, dy, name, say }) => `<g transform="translate(${x} ${y})" style="transform-box:view-box;transform-origin:0 0"><g class="mv m${n}" style="--dx:${dx}px;--dy:${dy}px">
+  <path class="arw" d="${ARROW}" fill="${I}" stroke="#fff" stroke-width="2.2" paint-order="stroke"/>
+  <g transform="translate(9 13)" style="transform-box:view-box;transform-origin:0 0">
+    <rect class="tg${say ? ' sp' : ''}" x="0" y="0" fill="${I}" stroke="none"/>
+    <text class="nm" x="5" y="10.3" font-size="10" font-weight="600" fill="#fff" stroke="none">${name}</text>
+    ${say ? `<text class="say" x="10" y="16.7" font-size="11.5" font-weight="600" fill="#fff" stroke="none">${say}</text>` : ''}
+  </g></g></g>`;
+const JOURNEYS = `<rect class="w" x="18" y="14" width="234" height="180" rx="10"/>
+  <rect x="38" y="36" width="104" height="15" rx="2" fill="${I}" stroke="none"/><path d="M38 66h128M38 78h96"/>
+  <rect class="gold jbtn" x="38" y="100" width="58" height="20" rx="10"/>
+  <rect class="w" x="150" y="98" width="82" height="64" rx="5"/><circle cx="214" cy="113" r="5"/><path d="M150 155l22-20 15 13 12-9 33 22"/>
+  <path d="M38 146h70M38 157h50"/>
+  ${[{ n: 3, x: 22, y: 128, dx: 78, dy: -84, name: 'Robert' }, { n: 2, x: 128, y: 174, dx: -68, dy: -16, name: 'Maya' },
+    { n: 1, x: 176, y: 62, dx: -84, dy: 50, name: 'Milo', say: 'Where does this go?' }].map(cursor).join('')}`;
+
+export const PICTURES = {
+  slop: svg('pic', '22 14 160 96', SLOP),
+  focus: svg('pic', '0 0 170 100', FOCUS),
+  align: svg('pic', '0 0 170 100', ALIGN),
+  heat: svg('pic', '0 0 150 230', HEAT),
+  journeys: svg('pic', '0 0 270 250', JOURNEYS, ' preserveAspectRatio="xMidYMid meet"'),
+};
+
+/** Sizes each cursor tag to its name, and Milo's to his line: only once the picture is in the page and the font is in. */
+export function sizeTags(root) {
+  for (const tag of root.querySelectorAll('.tg')) {
+    const g = tag.parentNode, say = g.querySelector('.say');
+    tag.style.setProperty('--w0', `${g.querySelector('.nm').getComputedTextLength() + 10}px`);
+    if (say) tag.style.setProperty('--w1', `${say.getComputedTextLength() + 20}px`);
+  }
+}
+
+/**
+ * Journeys plays by itself, hover or not (locked 4 December): the cursors move and Milo asks his question, it holds a
+ * moment, everything drifts back, then it rests five seconds. One loop for the panel's life; each run plays on whichever
+ * Journeys tile is drawn then (`find`), as the panel draws its screens again and again.
+ */
+const RUN = 3200, BACK = 700, REST = 5000;
+let playing = false;
+/** Whether a run is on now: a tile drawn mid-run starts in it, so a redraw doesn't snap the cursors home. */
+export let journeysRunning = false;
+export function playJourneys(find) {
+  // Only where it can be seen: a page without matchMedia (the tests' stand-in DOM) never starts it.
+  if (playing || typeof matchMedia !== 'function') return;
+  playing = true;
+  const run = () => {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      journeysRunning = true;
+      find()?.classList.add('run');
+      setTimeout(() => { journeysRunning = false; find()?.classList.remove('run'); }, RUN);
+    }
+    setTimeout(run, RUN + BACK + REST);
+  };
+  setTimeout(run, 1200);
+}

@@ -115,7 +115,9 @@ globalThis.ImpeccableFindingsList = (() => {
       section.dataset.category = key;
       const list = el('ul', 'fl-rules');
       for (const rule of rules) list.append(ruleRow(rule, open, { onHover, onReveal, onMute }));
-      section.append(el('h3', 'fl-h', label), list);
+      // A page may name a group in its own words (`data-label-<key>` on the container); the copied report keeps the shared names.
+      const own = container.dataset?.[`label${key[0].toUpperCase()}${key.slice(1)}`];
+      section.append(el('h3', 'fl-h', own || label), list);
       return section;
     });
     container.replaceChildren(...sections);
