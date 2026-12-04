@@ -100,6 +100,10 @@ fn why_nothing(io: &Io, has_origin: bool, answered: bool) -> String {
         .map(|a| a.display_name())
         .unwrap_or_else(|_| "Impeccable".into());
     if !impeccable_account::sign_in_recorded(io) {
+        // Before launch (sign-in not offered), no account words at all: the empty result stands.
+        if !impeccable_account::sign_in_offered(io) {
+            return String::new();
+        }
         format!("Not signed in to {service}: run impeccable login\n")
     } else if !answered {
         format!("Couldn't reach {service} just now. Try again in a moment.\n")
@@ -130,11 +134,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agent-lines-why-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let text = |b: &std::rc::Rc<std::cell::RefCell<Vec<u8>>>| String::from_utf8(b.borrow().clone()).unwrap();
+        // The launch flag, as cached: sign-in offered, then not.
+        let offer = |open: bool| {
+            let (io, _) = io_at(&dir);
+            let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+            impeccable_account::store::private_dir(&account.dir()).unwrap();
+            std::fs::write(account.dir().join("sign-in-offered"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+        };
+        offer(true);
         let (mut io, out) = io_at(&dir);
         print(&mut io, false, true, false);
         drop(io);
         assert_eq!(text(&out.stdout), "");
         assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run impeccable login\n");
+        // Before launch: no word about signing in.
+        offer(false);
+        let (mut io, out) = io_at(&dir);
+        print(&mut io, false, true, false);
+        drop(io);
+        assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
 
         let (mut io, out) = io_at(&dir);
         for_session(&mut io);

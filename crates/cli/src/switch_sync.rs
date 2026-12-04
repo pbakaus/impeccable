@@ -184,6 +184,24 @@ fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {
     manifest_is_wired(&settings.to_string_lossy(), &(target.manifest)()) && user_launcher_exists(&settings)
 }
 
+/// A command's first quoted word, unquoted: `'…'` with the shell's `'\''` for an apostrophe
+/// inside (how `hooks on` quotes a path like /Users/O'Brien), or `"…"` (Windows' Git Bash form).
+fn first_quoted(command: &str) -> Option<String> {
+    let start = command.find(['\'', '"'])?;
+    let quote = command[start..].chars().next()?;
+    let mut rest = &command[start + 1..];
+    let mut out = String::new();
+    loop {
+        let end = rest.find(quote)?;
+        out.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        match rest.strip_prefix("\\''") {
+            Some(more) if quote == '\'' => { out.push('\''); rest = more; }
+            _ => return Some(out),
+        }
+    }
+}
+
 fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     canon(a) == canon(b)
@@ -199,15 +217,21 @@ fn user_launcher_exists(settings: &std::path::Path) -> bool {
         .filter_map(|h| h["command"].as_str());
     for command in commands {
         if command.contains("CLAUDE_PROJECT_DIR") { continue; }
-        // The launcher is the command's first quoted path.
-        let quoted = command.split(['\'', '"']).nth(1);
-        if quoted.is_some_and(|p| std::path::Path::new(p).is_file()) { return true; }
+        if first_quoted(command).is_some_and(|p| std::path::Path::new(&p).is_file()) { return true; }
     }
     false
 }
 
 #[cfg(test)]
 mod tests {
+    // Catches (#1862 review): a home with an apostrophe (/Users/O'Brien) read as /Users/O, so a
+    // working user-level hook counted as missing.
+    #[test]
+    fn the_launcher_path_survives_an_apostrophe() {
+        assert_eq!(super::first_quoted("[ ! -f '/Users/O'\\''Brien/l' ] || '/Users/O'\\''Brien/l' hook").as_deref(), Some("/Users/O'Brien/l"));
+        assert_eq!(super::first_quoted("[ ! -f \"C:/Users/a/l\" ] || \"C:/Users/a/l\" hook").as_deref(), Some("C:/Users/a/l"));
+    }
+
     // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
     // page's set lacks Loop.
     #[test]
