@@ -976,3 +976,30 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     }
     assert!(!calls.exists(), "{}", std::fs::read_to_string(&calls).unwrap_or_default());
 }
+
+#[test]
+fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
+    // Catches (Paul's hold on #1865, impeccable-lead): Pro commands in --help before launch, or
+    // listed with no plan, which reads as Free. Closed is pinned by the oracle's cli-help case.
+    let root = fake::temp_home("help-pro-rows");
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), root.to_string_lossy().into_owned()),
+        ("USERPROFILE".to_string(), root.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".to_string(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+    ]);
+    let help = || String::from_utf8(impeccable(&env, &["--help"]).output().unwrap().stdout).unwrap();
+    let pro = ["  taste ", "  walkthrough ", "  loop ", "  world ", "  foundations ", "  journeys "];
+    let closed = help();
+    assert!(closed.contains("  detect "), "{closed}");
+    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro:"), "{closed}");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();
+    let open = help();
+    for row in pro {
+        let line = open.lines().find(|l| l.starts_with(row)).unwrap_or_else(|| panic!("{row} missing:\n{open}"));
+        assert!(line.contains("Pro"), "{line}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

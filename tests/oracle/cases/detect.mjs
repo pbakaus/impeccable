@@ -450,7 +450,8 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-cdp-with-viewport', verb: 'detect', args: ['--cdp', '9222', '--viewport', '390x844'] },
     { id: 'detect-target-without-cdp', verb: 'detect', args: ['--target', 'app', `<REPO>/tests/fixtures/antipatterns/blinking-cursor.html`], isolateHome: false },
     { id: 'detect-target-missing-value', verb: 'detect', args: ['--cdp', '9222', '--target'] },
-    { id: 'cli-help', verb: 'cli-help', args: [] },
+    // Sign-in closed (no cached answer in a fresh home): --help leaves out the Pro rows.
+    { id: 'cli-help', verb: 'cli-help', args: [], env: { IMPECCABLE_HOME: '<WS>/impeccable-home' } },
     {
       id: 'cli-version', verb: 'cli-version', args: [],
       // A fixture skill dir keeps the golden off every release cadence.
