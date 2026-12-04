@@ -366,6 +366,54 @@ const AGENTS: &[AgentDescription] = &[
     },
 ];
 
+/// What Loop connects in one harness, for `impeccable harnesses --catalog` (REN-3043): read off `AGENTS`, so the
+/// catalog can't drift from what `loop connect` does.
+pub(crate) struct LoopHarness {
+    pub harness: &'static str,
+    pub label: &'static str,
+    pub rule_file: &'static str,
+    /// `cli` when the harness's own `mcp add` registers the server, `config` when the engine writes its config.
+    pub mcp: &'static str,
+    /// `hooks` or `plugin`, or None when nothing wakes a waiting session.
+    pub wakes_via: Option<&'static str>,
+    /// The first Loop whose helper wakes this harness, when that is not every Loop.
+    pub wakes_since: Option<String>,
+    pub question_hook: bool,
+    pub context: bool,
+    pub presence: bool,
+    pub approves_tools: bool,
+}
+
+pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
+    AGENTS
+        .iter()
+        .map(|d| {
+            let has = |kind: &str| d.hooks.iter().any(|h| h.kind == kind);
+            LoopHarness {
+                harness: d.harness,
+                label: d.label,
+                rule_file: d.rule,
+                mcp: match d.registration {
+                    Registration::Cli { .. } => "cli",
+                    Registration::Journal => "config",
+                },
+                wakes_via: if has("lifecycle") {
+                    Some("hooks")
+                } else if d.plugin.is_some() {
+                    Some("plugin")
+                } else {
+                    None
+                },
+                wakes_since: d.wake_gate.as_ref().map(|v| v.to_string()),
+                question_hook: has("adoption"),
+                context: has("context"),
+                presence: has("presence"),
+                approves_tools: d.approve_tools,
+            }
+        })
+        .collect()
+}
+
 fn description(harness: &str) -> Option<&'static AgentDescription> {
     AGENTS.iter().find(|a| a.harness == harness)
 }
