@@ -3707,7 +3707,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 
 ## Pro before it's on sale (17 Nov 2026)
 
-Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login`, `whoami` or install's sign-in offer, no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
+Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login`, `whoami` or install's sign-in offer, no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it. One more exception follows the service: once it serves the plan catalog (`GET /v1/plans`), `whoami` tells a signed-in account with no plan `No plan yet. The skill, CLI and detector work without one.` and where the Pro trial starts, in place of the `Plan: Free.` lines it printed there before. With the catalog off it still prints nothing about Pro.
 
 ### Upload page receipts
 

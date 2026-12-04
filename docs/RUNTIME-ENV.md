@@ -45,7 +45,11 @@ When signed in, `whoami` also reads the public plan catalog,
 `GET /v1/plans` without a token and with a 5-second deadline, and prints the
 plan's name and what it adds, marking announced items `(soon)`; `--json` adds
 `plan: {id, name, builds, adds: [{text, soon}]}`. The plan is the one the
-entitlement names in `plan`, else `pro` or `free` from its `pro` flag. If the
+entitlement names in `plan`, else `pro` or `free` from its `pro` flag. `free`
+is the open tools, which need no account, so the text never names it as a
+plan: an account without Pro reads `No plan yet. The skill, CLI and detector
+work without one.` and `Start your 14-day Pro trial:
+https://impeccable.style/pricing` (`--json` keeps the `free` entry). If the
 catalog can't be read (off, unreachable, malformed), `whoami` prints its
 `Pro rules:` line instead. Catalog text is cleaned of control characters and
 bidirectional overrides and capped in length before it is printed.
