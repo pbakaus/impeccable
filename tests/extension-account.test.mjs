@@ -809,8 +809,9 @@ describe('account worker', () => {
     records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 
-  // The panel waiting for a new persona's photo asks again every few seconds: one face a round, not every one.
-  it('fetches only the faces of the person’s own personas the side panel says are still faceless', async () => {
+  // The panel waiting for a new persona's photo, or a default's the server is still drawing, asks again every few
+  // seconds: only the faces still missing, not every one.
+  it('fetches only the faces the side panel says are still missing, the person’s own or a default', async () => {
     await loaded;
     session.personaCreate = null;
     const asked = [];
@@ -824,7 +825,7 @@ describe('account worker', () => {
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/jpeg' } });
     };
     const answer = await ask({ account: 'personas', faceless: ['nora', 'default:maya'] }, fromPanel);
-    assert.deepEqual([asked, answer.personas.map((p) => Boolean(p.face))], [[`${ISSUER}/extension/v1/faces?link=Nora`], [true, false, false]]);
+    assert.deepEqual([asked.sort(), answer.personas.map((p) => Boolean(p.face))], [[`${ISSUER}/extension/v1/faces?link=Maya`, `${ISSUER}/extension/v1/faces?link=Nora`], [true, false, true]]);
     records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 
