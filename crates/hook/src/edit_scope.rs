@@ -49,10 +49,11 @@ pub fn extract(
     if post_content.len() > MAX_SCOPE_BYTES {
         return EditScope::default();
     }
-    if harness == "claude" {
-        if let Some(scope) = from_claude_tool_response(rt, event, file_path, post_content) {
-            return scope;
-        }
+    if harness == "claude" && event.get("tool_response").is_some() {
+        // When Claude provides tool_response, it is authoritative: a rejected
+        // result (userModified, wrong path, mismatched originalFile) must fail
+        // open rather than falling through to tool_input replacement.
+        return from_claude_tool_response(rt, event, file_path, post_content).unwrap_or_default();
     }
     if let Some(scope) = from_apply_patch(rt, event, file_path, post_content) {
         return scope;
@@ -144,16 +145,6 @@ fn from_claude_tool_response(
                     }
                 }
             }
-            // Fallback when the post-edit file differs slightly (e.g. a
-            // formatter ran): keep only the structuredPatch line ranges, with
-            // no verified pre-image.
-            let patch_ranges = structured_patch_changed_lines(response);
-            if !patch_ranges.is_empty() {
-                return Some(EditScope {
-                    original: None,
-                    changed_lines: patch_ranges,
-                });
-            }
             None
         }
         "MultiEdit" => {
@@ -217,37 +208,6 @@ fn from_claude_tool_response(
         }
         _ => None,
     }
-}
-
-fn structured_patch_changed_lines(response: &Map<String, Value>) -> Vec<(usize, usize)> {
-    let Some(hunks) = response.get("structuredPatch").and_then(Value::as_array) else {
-        return vec![];
-    };
-    let mut ranges = Vec::new();
-    for hunk in hunks {
-        let Some(obj) = hunk.as_object() else { continue };
-        let Some(new_start) = obj.get("newStart").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(lines) = obj.get("lines").and_then(Value::as_array) else {
-            continue;
-        };
-        let mut cur = new_start as usize;
-        for entry in lines {
-            let Some(line) = entry.as_str() else { continue };
-            if line.starts_with('+') {
-                if cur >= 1 {
-                    ranges.push((cur, cur));
-                }
-                cur += 1;
-            } else if line.starts_with('-') {
-                // Removed line does not advance new-file line counter.
-            } else {
-                cur += 1;
-            }
-        }
-    }
-    merge_ranges(ranges)
 }
 
 fn from_apply_patch(
@@ -809,11 +769,16 @@ mod tests {
     }
 
     #[test]
-    fn structured_patch_fallback_keeps_changed_lines_without_original() {
+    fn formatted_post_content_mismatch_fails_open() {
         let rt = test_rt("/proj");
         let event = json!({
             "cwd": "/proj",
             "tool_name": "Edit",
+            "tool_input": {
+                "file_path": "/proj/a.css",
+                "old_string": "color: blue;",
+                "new_string": "color: green;"
+            },
             "tool_response": {
                 "filePath": "/proj/a.css",
                 "originalFile": ".a { color: red; }\n.b { color: blue; }\n",
@@ -827,10 +792,38 @@ mod tests {
                 }]
             }
         });
-        // Simulated formatter rewrote whitespace so on-disk content != expected.
+        // Simulated formatter shifted lines so on-disk content != expected:
+        // must fail open rather than filtering against stale structuredPatch ranges
+        // or falling back to tool_input replacement.
         let post = ".a {\n  color: red;\n}\n.b { color: green; }\n";
         let scope = extract(&rt, event.as_object().unwrap(), "claude", "/proj/a.css", post);
-        assert!(scope.original.is_none());
-        assert_eq!(scope.changed_lines, vec![(2, 2)]);
+        assert_eq!(scope, EditScope::default());
+    }
+
+    #[test]
+    fn rejected_claude_tool_response_does_not_fall_back_to_tool_input() {
+        let rt = test_rt("/proj");
+        let post = ".a { color: red; }\n.b { color: green; }\n";
+        for (user_modified, path) in [(true, "/proj/a.css"), (false, "/proj/other.css")] {
+            let event = json!({
+                "cwd": "/proj",
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": "/proj/a.css",
+                    "old_string": "color: blue;",
+                    "new_string": "color: green;"
+                },
+                "tool_response": {
+                    "filePath": path,
+                    "originalFile": ".a { color: red; }\n.b { color: blue; }\n",
+                    "oldString": "color: blue;",
+                    "newString": "color: green;",
+                    "replaceAll": false,
+                    "userModified": user_modified
+                }
+            });
+            let scope = extract(&rt, event.as_object().unwrap(), "claude", "/proj/a.css", post);
+            assert_eq!(scope, EditScope::default());
+        }
     }
 }

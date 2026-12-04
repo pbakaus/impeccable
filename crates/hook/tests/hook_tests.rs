@@ -5094,3 +5094,78 @@ fn ren_3039_apply_patch_suppresses_old_slop_and_flags_new_slop() {
     assert!(r2.stdout.contains("[gradient-text]"), "Codex apply_patch introducing slop must flag it: {}", r2.stdout);
     assert!(!r2.stdout.contains("[side-tab]"), "pre-existing side-tab stays suppressed: {}", r2.stdout);
 }
+
+#[test]
+fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_finding() {
+    struct LinkedCssHtml;
+    impl impeccable_detect::engines::HtmlEngine for LinkedCssHtml {
+        fn detect_html(
+            &self,
+            path: &str,
+            options: &impeccable_detect::engines::ScanOptions,
+            stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            self.detect_html_source(&content, path, options, stderr)
+        }
+        fn detect_html_source(
+            &self,
+            _html: &str,
+            path: &str,
+            _options: &impeccable_detect::engines::ScanOptions,
+            _stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            // Simulates reading the linked stylesheet from disk (post-edit).
+            let css_path = std::path::Path::new(path).parent().unwrap().join("styles.css");
+            let css = std::fs::read_to_string(css_path).unwrap_or_default();
+            if css.contains("color: #444") {
+                Ok(vec![finding(
+                    "low-contrast",
+                    path,
+                    "1.3:1 (need 4.5:1) — text #444444 on #333333",
+                    5.0,
+                )])
+            } else {
+                Ok(vec![])
+            }
+        }
+    }
+    static LINKED_HTML: LinkedCssHtml = LinkedCssHtml;
+
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    t.write("src/styles.css", "p { color: #444; background: #333; }\n");
+    t.write("src/page.html", "<!doctype html>\n<link rel=\"stylesheet\" href=\"styles.css\">\n<body>\n<h1>New</h1>\n<p>Hi</p>\n</body>\n");
+    let r = Runtime::new(
+        cwd.clone(),
+        env(&[("IMPECCABLE_HOOK_HARNESS", "codex")]),
+        "/impeccable".to_string(),
+        "/opt/bin/impeccable",
+        &LINKED_HTML,
+    );
+    let patch = concat!(
+        "*** Begin Patch\n",
+        "*** Update File: src/page.html\n",
+        "@@\n",
+        "-<h1>Old</h1>\n",
+        "+<h1>New</h1>\n",
+        " <p>Hi</p>\n",
+        "*** Update File: src/styles.css\n",
+        "@@\n",
+        "-p { color: #fff; background: #333; }\n",
+        "+p { color: #444; background: #333; }\n",
+        "*** End Patch\n",
+    );
+    let ev = json!({
+        "session_id": "cx-linked", "turn_id": "t1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch },
+    }).to_string();
+    let res = hook::run_hook(&r, &ev);
+    assert!(
+        res.stdout.contains("[low-contrast]"),
+        "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
+        res.stdout
+    );
+}

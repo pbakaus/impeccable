@@ -240,6 +240,16 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let mut has_unbaselined_deferred = false;
     let mut unchanged_co_scanned: HashSet<String> = HashSet::new();
     let mut newly_imported_sheets: HashSet<String> = HashSet::new();
+    // If a single multi-file event (e.g. apply_patch) modifies both an HTML
+    // page and a stylesheet, scanning pre-edit HTML against the post-edit
+    // stylesheet on disk could misclassify newly introduced cross-file findings
+    // (such as low-contrast) as pre-existing. Fail open for HTML in that case.
+    let event_edits_stylesheet = primary_files.iter().any(|p| {
+        matches!(
+            js::to_lower_case(&jsp::extname(p)).as_str(),
+            ".css" | ".scss" | ".sass" | ".less"
+        )
+    });
 
     for file_path in &target_files {
         let is_primary = primary_files.contains(file_path);
@@ -331,7 +341,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         });
         let is_first_entry =
             is_primary && !stop_baseline::has_file_entry(&cache, &session_id, file_path);
-        let scope = if is_primary {
+        let scope = if is_primary && !(use_html_engine && event_edits_stylesheet) {
             let s = edit_scope::extract(rt, &event, harness, file_path, &content);
             if let Some(orig) = s.original.as_deref().filter(|o| !o.is_empty()) {
                 let old_imports: HashSet<String> =
