@@ -242,6 +242,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "loop" => crate::loop_install::run(rest, io),
         "switches" => crate::agent_block::run(rest, io),
+        "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
         // The one MCP server an agent runs, over stdio (REN-2053). Never schedules a report: it serves for the agent's whole session.
@@ -373,7 +374,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
                 }
             }
         }
-        "hook" => impeccable_hook::run_hook_with_pack(rest, io, engines.html, pack.rule_pack),
+        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io| {
+            crate::agent_lines::for_session(io);
+        }),
         "hook-before-edit" => {
             impeccable_hook::run_hook_before_edit_with_pack(rest, io, engines.html, pack.rule_pack)
         }
@@ -740,6 +743,7 @@ const KNOWN_VERBS: &[&str] = &[
     "agents",
     "loop",
     "switches",
+    "agent-lines",
     "switches-refresh",
     "walkthrough",
     "mcp",

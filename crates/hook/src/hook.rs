@@ -1123,6 +1123,11 @@ fn antigravity_stdin(rt: &Runtime, stdin: &str) -> bool {
 
 /// `impeccable hook` (hook.mjs main). Returns the exit code (always 0).
 pub fn run(rt: &Runtime, stdin: &str, io: &mut impeccable_common::Io) -> i32 {
+    run_with_session_lines(rt, stdin, io, &mut |_| {})
+}
+
+pub fn run_with_session_lines(rt: &Runtime, stdin: &str, io: &mut impeccable_common::Io,
+    lines: &mut dyn FnMut(&mut impeccable_common::Io)) -> i32 {
     if let Ok(Value::Object(event)) = serde_json::from_str::<Value>(stdin) {
         if event.get("hook_event_name").and_then(Value::as_str) == Some("BeforeTool")
             && resolve_harness(rt, Some(&event)) == "gemini" {
@@ -1141,6 +1146,10 @@ pub fn run(rt: &Runtime, stdin: &str, io: &mut impeccable_common::Io) -> i32 {
                 if let Some(session) = event.get("session_id").and_then(Value::as_str) {
                     crate::build_completion::persist_session_identity(rt, session);
                 }
+                let original = io.cwd.clone();
+                io.cwd = std::path::PathBuf::from(&cwd);
+                lines(io);
+                io.cwd = original;
             }
             return 0;
         }

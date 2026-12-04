@@ -538,7 +538,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         };
         let file = rule_file(harness, &agent.root);
         let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
-        let result = connect_one(&agent, &helper, &support);
+        let result = connect_one(io, &agent, &helper, &support);
         if noted && result.is_err() && fs::symlink_metadata(&file).is_err() {
             forget_missing_rule_file(&support, &file);
         }
@@ -565,6 +565,9 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     }
     if connected > 0 {
         out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
+    }
+    if connected > 0 {
+        tell_how_we_build(io, true);
     }
     Ok((out, connected, failed, rows))
 }
@@ -618,21 +621,13 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         let instruction = agent_block::present(&rule_file(harness, &agent.root), "loop")
             || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP));
         // The wake record is shared per agent; it speaks for this folder only when it names it.
-        let root = agent.root.display().to_string();
-        let connected = read_record(&support, harness).is_some_and(|r| {
-            r["enabled"] == true
-                && (d.record == RecordLayout::Global
-                    || r["configDir"].as_str() == Some(root.as_str())
-                    || r["accounts"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(root.as_str()))))
-        });
+        let connected = record_enabled(&support, d, &agent.root);
         let hooks_required = d.hooks_required(loop_version.as_ref());
         let hooks = resources_ok && installed.iter().any(|s| s.harness == harness && s.root == agent.root && (!s.hooks.is_empty() || s.wake_plugin.is_some()));
         agents.push(json!({
             "agent": harness, "label": label, "detected": true,
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root),
+            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block,
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -643,6 +638,27 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         "signedIn": signed_in(io),
         "agents": agents,
     }))
+}
+
+/// Whether Loop's record has this agent's config folder switched on.
+fn record_enabled(support: &Path, d: &AgentDescription, root: &Path) -> bool {
+    let root = root.display().to_string();
+    read_record(support, d.harness).is_some_and(|r| {
+        r["enabled"] == true
+            && (d.record == RecordLayout::Global
+                || r["configDir"].as_str() == Some(root.as_str())
+                || r["accounts"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(root.as_str()))))
+    })
+}
+
+/// [`record_enabled`] from files alone, for the session hook's budget: no helper is started and
+/// no agent CLI runs. The Loop line goes wherever that agent's one source is (`switch_sync::source`).
+pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
+    let Ok(home) = home(io) else { return false };
+    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    AGENTS.iter().find(|d| d.harness == harness).is_some_and(|d| record_enabled(&support, d, root))
 }
 
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
@@ -872,7 +888,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
 /// One agent. A failure after the hooks were newly installed undoes them; an earlier,
 /// working installation is never undone by a failed reconnect. Journal-owned MCP
 /// entries roll back with the hooks; CLI-added servers stay with a removal command.
-fn connect_one(agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<String>> {
+fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<String>> {
     if agent.description.record == RecordLayout::ConfigDir {
         if let Some(other) = read_record(support, agent.harness)
             .filter(|r| r["enabled"] == true)
@@ -979,9 +995,16 @@ fn connect_one(agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<Strin
     if let Err(e) = drop_legacy_hooks(agent, helper, &spec) {
         return Err(rollback(format!("couldn't take out its older Loop hooks: {e}")));
     }
-    // 4. The "ask through Loop" line, in the file the agent reads.
+    // 4. The "ask through Loop" line, in the agent's one source of How we build lines: its rule
+    // file, or nothing there when its session hook carries them (and the Loop line with them).
     if agent.description.writes_rule(&agent.root) {
-        if let Err(e) = agent_block::set(&rule_file(agent.harness, &agent.root), "loop", true) {
+        let file = rule_file(agent.harness, &agent.root);
+        let wrote = if crate::switch_sync::source(io, agent.harness, &agent.root) == crate::switch_sync::Source::Hook {
+            agent_block::write_switches(&file, &[]).map(|_| ())
+        } else {
+            agent_block::set(&file, "loop", true).map(|_| ())
+        };
+        if let Err(e) = wrote {
             return Err(rollback(format!("couldn't add the Loop line to its rule file: {e}")));
         }
     }
@@ -1139,7 +1162,19 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
     if failed {
         return Err(out.trim_end().to_string());
     }
+    if out != "Nothing to disconnect.\n" {
+        tell_how_we_build(io, false);
+    }
     Ok(out)
+}
+
+/// The Loop step on the person's own How we build follows a connect or disconnect here, so the page,
+/// which is the only writer of the switches, never takes the Loop line back (REN-2877). Best effort:
+/// signed out or unreachable changes nothing; the refresh keeps the line while Loop is connected.
+fn tell_how_we_build(io: &Io, on: bool) {
+    if let Some(mut link) = impeccable_account::switches::Link::open(io) {
+        let _ = link.set_one("loop", on);
+    }
 }
 
 /// The line saying where `spec`'s MCP server stays and the exact command to remove it,
@@ -1685,6 +1720,16 @@ fn support_dir(home: &Path) -> Result<PathBuf> {
         }
     }
     Ok(dir)
+}
+
+/// For a rule-file refresh: connect's own lock while Loop's folder exists (none without Loop),
+/// so the refresh's read of who is connected and its writes happen between connects.
+pub(crate) fn connect_guard(io: &Io) -> Result<Option<fs::File>> {
+    let Some(home) = io.home() else { return Ok(None) };
+    let mut dir = home.join(SUPPORT_PARENT);
+    for part in SUPPORT { dir.push(part); }
+    if !dir.is_dir() { return Ok(None); }
+    lock(&dir).map(Some)
 }
 
 /// One connect or disconnect at a time, across the engine, the agents' MCP entries and

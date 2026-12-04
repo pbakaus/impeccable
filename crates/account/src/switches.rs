@@ -1,4 +1,4 @@
-//! The repo settings page's switches (REN-2056), read and written for the CLI's
+//! The How we build page's switches, read for session guidance and the CLI's
 //! detached sync worker. Ids and on/off only: the lines the switches stand for are
 //! compiled into the engine, so nothing here can put words into a rule file.
 use crate::config::Account;
@@ -8,14 +8,16 @@ use serde_json::{json, Value};
 
 /// What the service holds for this person and repository. `me` is the set the page shows
 /// them (their own switches, falling back to the team's one by one); `None` only from a
-/// service that predates that. `me_set`: whether they have set their own yet, which
-/// decides the one-time migration of a machine's existing block.
+/// service that predates that. `me_set` records whether they have chosen their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub rev: u64,
     pub team: Option<Vec<String>>,
     pub me: Option<Vec<String>>,
     pub me_set: bool,
+    /// Whether `team` is a set someone chose for this repository (its override, else its space's
+    /// How we build). False for a repository no space holds, where `team` is all on.
+    pub team_set: bool,
 }
 
 fn ids(v: &Value) -> Option<Option<Vec<String>>> {
@@ -31,10 +33,70 @@ pub(crate) fn parse(body: &Value) -> Option<Remote> {
     let me = ids(body.get("me")?)?;
     // An older service sends `me: null` for "never set" and no `meSet`.
     let me_set = body.get("meSet").and_then(Value::as_bool).unwrap_or(me.is_some());
-    Some(Remote { rev: body["rev"].as_u64()?, team: ids(body.get("team")?)?, me, me_set })
+    let team_set = body.get("teamSet").and_then(Value::as_bool).unwrap_or(false);
+    Some(Remote { rev: body["rev"].as_u64()?, team: ids(body.get("team")?)?, me, me_set, team_set })
 }
 
-/// One sign-in, carried through a whole refresh: the read, any push, and the check
+/// Best-effort session guidance. Bound credential lookup, DNS and the whole GET together.
+/// Expired tokens are left to the normal account workers; this path never refreshes.
+/// Cache entries live for one day, allowing offline work without keeping old guidance indefinitely.
+/// `deadline` is the caller's whole budget, started before its own work (the repository lookup).
+pub fn cached_read(io: &Io, key: Option<&str>, deadline: std::time::Instant) -> Option<Remote> {
+    use std::time::Duration;
+    let account = Account::from_env(&io.env).ok()?;
+    // Keys are hashes made by repo_key, never paths supplied by a service.
+    if key.is_some_and(|k| k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return None;
+    }
+    let path = account.dir().join(format!("agent-lines-{}.json", key.unwrap_or("personal")));
+    let cached = || {
+        let v: Value = serde_json::from_slice(&crate::store::read_private(&path).ok()??).ok()?;
+        let at = v["fetchedAt"].as_u64()?;
+        let now = crate::session::now();
+        if v["issuer"] != account.issuer || at > now || now - at >= 86400 { return None; }
+        // Never another sign-in's choices: an account switched to on the same service doesn't get
+        // the last one's. Signed out, the day-old copy still serves (offline sessions).
+        if let Some(current) = crate::store::Store::new(&account).state().filter(|s| s.signed_in) {
+            if v["login"].as_u64() != Some(current.login) { return None; }
+        }
+        parse(&v["remote"])
+    };
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if left < Duration::from_millis(150) {
+        return cached();
+    }
+    let worker_account = account.clone();
+    let key = key.map(str::to_owned);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = (|| {
+            let session = Session::load_for_upload(&worker_account, Duration::from_millis(100))?;
+            let token = session.existing_access_token()?;
+            let client = crate::http::Client::with_deadline(&worker_account, left.saturating_sub(Duration::from_millis(100)));
+            let url = match key {
+                Some(k) => format!("{}/cli/v1/agents?repo={k}", worker_account.issuer),
+                None => format!("{}/cli/v1/agents", worker_account.issuer),
+            };
+            let body = client.get_json(&url, Some(token)).ok()?;
+            parse(&body)?;
+            session.store.state().filter(|s| s.signed_in && s.login == session.state.login)?;
+            Some((body, session.state.login))
+        })();
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(left).ok().flatten() {
+        Some((body, login)) => {
+            let entry = json!({"issuer": account.issuer, "login": login, "fetchedAt": crate::session::now(), "remote": body});
+            if crate::store::private_dir(&account.dir()).is_ok() {
+                let _ = crate::store::write_private(&path, entry.to_string().as_bytes());
+            }
+            parse(&body)
+        }
+        None => cached(),
+    }
+}
+
+/// One sign-in, carried through a whole refresh: the read and the check
 /// before each write, so a sign-in to another account or a sign-out in between stops
 /// the refresh instead of crossing accounts.
 pub struct Link {
@@ -61,29 +123,34 @@ impl Link {
     /// `GET /cli/v1/agents?repo=<key>`, the repository key health uploads use; `None` on
     /// any failure.
     /// `GET /cli/v1/agents` with no repository: the person's own set, over an all-on team
-    /// (REN-2056; a team's set reaches agents through the repository's AGENTS.md).
+    /// (a team's set reaches agents through SessionStart).
     pub fn fetch(&mut self) -> Option<Remote> {
         let url = format!("{}/cli/v1/agents", self.account.issuer);
         let body = self.session.call(|c, token| c.get_json(&url, Some(token))).ok()?;
         parse(&body)
     }
 
-    /// `POST /cli/v1/agents/me` with every catalog id on or off; `first` seeds a person
-    /// the service has no set for yet. The new rev, or `None` on any failure.
-    pub fn push(&mut self, catalog: &[&str], on: &[&str], first: bool) -> Option<u64> {
+    /// `POST /cli/v1/agents/me` with one switch: writes the person's own space's How we build (their
+    /// own installation's, else Personal), never a repository's. The new rev, or `None` on any failure.
+    pub fn set_one(&mut self, id: &str, on: bool) -> Option<u64> {
         if !self.still_current() {
             return None;
         }
-        let switches: serde_json::Map<String, Value> =
-            catalog.iter().map(|id| (id.to_string(), json!(on.contains(id)))).collect();
-        let mut body = json!({ "switches": switches });
-        if first {
-            body["first"] = json!(true);
-        }
+        let body = json!({ "switches": { id: on } });
         let url = format!("{}/cli/v1/agents/me", self.account.issuer);
         let answer = self.session.call(|c, token| c.post_json(&url, token, body.clone())).ok()?;
         answer["rev"].as_u64()
     }
+
+    /// `GET /cli/v1/agents?repo=<key>`: the sets for one repository, by the key health uploads
+    /// send (never a name). A key out of the sign-in's reach reads as no repository.
+    pub fn fetch_repo(&mut self, key: &str) -> Option<Remote> {
+        let url = format!("{}/cli/v1/agents?repo={key}", self.account.issuer);
+        let body = self.session.call(|c, token| c.get_json(&url, Some(token))).ok()?;
+        parse(&body)
+    }
+
+
 }
 
 #[cfg(test)]
@@ -91,9 +158,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cached_guidance_is_private_scoped_and_expires_even_when_signed_out() {
+        let home = std::env::temp_dir().join(format!("guidance-cache-{}", std::process::id()));
+        let env = std::collections::HashMap::from([("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned())]);
+        let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), home.clone(), env);
+        let account = Account::from_env(&io.env).unwrap();
+        std::fs::create_dir_all(account.dir()).unwrap();
+        let key = "a".repeat(64);
+        let path = account.dir().join(format!("agent-lines-{key}.json"));
+        let body = json!({"rev":7,"team":["a11y"],"me":["taste"],"teamSet":true});
+        let mut entry = json!({"issuer":account.issuer,"fetchedAt":crate::session::now(),"remote":body});
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        // No budget left: the cache alone, no network.
+        let spent = || std::time::Instant::now();
+        assert!(cached_read(&io, Some(&key), spent()).unwrap().team_set);
+        assert!(cached_read(&io, Some(&"b".repeat(64)), spent()).is_none());
+        assert!(cached_read(&io, None, spent()).is_none());
+        io.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://other.example".into());
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
+        io.env.remove("IMPECCABLE_ACCOUNT_URL");
+        // Catches (#1862 review): another sign-in on the same service getting this one's choices.
+        let state = crate::store::State {
+            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            generation: 1, signed_in: true, backend: crate::store::Backend::File,
+            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
+        };
+        crate::store::Store::new(&account).write_state(&state).unwrap();
+        entry["login"] = json!(1);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
+        entry["login"] = json!(2);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key), spent()).unwrap().team_set);
+        entry["fetchedAt"] = json!(crate::session::now() - 86400);
+        crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        assert!(cached_read(&io, Some(&key), spent()).is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn a_set_nobody_wrote_reads_as_none_and_junk_reads_as_nothing() {
         let r = parse(&json!({ "rev": 3, "team": null, "me": ["taste", "loop"] })).unwrap();
-        assert_eq!(r, Remote { rev: 3, team: None, me: Some(vec!["taste".into(), "loop".into()]), me_set: true });
+        assert_eq!(r, Remote { rev: 3, team: None, me: Some(vec!["taste".into(), "loop".into()]), me_set: true, team_set: false });
         // The current shape: both sets always arrays, and whether the person set their own.
         let r = parse(&json!({ "rev": 4, "team": ["wide"], "me": ["wide"], "teamSet": false, "meSet": false })).unwrap();
         assert_eq!((r.me.as_deref(), r.me_set), (Some(&["wide".to_string()][..]), false));

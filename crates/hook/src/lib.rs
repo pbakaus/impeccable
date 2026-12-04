@@ -49,10 +49,20 @@ pub fn run_hook_with_pack(
     html: &dyn HtmlEngine,
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
 ) -> i32 {
+    run_hook_with_session_lines(io, html, rule_pack, &mut |_| {})
+}
+
+/// Session-start extension, called only after the design hook's existing consent gate.
+pub fn run_hook_with_session_lines(
+    io: &mut Io,
+    html: &dyn HtmlEngine,
+    rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
+    lines: &mut dyn FnMut(&mut Io),
+) -> i32 {
     let stdin = io.stdin().to_string();
     let mut rt = runtime(io, html);
     rt.rule_pack = rule_pack;
-    hook::run(&rt, &stdin, io)
+    hook::run_with_session_lines(&rt, &stdin, io, lines)
 }
 
 /// `impeccable hook-before-edit` (the retired Cursor preToolUse gate, kept
