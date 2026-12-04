@@ -25,17 +25,15 @@ fn a_script_signs_in_checks_and_signs_out() {
     let fake = Fake::start();
     let mut env = fake.env("cli-login");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
-    // init's sign-in line reads `context`'s account line instead of a whoami call.
+    // `context` names no account, signed in or out: Free needs none, so the skill never sends
+    // anyone to sign in (REN-3034).
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
     let account_line = || {
         let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with("ACCOUNT:")).collect::<Vec<_>>().join("|")
     };
-    // The first boot has no answer kept yet: it names no account and asks in the background.
     assert_eq!(account_line(), "");
-    wait_for_answer(&env);
-    assert_eq!(account_line(), "ACCOUNT: not signed in");
     let mut child = impeccable(&env, &["login", "--no-browser"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -54,7 +52,7 @@ fn a_script_signs_in_checks_and_signs_out() {
         (v["signed_in"].as_bool(), v["pro"].as_bool()),
         (Some(true), Some(true))
     );
-    assert_eq!(account_line(), "ACCOUNT: signed in");
+    assert_eq!(account_line(), "");
 
     assert!(impeccable(&env, &["logout"]).status().unwrap().success());
     let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
@@ -210,14 +208,11 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
         serde_json::json!({ "text": "Live++", "soon": true })
     );
 
-    // Not entitled reads the Free plan.
+    // Not entitled names no plan: there is no free account (REN-3034).
     fake.knobs.lock().unwrap().entitled = false;
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("Plan: Free. Includes:\n  - The skill\n"),
-        "{text}"
-    );
+    assert!(!text.contains("Plan:"), "{text}");
 
     // A plan the entitlement names wins over the pro flag (Team, later).
     fake.route(
@@ -373,10 +368,9 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
 }
 
 #[test]
-fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_back() {
+fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     // Catches (REN-2056): the page's personal switches never reaching the agent's rule
-    // file, a first sync wiping the lines a machine already had, or a line turned on
-    // here being undone by the next sync instead of sent to the page.
+    // file, or a local file edit being sent back to the page.
     let fake = Fake::start();
     let mut env = fake.env("switch-sync");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -394,6 +388,7 @@ fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_
     let claude_md = home.join(".claude/CLAUDE.md");
     std::fs::create_dir_all(claude_md.parent().unwrap()).unwrap();
     std::fs::write(&claude_md, "# mine\n").unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     let refresh = || assert!(impeccable(&env, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
     let on = || {
         let out = impeccable(&env, &["switches"]).output().unwrap();
@@ -412,13 +407,13 @@ fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_
     refresh();
     assert!(on().ends_with(": taste, a11y"), "{}", on());
     assert!(std::fs::read_to_string(&claude_md).unwrap().starts_with("# mine\n\n<!-- impeccable start -->\n"));
-    // A line turned on here (as loop connect does) is sent, not undone.
+    // A line turned on here is restored from the page, never sent.
     let t = std::fs::read_to_string(&claude_md).unwrap();
-    let loop_line = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+    let loop_line = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
     std::fs::write(&claude_md, t.replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"))).unwrap();
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), 1);
-    assert!(on().ends_with(": taste, loop, a11y"), "{}", on());
+    assert_eq!(fake.hits("/cli/v1/agents/me"), 0);
+    assert!(on().ends_with(": taste, a11y"), "{}", on());
     // The page turns everything off: the block goes, the person's bytes stay.
     agents("[]");
     refresh();
@@ -451,6 +446,19 @@ fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_
     // one or outside it, so refreshes from different repositories never disagree.
     let reads = fake.record.lock().unwrap().agents_reads.clone();
     assert!(!reads.is_empty() && reads.iter().all(String::is_empty), "{reads:?}");
+    // Only a verified user-level SessionStart hook removes Claude's fallback; Codex keeps it.
+    let manifest = home.join(".claude/settings.json");
+    wire_user_claude_hook(&home);
+    refresh();
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
+    assert!(std::fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap().contains("PRODUCT.md"));
+    std::fs::remove_file(&manifest).unwrap();
+    refresh();
+    assert!(on().ends_with(": wide, voice"));
+    // An incomplete manifest cannot suppress the fallback.
+    std::fs::write(&manifest, "{\"hooks\":{}}").unwrap();
+    refresh();
+    assert!(on().ends_with(": wide, voice"));
     // A notice arriving while another refresh runs waits its turn and still fetches.
     let lock = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("switches.lock");
     std::fs::write(&lock, "").unwrap();
@@ -464,7 +472,7 @@ fn the_repo_settings_pages_switches_reach_the_rule_file_and_a_files_change_goes_
 }
 
 #[test]
-fn two_agents_files_settle_on_one_set_a_failed_send_is_retried_and_an_unreadable_file_sends_nothing() {
+fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     // Catches (review): Claude's and Codex's files pushing the page back and forth, a
     // failed upload dropping the change it carried, and a file the worker couldn't read
     // being sent as "every switch off".
@@ -497,24 +505,17 @@ fn two_agents_files_settle_on_one_set_a_failed_send_is_retried_and_an_unreadable
     refresh();
     assert!(lines(&claude).contains("taste.get with focus") && lines(&codex).contains("taste.get with focus"));
 
-    // Claude's file turns loop on, but the send fails: nothing is lost.
+    // Local edits are replaced by the page, without any write to the service.
     let t = lines(&claude).replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"));
     std::fs::write(&claude, t).unwrap();
-    fake.route("POST", "/cli/v1/agents/me", 500, vec![], "{}");
-    // The failure is said, never "unchanged", so Loop's log can tell it from a settled refresh.
-    let out = impeccable(&env, &["switches-refresh"]).current_dir(&project).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "skipped: Impeccable didn't take the change\n");
-    assert!(lines(&claude).contains(loop_line), "the unsent change stays: {}", lines(&claude));
-    // The send works next time; then both files carry the set and nothing is sent again.
-    fake.route("POST", "/cli/v1/agents/me", 200, vec![], r#"{"outcome":"set","rev":2,"team":null,"me":["taste","loop"]}"#);
-    let before = fake.hits("/cli/v1/agents/me");
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), before + 1);
-    assert!(lines(&codex).contains(loop_line), "{}", lines(&codex));
+    assert!(!lines(&claude).contains(loop_line));
+    assert!(!lines(&codex).contains(loop_line));
+    let before = fake.hits("/cli/v1/agents/me");
+    assert_eq!(before, 0);
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste","loop"]}"#);
     refresh();
-    refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), before + 1, "settled: no back and forth");
+    assert!(lines(&codex).contains(loop_line));
 
     // A file the worker can't read sends nothing and changes nothing.
     #[cfg(unix)]
@@ -523,7 +524,7 @@ fn two_agents_files_settle_on_one_set_a_failed_send_is_retried_and_an_unreadable
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o000)).unwrap();
         refresh();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(fake.hits("/cli/v1/agents/me"), before + 1);
+        assert_eq!(fake.hits("/cli/v1/agents/me"), before);
         assert!(lines(&codex).contains(loop_line));
     }
 }
@@ -550,7 +551,7 @@ fn unchanged_switches_refresh_old_wording_without_posting() {
         if line.starts_with("Before UI work: taste.get") {
             "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."
         } else if line.starts_with("Ask the person through Loop") {
-            "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."
+            "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."
         } else { line }
     }).collect::<Vec<_>>().join("\n") + "\n";
     assert_ne!(old, canonical);
@@ -583,6 +584,8 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    // The fake's global skill made ~/.claude; this person has no Claude Code.
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
     for d in [".gemini", ".copilot", ".config/opencode"] {
         std::fs::create_dir_all(home.join(d)).unwrap();
     }
@@ -653,7 +656,7 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     let gemini = std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap();
     assert!(claude.contains("taste.get with focus"), "{claude}");
     assert!(gemini.starts_with("Mine.\n\n<!-- impeccable start -->\nBefore UI work: taste.get"), "{gemini}");
-    // Turning the last switch off in a synced file (the block goes) is sent, not undone.
+    // Removing a synced block is restored from the page without a POST.
     for f in [home.join(".claude/CLAUDE.md"), home.join(".gemini/GEMINI.md")] {
         let t = std::fs::read_to_string(&f).unwrap();
         let a = t.find("<!-- impeccable start -->").unwrap();
@@ -661,8 +664,8 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
         std::fs::write(&f, format!("{}{}", t[..a].trim_end_matches('\n'), &t[e..])).unwrap();
     }
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), 1, "the removal was sent");
-    assert!(!std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap().contains("taste.get with focus"));
+    assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "file edits never go back");
+    assert!(std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap().contains("taste.get with focus"));
     // Gemini removed, a sync without it, then installed again fresh: it gets the saved
     // set and nothing is sent.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":3,"team":null,"me":["taste"]}"#);
@@ -671,10 +674,9 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     refresh();
     std::fs::create_dir_all(home.join(".gemini")).unwrap();
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), 1, "nothing more sent");
+    assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "nothing sent");
     assert!(std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap().contains("taste.get with focus"));
-    // A sync under another CLAUDE_CONFIG_DIR profile keeps the first profile remembered,
-    // so removing its last switch later is still sent.
+    // Refreshes under another Claude profile never turn local edits into page writes.
     let mut other = env.clone();
     let profile_b = home.join("claude-b");
     std::fs::create_dir_all(&profile_b).unwrap();
@@ -685,7 +687,7 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     let (s0, e0) = (t.find("<!-- impeccable start -->").unwrap(), t.find("<!-- impeccable end -->").unwrap() + "<!-- impeccable end -->".len());
     std::fs::write(&a, format!("{}{}", t[..s0].trim_end_matches('\n'), &t[e0..])).unwrap();
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), 2, "profile A's removal was sent");
+    assert_eq!(fake.hits("/cli/v1/agents/me"), 0, "profile edits never go back");
 }
 
 #[test]
@@ -745,7 +747,7 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":4,"team":null,"me":["taste"]}"#);
     refresh();
     assert_eq!(std::fs::read_to_string(&rule).unwrap(), "---\nalwaysApply: false\n---\nMine.\n");
-    // ...and that refusal holds nothing else back: a switch turned on in CLAUDE.md is sent.
+    // ...and that refusal holds nothing else back: CLAUDE.md follows the page.
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     refresh();
     let claude = home.join(".claude/CLAUDE.md");
@@ -753,7 +755,8 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     std::fs::write(&claude, c.replace("<!-- impeccable end -->", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->")).unwrap();
     let before = fake.hits("/cli/v1/agents/me");
     refresh();
-    assert_eq!(fake.hits("/cli/v1/agents/me"), before + 1, "the CLAUDE.md change was sent");
+    assert_eq!(fake.hits("/cli/v1/agents/me"), before, "file edits never go back");
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), c);
     std::fs::remove_dir_all(home.join(".claude")).unwrap();
     std::fs::remove_file(&rule).unwrap();
     std::fs::write(project.join(".gitignore"), "!*.mdc\n").unwrap();
@@ -849,41 +852,22 @@ fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
     assert_eq!(fake.signed_requests(), signed_before);
 }
 
-/// The kept answer to "does the service offer sign-in?", once the background refresh wrote it.
-fn wait_for_answer(env: &std::collections::HashMap<String, String>) -> String {
-    let issuer = env["IMPECCABLE_ACCOUNT_URL"].trim_end_matches('/').to_string();
-    let home = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]);
-    let file = impeccable_account::config::Account { issuer, home }.dir().join("sign-in-offered");
-    for _ in 0..100 {
-        if let Ok(s) = std::fs::read_to_string(&file) {
-            return s;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("no sign-in answer kept at {}", file.display());
-}
-
 #[test]
-fn context_names_no_account_while_the_service_has_sign_in_closed() {
-    // Catches: before launch, init's sign-in line firing because context printed `ACCOUNT: not signed in`.
+fn context_names_no_account_and_never_asks_the_service() {
+    // Catches (REN-3034): the skill sending a Free person to sign in because context named the
+    // account, or a skill run reaching the account service at all.
     let fake = Fake::start();
-    fake.knobs.lock().unwrap().sign_in_closed = true;
-    let mut env = fake.env("cli-sign-in-closed");
+    let mut env = fake.env("cli-context-no-account");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let context = |env: &std::collections::HashMap<String, String>| {
-        let out = impeccable(env, &["context"]).current_dir(&project).output().unwrap();
+    for _ in 0..2 {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert!(wait_for_answer(&env).starts_with("0 "));
-    // Kept for the day: later boots read no metadata.
-    let metadata = "/.well-known/oauth-authorization-server";
-    let before = fake.hits(metadata);
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert_eq!(fake.hits(metadata), before);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("ACCOUNT:"));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
 }
 
 #[test]
@@ -901,4 +885,245 @@ fn a_signed_out_boot_with_usage_data_off_never_asks_the_service() {
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
+}
+
+#[test]
+fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own() {
+    // Catches (REN-2877, 4.14) a team repository's How we build never reaching its agents: the set
+    // chosen for the repository wins when the service says it's set, the person's own otherwise,
+    // and the repository is named only by its key.
+    let fake = Fake::start();
+    let mut env = fake.env("agent-lines");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    env.insert("IMPECCABLE_TEST_GIT_DEADLINE_MS".into(), "20000".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let project = home.join("site");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/site.git"]);
+    let lines = || {
+        let out = impeccable(&env, &["agent-lines"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The session hook prints only where it is Claude Code's one source: the user-level hook in place.
+    wire_user_claude_hook(&home);
+    let hook = |disabled: bool| {
+        use std::io::Write;
+        let mut cmd = impeccable(&env, &["hook"]);
+        cmd.current_dir(&home).env("IMPECCABLE_HOOK_HARNESS", "claude");
+        if disabled { cmd.env("IMPECCABLE_HOOK_DISABLED", "1"); }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let event = serde_json::json!({"hook_event_name":"SessionStart", "cwd":project, "session_id":"guidance"});
+        child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        // The hook's own notes (such as Pro rules not ready) may go to stderr; the lines go to stdout only.
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("WCAG"), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(hook(false), "");
+    // Signed out: nothing to tell, and no error.
+    assert_eq!(lines(), "");
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+
+    let body = |team_set: bool| format!(r#"{{"rev":7,"team":["use","a11y"],"me":["taste"],"teamSet":{team_set},"meSet":true}}"#);
+    fake.route("GET", "/cli/v1/agents", 200, vec![], body(true));
+    assert_eq!(
+        lines(),
+        "For design or UI work, use the impeccable skill (/impeccable).\nKeep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n"
+    );
+    assert!(hook(false).contains("Keep UI at WCAG 2.2 AA"));
+    assert_eq!(hook(true), "");
+    let reads = fake.record.lock().unwrap().agents_reads.clone();
+    let key = reads.last().unwrap().strip_prefix("repo=").unwrap_or_default().to_string();
+    assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{reads:?}");
+
+    fake.route("GET", "/cli/v1/agents", 200, vec![], body(false));
+    assert!(lines().starts_with("Before UI work: taste.get"));
+    assert!(hook(false).starts_with("Before UI work: taste.get"));
+    let out = impeccable(&env, &["agent-lines", "--json"]).current_dir(&project).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["from"].as_str(), v["ids"].clone()), (Some("me"), serde_json::json!(["taste"])));
+    // Offline with a fresh cache uses the last successful read for this repository.
+    fake.route("GET", "/cli/v1/agents", 503, vec![], "{}");
+    assert!(hook(false).starts_with("Before UI work: taste.get"));
+    let cache_files: Vec<_> = std::fs::read_dir(impeccable_account::config::Account::from_env(&env).unwrap().dir()).unwrap()
+        .map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("agent-lines-")).collect();
+    assert!(!cache_files.is_empty());
+    for path in &cache_files {
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        v["fetchedAt"] = serde_json::json!(1);
+        std::fs::write(path, v.to_string()).unwrap();
+    }
+    assert_eq!(hook(false), "", "expired cache is silent");
+    for path in &cache_files { std::fs::remove_file(path).unwrap(); }
+    assert_eq!(hook(false), "", "offline without cache is silent");
+    // A stalled GET cannot delay session startup indefinitely.
+    let gate = fake.hold("/cli/v1/agents");
+    let started = std::time::Instant::now();
+    assert_eq!(hook(false), "");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2200));
+    gate.open();
+
+}
+
+/// Claude Code's user-level Impeccable hook, as `hooks on` at user scope writes it: guarded on the
+/// user skill's launcher, which is there. With it, the hook is Claude Code's one source of How we
+/// build lines and CLAUDE.md holds no block.
+fn wire_user_claude_hook(home: &std::path::Path) {
+    let launcher = home.join(".claude/skills/impeccable/scripts/impeccable");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::write(&launcher, "").unwrap();
+    let q = format!("'{}'", launcher.display());
+    let manifest = impeccable_context::hook_wiring::claude_manifest_for_command(&format!("[ ! -f {q} ] || {q} hook"));
+    std::fs::write(home.join(".claude/settings.json"), manifest.to_string()).unwrap();
+}
+
+#[test]
+fn session_start_reads_cached_team_lines_from_the_events_working_copy() {
+    use std::io::Write;
+    let root = fake::temp_home("hook-cached-guidance");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", "https://github.com/acme/site.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success());
+    }
+    let env = std::collections::HashMap::from([
+        ("HOME".into(), root.to_string_lossy().into_owned()),
+        // Where Windows finds the user-level hook.
+        ("USERPROFILE".into(), root.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".into(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into()),
+        ("IMPECCABLE_HOOK_HARNESS".into(), "claude".into()),
+        // A loaded runner can take seconds to answer git, which names the repository (REN-2117).
+        ("IMPECCABLE_TEST_GIT_DEADLINE_MS".into(), "20000".into()),
+    ]);
+    wire_user_claude_hook(&root);
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let entry = serde_json::json!({
+        "issuer":account.issuer,"fetchedAt":impeccable_account::session::now(),
+        "remote":{"rev":7,"team":["a11y","untrusted service text"],"me":["taste"],"teamSet":true}
+    });
+    impeccable_account::store::write_private(&account.dir().join(format!("agent-lines-{key}.json")), entry.to_string().as_bytes()).unwrap();
+    let mut child = impeccable(&env, &["hook"]).current_dir(&root)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(serde_json::json!({
+        "hook_event_name":"SessionStart","session_id":"cached","cwd":project
+    }).to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
+    // Catches: login asking a new person to run install first, or reinstalling on every sign-in.
+    let fake = Fake::start();
+    let mut env = fake.env("login-installs");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    // Agent CLIs that only note being called: login gives agents Impeccable's tools only for
+    // the real service (never a rehearsal one like this fake), and none while sign-in is closed.
+    let calls = home.join("agent-calls");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = home.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for name in ["claude", "codex"] {
+            std::fs::write(tools.join(name), format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 0\n", calls.display())).unwrap();
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.insert("PATH".into(), format!("{}:/usr/bin:/bin", tools.display()));
+    }
+    // A local bundle with a staged engine binary keeps the install off the network.
+    let bundle = home.join("bundle/.claude/skills/impeccable");
+    let bin = bundle.join(format!("scripts/bin/{}-{}", std::env::consts::OS, match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", a => a }));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bundle.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    std::fs::write(bin.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    env.insert("IMPECCABLE_BUNDLE_PATH".into(), home.join("bundle").to_string_lossy().into_owned());
+
+    let (out, err) = login_output(&env, &project);
+    let installed = project.join(".claude/skills/impeccable/SKILL.md");
+    assert!(installed.exists(), "{out}\n{err}");
+    let (out, err) = login_output(&env, &project);
+    assert!(!format!("{out}{err}").contains("Installed impeccable"), "{out}\n{err}");
+
+    // A mistyped option is refused before anything is installed.
+    let typo = home.join("typo");
+    std::fs::create_dir_all(typo.join(".git")).unwrap();
+    std::fs::create_dir_all(typo.join(".claude")).unwrap();
+    let out = impeccable(&env, &["login", "--no-browsr"]).current_dir(&typo).output().unwrap();
+    assert!(!out.status.success());
+    assert!(!typo.join(".claude/skills").exists());
+
+    // Before launch (sign-in closed) a missing skill is installed and nothing names an account.
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    let closed = home.join("closed");
+    std::fs::create_dir_all(closed.join(".git")).unwrap();
+    std::fs::create_dir_all(closed.join(".claude")).unwrap();
+    let mut env = env.clone();
+    let closed_home = home.join("closed-home");
+    env.insert("IMPECCABLE_HOME".into(), closed_home.to_string_lossy().into_owned());
+    // The real staging service, whose tools login would add, answering closed from the day's
+    // cache so nothing reads the network.
+    let staging = "https://api.impeccable-staging.style";
+    env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
+    let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
+    std::fs::create_dir_all(&offer).unwrap();
+    std::fs::write(offer.join("sign-in-offered"), "0 99999999999\n").unwrap();
+    let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(closed.join(".claude/skills/impeccable/SKILL.md").exists(), "{text}");
+    for word in ["sign in", "Sign in", "sign-in", "account", "login", "http"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    assert!(!calls.exists(), "{}", std::fs::read_to_string(&calls).unwrap_or_default());
+}
+
+#[test]
+fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
+    // Catches (Paul's hold on #1865, impeccable-lead): Pro commands in --help before launch, or
+    // listed with no plan, which reads as Free. Closed is pinned by the oracle's cli-help case.
+    let root = fake::temp_home("help-pro-rows");
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), root.to_string_lossy().into_owned()),
+        ("USERPROFILE".to_string(), root.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".to_string(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+    ]);
+    let help = || String::from_utf8(impeccable(&env, &["--help"]).output().unwrap().stdout).unwrap();
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  foundations ", "  journeys "];
+    let closed = help();
+    assert!(closed.contains("  detect "), "{closed}");
+    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro"), "{closed}");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();
+    let open = help();
+    for row in pro {
+        let line = open.lines().find(|l| l.starts_with(row)).unwrap_or_else(|| panic!("{row} missing:\n{open}"));
+        assert!(line.contains("Pro"), "{line}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

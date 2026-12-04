@@ -450,7 +450,7 @@ impl BundleError {
         match self {
             BundleError::Download(e) => format!("Could not download skill bundle: {e}"),
             BundleError::Verify(e) => format!("{}{e}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {e}"),
+            BundleError::Unpack(e) => format!("Could not unpack skill bundle: {}", util::with_write_denied_advice(e)),
             BundleError::Local(e) => e.clone(),
             BundleError::Outage { host, status } => match host_owner(host) {
                 (owner, Some(page)) => format!("Could not download skill bundle: {owner}'s downloads are failing right now (HTTP {status} from {host}); see {page}"),
@@ -473,7 +473,13 @@ impl std::fmt::Display for BundleError {
         match self {
             BundleError::Download(e) => write!(f, "Could not download skill bundle: {e}{RETRY}"),
             BundleError::Verify(e) => write!(f, "{}{e}{RETRY}", bundle_signature::ERROR_PREFIX),
-            BundleError::Unpack(e) => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            // A refused write fails the same way on every retry (#1785). Here
+            // that shape only comes from writing into the staging dir; a local
+            // bundle's can come from reading the person's own archive.
+            BundleError::Unpack(e) => match util::write_denied_advice(e) {
+                Some(advice) => write!(f, "Could not unpack skill bundle: {e}. Nothing was installed. {advice}"),
+                None => write!(f, "Could not unpack skill bundle: {e}{RETRY}"),
+            },
             BundleError::Local(e) => f.write_str(e),
             BundleError::Outage { host, status } => match host_owner(host) {
                 ("impeccable.style", _) => write!(
@@ -499,6 +505,17 @@ impl From<BundleError> for String {
     }
 }
 
+/// The resolver that redirects to the signed release for this install's channel.
+/// Stable asks exactly what engines before channels asked; beta adds
+/// `?channel=beta`. `IMPECCABLE_UPDATE_HOST` (the boot update check's host) moves
+/// it too, so a staging or preview deploy can serve both; the bundle is still
+/// verified against the compiled keyring wherever it came from.
+fn bundle_resolver_url(env: &util::Env) -> String {
+    let host = env.get("IMPECCABLE_UPDATE_HOST").map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()).unwrap_or(API_BASE);
+    let channel = impeccable_context::channel::resolve(env);
+    format!("{host}/api/download/bundle/universal{}", impeccable_context::channel::bundle_query(channel))
+}
+
 fn download_remote_bundle(
     sys: &Sys,
     fetch: &mut dyn FnMut(&str) -> Result<FetchResponse, String>,
@@ -520,7 +537,7 @@ fn download_and_extract_signed_bundle(
     let result = (|| -> Result<(), BundleError> {
         // Resolve once, then request both assets from that exact release. Never
         // pair a latest-version lookup with a independently changing ZIP URL.
-        let resolver = format!("{API_BASE}/api/download/bundle/universal");
+        let resolver = bundle_resolver_url(&sys.env);
         let response = fetch(&resolver).map_err(Download)?;
         if (500..600).contains(&response.status) {
             if let Ok(url) = url::Url::parse(&resolver) {
@@ -1119,6 +1136,31 @@ pub fn link_provider_skills(sys: &Sys, io: &mut Io, bundle_root: &str, root: &st
 mod tests {
     use super::*;
 
+    #[test]
+    fn bundle_resolver_follows_channel_and_update_host() {
+        let home = std::env::temp_dir().join(format!("impeccable-bundle-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let h = home.to_string_lossy().into_owned();
+        let env = |extra: &[(&str, &str)]| -> util::Env {
+            let mut e: util::Env = [("HOME".into(), h.clone()), ("USERPROFILE".into(), h.clone())].into();
+            e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            e
+        };
+        // Stable is byte-identical to what engines before channels requested.
+        assert_eq!(bundle_resolver_url(&env(&[])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "beta")])), format!("{API_BASE}/api/download/bundle/universal?channel=beta"));
+        assert_eq!(bundle_resolver_url(&env(&[("IMPECCABLE_CHANNEL", "nightly")])), format!("{API_BASE}/api/download/bundle/universal"));
+        assert_eq!(
+            bundle_resolver_url(&env(&[("IMPECCABLE_UPDATE_HOST", "https://preview.example.dev/"), ("IMPECCABLE_CHANNEL", "beta")])),
+            "https://preview.example.dev/api/download/bundle/universal?channel=beta"
+        );
+        // A saved channel counts like the variable.
+        impeccable_context::channel::save(&env(&[]), impeccable_context::channel::Channel::Beta).ok().unwrap();
+        assert!(bundle_resolver_url(&env(&[])).ends_with("?channel=beta"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A one-shot HTTP server on 127.0.0.1 that sends `chunks` pieces of a
     /// `chunks * 1024`-byte body, sleeping `gap` before each.
     fn slow_server(chunks: usize, gap: std::time::Duration) -> String {
@@ -1284,7 +1326,7 @@ mod tests {
         }
         for case in ["connect", "zip-stall"] {
             let root = tmp_dir(case);
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 match (case, url) {
                     ("connect", _) => Err("connection refused".into()),
@@ -1313,6 +1355,43 @@ mod tests {
         assert!(BundleError::Verify("digest mismatch".into()).is_fatal_over_existing_install());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_staging_write_says_the_sandbox_blocked_it() {
+        // Catches (#1785): Cursor's sandbox refusing `.cursor/agents` in the staging dir, told as "retry or update the CLI".
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_dir("denied");
+        let staging = format!("{root}/impeccable-update-xjzicl");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = std::fs::create_dir(format!("{staging}/probe")).is_ok();
+        let detail = extract_zip(&zip_bytes(&[(".cursor/agents/impeccable.md", b"agent")]), &staging, "/");
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::rm_rf(&root);
+        if writable {
+            return; // root ignores the mode
+        }
+        let detail = detail.unwrap_err();
+        assert_eq!(detail, format!("EACCES: permission denied, mkdir '{staging}/.cursor/agents'"));
+        let error = BundleError::Unpack(detail);
+        for text in [error.to_string(), error.summary()] {
+            assert!(text.starts_with("Could not unpack skill bundle: EACCES"), "{text}");
+            assert!(text.contains(&format!("sandbox, or the folder's permissions, blocked writing to {staging}/.cursor/agents.")), "{text}");
+            assert!(text.contains("Run the same command again with permission to write outside the sandbox"), "{text}");
+            assert!(!text.contains("retry") && !text.contains("update the CLI") && !text.contains("report it"), "{text}");
+        }
+        assert!(error.to_string().contains("Nothing was installed."), "{error}");
+        assert!(!error.is_fatal_over_existing_install());
+        // EPERM, what macOS sandboxes return, reads the same.
+        let eperm = util::node_error("mkdir", "/p/.agents/skills/impeccable", &std::io::Error::from_raw_os_error(libc::EPERM));
+        assert!(util::write_denied_advice(&eperm).is_some_and(|a| a.contains("blocked writing to /p/.agents/skills/impeccable.")), "{eperm}");
+        // Anything else keeps the retry advice, and a line that already wraps the error is left alone.
+        assert!(BundleError::Unpack("No space left on device (os error 28)".into()).to_string().contains("retry or update the CLI"));
+        assert_eq!(util::write_denied_advice(&format!("Install failed: {eperm}")), None);
+        // A local bundle's failure can be a refused read of the person's own archive, so it gets no write advice.
+        assert_eq!(BundleError::Local(eperm.clone()).to_string(), eperm);
+    }
+
     #[test]
     fn a_server_error_says_whose_outage_it_is() {
         // Catches (#1340, #1341): GitHub answering 504 for hours, told to users as "retry or update the CLI", as if their setup or the CLI were at fault.
@@ -1324,7 +1403,7 @@ mod tests {
             ("impeccable.style", "impeccable.style", None),
         ] {
             let root = tmp_dir(&format!("outage-{failing}"));
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 let host = url::Url::parse(url).unwrap().host_str().unwrap().to_string();
                 let (status, location) = if host == failing {
@@ -1360,7 +1439,7 @@ mod tests {
     fn release_resolution_accepts_standard_redirects_only() {
         for status in [200, 300, 301, 302, 303, 304, 305, 306, 307, 308, 404] {
             let root = tmp_dir(&format!("redirect-{status}"));
-            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone())].into(), root.clone());
+            let sys = Sys::new([("TMPDIR".into(), root.clone()), ("TEMP".into(), root.clone()), ("HOME".into(), root.clone()), ("USERPROFILE".into(), root.clone())].into(), root.clone());
             let mut requests = 0;
             let mut fetch = |_: &str| -> Result<FetchResponse, String> {
                 requests += 1;
@@ -1403,18 +1482,28 @@ mod tests {
             "size": zip.len(), "sha256": digest, "signature": hex(key.sign(payload.as_bytes()).as_ref()),
         })).unwrap();
         let release = "https://github.com/pbakaus/impeccable/releases/download/skill-v4.2.0/universal.zip";
-        for case in ["valid", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
+        for case in ["valid", "valid-beta", "tampered", "missing", "oversized", "downgrade", "malformed-zip", "invalid-signature"] {
             let root = tmp_dir(case);
             let temp = format!("{root}/temp");
             std::fs::create_dir(&temp).unwrap();
             let installed = format!("{root}/existing-skill.md");
             std::fs::write(&installed, "user's existing skill").unwrap();
-            let sys = Sys::new([("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone())].into(), root.clone());
+            let mut env: util::Env = [("TMPDIR".into(), temp.clone()), ("TEMP".into(), temp.clone()), ("HOME".into(), temp.clone()), ("USERPROFILE".into(), temp.clone())].into();
+            // The beta channel asks the resolver for the beta release, then verifies it exactly as stable.
+            if case == "valid-beta" {
+                env.insert("IMPECCABLE_CHANNEL".into(), "beta".into());
+            }
+            let sys = Sys::new(env, root.clone());
+            let resolver = if case == "valid-beta" {
+                format!("{API_BASE}/api/download/bundle/universal?channel=beta")
+            } else {
+                format!("{API_BASE}/api/download/bundle/universal")
+            };
             let mut requested = Vec::new();
             let mut fetch = |url: &str| -> Result<FetchResponse, String> {
                 requested.push(url.to_string());
                 let mut res = FetchResponse { status: 200, location: None, body: Box::new(std::io::Cursor::new(Vec::new())) };
-                if url.ends_with("/api/download/bundle/universal") {
+                if url == resolver {
                     res.status = 302;
                     res.location = Some(release.into());
                 } else if url == format!("{release}.sig.json") {
@@ -1435,7 +1524,7 @@ mod tests {
                 Ok(res)
             };
             let result = download_and_extract_signed_bundle(&sys, &mut fetch, &keys);
-            if case == "valid" {
+            if case.starts_with("valid") {
                 let staging = result.unwrap();
                 assert_eq!(std::fs::read_to_string(format!("{staging}/.claude/skills/impeccable/SKILL.md")).unwrap(), "verified skill");
                 assert!(!util::exists(&format!("{staging}/bundle.zip")));
@@ -1455,7 +1544,7 @@ mod tests {
             }
             assert_eq!(std::fs::read_to_string(&installed).unwrap(), "user's existing skill");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "staging leak in {case}");
-            assert_eq!(requested[0], format!("{API_BASE}/api/download/bundle/universal"));
+            assert_eq!(requested[0], resolver);
             assert_eq!(requested[1], format!("{release}.sig.json"));
             util::rm_rf(&root);
         }

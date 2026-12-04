@@ -9,13 +9,6 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; }
 export const COPY = {
   product: 'Impeccable',
 
-  /** How a journey is started: the command as the web app publishes it. Change it there and here together. */
-  command: 'npx @impeccable/reviews walk',
-
-  /** No account to start from here (the store build): the terminal. */
-  idle: { how: 'Start a journey from your terminal:' },
-  copy: { action: 'Copy command', done: 'Copied' },
-
   /** Signed in, and the server says the account has no Impeccable Pro. */
   notPro: { line: 'This account doesn’t have Impeccable Pro.', getPro: 'Get Pro', other: 'Use another account' },
   /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
@@ -25,8 +18,34 @@ export const COPY = {
     start: 'Start',
     later: 'Not now',
   },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'personas try your app and say where they got stuck, and your agents can use this browser.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
-  top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
+  /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
+  lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
+  /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
+  views: {
+    drawing: 'Drawing what’s on screen…',
+    drawn: 'See the page three ways.',
+    failed: 'Couldn’t draw this page.',
+    again: 'Look again',
+    kinds: {
+      squint: ['Squint', 'What stands out first'],
+      notan: ['Notan', 'Light and dark masses'],
+      weight: ['Weight', 'Where the eye lands'],
+    },
+  },
+  align: {
+    checking: 'Checking how edges line up…',
+    off: (n) => (n === 1 ? '1 edge is off by a few pixels.' : `${n} edges are off by a few pixels.`),
+    clean: 'Every edge lines up.',
+    failed: 'Couldn’t check this page.',
+    copy: 'Copy for your agent',
+    copied: 'Copied',
+    again: 'Check again',
+    arrow: { left: '←', right: '→', up: '↑', down: '↓' },
+    /** What the agent gets: the page, then each fix, one per line. */
+    forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
+  },
   /** The cog's popover: who is signed in, and Sign out. */
   account: { title: 'Account', signedIn: 'Signed in as', help: 'Having problems?', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
@@ -131,6 +150,13 @@ export const COPY = {
     plan: 'That plan ran out. Send the task again.',
     'too-many': 'That’s a lot of journeys for now. Try again later.',
     'no-plan': 'Couldn’t make a plan. Try again.',
+    'not-team': 'Journeys in this workspace need Impeccable Team.',
+    'not-enabled': 'Journeys aren’t on for this workspace yet.',
+    'no-persona': 'This persona isn’t in an app you can reach. Pick another.',
+    busy: 'A journey is already running. Wait for it to finish.',
+    'not-started': 'Couldn’t start it on our side. Try again in a minute.',
+    'bad-url': 'A journey can’t open this page. Try a public web page.',
+    'no-repo': 'This persona’s repository isn’t connected any more. Pick another.',
     failed: 'Couldn’t do that. Try again.',
   },
   plan: {

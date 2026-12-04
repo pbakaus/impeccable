@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[env]
+# Keep cargo test runs bounded to 2 concurrent Chrome instances on the host
+# (REN-2190); explicit IMPECCABLE_MAX_CONCURRENT_BROWSERS in the environment wins.
+IMPECCABLE_MAX_CONCURRENT_BROWSERS = "2"

@@ -80,12 +80,40 @@ export function isLoopback(hostname) {
 }
 
 /**
+ * Whether `url` is a person's own app as they develop it (Live, REN-2536): this machine, a `.local` or `.test` name, or a
+ * private-range IPv4 (10/8, 172.16/12, 192.168/16), over http or https, and never our own pages. By name only.
+ */
+export function isLocalApp(url) {
+  let at;
+  try { at = new URL(url); } catch { return false; }
+  if (!['http:', 'https:'].includes(at.protocol) || isOwnPage(url)) return false;
+  const host = at.hostname.toLowerCase();
+  if (isLoopback(host) || /\.(local|test)$/.test(host)) return true;
+  const parts = host.split('.');
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
+  const [a, b] = parts.map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/**
+ * Where Loop may take Live over (REN-2916, CHANNEL.md "Who shows Live"): the person's own app on a loopback host only
+ * (localhost, 127.0.0.1, ::1, `*.localhost`), never our own pages (`app.localhost`, `api.localhost`, the consent path).
+ * Narrower than `isLocalApp`: no `.local`, `.test` or private network addresses.
+ */
+export function isLoopLiveOrigin(url) {
+  let at;
+  try { at = new URL(url); } catch { return false; }
+  if (!['http:', 'https:'].includes(at.protocol) || isOwnPage(url) || isConsentPage(url)) return false;
+  return isLoopback(at.hostname);
+}
+
+/**
  * Our own app, API and sign-in pages, which no walk opens in any build: a walk in a signed-in Chrome must never reach
  * the account that started it. By name: `impeccable.reviews` and every host under it, every host under
- * `impeccable.style`, the local stand-ins `app.localhost` and `api.localhost`, and the sign-in dialog's path on any
+ * `impeccable.style`, `impeccable-staging.style` and every host under it (staging's own zone), the local stand-ins `app.localhost` and `api.localhost`, and the sign-in dialog's path on any
  * host. Plain `localhost` stays walkable: it is where a person's own app runs.
  */
-const OWN_HOSTS = [/^(.+\.)?impeccable\.reviews$/, /^.+\.impeccable\.style$/, /^(app|api)\.localhost$/];
+const OWN_HOSTS = [/^(.+\.)?impeccable\.reviews$/, /^.+\.impeccable\.style$/, /^(.+\.)?impeccable-staging\.style$/, /^(app|api)\.localhost$/];
 const OWN_PATHS = ['/app/oauth/authorize'];
 
 /**
@@ -93,7 +121,7 @@ const OWN_PATHS = ['/app/oauth/authorize'];
  * walk and never production, the API or the admin host. Its pages that sign in, consent, mint or revoke a credential,
  * hold the account and its billing, or answer Needs you stay refused there, for the top document and for every write.
  */
-export const STAGING_APP = 'app.staging.impeccable.style';
+export const STAGING_APP = 'app.impeccable-staging.style';
 export const STAGING_REFUSED = [
   // The host's own sign-in, billing, admin and machine doors.
   /^\/(login|log-in|sign-in|sign-up|join|billing|pro|admin|ops|oauth|cli|mcp|api|extension|mac|webhooks|\.well-known)(\/|$)/,

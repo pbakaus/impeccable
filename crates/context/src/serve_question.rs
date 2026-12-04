@@ -1383,7 +1383,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
                 io.out(&format!("PENDING: no answer after {} minutes on this hand, and the page is still served at {}. Stop rerunning --wait: tell the user the choice is waiting on that page and to tell you once they pick, then end your turn; when they do, run --wait --key {} once to collect it. Do not take a default or switch to the structured question tool while the page is open.\n", WAIT_BUDGET_MS / 60000.0, url, key));
                 return 5;
             }
-            io.out(&format!("WAITING: no answer yet after {}s; run --wait --key {} again\n", crate::util::js_number_to_string(poll_sec), key));
+            io.out(&format!("WAITING: no answer yet after {}s; the user is still deciding. Run --wait --key {} again without messaging them.\n", crate::util::js_number_to_string(poll_sec), key));
             if !missing.is_empty() {
                 io.out(&sidecar_missing_line(&env, &cwd, &missing));
             }
@@ -3732,6 +3732,18 @@ mod tests {
         let line = visualize_next_line(&env, "/proj", None).replace('\\', "/");
         assert!(line.starts_with("NEXT read /skill/reference/visualize.md now, before writing any decision comp prompt; it and the MODE RULES block concept-seed printed for this surface govern every card's image."), "{line}");
         assert!(line.ends_with("the image's full file name plus .json (a.png gets a.png.json).\n"));
+    }
+
+    // #1788: a timeout means the user is still reading; the agent re-arms
+    // without messaging them.
+    #[test]
+    fn wait_timeout_tells_the_agent_to_rerun_without_messaging_the_user() {
+        let dir = temp_project("wait-timeout");
+        write_state(&dir, &json!({ "pid": std::process::id(), "port": 1, "url": "http://127.0.0.1:1/" }));
+        let (code, out) = run_captured(&dir, &["--wait", "--key", "k1", "--poll", "0"]);
+        assert_eq!(code, 3);
+        assert_eq!(out, "WAITING: no answer yet after 0s; the user is still deciding. Run --wait --key k1 again without messaging them.\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

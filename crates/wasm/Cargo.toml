@@ -25,6 +25,10 @@ detect = ["dep:impeccable-detect", "dep:impeccable-html"]
 
 [dependencies]
 impeccable-core = { workspace = true }
+# The pixel views the CLI's shot draws (exports_views.rs), for the extension's Views lens.
+impeccable-comp = { workspace = true }
+# The layout views (boxes, guides, gaps) the CLI's shot draws (exports_views.rs), for the agent's `browser_look view`.
+impeccable-shot = { workspace = true }
 impeccable-detect = { workspace = true, optional = true }
 impeccable-html = { workspace = true, optional = true, default-features = false }
 wasm-bindgen = "0.2"

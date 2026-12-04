@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harbor — Workspace Settings</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .shell { display: grid; grid-template-columns: 260px 1fr; min-height: 900px; }
+    aside.side {
+      background: #ffffff; border-right: 1px solid #e2e8f0;
+      padding: 24px 20px; display: flex; flex-direction: column; gap: 28px;
+    }
+    .ws-title { font-size: 16px; font-weight: 700; color: #0f172a; padding: 0 8px; }
+    .nav-group { display: flex; flex-direction: column; gap: 6px; }
+    .nav-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; padding: 0 8px; margin-bottom: 4px; }
+    .nav-item { display: block; padding: 8px 10px; border-radius: 8px; font-size: 14px; font-weight: 500; color: #334155; text-decoration: none; }
+    .nav-item.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+
+    main.content { padding: 36px 56px; max-width: 960px; display: flex; flex-direction: column; gap: 24px; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1px solid #e2e8f0; padding-bottom: 20px; }
+    .page-head-text { display: flex; flex-direction: column; gap: 6px; }
+    .page-head h1 { font-size: 26px; font-weight: 700; color: #0f172a; }
+    .page-head p { font-size: 14px; color: #475569; }
+    .btn-save {
+      padding: 10px 20px; border-radius: 8px; border: 0;
+      background: #1d4ed8; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+
+    .card {
+      background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
+      padding: 24px; display: flex; flex-direction: column; gap: 16px;
+    }
+    .card-head { display: flex; flex-direction: column; gap: 4px; }
+    .card-head h2 { font-size: 16px; font-weight: 600; color: #0f172a; }
+    .card-head p { font-size: 13px; color: #64748b; }
+
+    .fields { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 13px; font-weight: 600; color: #334155; }
+    .field input, .field select {
+      height: 38px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 8px;
+      font-size: 14px; color: #0f172a; background: #ffffff;
+    }
+
+    .toggles { display: flex; flex-direction: column; gap: 12px; }
+    .toggle-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
+    }
+    .toggle-text { display: flex; flex-direction: column; gap: 2px; }
+    .toggle-text strong { font-size: 14px; color: #0f172a; }
+    .toggle-text span { font-size: 13px; color: #64748b; }
+    .pill-status { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; background: #dcfce7; color: #166534; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="side" aria-label="Settings navigation">
+      <div class="ws-title">Harbor Workspace</div>
+      <div class="nav-group" id="nav-general">
+        <div class="nav-label">Workspace</div>
+        <a class="nav-item active" href="#profile">General profile</a>
+        <a class="nav-item" href="#members">Team members</a>
+        <a class="nav-item" href="#billing">Billing &amp; usage</a>
+        <a class="nav-item" href="#domains">Verified domains</a>
+      </div>
+      <div class="nav-group" id="nav-security">
+        <div class="nav-label">Security</div>
+        <a class="nav-item" href="#sso">Single sign-on</a>
+        <a class="nav-item" href="#tokens">API tokens</a>
+        <a class="nav-item" href="#audit">Audit log</a>
+        <a class="nav-item" href="#webhooks">Webhook signing</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="page-head">
+        <div class="page-head-text">
+          <h1>General settings</h1>
+          <p>Manage workspace identity, default deploy region, and alert policies.</p>
+        </div>
+        <button type="button" class="btn-save" id="settings-save-btn">Save changes</button>
+      </header>
+
+      <section class="card" id="card-identity">
+        <div class="card-head">
+          <h2>Workspace identity</h2>
+          <p>Shown on team invites, status digests, and API audit trails.</p>
+        </div>
+        <div class="fields">
+          <div class="field">
+            <label for="ws-name">Workspace name</label>
+            <input id="ws-name" type="text" value="Northwind Core">
+          </div>
+          <div class="field">
+            <label for="ws-slug">Workspace URL slug</label>
+            <input id="ws-slug" type="text" value="northwind-core">
+          </div>
+          <div class="field">
+            <label for="ws-region">Primary data region</label>
+            <select id="ws-region"><option selected>us-east-1 (Virginia)</option></select>
+          </div>
+          <div class="field">
+            <label for="ws-contact">Security contact email</label>
+            <input id="ws-contact" type="email" value="secops@northwind.example">
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="card-retention">
+        <div class="card-head">
+          <h2>Retention &amp; notifications</h2>
+          <p>Defaults applied to newly created environments unless overridden.</p>
+        </div>
+        <div class="toggles">
+          <div class="toggle-row" id="toggle-1">
+            <div class="toggle-text"><strong>Automatic PII scrubbing</strong><span>Redact emails and bearer tokens before spans hit storage.</span></div>
+            <span class="pill-status">Enabled</span>
+          </div>
+          <div class="toggle-row" id="toggle-2">
+            <div class="toggle-text"><strong>Deploy marker annotations</strong><span>Attach GitHub release SHAs to latency charts automatically.</span></div>
+            <span class="pill-status">Enabled</span>
+          </div>
+          <div class="toggle-row" id="toggle-3">
+            <div class="toggle-text"><strong>Weekly SLO digest</strong><span>Send error-budget summaries every Monday at 09:00 UTC.</span></div>
+            <span class="pill-status">Enabled</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="card-danger">
+        <div class="card-head">
+          <h2>Data export schedule</h2>
+          <p>Nightly Parquet snapshots are written to your configured archive bucket.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

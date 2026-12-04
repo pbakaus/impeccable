@@ -27,7 +27,7 @@ EXPECT_PRO=${SMOKE_EXPECT_PRO:-1}
 LOOP=${SMOKE_LOOP:-$([ "$(uname)" = Darwin ] && echo 1 || echo 0)}
 case "$TARGET" in
   production) ISSUER=https://api.impeccable.style ;;
-  staging) ISSUER=https://api.staging.impeccable.style ;;
+  staging) ISSUER=https://api.impeccable-staging.style ;;
   *) echo "FAIL inputs: SMOKE_TARGET must be production or staging"; echo "RESULT FAIL"; exit 3 ;;
 esac
 for tool in curl jq git; do command -v "$tool" >/dev/null || { echo "FAIL inputs: $tool not on PATH"; echo "RESULT FAIL"; exit 3; }; done

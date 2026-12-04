@@ -49,6 +49,8 @@ pub struct Knobs {
     pub gates: HashMap<String, Arc<Gate>>,
     /// Scopes the next token renewals no longer grant.
     pub refresh_drops: Vec<&'static str>,
+    /// The path metadata names as `revocation_endpoint` (default `/oauth/revoke`); both paths answer.
+    pub revocation_path: Option<String>,
 }
 
 /// Holds a response until [`Gate::open`].
@@ -76,6 +78,12 @@ pub struct Record {
     pub taste_calls: Vec<serde_json::Value>,
     pub taste_reads: Vec<(String, Option<String>)>,
     pub revoked: Vec<String>,
+    /// The `successor_token` each revoke named, if any, in `revoked`'s order.
+    pub successors: Vec<Option<String>>,
+    /// The path each revoke was sent to, in `revoked`'s order.
+    pub revoke_paths: Vec<String>,
+    /// The `reason` each revoke gave, if any, in `revoked`'s order.
+    pub reasons: Vec<Option<String>>,
     /// The `scope` of each authorize request.
     pub scopes: Vec<String>,
     /// Each health upload that passed the service's checks.
@@ -223,6 +231,10 @@ impl Fake {
     /// An env for one test: a fresh IMPECCABLE_HOME, this service, the file backend.
     pub fn env(&self, name: &str) -> HashMap<String, String> {
         let home = temp_home(name);
+        // Someone who installed the skill already, globally: `login` only signs them in.
+        let skill = home.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
         HashMap::from([
             (
                 "IMPECCABLE_HOME".to_string(),
@@ -234,6 +246,8 @@ impl Fake {
                 "file".to_string(),
             ),
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            // The binary refuses any agent configuration under the real home (its test guard).
+            ("IMPECCABLE_TEST_REAL_HOME".to_string(), std::env::var("HOME").unwrap_or_default()),
             // A loaded Windows runner has taken over git's 2 s to answer (REN-2117).
             (
                 "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
@@ -313,6 +327,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         record.lock().unwrap().setup_landings.push(query.to_string());
     }
     if path == "/cli/v1/agents" {
+        assert_eq!(headers.get("user-agent").map(String::as_str), Some(concat!("impeccable/", env!("CARGO_PKG_VERSION"))));
         record.lock().unwrap().agents_reads.push(query.to_string());
     }
     if path == "/cli/v1/taste" {
@@ -424,7 +439,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                     "issuer": issuer,
                     "authorization_endpoint": format!("{issuer}/app/oauth/authorize"),
                     "token_endpoint": format!("{issuer}/oauth/token"),
-                    "revocation_endpoint": format!("{issuer}/oauth/revoke"),
+                    "revocation_endpoint": revocation_endpoint(issuer, knobs),
                     "code_challenge_methods_supported": ["S256"],
                     "authorization_response_iss_parameter_supported": true,
                     "scopes_supported": ({
@@ -518,11 +533,14 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                 }
             }
             ("POST", "/oauth/token") => token(&form, issuer, knobs, record),
-            ("POST", "/oauth/revoke") => {
+            ("POST", p) if p == "/oauth/revoke" || knobs.lock().unwrap().revocation_path.as_deref() == Some(p) => {
                 let token = form.get("token").cloned().unwrap_or_default();
                 let mut r = record.lock().unwrap();
+                r.revoke_paths.push(p.to_string());
                 r.end_grant_of(&token);
                 r.revoked.push(token);
+                r.successors.push(form.get("successor_token").cloned());
+                r.reasons.push(form.get("reason").cloned());
                 (200, vec![], vec![])
             }
             ("GET", "/cli/v1/entitlement") => {
@@ -1228,3 +1246,9 @@ const FOUNDATION_IDS: &[&str] = &[
     "no-giant-files",
     "current-dependencies",
 ];
+
+/// The revocation endpoint metadata names, with the lock released before the caller's next one.
+fn revocation_endpoint(issuer: &str, knobs: &Mutex<Knobs>) -> String {
+    let path = knobs.lock().unwrap().revocation_path.clone();
+    format!("{issuer}{}", path.as_deref().unwrap_or("/oauth/revoke"))
+}

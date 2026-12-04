@@ -134,6 +134,9 @@ pub struct Browser {
     /// Sessions of `worker` targets whose exceptions count as page errors,
     /// keyed by session id → owning page session id.
     worker_owner: HashMap<String, String>,
+    /// Concurrency permit for launched browsers; declared last so `Browser::drop`
+    /// kills and waits for `child` before the slot is released.
+    _launch_permit: Option<crate::launch_gate::LaunchPermit>,
 }
 
 // A timestamp is not a reservation: concurrent calls can observe the same tick.
@@ -188,6 +191,7 @@ impl Browser {
         dangerous_no_sandbox: bool,
         deadline: Option<Instant>,
     ) -> CdpResult<Browser> {
+        let launch_permit = crate::launch_gate::acquire(deadline)?;
         let mut args = default_chrome_args(user_args, dangerous_no_sandbox);
         args.push("--remote-debugging-port=0".to_string());
         let stamp = std::time::SystemTime::now()
@@ -319,6 +323,7 @@ impl Browser {
             conn,
             ws_url,
             worker_owner: HashMap::new(),
+            _launch_permit: Some(launch_permit),
         })
     }
 
@@ -333,6 +338,7 @@ impl Browser {
             conn,
             ws_url: ws_url.to_string(),
             worker_owner: HashMap::new(),
+            _launch_permit: None,
         })
     }
 
@@ -1784,6 +1790,27 @@ impl<'a> Page<'a> {
     ) -> CdpResult<String> {
         let beyond = !self.attached;
         self.screenshot_clip_with(x, y, width, height, beyond)
+    }
+
+    /// A PNG of a document region rendered at `scale` device pixels per CSS
+    /// px (Chrome re-rasterises at that scale rather than upsampling), for
+    /// the instruments' magnified crops. Base64.
+    pub fn screenshot_clip_scaled(&mut self, x: f64, y: f64, width: f64, height: f64, scale: f64) -> CdpResult<String> {
+        let res = self.send_with_timeout(
+            "Page.captureScreenshot",
+            json!({
+                "format": "png",
+                "optimizeForSpeed": false,
+                "fromSurface": true,
+                "clip": { "x": x, "y": y, "width": width.max(1.0), "height": height.max(1.0), "scale": scale },
+                "captureBeyondViewport": !self.attached,
+            }),
+            PROTOCOL_TIMEOUT,
+        )?;
+        res.get("data")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| CdpError::new("scaled clip screenshot returned no PNG"))
     }
 
     /// [`Page::screenshot_clip`] for a clip inside the viewport, read off the

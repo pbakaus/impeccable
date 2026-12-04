@@ -24,10 +24,11 @@ use std::time::{Duration, Instant};
 /// The account services an agent's server may use, as `normalize_origin` spells them. The
 /// entry pins one in the agent's own configuration, where it outlives the variable, so any
 /// other account URL is refused, never followed and never replaced by production.
-const ACCOUNTS: [&str; 2] = [impeccable_account::config::DEFAULT_ACCOUNT_URL, "https://api.staging.impeccable.style"];
+const ACCOUNTS: [&str; 2] = [impeccable_account::config::DEFAULT_ACCOUNT_URL, "https://api.impeccable-staging.style"];
 /// The web MCP servers earlier connects wrote: an entry naming one is connect's own and is
-/// replaced by the local server.
-const WEB_MCP: [&str; 2] = ["https://api.impeccable.style/mcp", "https://api.staging.impeccable.style/mcp"];
+/// replaced by the local server. Staging's retired host stays here, read only, so an entry
+/// written before staging moved to its own domain is still replaced rather than refused.
+const WEB_MCP: [&str; 3] = ["https://api.impeccable.style/mcp", "https://api.impeccable-staging.style/mcp", "https://api.staging.impeccable.style/mcp"];
 /// Loop's preferences, where its Settings keep the person's server pick, and the bundle key
 /// naming the server a Loop was built for (Loop's own reading of both).
 const LOOP_PREFERENCES: &str = "Library/Preferences/style.impeccable.loop.plist";
@@ -58,6 +59,11 @@ fn target() -> Target {
 /// The account service connect points agents at: `IMPECCABLE_ACCOUNT_URL` when set (Loop sets
 /// it when it runs connect), else the installed Loop's, else production. A set variable naming
 /// neither service is refused.
+/// Whether connect would write this run's account into an agent: production or staging.
+pub(crate) fn known_account(io: &Io) -> bool {
+    account_for(io).is_ok()
+}
+
 fn account_for(io: &Io) -> Result<&'static str> {
     if let Some(raw) = io.env(ACCOUNT_VAR).map(str::trim).filter(|s| !s.is_empty()) {
         let origin = impeccable_account::config::normalize_origin(raw);
@@ -533,7 +539,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         };
         let file = rule_file(harness, &agent.root);
         let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
-        let result = connect_one(&agent, &helper, &support);
+        let result = connect_one(io, &agent, &helper, &support);
         if noted && result.is_err() && fs::symlink_metadata(&file).is_err() {
             forget_missing_rule_file(&support, &file);
         }
@@ -559,7 +565,10 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
         }
     }
     if connected > 0 {
-        out.push_str("To check it works, ask your agent to post a test question to Needs you.\n");
+        out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
+    }
+    if connected > 0 {
+        tell_how_we_build(io, true);
     }
     Ok((out, connected, failed, rows))
 }
@@ -613,21 +622,13 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         let instruction = agent_block::present(&rule_file(harness, &agent.root), "loop")
             || fs::read_to_string(rule_file(harness, &agent.root)).is_ok_and(|t| t.contains(agent_block::LOOP));
         // The wake record is shared per agent; it speaks for this folder only when it names it.
-        let root = agent.root.display().to_string();
-        let connected = read_record(&support, harness).is_some_and(|r| {
-            r["enabled"] == true
-                && (d.record == RecordLayout::Global
-                    || r["configDir"].as_str() == Some(root.as_str())
-                    || r["accounts"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(root.as_str()))))
-        });
+        let connected = record_enabled(&support, d, &agent.root);
         let hooks_required = d.hooks_required(loop_version.as_ref());
         let hooks = resources_ok && installed.iter().any(|s| s.harness == harness && s.root == agent.root && (!s.hooks.is_empty() || s.wake_plugin.is_some()));
         agents.push(json!({
             "agent": harness, "label": label, "detected": true,
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root),
+            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block,
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -638,6 +639,27 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         "signedIn": signed_in(io),
         "agents": agents,
     }))
+}
+
+/// Whether Loop's record has this agent's config folder switched on.
+fn record_enabled(support: &Path, d: &AgentDescription, root: &Path) -> bool {
+    let root = root.display().to_string();
+    read_record(support, d.harness).is_some_and(|r| {
+        r["enabled"] == true
+            && (d.record == RecordLayout::Global
+                || r["configDir"].as_str() == Some(root.as_str())
+                || r["accounts"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(root.as_str()))))
+    })
+}
+
+/// [`record_enabled`] from files alone, for the session hook's budget: no helper is started and
+/// no agent CLI runs. The Loop line goes wherever that agent's one source is (`switch_sync::source`).
+pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
+    let Ok(home) = home(io) else { return false };
+    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    AGENTS.iter().find(|d| d.harness == harness).is_some_and(|d| record_enabled(&support, d, root))
 }
 
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
@@ -703,10 +725,11 @@ fn signed_in(io: &Io) -> bool {
 /// The sign-in step to name: signed out, and only while the service offers sign-in.
 fn sign_in(io: &Io) -> Option<String> {
     let account = target().account;
+    let login = impeccable_account::login_command(&io.env);
     (!signed_in(io) && impeccable_account::sign_in_offered_for(&target_env(io), &io.cwd)).then(|| if account == ACCOUNTS[0] {
-        "run impeccable login.".into()
+        format!("run `{login}`.")
     } else {
-        format!("run {ACCOUNT_VAR}={account} impeccable login.")
+        format!("run `{ACCOUNT_VAR}={account} {login}`.")
     })
 }
 
@@ -866,7 +889,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
 /// One agent. A failure after the hooks were newly installed undoes them; an earlier,
 /// working installation is never undone by a failed reconnect. Journal-owned MCP
 /// entries roll back with the hooks; CLI-added servers stay with a removal command.
-fn connect_one(agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<String>> {
+fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<String>> {
     if agent.description.record == RecordLayout::ConfigDir {
         if let Some(other) = read_record(support, agent.harness)
             .filter(|r| r["enabled"] == true)
@@ -973,9 +996,16 @@ fn connect_one(agent: &Agent, helper: &Path, support: &Path) -> Result<Vec<Strin
     if let Err(e) = drop_legacy_hooks(agent, helper, &spec) {
         return Err(rollback(format!("couldn't take out its older Loop hooks: {e}")));
     }
-    // 4. The "ask through Loop" line, in the file the agent reads.
+    // 4. The "ask through Loop" line, in the agent's one source of How we build lines: its rule
+    // file, or nothing there when its session hook carries them (and the Loop line with them).
     if agent.description.writes_rule(&agent.root) {
-        if let Err(e) = agent_block::set(&rule_file(agent.harness, &agent.root), "loop", true) {
+        let file = rule_file(agent.harness, &agent.root);
+        let wrote = if crate::switch_sync::source(io, agent.harness, &agent.root) == crate::switch_sync::Source::Hook {
+            agent_block::write_switches(&file, &[]).map(|_| ())
+        } else {
+            agent_block::set(&file, "loop", true).map(|_| ())
+        };
+        if let Err(e) = wrote {
             return Err(rollback(format!("couldn't add the Loop line to its rule file: {e}")));
         }
     }
@@ -1133,7 +1163,19 @@ pub(crate) fn disconnect(io: &Io) -> Result<String> {
     if failed {
         return Err(out.trim_end().to_string());
     }
+    if out != "Nothing to disconnect.\n" {
+        tell_how_we_build(io, false);
+    }
     Ok(out)
+}
+
+/// The Loop step on the person's own How we build follows a connect or disconnect here, so the page,
+/// which is the only writer of the switches, never takes the Loop line back (REN-2877). Best effort:
+/// signed out or unreachable changes nothing; the refresh keeps the line while Loop is connected.
+fn tell_how_we_build(io: &Io, on: bool) {
+    if let Some(mut link) = impeccable_account::switches::Link::open(io) {
+        let _ = link.set_one("loop", on);
+    }
 }
 
 /// The line saying where `spec`'s MCP server stays and the exact command to remove it,
@@ -1174,6 +1216,22 @@ fn home(io: &Io) -> Result<PathBuf> {
 }
 
 /// The agent as connect configures it today, if its CLI is found.
+/// A test must never reach a person's real agent configuration (4 Dec: an in-process unit
+/// test's agent CLI inherited the real HOME and rewrote ~/.claude.json). The real home is the
+/// test process's own HOME in a unit test, and `IMPECCABLE_TEST_REAL_HOME` for the binary
+/// under an integration test; neither exists in a person's run, where this does nothing.
+fn test_guard(io: &Io, paths: &[&Path]) {
+    let real = if cfg!(test) { std::env::var("HOME").ok() } else { io.env(TEST_REAL_HOME).map(str::to_string) };
+    let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) else { return };
+    // The agent's CLI inherits this process's HOME, whatever the Io says.
+    let inherited = std::env::var_os("HOME").map(PathBuf::from);
+    for p in paths.iter().map(|p| p.to_path_buf()).chain(inherited) {
+        assert!(!p.starts_with(&real), "test guard: agent configuration at {} is under the real home {}", p.display(), real.display());
+    }
+}
+
+const TEST_REAL_HOME: &str = "IMPECCABLE_TEST_REAL_HOME";
+
 fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let executable = resolve(io, harness)?;
     // A relative folder means what it means to the agent started from here: resolved
@@ -1194,6 +1252,7 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let root = custom.as_ref().map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
         .unwrap_or_else(|| home.join(d.root));
     let mcp_root = if d.mcp_in_home { custom.as_deref().unwrap_or(home) } else { &root };
+    test_guard(io, &[&root, &mcp_root.join(d.mcp_file)]);
     Some(Agent {
         description: d, harness: d.harness, executable,
         mcp_file: mcp_root.join(d.mcp_file),
@@ -1662,6 +1721,16 @@ fn support_dir(home: &Path) -> Result<PathBuf> {
         }
     }
     Ok(dir)
+}
+
+/// For a rule-file refresh: connect's own lock while Loop's folder exists (none without Loop),
+/// so the refresh's read of who is connected and its writes happen between connects.
+pub(crate) fn connect_guard(io: &Io) -> Result<Option<fs::File>> {
+    let Some(home) = io.home() else { return Ok(None) };
+    let mut dir = home.join(SUPPORT_PARENT);
+    for part in SUPPORT { dir.push(part); }
+    if !dir.is_dir() { return Ok(None); }
+    lock(&dir).map(Some)
 }
 
 /// One connect or disconnect at a time, across the engine, the agents' MCP entries and
@@ -2134,6 +2203,24 @@ fn remove_taste(
 mod tests {
     use super::*;
 
+    // Catches (4 Dec): an in-process test reaching an agent's CLI, which inherits this
+    // process's real HOME and rewrites the person's own agent configuration.
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "test guard")]
+    fn a_unit_test_never_reaches_an_agents_configuration() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("impeccable-guard-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // An agent CLI that does nothing, should the guard ever miss.
+        std::fs::write(bin.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [("HOME".to_string(), root.display().to_string()), ("PATH".to_string(), bin.display().to_string())].into();
+        let (io, _) = Io::captured("", root.clone(), env);
+        let _ = agent(&io, &root, "claude");
+    }
+
     #[test]
     fn a_failed_connect_puts_the_record_back_as_it_was() {
         // Catches (#1389 review): a failed first connect left `enabled: true`, so Loop
@@ -2185,7 +2272,7 @@ mod account_tests {
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]));
         assert_eq!(account_for(&io_for(&home, Some(" "))), Ok(ACCOUNTS[0]));
         assert_eq!(account_for(&io_for(&home, Some("https://api.impeccable.style/"))), Ok(ACCOUNTS[0]));
-        assert_eq!(account_for(&io_for(&home, Some("https://API.staging.impeccable.style"))), Ok(ACCOUNTS[1]));
+        assert_eq!(account_for(&io_for(&home, Some("https://API.impeccable-staging.style"))), Ok(ACCOUNTS[1]));
         for other in ["https://evil.example", "https://api.impeccable.style.evil.test", "http://127.0.0.1:8787", "https://impeccable.style", "not a url"] {
             assert!(account_for(&io_for(&home, Some(other))).is_err(), "{other}");
         }
@@ -2200,11 +2287,11 @@ mod account_tests {
         let _ = fs::remove_dir_all(&home);
         let info = home.join(APP).join("Contents/Info.plist");
         let picks = home.join(LOOP_PREFERENCES);
-        plist(&info, LOOP_BUNDLE_SERVER, "https://api.staging.impeccable.style");
+        plist(&info, LOOP_BUNDLE_SERVER, "https://api.impeccable-staging.style");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[1]), "the server it was built for");
         plist(&picks, LOOP_PICK, "production");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]), "the person's pick in Settings");
-        assert_eq!(account_for(&io_for(&home, Some("https://api.staging.impeccable.style"))), Ok(ACCOUNTS[1]), "the variable first");
+        assert_eq!(account_for(&io_for(&home, Some("https://api.impeccable-staging.style"))), Ok(ACCOUNTS[1]), "the variable first");
         // A Loop built for a local rehearsal never moves a real agent's server.
         plist(&info, LOOP_BUNDLE_SERVER, "http://127.0.0.1:8764");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]));
@@ -2230,6 +2317,7 @@ mod account_tests {
         // left beside the local one.
         for own in [
             json!({"type": "http", "url": "https://api.impeccable.style/mcp"}),
+            json!({"url": "https://api.impeccable-staging.style/mcp"}),
             json!({"url": "https://api.staging.impeccable.style/mcp"}),
             json!({"command": "/Users/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {}}),
             json!({"command": "npx", "args": ["-y", "impeccable", "mcp"]}),

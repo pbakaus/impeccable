@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Meridian — Held-out Full Landing Page</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Georgia, serif; background: #0a0e19; color: #f8fafc; line-height: 1.55; }
+    header { max-width: 1120px; margin: 0 auto; padding: 24px 32px; display: flex; justify-content: space-between; align-items: center; }
+    .brand-logo {
+      font-size: 20px; font-weight: 800; text-decoration: none;
+      background: linear-gradient(90deg, #34d399, #38bdf8);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero { position: relative; max-width: 1120px; margin: 0 auto; padding: 60px 32px; background-color: #0a0e19; }
+    .hero-glow {
+      position: absolute; top: 0; left: 0; width: 920px; height: 460px; pointer-events: none;
+      background-image: radial-gradient(ellipse at 50% 15%, rgba(56, 189, 248, 0.34), transparent 66%);
+    }
+    .eyebrow-chip {
+      display: inline-block; font-size: 12px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.16em; padding: 4px 12px; border-radius: 999px;
+      background: #172554; color: #bfdbfe; margin-bottom: 16px;
+    }
+    .hero h1 {
+      font-size: 54px; line-height: 1.08; margin: 0 0 18px;
+      background: linear-gradient(120deg, #38bdf8, #a78bfa);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .section { max-width: 1120px; margin: 0 auto; padding: 44px 32px; }
+    .kicker { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.14em; color: #94a3b8; margin: 0 0 8px; }
+    .section h2 { font-size: 32px; margin: 0 0 18px; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+    .card-a {
+      background: #111827; border: 1px solid #1f2937; border-left: 4px solid #38bdf8;
+      border-radius: 12px; padding: 20px;
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.45);
+    }
+    .card-b {
+      background: #111827; border: 1px solid #1f2937; border-top: 4px solid #818cf8;
+      border-radius: 12px; padding: 20px;
+    }
+    blockquote { margin: 24px 0; padding: 14px 18px; background: #111827; border-left: 4px solid #64748b; border-radius: 8px; }
+    .alert-box { padding: 14px 18px; background: #450a0a; border-left: 4px solid #ef4444; border-radius: 8px; color: #fecaca; }
+  </style>
+</head>
+<body>
+  <header><a href="/" class="brand-logo">MERIDIAN</a></header>
+  <section class="hero">
+    <div class="hero-glow" aria-hidden="true"></div>
+    <span class="eyebrow-chip">Overview</span>
+    <h1>Reproducible cloud builds</h1>
+    <p>Builds run in isolated sandboxes — without shared state — so CI matches local runs.</p>
+    <p>Artifacts upload atomically — verified by SHA-256 — before any traffic shifts.</p>
+    <p>Cache hits resolve in milliseconds — across every region — cutting build minutes in half.</p>
+    <p>Developers inspect full timelines — step by step — right from the pull request.</p>
+    <p>Rollbacks execute cleanly — with a single click — whenever error budgets burn.</p>
+  </section>
+  <section class="section">
+    <p class="kicker">How it works</p>
+    <h2>Hermetic execution graph</h2>
+    <div class="grid">
+      <div class="card-a"><h3>Remote Cache</h3><p>Content-addressed storage shared across teams.</p></div>
+      <div class="card-b"><h3>Isolated Runners</h3><p>Fresh microVMs for every job.</p></div>
+    </div>
+  </section>
+  <section class="section">
+    <p class="kicker">Compliance details</p>
+    <h2>Zero data leaves your region</h2>
+    <blockquote>Meridian eliminated our flaky CI failures in the first week.</blockquote>
+    <div class="alert-box" role="alert">Read-only mode during snapshot verification.</div>
+  </section>
+</body>
+</html>

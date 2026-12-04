@@ -75,7 +75,7 @@ async function stillAtSignIn() {
 }
 
 /** The ops that take something of the page: none runs on a page the walk could not check. */
-const LOOKING = new Set(['screenshot', 'evaluate', 'hear', 'inspect']);
+const LOOKING = new Set(['screenshot', 'evaluate', 'hear', 'inspect', 'measure']);
 
 /** Returns once the walk may act, and not at a sign-in: whether it had to wait for a pause. Throws while the person has the tab. */
 async function clear(name) {

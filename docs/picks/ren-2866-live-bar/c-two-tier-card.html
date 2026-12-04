@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C · Two-tier card (REN-2866)</title>
+<link rel="stylesheet" href="base.css"><script src="base.js"></script>
+<style>
+  /* C: a small card in two tiers. A quiet header names what is picked and, once there are variants, holds their numbers;
+     the body asks (field, mic, Go, then the actions as a 3×3 grid of raised keys) or decides (Compare, Discard, Keep)
+     on the system's action area, a step below the paper, as Loop's card foot is. The header names the element, so the
+     outline needs no tag. */
+  .tag { display: none; }
+  .card { width: 420px; background: var(--float); border: 1px solid var(--rule-strong); border-radius: 12px; box-shadow: var(--overlay); overflow: hidden; }
+  .head { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--rule); }
+  .legend { font: 500 11px/16px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); display: inline-flex; gap: 8px; align-items: center; }
+  .legend b { font-weight: 500; color: var(--text); }
+  .nums { display: none; gap: 2px; }
+  [data-state="3"] .nums { display: inline-flex; }
+  .nums .k { height: 28px; min-width: 28px; padding: 0 8px; color: var(--text-2); font: 500 11px/16px var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+  .nums .k:hover { background: var(--hover); color: var(--text); }
+  .nums .k[aria-pressed="true"] { background: var(--pressed); color: var(--text); box-shadow: var(--inset-shadow); }
+  .body { padding: 12px; }
+  .row { display: flex; gap: 8px; }
+  .field { flex: 1; display: flex; align-items: center; height: 40px; background: var(--field); border: 1px solid var(--control); border-radius: 4px; padding: 0 4px 0 11px; }
+  .inp { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: 400 14px/20px var(--sans); caret-color: var(--text); }
+  .inp::placeholder { color: var(--muted); }
+  .mic { width: 32px; height: 32px; color: var(--muted); }
+  .mic:hover { background: var(--hover); color: var(--text); }
+  [data-mic="listening"] .mic { background: var(--pressed); color: var(--text); }
+  .listening { display: none; align-items: center; gap: 6px; padding: 0 8px; color: var(--text-2); font: 500 11px/16px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+  [data-mic="listening"] .listening { display: inline-flex; }
+  .go { width: 40px; height: 40px; background: var(--action); color: var(--on-action); box-shadow: var(--cap); }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+  .key { justify-content: flex-start; height: 34px; padding: 0 10px; background: var(--raised-surface); color: var(--text); border: 1px solid var(--rule-strong); box-shadow: var(--cap); }
+  .key svg { color: var(--text-2); }
+  .key:hover { border-color: var(--edge); }
+  .decide { display: none; align-items: center; gap: 8px; padding: 8px; background: var(--paper); }
+  [data-state="3"] .ask { display: none; }
+  [data-state="3"] .decide { display: flex; }
+  [data-state="3"] .card { width: 340px; }
+  .decide .key { justify-content: center; }
+  .spacer { flex: 1; }
+  .quiet { height: 34px; padding: 0 10px; color: var(--text-2); }
+  .quiet:hover { background: var(--hover); color: var(--text); }
+  .keep { height: 34px; padding: 0 14px 0 10px; }
+</style></head>
+<body>
+<nav>Fernbook<div><span>Pricing</span><span>Customers</span><span>Sign in</span></div></nav>
+<section class="hero" id="hero"><h1>Close your books in an afternoon.</h1>
+  <p>Fernbook matches every bank line to its invoice, so month-end takes an afternoon, not a week.</p><a href="#">Start free</a></section>
+<p class="after">Plans that grow with your studio. Every plan includes unlimited bank feeds.</p>
+<div class="live">
+  <div class="ring"></div><div class="tag">Hero</div>
+  <div class="anchor"><div class="card">
+    <div class="head">
+      <span class="legend"><b>Hero</b>section</span>
+      <div class="nums" role="group" aria-label="Versions"><button class="k">Original</button><button class="k">1</button><button class="k" aria-pressed="true">2</button><button class="k">3</button></div>
+    </div>
+    <div class="ask body">
+      <div class="row">
+        <label class="field">
+          <input class="inp" placeholder="Describe a change" value="Make the headline land harder" aria-label="Describe a change">
+          <span class="listening"><span class="mark"></span>Listening</span>
+          <button class="k mic" aria-label="Dictate" data-i="mic"></button>
+        </label>
+        <button class="k go" aria-label="Go" data-i="go"></button>
+      </div>
+      <div class="grid" role="group" aria-label="Actions" data-actions='<button class="k key">$icon$label</button>'></div>
+    </div>
+    <div class="decide">
+      <button class="k key"><span data-i="cmp"></span>Compare</button>
+      <span class="spacer"></span>
+      <button class="k quiet">Discard</button>
+      <button class="k gold-key keep"><span data-i="check"></span>Keep</button>
+    </div>
+  </div></div>
+</div>
+</body></html>

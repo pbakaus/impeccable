@@ -127,3 +127,24 @@ fn detected_only_leaves_a_detected_provider_without_an_install_alone() {
     assert!(!exists(&format!("{}/.cursor/skills/impeccable", fx.project)), "{stdout}");
     std::fs::remove_dir_all(&fx.root).ok();
 }
+
+// Catches (REN-2886 scratch-home walk) `install` with stdin closed and no harness detected asking "Select harnesses"
+// forever: it stops with one line naming -y and --providers.
+#[test]
+fn install_with_no_input_left_stops_instead_of_asking_forever() {
+    let fx = fixture("picker-eof");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let fx2 = Fixture { root: fx.root.clone(), project: fx.project.clone(), home: fx.home.clone(), env: fx.env.clone() };
+    std::thread::spawn(move || {
+        let argv = vec!["install".to_string(), "--no-hooks".to_string()];
+        let (mut io, captured) = Io::captured("", PathBuf::from(&fx2.project), fx2.env.clone());
+        let code = impeccable_skills::run(&argv, &mut io);
+        drop(io);
+        let err = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
+        let _ = tx.send((code, err));
+    });
+    let (code, err) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("install returns instead of asking forever");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("npx impeccable install -y") && err.contains("--providers="), "{err}");
+    std::fs::remove_dir_all(&fx.root).ok();
+}

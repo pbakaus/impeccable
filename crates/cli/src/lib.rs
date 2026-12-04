@@ -13,8 +13,10 @@ pub mod capture_service;
 pub mod reviewed_entry;
 
 mod first_viewport;
+mod measure;
 mod critique_frames;
 mod shot;
+mod shot_views;
 mod font_render;
 mod foundations;
 mod router;
@@ -25,6 +27,7 @@ mod loop_connect;
 mod codex_trust;
 mod loop_install;
 mod agent_block;
+mod agent_lines;
 mod switch_sync;
 
 mod setup_report;

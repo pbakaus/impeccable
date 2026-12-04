@@ -34,10 +34,13 @@
 //! passes over a recorded capture with no browser, so a rule change can be
 //! measured against saved pages.
 
+pub mod acquire;
+pub mod instruments;
 pub mod motion;
 pub mod attach;
 pub mod cdp;
 pub mod consent;
+mod launch_gate;
 pub mod overlays;
 mod reaper;
 pub mod response_capture;
@@ -731,11 +734,12 @@ pub fn replay_url_scan(
     reveal: Option<(&str, &Facts)>,
     options: &ScanOptions,
 ) -> Result<ReplayOutcome, EngineError> {
-    let config = snapshot_engine::browser_config(
+    let mut config = snapshot_engine::browser_config(
         serialize_design_system_for_browser(options.design_system.as_deref()),
         options.rule_pack,
         &options.unreported_rules,
     );
+    config.page_url = Some(url.to_string());
     let (snapshot, facts) = reveal.unwrap_or((scan_snapshot, scan_facts));
     let dom = snapshot_engine::parse_snapshot(snapshot).map_err(cdp_err)?;
     dom.add_facts(facts);
@@ -1244,11 +1248,12 @@ fn scan_loaded(
     })
     .map_err(cdp_err)?;
 
-    let config = snapshot_engine::browser_config(
+    let mut config = snapshot_engine::browser_config(
         serialize_design_system_for_browser(options.design_system.as_deref()),
         options.rule_pack,
         &options.unreported_rules,
     );
+    config.page_url = Some(url.to_string());
 
     // Reveal sweep before anything is measured: scroll the page top to bottom
     // and back, so scroll-reveal content is at the opacity a visitor sees it at
@@ -2076,7 +2081,7 @@ fn wait_for_preloaders(page: &mut Page<'_>) -> u64 {
 /// The `measureContentHiddenAfterReveal` reveal sweep: scroll the page top to
 /// bottom (revealing lazy / on-scroll content), then back to the top and
 /// settle. The hidden-text measure then runs natively over a fresh capture.
-fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
+pub(crate) fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
     page.evaluate_value(
         r#"(async () => {
     const step = Math.max(200, Math.floor(window.innerHeight * 0.7));

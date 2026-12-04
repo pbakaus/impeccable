@@ -18,26 +18,71 @@ describe('live-browser source contracts', () => {
   });
 
   it('leaves the steer input empty on a steer timeout, never asks to resend it, and confirms its late steer_done (#1566)', () => {
-    const fns = ['scheduleSteerAwaitTimeout', 'steerTimeoutMessage', 'maybeCompleteSteer']
+    const fns = ['scheduleSteerAwaitTimeout', 'steerTimeoutMessage', 'settleSteer', 'maybeCompleteSteer']
       .map((name) => SOURCE.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0]);
     assert.ok(fns.every(Boolean));
     const ctx = {
       clearSteerAwaitTimer() {}, setTimeout: (fn) => fn(), STEER_AWAIT_TIMEOUT_MS: 1,
       steerPendingMessage: 'make it bigger', steerTimedOutIds: new Set(),
       unlockSteerChat(opts) { ctx.opts = opts; ctx.steerRequestId = null; },
+      sendSteerCheckpoint() {},
       showToast(text) { ctx.toast = text; },
     };
     runInNewContext(fns.join('\n'), ctx);
     for (const [id, queued, polling] of [['s1', true, true], ['s2', false, false]]) {
       Object.assign(ctx, { steerLocked: true, steerRequestId: id, steerQueuedBehindGeneration: () => queued, agentPollingConnected: polling });
       runInNewContext(`scheduleSteerAwaitTimeout('${id}')`, ctx);
-      assert.equal(ctx.opts.restoreMessage, undefined);
-      assert.doesNotMatch(ctx.opts.error, /send it again/i);
+      assert.equal(ctx.opts.restoreMessage, '');
+      assert.doesNotMatch(ctx.toast, /send it again/i);
     }
     for (const id of ['s1', 's2']) {
       assert.equal(runInNewContext(`maybeCompleteSteer({ type: 'steer_done', id: '${id}', message: 'done ${id}' })`, ctx), true);
       assert.equal(ctx.toast, `done ${id}`);
     }
+  });
+
+  it('settles a timed-out steer by id, records its real outcome, and leaves a newer steer locked (#1715)', () => {
+    const fns = ['scheduleSteerAwaitTimeout', 'steerTimeoutMessage', 'settleSteer', 'unlockSteerChat', 'maybeCompleteSteer']
+      .map((name) => SOURCE.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`))?.[0]);
+    assert.ok(fns.every(Boolean));
+    const noop = () => {};
+    const ctx = {
+      setTimeout: (fn) => fn(), STEER_AWAIT_TIMEOUT_MS: 1, PAGE_CHAT_COLLAPSED_W: '104px',
+      steerTimedOutIds: new Set(), steerQueuedBehindGeneration: () => true, agentPollingConnected: true,
+      pageChatEl: { dataset: {}, style: {}, setAttribute: noop, removeAttribute: noop },
+      pageChatInput: null, pageChatVoiceBtn: null, pageChatHint: null, pageChatDotsEl: null, pageChatQueueHintEl: null,
+      pageChatExpandedWidth: () => '320px', touchPrimary: () => false,
+      clearSteerAwaitTimer: noop, syncGlobalBarExpandedLabels: noop, syncPageChatChrome: noop,
+      syncPageChatFocusRing: noop, syncPageChatFocus: noop, focusPageChatInput: noop, preparePageChatInputForTyping: noop,
+      checkpoints: [],
+      sendSteerCheckpoint(id, reason) { ctx.checkpoints.push(`${id}:${reason}`); },
+      showToast(text) { ctx.toast = text; },
+    };
+    runInNewContext(fns.join('\n'), ctx);
+    const submit = (id) => Object.assign(ctx, { steerLocked: true, steerRequestId: id, steerPendingMessage: `msg ${id}` });
+
+    submit('s1');
+    runInNewContext(`scheduleSteerAwaitTimeout('s1')`, ctx);
+    submit('s2');
+    assert.equal(runInNewContext(`maybeCompleteSteer({ type: 'error', id: 's1', message: 'boom' })`, ctx), true, 'a late error for s1 is consumed');
+    assert.equal(ctx.steerLocked, true, 's2 stays locked');
+    assert.equal(ctx.steerRequestId, 's2');
+    assert.equal(ctx.steerPendingMessage, 'msg s2');
+    assert.match(ctx.toast, /boom/);
+    assert.deepEqual(ctx.checkpoints, ['s1:steer_timed_out', 's1:steer_error'], 'the timeout is not logged as the outcome');
+
+    ctx.checkpoints.length = 0;
+    runInNewContext(`scheduleSteerAwaitTimeout('s2')`, ctx);
+    assert.equal(runInNewContext(`maybeCompleteSteer({ type: 'steer_done', id: 's2', message: 'done s2' })`, ctx), true);
+    assert.deepEqual(ctx.checkpoints, ['s2:steer_timed_out', 's2:steer_done'], 'a late success is logged as steer_done');
+    assert.equal(runInNewContext(`maybeCompleteSteer({ type: 'steer_done', id: 's2' })`, ctx), false, 'each id settles once');
+  });
+
+  it('points the person at their agent, never at a CLI the install may not put on PATH (#1705)', () => {
+    const literals = SOURCE.match(/'(?:[^'\\\n]|\\.)*'/g) || [];
+    assert.ok(literals.length > 100);
+    assert.deepEqual(literals.filter((s) => /\bimpeccable live-poll\b/.test(s)), []);
+    assert.equal(literals.filter((s) => s.includes('ask your agent to resume live mode')).length, 3);
   });
 
   it('picks the nearest pickable ancestor of a too-small hover but never leaves the live chrome (#1297)', () => {

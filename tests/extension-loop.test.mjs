@@ -1,0 +1,714 @@
+// Live via Loop (REN-2916): the extension's end of the channel to Loop (account/live/loop.js) on a stubbed Chrome with a
+// fake Loop, and the outbound serializer (account/live/outbound.js) and the pill's hand-off in a real Chrome. What it
+// guards: with Loop absent or refusing, the pill hears nothing; the account is proved through our server before anything
+// else, and a channel goes with the account; Loop owns only a snapshot it was sent, for a lease that lapses; commands run
+// once, only for what the person saw; versions only for the current draw; and nothing secret or active leaves in a draw.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { hostFor, LEASE_MS } from '../extension/account/live/loop.js';
+import { isLoopLiveOrigin } from '../extension/walks/guard.js';
+
+const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+const NONCE = 'n'.repeat(32);
+
+/** A stubbed Chrome with one focused window whose active tab is `url`, and Loop as `loop` says (absent or there). */
+function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
+  const heard = { focus: [], bounds: [], activated: [], updated: [], message: [] };
+  const toPill = [];
+  const started = [];
+  const toLoop = [];
+  const assertions = [];
+  const ports = [];
+  const pill = { answer: (m) => (m.cmd ? { outcome: 'done', ...(m.cmd.drawId ? { drawId: m.cmd.drawId } : {}) } : m.report ? { state: {} } : m.own || m.renew ? { ok: true } : {}) };
+  let fromLoop = null;
+  let disconnect = null;
+  let t = 1_000_000;
+  const clock = { now: () => t, pass: (ms) => { t += ms; } };
+  const win = { id: 1, focused: true, left: 0, top: 25, width: 1440, height: 875 };
+  const tab = { id: 7, url, title: 'Fernbook' };
+  let ready = true;
+  globalThis.chrome = {
+    runtime: {
+      id: 'ext', lastError: undefined,
+      onMessage: { addListener: (f) => heard.message.push(f) },
+      connectNative(name) {
+        const port = {
+          name, onMessage: { addListener: (f) => { fromLoop = f; } }, onDisconnect: { addListener: (f) => { disconnect = f; } },
+          postMessage: (m) => toLoop.push(m), disconnect() { port.closed = true; },
+        };
+        ports.push(port);
+        if (loop === 'absent') setTimeout(() => { chrome.runtime.lastError = { message: 'Specified native messaging host not found.' }; disconnect?.(); chrome.runtime.lastError = undefined; }, 0);
+        return port;
+      },
+    },
+    windows: { WINDOW_ID_NONE: -1, onFocusChanged: { addListener: (f) => heard.focus.push(f) }, onBoundsChanged: { addListener: (f) => heard.bounds.push(f) }, async getLastFocused() { return { ...win }; } },
+    tabs: {
+      onActivated: { addListener: (f) => heard.activated.push(f) }, onUpdated: { addListener: (f) => heard.updated.push(f) },
+      async query() { return [{ ...tab }]; },
+      async get(tabId) { return { ...tab, id: tabId, windowId: win.id }; },
+      async captureVisibleTab() { return 'data:image/png;base64,AAAA'; },
+      async sendMessage(tabId, message, options) { toPill.push([tabId, options?.documentId, message.liveLoop]); return pill.answer(message.liveLoop); },
+    },
+    webNavigation: { async getFrame({ tabId }) { return { url: tab.url, documentId: `doc-${tabId}` }; } },
+  };
+  const session = { async live(path, body) { assertions.push([path, body]); return new Response(JSON.stringify({ assertion: 'asrt-1' }), { status: 200 }); } };
+  const say = async (m) => { fromLoop?.(m); await tick(); };
+  /** A message from the pill in tab 7's document, as Chrome would hand it to the worker. */
+  const fromPill = async (liveLoop, sender = {}) => {
+    let answer;
+    for (const f of heard.message) f({ liveLoop }, { id: 'ext', frameId: 0, tab: { id: 7, title: 'Fernbook' }, documentId: 'doc-7', url: tab.url, ...sender }, (a) => { answer = a; });
+    await tick();
+    return answer;
+  };
+  const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
+  const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
+  return { crops: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1) };
+}
+
+async function serve(w, issuer = () => 'https://api.impeccable-staging.style') {
+  const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
+  // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
+  const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
+  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, ready: w.ready, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, now: w.clock.now, crop });
+  await tick(20);
+  return served;
+}
+
+/** Through the handshake to a welcomed channel. */
+async function welcomed(w) {
+  await w.say({ type: 'challenge', nonce: NONCE });
+  await w.say({ type: 'welcome', proto: 1 });
+}
+
+/** Welcomed, and the focused tab owned by Loop under `ownerGen`. */
+async function owned(w, ownerGen = 1) {
+  await welcomed(w);
+  await w.say({ type: 'own', ownerGen, rev: w.lastState().rev });
+}
+
+describe('Live via Loop: the extension’s end', () => {
+  it('names the host for the server in use, and takes loopback apps only', () => {
+    assert.equal(hostFor('https://api.impeccable.style'), 'style.impeccable.loop_live');
+    assert.equal(hostFor('https://api.impeccable-staging.style'), 'style.impeccable.loop_live_staging');
+    assert.equal(hostFor('http://api.localhost:8787'), 'style.impeccable.loop_live_dev', 'a local stack: an unsigned dev Loop');
+    for (const yes of ['http://localhost:5173/', 'http://127.0.0.1:3000/x', 'http://[::1]:8080/', 'http://shop.localhost/']) assert.equal(isLoopLiveOrigin(yes), true, yes);
+    for (const no of ['http://app.localhost/app/x', 'http://api.localhost/', 'http://192.168.1.4:3000/', 'http://fern.test/', 'https://example.com/', 'http://localhost:5173/app/oauth/authorize?x=1', 'file:///x.html']) assert.equal(isLoopLiveOrigin(no), false, no);
+  });
+
+  it('with Loop absent, says hello once, the pill hears nothing, and focus changes don’t knock again for a while', async () => {
+    const w = world({ loop: 'absent' });
+    await serve(w);
+    await w.focusTo();
+    await w.focusTo();
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }]);
+    assert.deepEqual([w.toPill.filter(([, , m]) => !m.report), w.started, w.assertions], [[], [], []]);
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, draw: { element: {}, steer: null } }), { ok: false });
+  });
+
+  it('with Loop refusing, closes, leaves the pill alone, and doesn’t ask again for a minute', async () => {
+    const w = world();
+    await serve(w);
+    await w.say({ type: 'refuse', reason: 'update' });
+    await w.focusTo();
+    assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 1);
+    assert.deepEqual([w.toPill.filter(([, , m]) => !m.report), w.started], [[], []]);
+    w.clock.pass(61_000);
+    await w.focusTo();
+    assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 2, 'asked again after a minute');
+  });
+
+  it('proves the account through our server before anything else, in order, and says where the window is', async () => {
+    const w = world();
+    await serve(w);
+    // A welcome before our assertion ends the channel: no state, no ownership.
+    await w.say({ type: 'welcome', proto: 1 });
+    assert.equal(w.port().closed, true);
+    assert.deepEqual([w.toLoop.filter((m) => m.type === 'state'), w.assertions], [[], []]);
+    const v = world();
+    await serve(v);
+    await v.say({ type: 'challenge', nonce: 'short' });
+    assert.equal(v.port().closed, true, 'a nonce out of shape ends it');
+    const u = world();
+    await serve(u);
+    await u.say({ type: 'challenge', nonce: NONCE });
+    assert.deepEqual(u.assertions, [['/live/loop-assertion', { nonce: NONCE }]]);
+    assert.deepEqual(u.toLoop.at(-1), { type: 'assertion', assertion: 'asrt-1', nonce: NONCE });
+    await u.say({ type: 'challenge', nonce: NONCE });
+    assert.equal(u.port().closed, true, 'a second challenge ends it');
+    const x = world();
+    await serve(x);
+    await welcomed(x);
+    assert.deepEqual(x.toLoop.find((m) => m.type === 'focus'), { type: 'focus', windowBounds: { left: 0, top: 25, width: 1440, height: 875 } });
+    const state = x.lastState();
+    assert.deepEqual([state.origin, state.tabId, state.docId, state.selGen, state.rev, state.tabLabel, state.versions], ['http://localhost:5173', 7, 'doc-7', 0, 1, 'Fernbook', []]);
+  });
+
+  it('names the origin as designer.sock does', async () => {
+    const w = world({ url: 'http://[::1]:80/app' });
+    await serve(w);
+    await welcomed(w);
+    assert.equal(w.lastState().origin, 'http://[::1]');
+  });
+
+  it('hands the tab over only on own for a snapshot it sent, into that document, and takes it back when the lease lapses', async () => {
+    const w = world();
+    await serve(w);
+    await welcomed(w);
+    await w.say({ type: 'own', ownerGen: 4, rev: 99 });
+    assert.deepEqual([w.started, w.toPill.filter(([, , m]) => m.own)], [[], []], 'an own for a snapshot never sent changes nothing');
+    await w.say({ type: 'own', ownerGen: 4, rev: w.lastState().rev });
+    assert.deepEqual([w.started, w.toPill.filter(([, , m]) => m.own)], [[7], [[7, 'doc-7', { ownerGen: 4, own: true, until: LEASE_MS }]]]);
+    for (let i = 0; i < 4; i++) { w.clock.pass(1000); await w.say({ type: 'showing', ownerGen: 4, rev: 1 }); }
+    assert.equal(w.toPill.filter(([, , m]) => m.renew && m.ownerGen === 4).length, 4, 'the pill’s own clock is renewed too');
+    w.clock.pass(LEASE_MS - 500);
+    await tick(600);
+    assert.equal(w.toPill.filter(([, , m]) => m.own === false).length, 0, 'renewed while Loop shows it');
+    w.clock.pass(1000);
+    await tick(600);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false }], 'past the lease, the bar is back');
+  });
+
+  it('drops the tab the moment Chrome loses focus, but not to Loop’s line holding it', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 2);
+    await w.say({ type: 'holding', ownerGen: 2 });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    assert.equal(w.toPill.filter(([, , m]) => m.own === false).length, 0, 'typing in Loop’s line is no blur');
+    await w.say({ type: 'released', ownerGen: 2 });
+    await tick(80);
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'blur').length, 1, 'released, and Chrome isn’t focused: a blur');
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false }]);
+  });
+
+  it('drops the tab at once when Chrome loses focus, and an older check can’t bring it back', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 2);
+    w.win.focused = false;
+    for (const f of w.heard.focus) f(-1);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 2, own: false }], 'at once');
+    await tick(80);
+    assert.deepEqual(await w.fromPill({ ownerGen: 2, draw: { element: {}, steer: null } }), { ok: false });
+  });
+
+  it('lets the channel go with the account', async () => {
+    const w = world();
+    const served = await serve(w);
+    await owned(w, 3);
+    const resume = served.accountChanging();
+    assert.equal(w.port().closed, true);
+    // Nothing reconnects while the account is changing; once it has, a fresh channel proves the new one.
+    await w.focusTo();
+    assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 1);
+    resume();
+    await tick(100);
+    assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 2);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 3, own: false }]]);
+    await tick(100);
+  });
+
+  it('lets the channel go when Live is no longer the person’s', async () => {
+    const v = world();
+    await serve(v);
+    await owned(v, 3);
+    v.setReady(false);
+    await v.focusTo();
+    assert.equal(v.port().closed, true);
+    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 3, own: false }]);
+  });
+
+  it('runs a command once, only for what the person saw', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 3);
+    await w.fromPill({ ownerGen: 3, state: { selGen: 2, rev: 5, pick: { name: 'Hero' }, versions: [{ id: 'a', n: 1 }] } });
+    const rev = w.lastState().rev;
+    const cmd = (over) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 3, docId: 'doc-7', selGen: 2, rev, kind: 'version', variantId: 'a', ...over });
+    const acks = () => w.toLoop.filter((m) => m.type === 'ack').map((m) => m.outcome);
+    await cmd({ ownerGen: 2 });
+    await cmd({ selGen: 1 });
+    await cmd({ docId: 'doc-other' });
+    await cmd({ kind: 'keep', rev: rev - 1 });
+    await cmd({ kind: 'delete' });
+    await cmd({});
+    assert.deepEqual(acks(), ['refused', 'stale', 'stale', 'stale', 'refused', 'done']);
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 3, cmd: { kind: 'version', variantId: 'a' }, selGen: 2 }]);
+    // Two copies at once: one runs.
+    const sent = w.toPill.length;
+    const same = { type: 'cmd', cmdId: 'same', ownerGen: 3, docId: 'doc-7', selGen: 2, rev, kind: 'letGo' };
+    await Promise.all([w.say(same), w.say(same)]);
+    assert.equal(w.toPill.length, sent + 1, 'a repeated cmdId runs once');
+    assert.deepEqual(acks().slice(-2), ['done', 'done']);
+    // A pill's older report is not taken.
+    assert.deepEqual(await w.fromPill({ ownerGen: 3, state: { selGen: 9, rev: 4 } }), { ok: false });
+  });
+
+  it('sends a draw for the owned pick, takes versions only for that draw, and Keeps it once', async () => {
+    const w = world();
+    await serve(w);
+    await welcomed(w);
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: null } }), { ok: false }, 'not owned yet');
+    await w.say({ type: 'own', ownerGen: 1, rev: w.lastState().rev });
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 1, pick: { name: 'Hero' }, versions: [] } });
+    const first = await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '<p>x</p>', css: '' }, steer: null } });
+    assert.equal(first.ok, true);
+    assert.equal(w.toLoop.find((m) => m.type === 'draw').steer, null, 'a pick draws with no steer');
+    const answer = await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '<p>x</p>', css: 'p { color: red }' }, steer: 'warmer' } });
+    const draw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
+    assert.deepEqual(answer, { ok: true, drawId: draw.drawId });
+    assert.deepEqual([draw.docId, draw.selGen, draw.origin, draw.element.name, draw.steer], ['doc-7', 1, 'http://localhost:5173', 'Hero', 'warmer']);
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'cancel'), [{ type: 'cancel', drawId: first.drawId }], 'a new draw cancels the last');
+    // 256 KB in bytes, not characters.
+    assert.equal((await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '漢'.repeat(100_000), css: '' }, steer: null } })).why, 'too-big');
+    const variants = [{ id: 'v1', n: 1, html: '<p>1</p>', css: '' }, { id: 'v2', n: 2, html: '<p>2</p>' }];
+    await w.say({ type: 'versions', drawId: 'someone-else', variants });
+    assert.equal(w.toPill.filter(([, , m]) => m.versions).length, 0);
+    await w.say({ type: 'versions', drawId: draw.drawId, variants: [...variants, { id: 'big', n: 3, html: 'x'.repeat(70 * 1024) }] });
+    assert.deepEqual(w.toPill.find(([, , m]) => m.versions)[2].versions.variants, [{ id: 'v1', n: 1, html: '<p>1</p>', css: '' }, { id: 'v2', n: 2, html: '<p>2</p>', css: '' }]);
+    // Keep: acknowledged by the pill for the current draw, then one keep to the designer.
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 2, pick: { name: 'Hero' }, versions: [{ id: 'v1', n: 1 }, { id: 'v2', n: 2 }] } });
+    await w.say({ type: 'cmd', cmdId: 'k1', ownerGen: 1, docId: 'doc-7', selGen: 1, rev: w.lastState().rev, kind: 'keep', variantId: 'v2' });
+    const keeps = w.toLoop.filter((m) => m.type === 'keep');
+    assert.equal(keeps.length, 1);
+    assert.deepEqual([keeps[0].drawId, keeps[0].variantId], [draw.drawId, 'v2']);
+    await w.say({ type: 'keepAck', txId: 'not-ours', outcome: 'applied' });
+    assert.equal(w.toPill.filter(([, , m]) => m.keepAck).length, 0, 'an ack for a keep never sent');
+    await w.say({ type: 'keepAck', txId: keeps[0].txId, outcome: 'applied' });
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.keepAck).at(-1)[2], { ownerGen: 1, keepAck: { txId: keeps[0].txId, drawId: draw.drawId, outcome: 'applied' } });
+  });
+
+  it('holds only while Loop keeps saying so, and lets another Chrome window end it at once', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 6);
+    await w.say({ type: 'holding', ownerGen: 6 });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    assert.equal(w.toPill.filter(([, , m]) => m.own === false).length, 0, 'held');
+    // Loop stops saying it holds (the person went to another app): past the lease, Chrome not focused is a blur.
+    for (let i = 0; i < 4; i++) { w.clock.pass(1000); await w.say({ type: 'showing', ownerGen: 6, rev: 1 }); }
+    await tick(700);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 6, own: false }]]);
+    const v = world();
+    await serve(v);
+    await owned(v, 7);
+    for (const f of v.heard.focus) f(2);
+    assert.deepEqual(v.toPill.at(-1), [7, 'doc-7', { ownerGen: 7, own: false }], 'another window: at once');
+    assert.equal((await v.fromPill({ ownerGen: 7, state: { selGen: 1, rev: 1 } })).ok, false);
+    await tick(100);
+  });
+
+  it('lets go when the pill has let go, and counts a new ownership’s reports afresh', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 8);
+    await w.fromPill({ ownerGen: 8, state: { selGen: 1, rev: 7, pick: { name: 'Hero' } } });
+    w.pill.answer = (m) => (m.renew ? { ok: false } : m.own ? { ok: true } : {});
+    await w.say({ type: 'showing', ownerGen: 8, rev: 1 });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 8, own: false }], 'a refused renewal');
+    await w.say({ type: 'own', ownerGen: 9, rev: w.lastState().rev });
+    assert.equal((await w.fromPill({ ownerGen: 9, state: { selGen: 2, rev: 1, pick: { name: 'Hero' } } })).ok, true, 'the first report under a new owner');
+  });
+
+  it('keeps only the draw it was asked for', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 1);
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 1, pick: { name: 'Hero' } } });
+    const first = await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '', css: '' }, steer: null } });
+    // The pill answers late, after a newer draw replaced the first.
+    let answered;
+    w.pill.answer = (m) => (m.cmd ? new Promise((resolve) => { answered = () => resolve({ outcome: 'done', drawId: m.cmd.drawId }); }) : m.own || m.renew ? { ok: true } : {});
+    const keeping = w.say({ type: 'cmd', cmdId: 'k', ownerGen: 1, docId: 'doc-7', selGen: 1, rev: w.lastState().rev, kind: 'keep', variantId: 'v1' });
+    await tick();
+    assert.equal(w.toPill.at(-1)[2].cmd.drawId, first.drawId, 'the pill is told which draw');
+    await w.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '', css: '' }, steer: 'warmer' } });
+    answered();
+    await keeping;
+    await tick();
+    assert.equal(w.toLoop.filter((m) => m.type === 'keep').length, 0);
+    assert.equal(w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome, 'stale');
+  });
+
+  it('takes no ownership while Chrome has no focus, even once a hold has ended with the lease', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 2);
+    await w.say({ type: 'holding', ownerGen: 2 });
+    w.win.focused = false;
+    await w.focusTo(-1);
+    // Loop goes quiet: lease and hold end together.
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+    assert.deepEqual(w.toPill.filter(([, , m]) => m.own === false), [[7, 'doc-7', { ownerGen: 2, own: false }]]);
+    await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
+    assert.equal(w.toPill.filter(([, , m]) => m.own === true).length, 1, 'no new ownership in the background');
+  });
+
+  it('renews no lease past its deadline, tells Loop when focus moves away, and says a Keep only to its own ownership', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 4);
+    w.clock.pass(LEASE_MS + 1);
+    await w.say({ type: 'showing', ownerGen: 4, rev: 1 });
+    assert.deepEqual(w.toPill.at(-1), [7, 'doc-7', { ownerGen: 4, own: false }], 'a heartbeat after the deadline releases');
+    const v = world();
+    await serve(v);
+    await owned(v, 5);
+    const blurs = v.toLoop.filter((m) => m.type === 'blur').length;
+    for (const f of v.heard.activated) f({ tabId: 8 });
+    assert.equal(v.toLoop.filter((m) => m.type === 'blur').length, blurs + 1, 'a tab switch is a blur at once');
+    await tick(100);
+    const u = world();
+    await serve(u);
+    await owned(u, 1);
+    await u.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 1, pick: { name: 'Hero' } } });
+    await u.fromPill({ ownerGen: 1, draw: { element: { name: 'Hero', html: '', css: '' }, steer: null } });
+    await u.say({ type: 'cmd', cmdId: 'k', ownerGen: 1, docId: 'doc-7', selGen: 1, rev: u.lastState().rev, kind: 'keep', variantId: 'v1' });
+    const [keep] = u.toLoop.filter((m) => m.type === 'keep');
+    await u.say({ type: 'own', ownerGen: 2, rev: u.lastState().rev });
+    await u.say({ type: 'keepAck', txId: keep.txId, outcome: 'applied' });
+    assert.equal(u.toPill.filter(([, , m]) => m.keepAck).length, 0, 'not to the next ownership');
+    assert.equal(u.toLoop.filter((m) => m.type === 'cancel').length, 1, 'the old ownership’s draw is cancelled');
+  });
+
+  it('notices the active tab arriving at the person’s app', async () => {
+    const w = world({ url: 'https://example.com/' });
+    await serve(w);
+    await tick(80);
+    assert.deepEqual(w.toLoop, [], 'not the person’s app: no channel');
+    w.tab.url = 'http://localhost:5173/';
+    for (const f of w.heard.updated) f(7, { url: w.tab.url }, { id: 7, active: true, url: w.tab.url });
+    await tick(100);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }]);
+  });
+
+  it('hears no page, no other site, no other document and no older ownership', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w, 5);
+    assert.equal(await w.fromPill({ ownerGen: 5, draw: { element: {}, steer: null } }, { url: 'https://example.com/' }), undefined);
+    assert.equal(await w.fromPill({ ownerGen: 5, draw: { element: {}, steer: null } }, { id: 'another-extension' }), undefined);
+    assert.equal((await w.fromPill({ ownerGen: 5, draw: { element: {}, steer: null } }, { documentId: 'doc-old' })).ok, false);
+    assert.equal((await w.fromPill({ ownerGen: 4, state: { selGen: 1, rev: 1 } })).ok, false);
+  });
+});
+
+// The outbound serializer (r2-7, r3-3) on a real page: what leaves for the person's designer.
+describe('Live via Loop: what leaves the extension', () => {
+  let browser, page;
+  before(async () => {
+    const { default: puppeteer } = await import('puppeteer');
+    browser = await puppeteer.launch({ headless: true });
+    page = await browser.newPage();
+    await page.setContent('<!doctype html><body></body>');
+    await page.addScriptTag({ content: readFileSync(new URL('../extension/account/live/outbound.js', import.meta.url), 'utf8') });
+  });
+  after(async () => { await browser?.close(); });
+
+  it('keeps the element’s shape and drops what runs, loads or holds a value', async () => {
+    const html = await page.evaluate(() => globalThis.ImpeccableLive.outbound.html(`
+      <form class="signin" data-state="open" onsubmit="steal()">
+        <script>steal()</script><iframe src="https://evil.test/"></iframe><noscript>x</noscript>
+        <label for="email">Email</label><input id="email" type="email" value="sam@northwind.test" data-user="u-881">
+        <input type="password" id="pw-hunter2" class="secret-hunter2" aria-label="hunter2" value="hunter2-Swordfish">
+        <textarea autocomplete="one-time-code" id="otp-482913" aria-label="918273">918273</textarea>
+        <div contenteditable data-impeccable-secret-field>swordfish <b>551177</b></div>
+        <select><option selected value="pro">Pro</option></select>
+        <a href="https://shop.test/cart?session=abc#x" title="${'t'.repeat(300)}">Cart</a><img src="/img/hero.png?token=zzz" alt="Hero" srcset="a.png 2x">
+        <div style="color: red; background: url(/img/bg.png?token=inline1)" class="tile">Tile</div>
+        <div style="background-image: image-set('/i.png?token=set1' 1x)">x</div>
+        <style>@import url("https://evil.test/a.css"); [value="hunter2"] { color: red }</style>
+        <link rel="stylesheet" href="https://evil.test/b.css"><base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test/">
+        <svg><image href="https://evil.test/i.png?token=svg1"/></svg>
+      </form>`));
+    for (const gone of ['steal', 'evil.test', '<script', '<iframe', '<noscript', '<style', '<link', '<base', '<meta', 'sam@northwind', 'u-881', 'hunter2', 'Swordfish', '918273', '482913', 'swordfish', '551177', 'session=abc', 'token=', 'shop.test', 'srcset', 'selected', 'image-set']) {
+      assert.ok(!html.includes(gone), `${gone} left: ${html}`);
+    }
+    for (const kept of ['class="signin"', 'data-state=""', 'id="email"', '>Email<', 'href="/cart"', 'src="/img/hero.png"', 'alt="Hero"', '>Cart<', 'type="password"', 'type="email"', 'color: red', 'url(&quot;/img/bg.png&quot;)']) {
+      assert.ok(html.includes(kept), `${kept} missing: ${html}`);
+    }
+    assert.ok(!/title="t{201,}"/.test(html), 'values capped at 200');
+  });
+
+  it('keeps CSS that styles, minus attribute-value tests and URL queries', async () => {
+    const css = await page.evaluate(() => globalThis.ImpeccableLive.outbound.css(`
+      @import url("https://evil.test/x.css");
+      .hero { background: url("https://cdn.test/bg.png?sig=123#f"); color: rgb(20, 20, 20); }
+      input[value="hunter2"] { outline: red; }
+      [data-user="u-881"] .name, .name { font-weight: 600; }
+      .icon { background-image: url("data:image/png;base64,${'A'.repeat(100)}"); }
+      .big { background-image: url("data:image/png;base64,${'A'.repeat(9000)}"); }
+      .js { background: url("javascript:alert(1)"); }
+      @media (max-width: 600px) { .hero { padding: 8px; } }
+      @layer utilities { .p-4 { padding: 16px; } }`));
+    for (const gone of ['evil.test', 'sig=123', '#f', 'hunter2', 'u-881', 'javascript']) assert.ok(!css.includes(gone), `${gone} left: ${css}`);
+    for (const kept of ['https://cdn.test/bg.png', 'color: rgb(20, 20, 20)', '.name { font-weight: 600; }', 'data:image/png;base64,AAAA', '@media (max-width: 600px)', '@layer utilities { .p-4 { padding-top: 16px']) assert.ok(css.includes(kept), `${kept} missing: ${css}`);
+    assert.ok(!css.includes('A'.repeat(9000)), 'a data: image past 8 KB is dropped');
+  });
+
+  it('drops CSS that names a secret field in the element, and treats a pick inside one as secret', async () => {
+    const out = await page.evaluate(() => globalThis.ImpeccableLive.outbound.element(
+      '<div class="row"><input type="password" id="pw-hunter2" class="secret-hunter2"><span class="hint">Hint</span></div>',
+      '#pw-hunter2 { border: 1px solid; }\n.secret-hunter2:focus { outline: 0; }\n.hint { color: gray; }\n.row .secret-hunter2-x { color: blue; }'));
+    assert.ok(!out.css.includes('hunter2 {') && !out.css.includes('.secret-hunter2:'), out.css);
+    assert.ok(out.css.includes('.hint { color: gray; }') && out.css.includes('.secret-hunter2-x'), `a longer class isn't the secret's: ${out.css}`);
+    const inside = await page.evaluate(() => globalThis.ImpeccableLive.outbound.element('<b class="code-551177" aria-label="918273">918273</b>', '', { secret: true }));
+    assert.equal(inside.html, '<b></b>');
+  });
+
+  it('drops CSS naming a secret field however it is written, and keeps the rest of the list whole', async () => {
+    const out = await page.evaluate(() => globalThis.ImpeccableLive.outbound.element(
+      '<div class="row"><input type="password" id="pw:hunter2"><div data-impeccable-secret-field id="otp-551177"><b class="code-9">1</b></div><span class="safe">ok</span></div>',
+      '#pw\\:hunter2 { color: red; }\n#otp-551177 b { color: red; }\n.code-9 { color: red; }\n:is(.safe, .code-9) { color: red; }\n.safe, .row { color: green; }\n.code-90 { color: blue; }',
+      { hidden: new Set(['#around-77']) }));
+    for (const gone of ['hunter2', '551177', '.code-9 ', ':is(']) assert.ok(!out.css.includes(gone), `${gone} left: ${out.css}`);
+    const conditions = await page.evaluate(() => globalThis.ImpeccableLive.outbound.css('@supports selector(#pw-hunter2) { .safe { color: red; } }\n@supports (background-image: url("/i.png?token=s1")) { .safe { color: red; } }\n@media (max-width: 600px) { .safe { color: blue; } }'));
+    assert.equal(conditions, '@media (max-width: 600px) { .safe { color: blue; } }', 'conditions that name or load go');
+    assert.ok(out.css.includes('.safe, .row { color: green; }'), out.css);
+    assert.ok(out.css.includes('.code-90'), `a longer class isn't the secret's: ${out.css}`);
+    const around = await page.evaluate(() => globalThis.ImpeccableLive.outbound.element('<b>x</b>', '#around-77 b { color: red; }\nb { color: blue; }', { secret: true, hidden: new Set(['#around-77']) }));
+    assert.equal(around.css, 'b { color: blue; }', 'a secret ancestor of the pick, named in CSS');
+  });
+});
+
+// The worker and the pill together: the real loop.js on a stubbed Chrome, the real pill in a real page, every message
+// between them crossing as Chrome would carry it. Loop's line stands in for the bar only while owned, and what the
+// designer gets is serialized first.
+describe('Live via Loop: the worker and the pill together', () => {
+  let browser, page, w;
+  const src = (f) => readFileSync(new URL(`../extension/account/live/${f}.js`, import.meta.url), 'utf8');
+  const direct = (liveLoop) => page.evaluate((x) => window.__fromWorker(x), liveLoop);
+  const barHidden = () => page.evaluate(() => ImpeccableLive.pill.root().querySelector('.pa').hidden);
+  const shown = () => page.evaluate(() => document.querySelector('[data-live-variant] h1')?.textContent ?? null);
+  const replies = [];
+  before(async () => {
+    const { default: puppeteer } = await import('puppeteer');
+    browser = await puppeteer.launch({ headless: true });
+    page = await browser.newPage();
+    await page.setViewport({ width: 1024, height: 700 });
+    await page.setContent(`<!doctype html><body style="margin:0;font:16px sans-serif">
+      <section id="hero" class="hero" style="margin:80px;padding:24px;width:420px;background:#eee">
+        <h1>Plans</h1><input type="password" value="hunter2-Swordfish"><a href="/buy?ref=abc">Buy</a></section>
+      <input id="pw" type="password" aria-label="hunter2" style="margin:0 80px;width:200px;height:40px"></body>`);
+    w = world();
+    // The pill's sendMessage reaches the worker's listener, from tab 7's document on localhost.
+    await page.exposeFunction('__toWorker', (liveLoop) => w.fromPill(liveLoop));
+    await page.evaluate(() => {
+      let listener = null;
+      window.chrome = { runtime: { id: 'ext', onMessage: { addListener(f) { listener = f; } }, sendMessage: (m) => window.__toWorker(m.liveLoop) } };
+      window.__fromWorker = (liveLoop) => new Promise((resolve) => listener({ liveLoop }, { id: 'ext' }, resolve));
+    });
+    await page.addScriptTag({ content: ['sanitize', 'edits', 'capture', 'render', 'outbound', 'pill'].map(src).join('\n') });
+    // The worker's tabs.sendMessage reaches the pill's listener.
+    w.pill.answer = async (m) => { const r = await direct(m); replies.push([m, r]); return r; };
+    await serve(w);
+  });
+  after(async () => { await browser?.close(); });
+
+  it('hides the bar only while Loop owns the tab, and runs the pick, versions, flips and Keep end to end', async () => {
+    await welcomed(w);
+    assert.deepEqual(w.lastState().pick, undefined, 'the open pill said nothing is picked');
+    assert.equal(await barHidden(), true, 'picking: no bar either way');
+    await w.say({ type: 'own', ownerGen: 1, rev: w.lastState().rev });
+    const box = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.click(box.x + 10, box.y + 10);
+    await tick(50);
+    assert.equal(await barHidden(), true, 'the asking card is Loop’s line now');
+    assert.deepEqual([w.lastState().selGen, w.lastState().pick.name], [1, 'Hero']);
+    // The pick itself asks the designer; what leaves is serialized.
+    const draw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
+    assert.equal(draw.steer, null);
+    assert.ok(draw.element.html.includes('<h1>Plans</h1>') && !draw.element.html.includes('hunter2') && !draw.element.html.includes('ref=abc'), draw.element.html);
+    assert.equal(w.lastState().drawing?.drawId, draw.drawId, 'Loop hears the draw');
+    await w.say({ type: 'versions', drawId: draw.drawId, variants: [{ id: 'v1', n: 1, html: '<section class="hero"><h1>One</h1><script>window.ran=1</script></section>', css: '' }, { id: 'v2', n: 2, html: '<section class="hero"><h1>Two</h1></section>', css: '' }] });
+    await tick(50);
+    assert.equal(await shown(), 'One');
+    assert.equal(await page.evaluate(() => window.ran), undefined, 'rendered through the sanitizer');
+    assert.deepEqual(w.lastState().versions, [{ id: 'v1', n: 1 }, { id: 'v2', n: 2 }]);
+    assert.equal(w.lastState().drawing, undefined, 'the draw is done: Loop leaves working');
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 1, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    await cmd('version', { variantId: 'v2' });
+    await tick(50);
+    assert.equal(await shown(), 'Two');
+    assert.equal(w.lastState().shownVariantId, 'v2');
+    await cmd('steer', { text: 'warmer', selGen: 0 });
+    assert.equal(w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome, 'stale', 'an older pick');
+    // Enter keeps through the clipboard only without Loop: here it does nothing.
+    await page.keyboard.press('Enter');
+    await cmd('keep', { variantId: 'v2' });
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep');
+    assert.deepEqual(keep.map((k) => [k.drawId, k.variantId]), [[draw.drawId, 'v2']]);
+    await w.say({ type: 'keepAck', txId: keep[0].txId, outcome: 'applied' });
+    assert.deepEqual(replies.filter(([m]) => m.keepAck).map(([, r]) => r), [{}], 'the pill took the ack');
+    // Loop stops showing: past the lease the bar is back, the designer's versions gone with Loop.
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+    assert.equal(await barHidden(), false);
+    assert.equal(await shown(), null);
+    assert.match(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.pa').textContent), /Bolder/, 'the asking card');
+  });
+
+  it('takes a note’s picture for Loop to read in chunks, and removes an element as a Keep of its own', async () => {
+    await w.say({ type: 'own', ownerGen: 2, rev: w.lastState().rev });
+    await tick(50);
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 2, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    const ack = () => w.toLoop.filter((m) => m.type === 'ack').at(-1).outcome;
+    const draws = () => w.toLoop.filter((m) => m.type === 'draw').length;
+    const box = await (await page.$('#hero')).boundingBox();
+    const pickHero = async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.click(box.x + 10, box.y + 10); await tick(100); };
+    await cmd('mode', { mode: 'note' });
+    await tick(50);
+    assert.deepEqual([ack(), w.lastState().mode, w.lastState().noteOn], ['done', 'note', false], 'no note yet is false, never null');
+    const before = draws();
+    await pickHero();
+    assert.equal(draws(), before, 'a note only picks: no draw');
+    const noteOn = w.lastState().noteOn;
+    assert.deepEqual([noteOn.name, noteOn.picture.state, noteOn.picture.bytes, noteOn.picture.w, noteOn.picture.h], ['Hero', 'ready', 600, 30, 20]);
+    assert.deepEqual(w.crops.at(-1).slice(1), [noteOn.rect, { x: 0, y: 0, w: 1024, h: 700 }], 'cropped to the pick on the screen it was measured on');
+    assert.equal(noteOn.picture.sha256, createHash('sha256').update(Uint8Array.from({ length: 600 }, (_, i) => i % 256)).digest('hex'));
+    await cmd('noteRead', { noteId: noteOn.noteId, captureId: noteOn.captureId, offset: 0, length: 512 });
+    const chunk = w.toLoop.at(-1);
+    assert.deepEqual([chunk.type, chunk.offset, chunk.total, chunk.sha256, Buffer.from(chunk.data, 'base64').length], ['noteChunk', 0, 600, noteOn.picture.sha256, 512]);
+    await cmd('noteRead', { noteId: noteOn.noteId, captureId: 'an-older-capture', offset: 0, length: 512 });
+    assert.equal(ack(), 'stale');
+    await cmd('transferred', { noteId: noteOn.noteId });
+    assert.equal(w.lastState().noteOn, false, 'sent: the picture is let go, as false (Loop reads a Bool)');
+    // Remove: the click picks, Loop's Delete removes, and the element is dashed until the designer answers.
+    await cmd('mode', { mode: 'remove' });
+    await tick(50);
+    await pickHero();
+    assert.equal(draws(), before, 'a removal only picks');
+    await cmd('remove');
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
+    assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['remove', null, null]);
+    assert.ok(keep.element.html.includes('<h1>Plans</h1>') && !keep.element.html.includes('hunter2'), keep.element.html);
+    const hero = () => page.evaluate(() => [ImpeccableLive.pill.root().querySelector('.ring').classList.contains('rm'), getComputedStyle(document.querySelector('#hero')).display]);
+    assert.deepEqual(await hero(), [true, 'block']);
+    // An answer carrying another pick's selection hides nothing.
+    await direct({ ownerGen: 2, keepAck: { op: 'remove', selGen: w.lastState().selGen - 1, outcome: 'sent' } });
+    assert.deepEqual(await hero(), [true, 'block']);
+    await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'sent' });
+    await tick(50);
+    assert.deepEqual(await hero(), [false, 'none'], 'sent: it collapses');
+    await page.evaluate(() => document.querySelector('#hero').style.removeProperty('display'));
+    // Insert: a click in the anchor's top quarter goes before it, and the draw asks for a new element there.
+    await cmd('mode', { mode: 'insert' });
+    await tick(50);
+    await pickHero();
+    assert.equal(w.lastState().pick.place, 'before');
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'draw').at(-1).insert, { place: 'before' });
+    // Its versions are new elements beside the anchor, which stays.
+    const insertDraw = w.toLoop.filter((m) => m.type === 'draw').at(-1);
+    await w.say({ type: 'versions', drawId: insertDraw.drawId, variants: [{ id: 'n1', n: 1, html: '<p class="note">New</p>', css: '' }] });
+    await tick(50);
+    const where = () => page.evaluate(() => { const v = document.querySelector('[data-live-variant]'); const hero = document.querySelector('#hero'); return [v?.nextElementSibling === hero, hero.contains(v), getComputedStyle(hero).display]; });
+    assert.deepEqual(await where(), [true, false, 'block']);
+    await cmd('place', { place: 'inside' });
+    await tick(50);
+    assert.deepEqual([ack(), w.lastState().pick.place], ['done', 'inside']);
+    assert.deepEqual(await where(), [false, true, 'block'], 'moved inside, the anchor still there');
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+  });
+
+  it('draws with Instant when Loop’s line says so, and sends its kept version for the designer to write', async () => {
+    // Instant's engine: answers a snap with nothing, and a draw with two versions.
+    await page.evaluate(() => {
+      window.__asks = [];
+      ImpeccableLive.connect = () => {
+        const heard = [];
+        return { onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
+          postMessage(m) {
+            const say = (x) => setTimeout(() => heard.forEach((f) => f(x)), 5);
+            if (m.snap) say({ snap: null });
+            if (m.draw) {
+              window.__asks.push(m.draw.ask);
+              say({ draw: m.draw.id, variant: { index: 0, html: '<section class="hero"><h1>Warm</h1></section>', css: '' } });
+              say({ draw: m.draw.id, variant: { index: 1, html: '<section class="hero"><h1>Warmer</h1></section>', css: '' } });
+              setTimeout(() => heard.forEach((f) => f({ draw: m.draw.id, done: true })), 20);
+            }
+          } };
+      };
+    });
+    await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
+    await tick(50);
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 3, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    await cmd('mode', { mode: 'pick' });
+    await cmd('engine', { engine: 'instant' });
+    await tick(50);
+    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant], ['instant', true]);
+    const draws = w.toLoop.filter((m) => m.type === 'draw').length;
+    const box = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.click(box.x + 10, box.y + 10);
+    await tick(50);
+    await cmd('steer', { text: 'warmer' });
+    await tick(300);
+    assert.equal(w.toLoop.filter((m) => m.type === 'draw').length, draws, 'nothing goes to the designer to draw');
+    assert.deepEqual(await page.evaluate(() => window.__asks), ['warmer']);
+    const versions = w.lastState().versions;
+    assert.equal(versions.length, 2);
+    await cmd('keep', { variantId: versions[1].id });
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
+    assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['apply', null, versions[1].id]);
+    assert.ok(keep.element.html.includes('Warmer'), keep.element.html);
+    await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'applied' });
+    await tick(50);
+    assert.deepEqual(replies.filter(([m]) => m.keepAck?.op === 'apply').map(([m]) => m.keepAck.outcome), ['applied'], 'the pill hears it applied');
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+  });
+
+  it('keeps its own lease clock, and names a secret pick by its tag', async () => {
+    // From here the pill's messages are recorded, not sent to the worker.
+    await page.evaluate(() => { window.__sent = []; window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dx' } : { ok: true }; }; });
+    await direct({ ownerGen: 7, own: true, until: 500 });
+    const { selGen } = (await direct({ report: true })).state;
+    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen }), { outcome: 'done' });
+    const pw = await (await page.$('#pw')).boundingBox();
+    await page.mouse.move(pw.x + 5, pw.y + 5);
+    await page.mouse.click(pw.x + 5, pw.y + 5);
+    await tick(50);
+    const sent = await page.evaluate(() => window.__sent);
+    assert.equal(sent.filter((m) => m.state).at(-1).state.pick.name, 'input', 'never its aria-label');
+    assert.equal(sent.filter((m) => m.draw).at(-1).draw.element.name, 'input');
+    // Past its own clock, nothing runs and no renewal brings it back.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.deepEqual(await direct({ ownerGen: 7, renew: true, until: 3000 }), { ok: false, outcome: 'refused' });
+    assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
+    assert.equal(await barHidden(), false);
+  });
+
+  it('ends Loop’s ownership when the pill closes', async () => {
+    await direct({ ownerGen: 8, own: true, until: 60_000 });
+    await page.evaluate(() => { window.__sent = []; ImpeccableLive.pill.close(); });
+    await tick(50);
+    assert.deepEqual((await page.evaluate(() => window.__sent)).filter((m) => m.closed), [{ ownerGen: 8, closed: true }]);
+    assert.deepEqual(await direct({ ownerGen: 8, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
+  });
+
+  it('keeps every name in the secret field around the pick out of what leaves', async () => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<style>#otp-551177 b { color: red; } b.pickme { font-weight: 700; }</style><div data-impeccable-secret-field id="otp-wrap" style="margin:0 80px"><div id="otp-551177"><b class="pickme" style="display:block;width:120px;height:30px">x</b></div></div>');
+      window.__sent = [];
+      window.chrome.runtime.sendMessage = async (m) => { window.__sent.push(m.liveLoop); return m.liveLoop.draw ? { ok: true, drawId: 'dy' } : { ok: true }; };
+    });
+    await direct({ ownerGen: 9, own: true, until: 60_000 });
+    const b = await (await page.$('b.pickme')).boundingBox();
+    await page.mouse.move(b.x + 5, b.y + 5);
+    await page.mouse.click(b.x + 5, b.y + 5);
+    await tick(50);
+    const draw = (await page.evaluate(() => window.__sent)).filter((m) => m.draw).at(-1).draw;
+    assert.ok(!draw.element.css.includes('551177') && !draw.element.css.includes('otp-wrap'), draw.element.css);
+    assert.equal(draw.element.name, 'b');
+  });
+});

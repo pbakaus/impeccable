@@ -173,3 +173,80 @@ fn nothing_is_asked_of_the_service_signed_out_or_on_bad_usage() {
     }
     assert_eq!(fake.record.lock().unwrap().hits.keys().filter(|p| p.starts_with("/cli/")).count(), 0);
 }
+
+#[test]
+fn a_journey_names_the_persona_who_took_it_and_ends_in_the_webs_words() {
+    // Catches: a start without --as saying "one of the app's personas" when the service named who it picked, a
+    // result that never says who walked, and an ending in words other than the web's (Got through, With friction, Got partway).
+    let (fake, env) = signed_in("journeys-persona");
+    let mira = json!({ "slug": "mira", "name": "Mira", "role": "Returning shopper" });
+    let page = format!("{}/app/acme/journeys/j1", fake.url);
+    answer(&fake, "POST", START, 200, json!({ "id": "j1", "state": "queued", "device": "mobile", "page": page, "persona": mira }));
+    let outcome = json!({
+        "finished": true, "steps": 1, "ms": 48000, "replayUrl": null, "doneWhen": [],
+        "issues": [{ "step": 1, "page": "/todos", "what": "The Add button does nothing" }],
+    });
+    let mut done = status("done", outcome);
+    done["persona"] = mira;
+    answer(&fake, "GET", ONE, 200, done);
+    let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront", "--cloud"])
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("Mira (Returning shopper) is taking"), "{said}");
+    assert!(said.contains("Mira got through with friction"), "{said}");
+}
+
+#[test]
+fn personas_and_saved_journeys_are_listed_in_journey_words() {
+    // Catches: no way to see who can take a journey, a list without each persona's role, and the old walk, cast and
+    // workflow words reaching the person.
+    let (fake, env) = signed_in("journeys-lists");
+    answer(&fake, "GET", "/cli/v1/personas", 200, json!({ "personas": [
+        { "slug": "mira", "name": "Mira", "role": "Returning shopper" },
+        { "slug": "dana", "name": "Dana", "role": "First-time buyer", "device": "mobile" },
+        { "slug": "sam", "name": "Sam", "role": null },
+    ] }));
+    let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("Mira, Returning shopper") && said.contains("Dana, First-time buyer"), "{said}");
+    // A persona whose card has no role is still listed, by name.
+    assert!(said.contains("Sam") && !said.contains("Sam,"), "{said}");
+    // A cast that couldn't be read is never shown as no personas.
+    answer(&fake, "GET", "/cli/v1/personas", 503, json!({ "error": "not-started" }));
+    let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront"]).output().unwrap();
+    let said_503 = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(said_503.contains("still reading main's personas. Try again in a minute."), "{said_503}");
+    assert_eq!(out.status.code(), Some(2));
+    answer(&fake, "GET", "/cli/v1/workflows", 200, json!({ "errands": [] }));
+    let out = impeccable(&env, &["journeys", "saved", "--repo", "acme/storefront"]).output().unwrap();
+    let listed = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(listed.contains("No saved journeys"), "{listed}");
+    let help = impeccable(&env, &["journeys", "--help"]).output().unwrap();
+    let words = format!("{said}{listed}{}", String::from_utf8_lossy(&help.stdout)).to_lowercase();
+    for old in ["workflow", "cast", "walk"] {
+        assert!(!words.contains(old), "{old} in: {words}");
+    }
+}
+
+#[test]
+fn a_cancelled_or_failed_journey_still_names_who_took_it() {
+    // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira.
+    for (state, said) in [("cancelled", "Mira's journey on a phone was cancelled after 1 step."), ("failed", "Mira's journey on a phone stopped partway")] {
+        let (fake, env) = signed_in(&format!("journeys-{state}"));
+        started(&fake);
+        let mut end = status(state, json!({ "finished": false, "steps": 1, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": [] }));
+        end["persona"] = json!({ "slug": "mira", "name": "Mira", "role": null });
+        if state == "failed" {
+            end["error"] = json!("session-failed");
+        }
+        answer(&fake, "GET", ONE, 200, end);
+        let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--repo", "acme/storefront", "--cloud"])
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        assert!(text.contains(said), "{state}: {text}");
+    }
+}

@@ -52,6 +52,12 @@ fn refresh_within(account: Account, limit: Duration) -> bool {
     })
 }
 
+/// The day's answer from the file alone, for `--help`: no network and no refresh started.
+/// Missing, stale or unreadable reads as closed.
+pub fn sign_in_offered_cached(io: &Io) -> bool {
+    !NEVER_OFFER_SIGN_IN && open(&io.env).and_then(|account| cached(&account)).is_some_and(|(offered, fresh)| offered && fresh)
+}
+
 /// For `context`, which boots every skill run and so spends no network time: the
 /// day's answer only. A stale or missing one reads as closed for this boot and is
 /// refreshed in the background, as `pro-refresh` is.

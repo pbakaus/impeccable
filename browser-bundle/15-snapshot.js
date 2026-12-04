@@ -970,6 +970,7 @@ const __impeccableSnapshot = {
       v: 1,
       textLines: true,
       hostname: location.hostname,
+      pathname: location.pathname || '',
       quirks: document.compatMode === 'BackCompat',
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,

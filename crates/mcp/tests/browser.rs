@@ -2,7 +2,7 @@
 //! `impeccable mcp` processes on the other.
 #![cfg(unix)]
 use impeccable_mcp::browser::{self, read_frame, write_frame, BUSY, FROM_EXTENSION_MAX};
-use impeccable_mcp::{serve_with, Failure, Upstream};
+use impeccable_mcp::{serve_limited, serve_with, Failure, Limits, Upstream};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -12,10 +12,10 @@ use std::time::Duration;
 /// The account service, answering tools/list with one remote tool.
 struct Remote;
 impl Upstream for Remote {
-    fn call(&mut self, r: &Value) -> Result<Value, Failure> {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
         Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": { "tools": [{ "name": "taste.get" }] } }))
     }
-    fn sign_in(&mut self) -> Result<(), String> {
+    fn sign_in(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -44,7 +44,7 @@ fn relay(socket: &Path) -> UnixStream {
 fn agent_session(socket: &Path, lines: &[Value]) -> Vec<Value> {
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let mut out = Vec::new();
-    serve_with(input.as_bytes(), &mut out, &mut Vec::new(), &mut Remote, Some(socket));
+    serve_with(input.as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(socket));
     String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
@@ -138,10 +138,10 @@ fn the_driving_agent_keeps_its_tools_when_it_lists_again() {
 /// The account service, unreachable.
 struct Down;
 impl Upstream for Down {
-    fn call(&mut self, _: &Value) -> Result<Value, Failure> {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
         Err(Failure::Other("unreachable".into()))
     }
-    fn sign_in(&mut self) -> Result<(), String> {
+    fn sign_in(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -189,7 +189,7 @@ fn replies_reach_only_the_agent_that_asked() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut out = Vec::new();
-    serve_with(format!("{list}\n").as_bytes(), &mut out, &mut Vec::new(), &mut Down, Some(&socket));
+    serve_with(format!("{list}\n").as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(Down), Some(&socket));
     let reply: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(names(&reply).len(), 4);
     let _ = std::fs::remove_dir_all(dir);
@@ -212,7 +212,7 @@ impl Live {
         let s = socket.to_path_buf();
         let server = std::thread::spawn(move || {
             let mut out = server_out;
-            serve_with(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), &mut Remote, Some(&s));
+            serve_with(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(&s));
         });
         Live { to, from: std::io::BufReader::new(from), server }
     }
@@ -304,5 +304,100 @@ fn a_relay_replacing_a_crashed_ones_file_is_news() {
     live.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }));
     assert_eq!(said(&live.read()), "notifications/tools/list_changed");
     live.end();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Catches (review, Greptile) a browser call waiting on the extension (a site approval, say) holding up the session:
+// a call to the account service sent after it is answered first.
+#[test]
+fn a_waiting_browser_call_holds_up_nothing_else() {
+    let dir = short_dir("waiting");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    // The extension reads the call and never answers it.
+    std::thread::spawn(move || while let Ok(Some(_)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {});
+    let mut live = Live::start(&socket);
+    live.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } }));
+    live.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }));
+    assert_eq!(live.read()["id"], 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Catches (review, Greptile) a browser action that ran out of time in the queue still clicking or typing after the
+// agent was told it timed out: a queued call past its deadline never reaches the browser.
+#[test]
+fn a_browser_call_past_its_deadline_never_runs() {
+    let dir = short_dir("expired");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    let (seen_tx, seen) = std::sync::mpsc::channel::<String>();
+    // The extension answers the first call late, after the second call's deadline has passed.
+    std::thread::spawn(move || {
+        while let Ok(Some(call)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {
+            let Some(tool) = call["tool"].as_str() else { continue };
+            let _ = seen_tx.send(tool.to_string());
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = write_frame(&mut ext, &json!({ "id": call["id"], "result": { "content": [] } }), FROM_EXTENSION_MAX);
+        }
+    });
+    let (to, server_in) = UnixStream::pair().unwrap();
+    let (server_out, from) = UnixStream::pair().unwrap();
+    let s = socket.clone();
+    let limits = Limits { browser: Duration::from_millis(300), ..Limits::default() };
+    std::thread::spawn(move || {
+        let mut out = server_out;
+        serve_limited(std::io::BufReader::new(server_in), &mut out, &mut Vec::new(), std::sync::Arc::new(Remote), Some(&s), None, limits);
+    });
+    let mut to = to;
+    use std::io::Write as _;
+    writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } })).unwrap();
+    writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_act", "arguments": {} } })).unwrap();
+    assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), "browser_open");
+    assert!(seen.recv_timeout(Duration::from_millis(1500)).is_err(), "the expired browser_act reached the browser");
+    drop((to, from));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The account service, slow to answer anything.
+struct SlowStart;
+impl Upstream for SlowStart {
+    fn call(&self, r: &Value) -> Result<Value, Failure> {
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(json!({ "jsonrpc": "2.0", "id": r["id"], "result": {} }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// Catches (review, Greptile) a skipped browser call reaching the agent as a bare `null` with no answer for its id:
+// the browser thread skips it while the session is busy (a slow start), before the session times it out itself.
+#[test]
+fn a_skipped_browser_call_is_answered_as_timed_out() {
+    let dir = short_dir("skipped");
+    let socket = dir.join("browser").join("host.sock");
+    let mut ext = relay(&socket);
+    std::thread::spawn(move || {
+        while let Ok(Some(call)) = read_frame(&mut ext, FROM_EXTENSION_MAX) {
+            if call.get("id").is_some() {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = write_frame(&mut ext, &json!({ "id": call["id"], "result": { "content": [] } }), FROM_EXTENSION_MAX);
+            }
+        }
+    });
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "browser_open", "arguments": { "url": "https://example.com" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_act", "arguments": {} } }),
+        // Holds the session for a second, while the browser thread finds call 2 expired.
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut out = Vec::new();
+    let limits = Limits { browser: Duration::from_millis(200), start: Duration::from_secs(1), ..Limits::default() };
+    serve_limited(input.as_bytes(), &mut out, &mut Vec::new(), std::sync::Arc::new(SlowStart), Some(&socket), None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(!frames.iter().any(Value::is_null), "{frames:?}");
+    let two = frames.iter().find(|f| f["id"] == 2).expect("an answer for call 2");
+    assert_eq!(two["result"]["content"][0]["text"], impeccable_mcp::TIMED_OUT);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kestrel Cloud — Pricing</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #ffffff;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 40px; }
+    header.nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 68px; border-bottom: 1px solid #e2e8f0;
+    }
+    .logo { font-weight: 700; font-size: 17px; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 8px; }
+    .logo-dot { width: 22px; height: 22px; border-radius: 6px; background: #0f766e; display: inline-block; }
+    .nav-links { display: flex; gap: 28px; }
+    .nav-links a { font-size: 14px; font-weight: 500; color: #475569; text-decoration: none; }
+    .nav-btn { font-size: 14px; font-weight: 600; color: #0f172a; text-decoration: none; padding: 8px 16px; border: 1px solid #cbd5e1; border-radius: 8px; }
+
+    .hero {
+      padding: 48px 0 36px;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
+    }
+    .kicker { font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #0f766e; }
+    .hero h1 { font-size: 40px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; }
+    .hero-sub { font-size: 17px; color: #475569; max-width: 58ch; }
+
+    .plans {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+      padding-bottom: 40px;
+    }
+    .plan {
+      background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px;
+      padding: 28px; display: flex; flex-direction: column; gap: 20px;
+    }
+    .plan.featured {
+      background: #ffffff; border: 2px solid #0f766e;
+      box-shadow: 0 12px 28px rgba(15, 118, 110, 0.10);
+    }
+    .plan-head { display: flex; flex-direction: column; gap: 6px; }
+    .plan-name { font-size: 16px; font-weight: 700; color: #0f172a; }
+    .plan-desc { font-size: 13px; color: #475569; }
+    .plan-price { font-size: 36px; font-weight: 700; letter-spacing: -0.02em; color: #0f172a; }
+    .plan-price span { font-size: 14px; font-weight: 500; color: #64748b; }
+    .plan-cta {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 42px; border-radius: 8px; font-size: 14px; font-weight: 600; text-decoration: none;
+    }
+    .plan-cta.secondary { background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; }
+    .plan-cta.primary { background: #0f766e; color: #ffffff; border: 0; }
+    .plan-list { list-style: none; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #e2e8f0; padding-top: 16px; }
+    .plan-list li { font-size: 14px; color: #334155; }
+
+    .guarantee {
+      border-top: 1px solid #e2e8f0; padding: 28px 0 36px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+    }
+    .g-item { display: flex; flex-direction: column; gap: 6px; }
+    .g-item h3 { font-size: 15px; font-weight: 600; color: #0f172a; }
+    .g-item p { font-size: 13px; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="nav">
+      <a class="logo" href="#top"><span class="logo-dot"></span>Kestrel</a>
+      <nav class="nav-links">
+        <a href="#platform">Platform</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#security">Security</a>
+        <a href="#docs">Docs</a>
+      </nav>
+      <a class="nav-btn" href="#login">Sign in</a>
+    </header>
+
+    <section class="hero">
+      <p class="kicker">Transparent billing</p>
+      <h1>Predictable pricing for every cluster</h1>
+      <p class="hero-sub">Pay by retained gigabyte with flat per-seat access. No surprise overage multipliers or locked SSO gates.</p>
+    </section>
+
+    <section class="plans" aria-label="Pricing tiers">
+      <article class="plan" id="plan-starter">
+        <div class="plan-head">
+          <div class="plan-name">Starter</div>
+          <div class="plan-desc">For small teams shipping their first production service.</div>
+        </div>
+        <div class="plan-price">$49 <span>/ month</span></div>
+        <a class="plan-cta secondary" href="#starter">Start with Starter</a>
+        <ul class="plan-list">
+          <li>50 GB monthly log ingestion</li>
+          <li>14-day hot query retention</li>
+          <li>Up to 5 team members included</li>
+          <li>Email and Slack alert routing</li>
+        </ul>
+      </article>
+
+      <article class="plan featured" id="plan-growth">
+        <div class="plan-head">
+          <div class="plan-name">Growth</div>
+          <div class="plan-desc">Full distributed tracing and burn-rate SLOs for scaling orgs.</div>
+        </div>
+        <div class="plan-price">$199 <span>/ month</span></div>
+        <a class="plan-cta primary" id="pricing-primary-cta" href="#growth">Upgrade to Growth</a>
+        <ul class="plan-list">
+          <li>500 GB monthly log and trace ingest</li>
+          <li>30-day hot query retention</li>
+          <li>Unlimited seats with role permissions</li>
+          <li>PagerDuty and webhook escalation</li>
+        </ul>
+      </article>
+
+      <article class="plan" id="plan-enterprise">
+        <div class="plan-head">
+          <div class="plan-name">Enterprise</div>
+          <div class="plan-desc">Dedicated single-tenant storage with custom compliance SLAs.</div>
+        </div>
+        <div class="plan-price">$650 <span>/ month</span></div>
+        <a class="plan-cta secondary" href="#enterprise">Contact sales</a>
+        <ul class="plan-list">
+          <li>Custom multi-terabyte volume tiers</li>
+          <li>365-day warm archive queries</li>
+          <li>SAML SSO and SCIM provisioning</li>
+          <li>Dedicated solutions engineer</li>
+        </ul>
+      </article>
+    </section>
+
+    <section class="guarantee" aria-label="Plan guarantees">
+      <div class="g-item"><h3>No per-seat tax</h3><p>Invite every engineer, SRE, and support lead without watching seat counts creep up.</p></div>
+      <div class="g-item"><h3>Instant export</h3><p>Stream raw OpenTelemetry batches to your own S3 bucket at any time with zero egress fees.</p></div>
+      <div class="g-item"><h3>99.95% uptime SLA</h3><p>Backed by multi-AZ ingest collectors across US and EU regions with live status telemetry.</p></div>
+    </section>
+  </div>
+</body>
+</html>

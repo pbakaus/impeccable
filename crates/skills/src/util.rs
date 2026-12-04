@@ -281,6 +281,29 @@ pub fn node_error(syscall: &str, p: &str, err: &std::io::Error) -> String {
     }
 }
 
+/// What to do about a write refused with EACCES or EPERM, read from a bare
+/// `node_error` message (Rust reports both as `PermissionDenied`, spelled
+/// EACCES there); `None` for any other message, including a line that
+/// already wraps one. Coding agents' sandboxes refuse these writes (Cursor
+/// any `.cursor` dir, Codex `.agents` and `.codex`), so neither a retry nor
+/// a newer CLI gets past them (#1785). `node_error` spells a refused read
+/// the same way, so use it only where the failed call was a write.
+pub fn write_denied_advice(message: &str) -> Option<String> {
+    let rest = message.strip_prefix("EACCES: permission denied, ")?;
+    let path = rest.split_once(" '")?.1.strip_suffix('\'')?;
+    Some(format!(
+        "The coding tool's sandbox, or the folder's permissions, blocked writing to {path}. Run the same command again with permission to write outside the sandbox. An agent can ask for that approval, which shows you an Allow button."
+    ))
+}
+
+/// `message`, followed by [`write_denied_advice`] when it applies.
+pub fn with_write_denied_advice(message: &str) -> String {
+    match write_denied_advice(message) {
+        Some(advice) => format!("{message}. {advice}"),
+        None => message.to_string(),
+    }
+}
+
 /// `JSON.stringify(v, null, 2)`.
 pub fn json_pretty(v: &serde_json::Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| "null".into())
