@@ -75,15 +75,15 @@ FEATURES
 
 JOURNEYS
 
-Journeys are started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
+Journeys are part of Impeccable Pro, started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
 
-The same 62 rules power the Impeccable CLI and the live design mode, built from one open-source rule engine.
+The same 62 rules power the free Impeccable skill and CLI, built from one open-source rule engine.
 
 Open source at https://github.com/pbakaus/impeccable
 
 ## What's new (version notes for 1.4.0)
 
-The detector now runs as WebAssembly in an extension offscreen document. The page is snapshotted and the rules evaluate that snapshot, so a site's Content Security Policy no longer decides whether the detector runs. Same rules as the Impeccable CLI and live mode, built from the same source. New "offscreen" permission for exactly that; nothing about what the extension can see has changed.
+The detector now runs as WebAssembly in an extension offscreen document. The page is snapshotted and the rules evaluate that snapshot, so a site's Content Security Policy no longer decides whether the detector runs. Same rules as the Impeccable CLI, built from the same source. New "offscreen" permission for exactly that; nothing about what the extension can see has changed.
 
 ## Category
 Developer Tools
@@ -95,7 +95,7 @@ English
 https://impeccable.style/privacy
 
 ## Single purpose description
-Check and test your site's design: find design problems on any page, and watch personas try your site.
+Check and test your site's design: find design problems on any page, and, with Impeccable Pro, watch personas try your site.
 
 ## Permission justifications (Privacy practices tab)
 
