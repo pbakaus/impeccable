@@ -22,7 +22,36 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 
 /// The session hook's call: the same lines, and silence when there are none.
 pub fn for_session(io: &mut Io) {
+    if project_hook_will_print(io) {
+        return;
+    }
     print(io, false, false);
+}
+
+/// A repository can commit its own Claude hook beside a person's user-level one, and Claude Code
+/// runs both. They differ only in which skill's launcher they start, and the launcher exports
+/// its own folder as `IMPECCABLE_SKILL_DIR`. So a run from outside the project stays silent
+/// when the project's hook is wired and its launcher is there to run: the lines print once,
+/// from the project's run, with no shared state between the two.
+fn project_hook_will_print(io: &Io) -> bool {
+    use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
+    let project = match io.env.get("CLAUDE_PROJECT_DIR").filter(|p| !p.is_empty()) {
+        Some(p) => std::path::PathBuf::from(p),
+        None => io.cwd.clone(),
+    };
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let Some(skill_dir) = io.env.get("IMPECCABLE_SKILL_DIR").filter(|p| !p.is_empty()) else { return false };
+    if canon(std::path::Path::new(skill_dir)).starts_with(canon(&project)) {
+        return false;
+    }
+    if !project.join(".claude/skills/impeccable/scripts/impeccable").is_file() {
+        return false;
+    }
+    let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
+    let expected = (target.manifest)();
+    ["settings.json", "settings.local.json"]
+        .iter()
+        .any(|f| manifest_is_wired(&project.join(".claude").join(f).to_string_lossy(), &expected))
 }
 
 fn print(io: &mut Io, json: bool, explain: bool) {
@@ -112,5 +141,40 @@ mod tests {
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches (Paul's #1862 try): a repository that commits its own Claude hook, plus the
+    // person's user-level one, printed every line twice at the start of each session.
+    #[test]
+    fn only_the_projects_own_hook_prints_when_both_are_wired() {
+        use impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS;
+        let root = std::env::temp_dir().join(format!("agent-lines-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let user_skill = home.join(".claude/skills/impeccable");
+        let project_skill = project.join(".claude/skills/impeccable");
+        for dir in [&user_skill, &project_skill] {
+            std::fs::create_dir_all(dir.join("scripts")).unwrap();
+            std::fs::write(dir.join("scripts/impeccable"), "").unwrap();
+        }
+        let (io, _) = io_at(&home);
+        let mut io = io;
+        io.cwd = project.clone();
+        io.env.insert("CLAUDE_PROJECT_DIR".into(), project.display().to_string());
+        let run_from = |io: &mut Io, skill: &std::path::Path| {
+            io.env.insert("IMPECCABLE_SKILL_DIR".into(), skill.display().to_string());
+            project_hook_will_print(io)
+        };
+        // No committed project hook: the user-level run is the only one, so it prints.
+        assert!(!run_from(&mut io, &user_skill));
+        let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
+        std::fs::write(project.join(".claude/settings.json"), serde_json::to_string(&(target.manifest)()).unwrap()).unwrap();
+        // Both wired: the user-level run steps aside and the project's own run prints.
+        assert!(run_from(&mut io, &user_skill));
+        assert!(!run_from(&mut io, &project_skill));
+        // The project hook is guarded on its launcher: without it, that run does nothing, so the user-level one prints.
+        std::fs::remove_file(project_skill.join("scripts/impeccable")).unwrap();
+        assert!(!run_from(&mut io, &user_skill));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
