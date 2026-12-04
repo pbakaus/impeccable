@@ -422,10 +422,8 @@ b { font-weight: 500; }
   --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 /* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
    width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
-   The top row spans the panel like Chrome's header above it, the home's cog centred under Chrome's pin, 45px from the
-   edge (Abdul, in Chrome, 4 December). */
+   The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
-#app.screen-signed-out > .top:not(.out-top) { margin-right: 9px; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; color: var(--ink); }
@@ -515,7 +513,7 @@ b { font-weight: 500; }
 @media (max-width: 440px) {
   #app.screen-signed-out { padding-inline: 16px; }
   #app.screen-signed-out > .top { margin-left: 12px; }
-  #app.screen-signed-out > .top:not(.out-top) { margin-right: 13px; }
+  #app.screen-signed-out > .top:not(.out-top) { margin-right: 13px; } /* the cog still 45px in */
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .t-slop .pic { width: min(200px, 38%); }
