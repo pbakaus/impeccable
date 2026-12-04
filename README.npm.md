@@ -1,6 +1,6 @@
 # Impeccable CLI
 
-Impeccable is the bar for what you ship when you build with AI agents. This CLI installs the Impeccable skill into your coding agent and signs you in. Its detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 62 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
+Impeccable is the bar for what you ship when you build with AI agents. This CLI installs the Impeccable skill into your coding agent, and its detector scans HTML, CSS, JSX, TSX, Vue, and Svelte files for 62 deterministic rules, including AI-generated UI tells, accessibility violations, and general design quality problems.
 
 The npm package is a small launcher. It runs the `impeccable` engine binary for your platform, installed alongside it as an optional dependency (`@impeccable/cli-<os>-<arch>`), and falls back to a per-user cache or a one-time download when that package is missing.
 
