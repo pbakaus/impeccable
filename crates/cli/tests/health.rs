@@ -381,24 +381,60 @@ fn each_service_gives_its_own_notice() {
 
 #[test]
 fn a_busy_sign_in_skips_the_upload_instead_of_holding_detect() {
+    busy_sign_in_skips_upload("health-busy-lock", 0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_busy_sign_in_skips_health_with_a_pro_build_for_this_engine() {
+    busy_sign_in_skips_upload("health-busy-pro", 0, true);
+}
+
+// REN-2940: on engine 0.1.37 this failed in suite order on one Mac and passed alone. The lock it held was the first entry
+// of IMPECCABLE_HOME/account, whatever the filesystem listed first, not this sign-in's own account directory (named by
+// its issuer); it now holds that one, and runs both with Pro not ready for this engine and with a Pro build for it.
+fn busy_sign_in_skips_upload(name: &str, ttl: u64, pro_ready: bool) {
     // Catches (review, Greptile): an upload due a token refresh waiting up to 60 s on the sign-in lock.
     let fake = Fake::start();
     {
         let mut k = fake.knobs.lock().unwrap();
         k.health = true;
-        k.access_ttl = 0;
+        k.access_ttl = ttl;
     }
-    let env = fake.env("health-busy-lock");
+    let mut env = fake.env(name);
+    if pro_ready {
+        // Dispatch to a signed stand-in which runs the same CLI as a Pro
+        // child. The manifest uses this build's engine, never a pinned version.
+        let release = fake::keypair();
+        let lease = fake::keypair();
+        env.insert("IMPECCABLE_PRO_RELEASE_KEYS".into(), fake::release_keys_json("r1", &release));
+        let binary = env!("CARGO_BIN_EXE_impeccable").replace('\'', "'\\''");
+        let artifact = format!("#!/bin/sh\nexec '{binary}' \"$@\"\n");
+        fake.lease_keys(&[("l1", &lease)]);
+        let sha = fake.publish("r1", &release, artifact.as_bytes(), 1);
+        fake.lease("l1", &lease, &sha, fake::unix_now() + 6 * 86400);
+    }
     login(&env);
     let root = repo(&env, Some("https://github.com/acme/my-site"));
-    let accounts = Path::new(&env["IMPECCABLE_HOME"]).join("account");
-    let dir = std::fs::read_dir(&accounts).unwrap().next().unwrap().unwrap().path();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let decision = impeccable_account::pro::decide(
+        &account,
+        &impeccable_account::pro::verify::pinned_keys(&env),
+        fake::unix_now(),
+    );
+    if pro_ready {
+        assert!(matches!(decision, impeccable_account::pro::Decision::Pro { .. }));
+    } else {
+        assert!(matches!(decision, impeccable_account::pro::Decision::Open {
+            why: Some(impeccable_account::pro::WHY_NOT_READY), ..
+        }));
+    }
     let held = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join("lock"))
+        .open(account.dir().join("lock"))
         .unwrap();
     held.try_lock().unwrap();
     let started = std::time::Instant::now();
@@ -406,6 +442,9 @@ fn a_busy_sign_in_skips_the_upload_instead_of_holding_detect() {
     let took = started.elapsed();
     drop(held);
     assert_eq!(out.status.code(), Some(2));
+    if !pro_ready {
+        assert!(String::from_utf8_lossy(&out.stderr).contains(impeccable_account::pro::WHY_NOT_READY));
+    }
     assert!(took < std::time::Duration::from_secs(10), "detect waited {took:?} on the lock");
     assert_eq!(fake.hits("/cli/v1/health/scans"), 0);
     // Once the lock is free the next scan refreshes and uploads as usual.
