@@ -150,14 +150,12 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
 /// It needs `lsof`, `ps` and a user id, so it runs on Unix only. Elsewhere it refuses every page: a server
 /// it can't see is never taken for this repository's.
 pub mod owner {
-    use std::path::Path;
-
     fn refuse<T>(why: String) -> Result<T, String> {
         Err(format!("not-your-server: {why}"))
     }
 
     #[cfg(not(unix))]
-    pub fn check(_origin: &str, _worktree: &Path) -> Result<(), String> {
+    pub fn check(_origin: &str, _worktree: &std::path::Path) -> Result<(), String> {
         refuse("designer's port check needs macOS or Linux".into())
     }
 
