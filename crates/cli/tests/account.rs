@@ -930,6 +930,14 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     let (out, err) = login_output(&env, &project);
     assert!(!format!("{out}{err}").contains("Installed impeccable"), "{out}\n{err}");
 
+    // A mistyped option is refused before anything is installed.
+    let typo = home.join("typo");
+    std::fs::create_dir_all(typo.join(".git")).unwrap();
+    std::fs::create_dir_all(typo.join(".claude")).unwrap();
+    let out = impeccable(&env, &["login", "--no-browsr"]).current_dir(&typo).output().unwrap();
+    assert!(!out.status.success());
+    assert!(!typo.join(".claude/skills").exists());
+
     // Before launch (sign-in closed) a missing skill is installed and nothing names an account.
     fake.knobs.lock().unwrap().sign_in_closed = true;
     let closed = home.join("closed");

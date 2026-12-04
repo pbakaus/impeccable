@@ -162,7 +162,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
             // While the service keeps sign-in closed (production before launch), a missing
             // skill is installed and login stops there, naming no account.
-            if !help && !impeccable_skills::commands::installed(io) {
+            // Only a valid login installs: help or a mistyped option goes straight to
+            // login, which answers it, and nothing is written.
+            let valid = rest.iter().all(|a| matches!(a.as_str(), "--no-browser" | "--force"));
+            if valid && !impeccable_skills::commands::installed(io) {
                 let install = vec!["install".to_string(), "-y".to_string()];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -172,11 +175,16 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     return code;
                 }
                 // On stderr, so a script still finds the sign-in link alone on stdout.
-                let code = on_stderr(io, |io| impeccable_skills::run(&install, io));
+                let code = on_stderr(io, |io| {
+                    let code = impeccable_skills::run(&install, io);
+                    if code == 0 {
+                        register_browser_host(&[], io);
+                    }
+                    code
+                });
                 if code != 0 {
                     return code;
                 }
-                register_browser_host(&[], io);
             }
             let code = impeccable_account::run_login(rest, io);
             // Help exits 0 too; only a finished sign-in earns the follow-ups.

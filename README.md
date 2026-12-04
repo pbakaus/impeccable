@@ -8,7 +8,7 @@ From your project root:
 npx impeccable login
 ```
 
-It installs the skills for your coding tools if they aren't there yet, then signs you in (free; it creates your account if you're new). To install without an account, run `npx impeccable install` instead.
+It installs the skills for your coding tools if they aren't there yet. `npx impeccable install` still works too.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 
