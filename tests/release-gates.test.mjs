@@ -253,7 +253,7 @@ describe('prelaunchCopyGate (release notes before launch)', () => {
     const text = 'With Impeccable Pro, designer connects.';
     const off = prelaunchCopyGate(text, { offered: false });
     assert.equal(off.ok, false);
-    assert.match(off.detail, /line 1 "Pro"/);
+    assert.match(off.detail, /item 1 "Pro"/);
     assert.equal(prelaunchCopyGate(text, { offered: false, allow: true }).ok, true);
     assert.equal(prelaunchCopyGate(text, { offered: true }).ok, true);
     assert.equal(prelaunchCopyGate('Faster detect.', { offered: false }).ok, true);

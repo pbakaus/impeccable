@@ -366,7 +366,7 @@ describe('release.mjs guards', () => {
     git(workDir, 'push', 'origin', 'main');
     assert.throws(() => execFileSync(process.execPath, ['scripts/release.mjs', 'skill'], {
       cwd: workDir, encoding: 'utf8', stdio: 'pipe',
-      env: { ...process.env, ...ENGINE_GUARDS_OFF, IMPECCABLE_SIGNING_KEY_REF: '' },
+      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, IMPECCABLE_SIGNING_KEY_REF: '' },
     }), error => {
       assert.match(error.stderr, /Set IMPECCABLE_SIGNING_KEY_REF/);
       assert.doesNotMatch(error.stdout, /Creating annotated tag|Creating GitHub release/);
@@ -395,7 +395,7 @@ describe('release.mjs guards', () => {
     git(workDir, 'push', 'origin', 'main');
     assert.throws(() => execFileSync(process.execPath, ['scripts/release.mjs', 'skill'], {
       cwd: workDir, encoding: 'utf8', stdio: 'pipe',
-      env: { ...process.env, ...ENGINE_GUARDS_OFF },
+      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF },
     }), error => {
       assert.match(error.stderr, /Missing artifact: dist\/universal\.zip\.sig\.json/);
       assert.doesNotMatch(error.stderr, /UNEXPECTED_TAG_STEP/);
@@ -451,6 +451,20 @@ describe('release.mjs guards', () => {
     assert.match(stderr, /"account"/);
     assert.match(stderr, /--allow-prelaunch-copy/);
     assert.doesNotMatch(stdout, /Creating annotated tag/);
+  });
+
+  it('catches a sign-in split across source lines, by a tag or by &nbsp;', () => {
+    write('site/pages/changelog.astro', CHANGELOG.replace(
+      '<li><strong>New detect flags.</strong> Adds <code>--fast</code>.</li>',
+      '<li><strong>Designer.</strong> Once you sign\n      in, it connects.</li>\n    <li>Then sign <em>in</em> again, or log&nbsp;in.</li>',
+    ));
+    git(workDir, 'commit', '-qam', 'formatted pre-launch words');
+    git(workDir, 'push', '-q', 'origin', 'main');
+    const { code, stderr, stdout } = runRelease(workDir, 'cli');
+    assert.equal(code, 1, stdout);
+    assert.match(stderr, /item 2 "sign in"/);
+    assert.match(stderr, /item 3 "sign in"/);
+    assert.match(stderr, /item 3 "log in"/);
   });
 
   it('ships pre-launch words with --allow-prelaunch-copy, and says so', () => {

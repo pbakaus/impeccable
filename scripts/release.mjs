@@ -369,10 +369,20 @@ ok('extracted');
 // The whole entry, lead included: the site shows it and the tweet draws on it.
 step('Checking the entry for pre-launch words (Pro, account, sign-in, subscription)');
 {
+  // One line per rendered item, the way a reader sees it: tags dropped,
+  // entities and &nbsp; decoded, whitespace (source line breaks included)
+  // collapsed, so "sign\n in", "sign <em>in</em>" and "sign&nbsp;in" all read
+  // as "sign in". Items are numbered in the refusal.
   const entryText = entryScope
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    .split('\n').map((l) => l.trim()).join('\n');
+    .split(/<\/(?:li|p|h\d|figcaption|div)>/i)
+    .map((block) => block
+      .replace(/<[^>]+>/g, '')
+      .replace(/&(?:nbsp|#160|#x[aA]0);/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim())
+    .filter(Boolean)
+    .join('\n');
   const gate = prelaunchCopyGate(entryText, { offered: await signInOffered(), allow: allowPrelaunchCopy });
   if (!gate.ok) fail(gate.detail);
   ok(gate.detail);

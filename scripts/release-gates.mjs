@@ -279,8 +279,8 @@ export function signedOutGate(root) {
 const PRELAUNCH_WORDS = [
   /\bPro\b/g,
   /\baccounts?\b/gi,
-  /\bsign(?:s|ed|ing)?[ -]?(?:in|up)\b/gi,
-  /\blog(?:s|ged|ging)?[ -]?in\b/gi,
+  /\bsign(?:s|ed|ing)?[\s\u00a0-]*(?:in|up)\b/gi,
+  /\blog(?:s|ged|ging)?[\s\u00a0-]*in\b/gi,
   /\bsubscri(?:be[sd]?|bing|ptions?)\b/gi,
 ];
 
@@ -302,7 +302,7 @@ export async function signInOffered(base = process.env.IMPECCABLE_ACCOUNT_URL ||
   }
 }
 
-/** Each pre-launch word in `text`, with the 1-based line it is on. */
+/** Each pre-launch word in `text`, with the 1-based line (one rendered item per line) it is on. */
 export function prelaunchWords(text) {
   const found = [];
   text.split('\n').forEach((line, i) => {
@@ -321,7 +321,7 @@ export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
   if (offered) return pass('sign-in is open, so the notes may name Pro and accounts');
   const found = prelaunchWords(text);
   if (!found.length) return pass('the changelog entry names no Pro, account, sign-in or subscription');
-  const list = found.map(({ line, word }) => `line ${line} "${word}"`).join(', ');
+  const list = found.map(({ line, word }) => `item ${line} "${word}"`).join(', ');
   if (allow) return pass(`--allow-prelaunch-copy: shipping pre-launch words on purpose (${list})`);
   return refuse(`sign-in is not open yet, and the changelog entry these release notes come from names ${list}. Release notes and the changelog entry are public the moment the release is tagged, prerelease or not. Reword the entry, or pass --allow-prelaunch-copy if the words are meant to ship before launch.`);
 }
