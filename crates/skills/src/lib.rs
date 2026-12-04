@@ -43,8 +43,14 @@ pub use impeccable_common::flow::{Flow, R};
 
 /// JS: skills.mjs#run, wrapped in cli.js's `main().catch(...)`.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
-    match commands::run(args, io) {
-        Ok(()) => 0,
+    run_finished(args, io).0
+}
+
+/// `run`'s exit code, and whether the verb ran to its end. A link the person
+/// declined at its prompt also exits 0, without having linked anything.
+pub fn run_finished(args: &[String], io: &mut Io) -> (i32, bool) {
+    let code = match commands::run(args, io) {
+        Ok(()) => return (0, true),
         Err(Flow::Exit(code)) => code,
         Err(Flow::Abort) => {
             io.out("\nAborted.\n");
@@ -54,5 +60,6 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             io.err(&format!("{msg}\n"));
             1
         }
-    }
+    };
+    (code, false)
 }

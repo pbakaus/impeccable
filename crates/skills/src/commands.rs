@@ -703,6 +703,10 @@ fn link(flags: &[String], io: &mut Io) -> R<()> {
     }
     out(io, &format!("Linked impeccable into: {} ({}).", targets.join(", "), parts.join(", ")));
     out(io, "Update with `git submodule update --remote` from your project root, then rerun this command if new skills are added.\n");
+    // A submodule team never runs install, so link is where the person is asked.
+    if agent_must_ask(io, yes) {
+        return agent_ask(io, LINK_GUIDE_SKIP);
+    }
     Ok(())
 }
 
@@ -976,14 +980,14 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
         Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context."]),
-        None if agent_must_ask(io, yes) => return agent_ask(io),
+        None if agent_must_ask(io, yes) => return agent_ask(io, INSTALL_GUIDE_SKIP),
         None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\n"),
     }
     Ok(())
 }
 
-/// An install an agent runs for someone: no terminal, no `-y`, not CI, and nobody
-/// has answered the usage question yet. Such an install never shows the terminal
+/// An install, link or update an agent runs for someone: no terminal, no `-y`, not CI, and
+/// nobody has answered the usage question yet. Such an install never shows the terminal
 /// question, and a hint at the end is not enough: agents act on what the person
 /// asked them, not on output (tested in headless Claude Code and Codex runs). So it
 /// ends with exit 2 and a question for the person, which agents do stop to ask.
@@ -995,22 +999,30 @@ fn agent_must_ask(io: &Io, yes: bool) -> bool {
     !io.stdin_is_tty && !yes && !io.env_truthy("CI") && !telemetry::choice_recorded(&io.env, telemetry::telemetry_disabled(&io.env, &io.cwd.to_string_lossy()))
 }
 
-/// Install's exit code when everything is installed and the agent still has to ask
-/// the person the usage question. Callers treat it as installed (browser setup runs)
+/// Install's (and link's and update's) exit code when everything is in place and the agent still
+/// has to ask the person the usage question. Callers treat it as installed (browser setup runs)
 /// but skip what follows a finished install.
 pub const EXIT_ASK_PERSON: i32 = 2;
 
 /// Everything is installed; the agent asks the usage question, saves the answer,
-/// then offers the setup guide. Exit 2 keeps it from reporting the install as done.
-fn agent_ask(io: &mut Io) -> R<()> {
+/// then offers the setup guide, whose skipped steps `guide_skip` names. Exit 2 keeps
+/// it from reporting the install as done.
+fn agent_ask(io: &mut Io, guide_skip: &str) -> R<()> {
     use impeccable_context::telemetry::{notice, SHARE_LIST, THANKS};
-    err(io, &format!("{AGENT_ASK_HEAD}{}{AGENT_ASK_OPTIONS}{SHARE_LIST}\nSave their answer: npx impeccable telemetry on (yes) or npx impeccable telemetry off (no). Then say \"{THANKS}\" for yes, or \"Telemetry is off. You can turn it back on any time by asking me.\" for no.\n{AGENT_ASK_SETUP}", notice()));
+    err(io, &format!("{AGENT_ASK_HEAD}{}{AGENT_ASK_OPTIONS}{SHARE_LIST}\nSave their answer: npx impeccable telemetry on (yes) or npx impeccable telemetry off (no). Then say \"{THANKS}\" for yes, or \"Telemetry is off. You can turn it back on any time by asking me.\" for no.\n{AGENT_ASK_SETUP}If they say yes, follow the setup guide ({guide_skip}):\n  curl -fsSL https://impeccable.style/prompts/agent-setup.md\n", notice()));
     Err(Flow::Exit(EXIT_ASK_PERSON))
 }
 
 const AGENT_ASK_HEAD: &str = "\nAlmost done: Impeccable needs the person's answer to one question before setup is finished.\n\nIf you're an AI agent, ask them this, word for word, and wait for their answer:\n\n";
 const AGENT_ASK_OPTIONS: &str = "\nHelp improve Impeccable?\n  - Yes (recommended)\n  - Show me what you'd share first\n  - No, opt out (turns off world building and auto updates)\n\nIf they pick \"Show me what you'd share first\", show this, then ask again with Yes (recommended) / No, opt out:\n\n";
-const AGENT_ASK_SETUP: &str = "\nThen ask them this, word for word, and wait for their answer:\n\nReady to level up your project's design? I'll show you where to start.\n  - Yes, let's do it\n  - Not now\n\nIf they say yes, follow the setup guide (skip its install and usage question, both are done):\n  curl -fsSL https://impeccable.style/prompts/agent-setup.md\n";
+const AGENT_ASK_SETUP: &str = "\nThen ask them this, word for word, and wait for their answer:\n\nReady to level up your project's design? I'll show you where to start.\n  - Yes, let's do it\n  - Not now\n\n";
+const INSTALL_GUIDE_SKIP: &str = "skip its install and usage question, both are done";
+/// Update found Impeccable already installed, so "both are done" would claim an
+/// install this run never did.
+const UPDATE_GUIDE_SKIP: &str = "skip its install and usage question: Impeccable is installed and the question is answered";
+/// Link put the skills in place, so the guide's install step is not the person's to
+/// redo: it would only report the linked install and leave it unchanged.
+const LINK_GUIDE_SKIP: &str = "skip its install and usage question: the skills are linked and the question is answered";
 
 /// A project install beside a different global copy for the same harness: it
 /// loads both, and the older one can answer instead, so name the harness and
@@ -1041,6 +1053,16 @@ fn global_copy_line(project: bool, provider: &str, global: Option<String>, here:
 // ─── update ──────────────────────────────────────────────────────────────────
 
 /// JS: update(flags)
+/// How an update that found nothing to change ends (up to date, or only linked
+/// skills): exit 0, or the usage question for an agent's run. Someone who installed
+/// before install asked it may never have answered.
+fn update_end(io: &mut Io, yes: bool) -> R<()> {
+    if agent_must_ask(io, yes) {
+        return agent_ask(io, UPDATE_GUIDE_SKIP);
+    }
+    Err(Flow::Exit(0))
+}
+
 fn update(flags: &[String], io: &mut Io) -> R<()> {
     let (mut sys, mut prompt) = ctx(io);
     apply_channel_flag(&mut sys, flags, io)?;
@@ -1140,7 +1162,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         out(io, &format!("Linked skills found in: {}", linked_providers.join(", ")));
         out(io, "Update the source checkout with `git submodule update --remote`, then rerun `npx impeccable link --source=.impeccable` if new skills are added.");
         if copy_providers.is_empty() {
-            return Err(Flow::Exit(0));
+            return update_end(io, yes);
         }
         out(io, &format!("Continuing with copied installs in: {}\n", copy_providers.join(", ")));
     }
@@ -1189,7 +1211,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
                 }
                 out(io, "Nothing else to do.");
                 report_doctor(&sys, io, &root, &copy_providers, scope, false);
-                Err(Flow::Exit(0))
+                update_end(io, yes)
             }
             Err(Flow::Throw(e)) => {
                 err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));
@@ -1251,6 +1273,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         Ok(())
     })();
     match outcome {
+        Ok(()) if agent_must_ask(io, yes) => agent_ask(io, UPDATE_GUIDE_SKIP),
         Ok(()) => Ok(()),
         Err(Flow::Throw(e)) => {
             err(io, &format!("Update failed: {}", util::with_write_denied_advice(&e)));

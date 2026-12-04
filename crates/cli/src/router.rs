@@ -230,14 +230,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
         "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
         "skills" => {
-            let code = impeccable_skills::run(rest, io);
+            let (code, finished) = impeccable_skills::run_finished(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
             // An install handing the agent the usage question has installed everything too.
             let installed = code == 0 || code == impeccable_skills::commands::EXIT_ASK_PERSON;
             if installed && rest.first().map(String::as_str) == Some("install") {
                 register_browser_host(&rest[1..], io);
             }
-            if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
+            let verb = rest.first().map(String::as_str);
+            if (code == 0 && matches!(verb, Some("install" | "update"))) || (finished && verb == Some("link")) {
                 crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
@@ -272,7 +273,16 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             }
             code
         }
-        "help" | "link" | "check" => impeccable_skills::run(args, io),
+        "link" => {
+            // A submodule team never runs install, so a link at a terminal asks the
+            // usage question. Only a link that ran to its end: a declined one exits 0 too.
+            let (code, finished) = impeccable_skills::run_finished(args, io);
+            if finished {
+                crate::install_sign_in::telemetry_notice(rest, io);
+            }
+            code
+        }
+        "help" | "check" => impeccable_skills::run(args, io),
         // skill scripts
         "context" => {
             let code = impeccable_hook::run_context(rest, io);
