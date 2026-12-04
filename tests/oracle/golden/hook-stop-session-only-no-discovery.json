@@ -7,7 +7,7 @@
       "signal": null
     },
     {
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[impeccable@1] Design hook scanned src/mine.css. No deterministic design-quality issues found. That does not mean the design is good: keep following the project design system and the impeccable skill guidance.\"}}",
+      "stdout": "",
       "stderr": "",
       "exit": 0,
       "signal": null
@@ -26,6 +26,6 @@
     }
   ],
   "files": {
-    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"<UUID>\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/mine.css\":{\"editCount\":1,\"findings\":[\"side-tab:border-left: 4px solid #6366f1#1\"],\"cleanAcked\":true}},\"footerShown\":true,\"reportedFindings\":[\"a1b7f8e6c3add7b4766c32cc344156df343d9332977ff982d9022d92cbcfdd7b\"]}}}"
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"<UUID>\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/mine.css\":{\"editCount\":1,\"findings\":[\"side-tab:border-left: 4px solid #6366f1#1\"]}},\"footerShown\":true,\"reportedFindings\":[\"a1b7f8e6c3add7b4766c32cc344156df343d9332977ff982d9022d92cbcfdd7b\"]}}}"
   }
 }
