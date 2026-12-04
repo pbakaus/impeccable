@@ -150,3 +150,65 @@ fn an_agents_update_over_only_linked_skills_asks_too() {
     assert!(stdout.contains("Linked skills found in: .claude"), "{stdout}");
     assert_asks(code, &stdout, &stderr);
 }
+
+/// `update` through `run_finished`, with `stdin` piped in: the exit code, and whether
+/// the update ran to its end, which is what the router asks the usage question after.
+fn update_finished(fx: &Fixture, extra: &[&str], stdin: &str) -> (i32, bool, String) {
+    let mut argv = vec!["update".to_string(), "--no-hooks".to_string()];
+    argv.extend(extra.iter().map(|s| s.to_string()));
+    let (mut io, captured) = Io::captured(stdin, PathBuf::from(&fx.project), fx.env.clone());
+    let (code, finished) = impeccable_skills::run_finished(&argv, &mut io);
+    drop(io);
+    let out = format!("{}{}", String::from_utf8_lossy(&captured.stdout.borrow()), String::from_utf8_lossy(&captured.stderr.borrow()));
+    (code, finished, out)
+}
+
+// Catches a person who answers no at "Update skills? (Y/n)" being shown the usage
+// question anyway: the decline exits 0 like a finished update.
+#[test]
+fn a_declined_update_has_not_finished_and_asks_nothing() {
+    for answered in [false, true] {
+        let fx = fixture(if answered { "declined-answered" } else { "declined" });
+        install(&fx);
+        if answered {
+            write(&format!("{}/.impeccable/config.json", fx.home), "{\"telemetry\": true}\n");
+        }
+        write(&format!("{}/.claude/skills/impeccable/SKILL.md", fx.bundle), "---\nname: impeccable\nversion: 9.9.10\n---\n");
+        let (code, finished, out) = update_finished(&fx, &[], "n\n");
+        assert_eq!((code, finished), (0, false), "{out}");
+        assert!(out.contains("Aborted."), "{out}");
+        assert!(!out.contains("Almost done"), "{out}");
+        assert!(std::fs::read_to_string(format!("{}/.claude/skills/impeccable/SKILL.md", fx.project)).unwrap().contains("9.9.9"));
+    }
+}
+
+// Catches the update endings that change nothing (up to date, only linked skills)
+// counting as unfinished, which would drop the usage question for a person at a terminal.
+#[test]
+fn an_update_that_changes_nothing_or_updates_has_finished() {
+    let fx = fixture("finished");
+    install(&fx);
+    write(&format!("{}/.impeccable/config.json", fx.home), "{\"telemetry\": true}\n");
+    let (code, finished, out) = update_finished(&fx, &[], "");
+    assert!(out.contains("Skills are up to date"), "{out}");
+    assert_eq!((code, finished), (0, true), "{out}");
+
+    write(&format!("{}/.claude/skills/impeccable/SKILL.md", fx.bundle), "---\nname: impeccable\nversion: 9.9.10\n---\n");
+    let (code, finished, out) = update_finished(&fx, &[], "y\n");
+    assert!(out.contains("Updated 1 skill(s)"), "{out}");
+    assert_eq!((code, finished), (0, true), "{out}");
+
+    #[cfg(unix)]
+    {
+        let fx = fixture("finished-linked");
+        write(&format!("{}/.impeccable/config.json", fx.home), "{\"telemetry\": true}\n");
+        let checkout = format!("{}/vendor/impeccable", fx.project);
+        write(&format!("{checkout}/.claude/skills/impeccable/SKILL.md"), SKILL);
+        let source = format!("--source={checkout}");
+        let (code, _, stderr) = run(&fx, &["link", "-y", "--providers=claude", &source]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, finished, out) = update_finished(&fx, &[], "");
+        assert!(out.contains("Linked skills found in: .claude"), "{out}");
+        assert_eq!((code, finished), (0, true), "{out}");
+    }
+}

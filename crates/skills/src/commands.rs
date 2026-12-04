@@ -898,7 +898,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             util::rm_rf(dir);
         }
         return match outcome {
-            Ok(()) => Err(Flow::Exit(0)),
+            Ok(()) => Ok(()),
             Err(e) if e == EXIT_1 => Err(Flow::Exit(1)),
             Err(e) => {
                 err(io, &format!("Install check failed: {}", util::with_write_denied_advice(&e)));
@@ -1054,13 +1054,15 @@ fn global_copy_line(project: bool, provider: &str, global: Option<String>, here:
 
 /// JS: update(flags)
 /// How an update that found nothing to change ends (up to date, or only linked
-/// skills): exit 0, or the usage question for an agent's run. Someone who installed
-/// before install asked it may never have answered.
+/// skills): finished, or the usage question for an agent's run. Someone who installed
+/// before install asked it may never have answered. `Ok`, not exit 0: the router asks
+/// the usage question only after a verb that ran to its end, and a declined update
+/// exits 0 too.
 fn update_end(io: &mut Io, yes: bool) -> R<()> {
     if agent_must_ask(io, yes) {
         return agent_ask(io, UPDATE_GUIDE_SKIP);
     }
-    Err(Flow::Exit(0))
+    Ok(())
 }
 
 fn update(flags: &[String], io: &mut Io) -> R<()> {

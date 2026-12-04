@@ -98,3 +98,19 @@ fn yes_and_ci_and_an_env_opt_out_keep_the_normal_ending() {
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("Almost done"), "{stderr}");
 }
+
+// Catches a finished install, fresh or over an existing one, counting as unfinished:
+// the router asks the usage question only after an install that ran to its end, so a
+// declined one (Ctrl-D at its questions also exits 0) asks nothing.
+#[test]
+fn a_fresh_or_repeat_install_has_finished() {
+    let fx = fixture("finished");
+    write(&format!("{}/.impeccable/config.json", fx.home), "{\"telemetry\": true}\n");
+    for _ in 0..2 {
+        let (mut io, captured) = Io::captured("", PathBuf::from(&fx.project), fx.env.clone());
+        let finished = impeccable_skills::run_finished(&["install".to_string(), "--no-hooks".to_string()], &mut io);
+        drop(io);
+        assert_eq!(finished, (0, true), "{}", String::from_utf8_lossy(&captured.stdout.borrow()));
+        assert!(installed(&fx));
+    }
+}

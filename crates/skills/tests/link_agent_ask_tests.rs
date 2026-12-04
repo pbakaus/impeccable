@@ -122,4 +122,8 @@ fn a_link_that_fails_links_nothing_or_is_declined_asks_nothing() {
     assert!(stdout.contains("Aborted."), "{stdout}");
     assert!(!linked(&fx), "{stdout}");
     assert!(!stderr.contains("Almost done"), "{stderr}");
+    // Exit 0, but not finished: the router asks the usage question only after a link that ran to its end.
+    let argv = ["link".to_string(), "--providers=claude".to_string(), format!("--source={}", fx.checkout)];
+    let (mut io, _) = Io::captured("n\n", PathBuf::from(&fx.project), fx.env.clone());
+    assert_eq!(impeccable_skills::run_finished(&argv, &mut io), (0, false));
 }

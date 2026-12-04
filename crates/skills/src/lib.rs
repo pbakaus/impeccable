@@ -46,8 +46,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     run_finished(args, io).0
 }
 
-/// `run`'s exit code, and whether the verb ran to its end. A link the person
-/// declined at its prompt also exits 0, without having linked anything.
+/// `run`'s exit code, and whether the verb ran to its end. A link or update the
+/// person declined at its prompt also exits 0, as does Ctrl-D at any of install's,
+/// link's or update's questions, without having done anything.
 pub fn run_finished(args: &[String], io: &mut Io) -> (i32, bool) {
     let code = match commands::run(args, io) {
         Ok(()) => return (0, true),
