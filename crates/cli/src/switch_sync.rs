@@ -174,7 +174,8 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &manifest).unwrap();
         };
-        let env: std::collections::HashMap<String, String> = [("HOME".to_string(), home.display().to_string())].into();
+        // USERPROFILE: where Windows finds the user-level hook.
+        let env: std::collections::HashMap<String, String> = [("HOME", &home), ("USERPROFILE", &home)].into_iter().map(|(k, v)| (k.to_string(), v.display().to_string())).collect();
         let (io, _) = impeccable_common::Io::captured("", project.clone(), env);
         write(project.join(target.dest_rel));
         assert!(!super::claude_session_hook_wired(&io), "a project hook alone keeps the block");
@@ -205,7 +206,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("session-wiring-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".claude")).unwrap();
-        let env = std::collections::HashMap::from([("HOME".into(), root.to_string_lossy().into_owned())]);
+        let env = std::collections::HashMap::from([("HOME".into(), root.to_string_lossy().into_owned()), ("USERPROFILE".into(), root.to_string_lossy().into_owned())]);
         let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), root.clone(), env);
         assert!(!claude_session_hook_wired(&io));
         let target = impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
