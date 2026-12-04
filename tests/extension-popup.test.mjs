@@ -1420,7 +1420,7 @@ test('signed out, the side panel shows the page it is on, Scan, and one line on 
   assert.equal(h.body.dataset.screen, 'signed-out');
   assert.equal(where(h), 'tidy.example');
   const foot = h.app.querySelector('div.foot');
-  assert.match(words(foot), /With Impeccable Pro,\s+personas try your app and say where they got stuck, and your agents can use this browser\./);
+  assert.match(words(foot), /With Impeccable Pro,\s+your agent works in this browser, Live redesigns what you point at, and personas try your app\. It learns your taste as you go\./);
   assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Sign in with Pro/);
   await h.press('sign-in');
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));
