@@ -34,10 +34,13 @@
 //! passes over a recorded capture with no browser, so a rule change can be
 //! measured against saved pages.
 
+pub mod acquire;
+pub mod instruments;
 pub mod motion;
 pub mod attach;
 pub mod cdp;
 pub mod consent;
+mod launch_gate;
 pub mod overlays;
 mod reaper;
 pub mod response_capture;
@@ -53,7 +56,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use impeccable_core::browser::driver::{collect_browser_findings, serialize_findings};
-use impeccable_core::browser::dom::{Dom, ElId};
+use impeccable_core::browser::dom::{query_all_deep, query_one_deep, Dom, ElId};
 use impeccable_core::browser::page_checks::measure_hidden_text_dom;
 use impeccable_core::browser::snapshot::{Facts, SnapshotDom};
 use impeccable_core::checks::measures::{check_content_hidden_at_rest, ContentHiddenInput};
@@ -731,11 +734,12 @@ pub fn replay_url_scan(
     reveal: Option<(&str, &Facts)>,
     options: &ScanOptions,
 ) -> Result<ReplayOutcome, EngineError> {
-    let config = snapshot_engine::browser_config(
+    let mut config = snapshot_engine::browser_config(
         serialize_design_system_for_browser(options.design_system.as_deref()),
         options.rule_pack,
         &options.unreported_rules,
     );
+    config.page_url = Some(url.to_string());
     let (snapshot, facts) = reveal.unwrap_or((scan_snapshot, scan_facts));
     let dom = snapshot_engine::parse_snapshot(snapshot).map_err(cdp_err)?;
     dom.add_facts(facts);
@@ -1244,11 +1248,12 @@ fn scan_loaded(
     })
     .map_err(cdp_err)?;
 
-    let config = snapshot_engine::browser_config(
+    let mut config = snapshot_engine::browser_config(
         serialize_design_system_for_browser(options.design_system.as_deref()),
         options.rule_pack,
         &options.unreported_rules,
     );
+    config.page_url = Some(url.to_string());
 
     // Reveal sweep before anything is measured: scroll the page top to bottom
     // and back, so scroll-reveal content is at the opacity a visitor sees it at
@@ -1614,7 +1619,7 @@ fn tag_widget_vendor(dom: &SnapshotDom, r: &mut RawResult) {
         return;
     }
     let Some(selector) = r.selector.as_deref() else { return };
-    let Ok(Some(el)) = dom.query_one(None, selector) else { return };
+    let Ok(Some(el)) = query_one_deep(dom, selector) else { return };
     if let Some(vendor) = impeccable_core::third_party::widget_vendor(dom, el) {
         r.snippet = impeccable_core::third_party::tag_detail(&r.snippet, vendor);
         r.third_party = Some(vendor.to_string());
@@ -1645,7 +1650,7 @@ fn scan_identities(dom: &SnapshotDom, results: &[RawResult]) -> Map<String, Valu
             continue;
         }
         let Some(el) = r.scan_el else { continue };
-        let Ok(matches) = dom.query_all(None, selector) else { continue };
+        let Ok(matches) = query_all_deep(dom, selector) else { continue };
         if matches.len() < 2 {
             continue;
         }
@@ -1658,7 +1663,7 @@ fn scan_identities(dom: &SnapshotDom, results: &[RawResult]) -> Map<String, Valu
 
 /// The one element `selector` matches in `dom`, if it matches exactly one.
 fn sole_match(dom: &SnapshotDom, selector: &str) -> Option<ElId> {
-    match dom.query_all(None, selector).ok()?.as_slice() {
+    match query_all_deep(dom, selector).ok()?.as_slice() {
         [el] => Some(*el),
         _ => None,
     }
@@ -1700,7 +1705,7 @@ fn visual_scan_element(dom: &SnapshotDom, selector: &str, analyses: &[Value]) ->
     if !selector.contains('#') {
         return None;
     }
-    let matches = dom.query_all(None, selector).ok()?;
+    let matches = query_all_deep(dom, selector).ok()?;
     if matches.len() < 2 {
         return matches.first().copied();
     }
@@ -2076,7 +2081,7 @@ fn wait_for_preloaders(page: &mut Page<'_>) -> u64 {
 /// The `measureContentHiddenAfterReveal` reveal sweep: scroll the page top to
 /// bottom (revealing lazy / on-scroll content), then back to the top and
 /// settle. The hidden-text measure then runs natively over a fresh capture.
-fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
+pub(crate) fn reveal_sweep(page: &mut Page<'_>) -> Result<(), CdpError> {
     page.evaluate_value(
         r#"(async () => {
     const step = Math.max(200, Math.floor(window.innerHeight * 0.7));
@@ -2135,7 +2140,7 @@ fn repeated_match(dom: &dyn Dom, selector: &str, el: ElId) -> Option<Value> {
     if !selector.contains('#') {
         return None;
     }
-    let matches = dom.query_all(None, selector).ok()?;
+    let matches = query_all_deep(dom, selector).ok()?;
     if matches.len() < 2 {
         return None;
     }

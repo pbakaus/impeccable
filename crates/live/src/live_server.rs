@@ -2393,6 +2393,18 @@ fn handle_manual_edit_commit(
         );
         return;
     }
+    let chat_active = || lock(shared).chat_agent_likely_active();
+    if let Some(message) = crate::copy_edit_agent::apply_refusal(env, &chat_active) {
+        respond(
+            stream,
+            cors,
+            json_res(
+                409,
+                json!({ "error": "manual_edit_apply_unavailable", "message": message }),
+            ),
+        );
+        return;
+    }
     let mut st = lock(shared);
     let recovered = if repair_only {
         None
@@ -2493,7 +2505,6 @@ fn handle_manual_edit_commit(
         .unwrap_or_else(|| "auto".to_string())
         .trim()
         .to_ascii_lowercase();
-    let chat_active = || lock(shared).chat_agent_likely_active();
     let use_chat = requested_mode == "chat" || (requested_mode == "auto" && chat_active());
     let timeout_ms = {
         let raw = env
@@ -2538,6 +2549,8 @@ fn handle_manual_edit_commit(
             },
         )
     } else {
+        // `mock` is for tests. `codex` and `claude` pass through only so the
+        // runner can say they were removed; nothing here starts an agent CLI.
         let provider = if ["codex", "claude", "mock"].contains(&requested_mode.as_str()) {
             Some(requested_mode.as_str())
         } else {

@@ -30,6 +30,11 @@ impl Prompt {
         Prompt { stdin_tty: io.stdin_is_tty, stdout_tty, style, piped: None }
     }
 
+    /// Piped (non-TTY) answers are all used up: every further `ask` would read blank.
+    pub fn stdin_exhausted(&self) -> bool {
+        !self.stdin_tty && self.piped.as_ref().is_some_and(Vec::is_empty)
+    }
+
     /// JS: isInteractivePrompt()
     pub fn interactive(&self) -> bool {
         self.stdin_tty && self.stdout_tty && cfg!(unix)

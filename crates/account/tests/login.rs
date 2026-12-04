@@ -210,6 +210,39 @@ fn a_sign_in_started_before_a_logout_never_replaces_a_later_one() {
 }
 
 #[test]
+fn signing_in_again_names_the_new_sign_in_when_it_ends_the_old_one() {
+    // Catches (REN-2610): a sign-in again ending the old grant without naming the new one, which stranded
+    // every question the old one asked; and a logout handing anything over.
+    let fake = Fake::start();
+    let env = fake.env("sign-in-again");
+    login(&env, &mut |url| browser(url), WAIT).expect("first login");
+    let first = fake.record.lock().unwrap().live_refresh_tokens();
+    login(&env, &mut |url| browser(url), WAIT).expect("second login");
+    let second = fake.record.lock().unwrap().live_refresh_tokens();
+    assert_eq!(second.len(), 1);
+    assert!(logout(&env).unwrap().is_some());
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, [first, second.clone()].concat());
+    assert_eq!(r.successors, vec![Some(second[0].clone()), None]);
+    assert_eq!(r.reasons, vec![None, Some("logout".to_string())]);
+}
+
+#[test]
+fn a_moved_revocation_endpoint_is_never_handed_the_new_sign_in() {
+    // Catches (review, Greptile): the new refresh token sent to an endpoint the service no longer names.
+    let fake = Fake::start();
+    let env = fake.env("moved-revocation");
+    login(&env, &mut |url| browser(url), WAIT).expect("first login");
+    let first = fake.record.lock().unwrap().live_refresh_tokens();
+    fake.knobs.lock().unwrap().revocation_path = Some("/oauth/revoke-v2".into());
+    login(&env, &mut |url| browser(url), WAIT).expect("second login");
+    let r = fake.record.lock().unwrap();
+    assert_eq!(r.revoked, first, "the old grant still ends");
+    assert_eq!(r.revoke_paths, ["/oauth/revoke"], "at the endpoint it was issued with");
+    assert_eq!(r.successors, vec![None], "without the new sign-in's token");
+}
+
+#[test]
 fn logout_ends_the_grant_at_the_service() {
     // Catches (review, Greptile): logout revoking the wrong token, or none, while the grant stays usable.
     let fake = Fake::start();
@@ -299,9 +332,29 @@ fn a_sign_in_that_fails_after_the_callback_never_lands_on_your_setup() {
     let fake = Fake::start();
     fake.route("POST", "/oauth/token", 400, vec![], r#"{"error":"invalid_grant"}"#);
     let env = fake.env("exchange-fails");
-    assert!(login(&env, &mut |url| browser(url), WAIT).is_err());
+    let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+    // Catches (REN-2669 walk): the person read `invalid_grant (HTTP 400)`.
+    assert_eq!(err, "this sign-in expired or was already used");
     std::thread::sleep(Duration::from_millis(300));
     assert!(landings(&fake, 0).is_empty());
+}
+
+#[test]
+fn any_other_failed_exchange_says_one_plain_line() {
+    // Catches (#1798 review): a refusal other than invalid_grant, a server error or an answer the CLI
+    // can't use reaching the person as the service's raw code or a parse error.
+    for (status, body) in [
+        (400, r#"{"error":"invalid_client"}"#),
+        (500, r#"{"error":"server_error"}"#),
+        (200, "not json"),
+        (200, r#"{"token_type":"Bearer"}"#),
+    ] {
+        let fake = Fake::start();
+        fake.route("POST", "/oauth/token", status, vec![], body);
+        let env = fake.env(&format!("exchange-{status}-{}", body.len()));
+        let err = login(&env, &mut |url| browser(url), WAIT).err().expect("the sign-in fails");
+        assert_eq!(err, "Impeccable couldn't finish this sign-in", "{status} {body}");
+    }
 }
 
 #[test]

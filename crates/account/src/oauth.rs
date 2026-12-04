@@ -205,6 +205,8 @@ pub struct Pending {
     /// Your setup on the app's own origin (the authorization endpoint's), where a
     /// finished sign-in sends the browser.
     setup_url: Option<String>,
+    /// The page a sign-in that didn't finish shows, naming the command to try again.
+    fail_page: String,
 }
 
 /// The browser's callback, held open until the sign-in is saved so the page it
@@ -213,6 +215,7 @@ pub struct Pending {
 pub struct Callback {
     stream: Option<TcpStream>,
     setup_url: Option<String>,
+    fail_page: String,
 }
 
 impl Callback {
@@ -235,7 +238,7 @@ impl Callback {
 impl Drop for Callback {
     fn drop(&mut self) {
         if let Some(mut stream) = self.stream.take() {
-            page(&mut stream, PAGE_FAIL);
+            page(&mut stream, &self.fail_page);
         }
     }
 }
@@ -258,7 +261,8 @@ fn setup_url(authorization_endpoint: &str) -> Option<String> {
 }
 
 /// Bind the loopback listener and build the authorization URL.
-pub fn start(account: &Account, meta: &Metadata) -> Result<Pending, String> {
+/// `retry`: the command a sign-in that didn't finish names on its page.
+pub fn start(account: &Account, meta: &Metadata, retry: &str) -> Result<Pending, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("could not open a local port for sign-in: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -286,6 +290,7 @@ pub fn start(account: &Account, meta: &Metadata) -> Result<Pending, String> {
             .map(str::to_string)
             .collect(),
         setup_url: setup_url(&meta.authorization_endpoint),
+        fail_page: fail_page(retry),
     })
 }
 
@@ -320,7 +325,18 @@ impl std::fmt::Display for CallbackError {
 }
 
 const PAGE_OK: &str = "<!doctype html><meta charset=utf-8><title>Impeccable</title><p>Signed in. You can close this tab.";
-const PAGE_FAIL: &str = "<!doctype html><meta charset=utf-8><title>Impeccable</title><p>Sign-in didn't finish. Check your terminal.";
+/// The page for a sign-in that didn't finish: what to run to try again, since
+/// the browser tab is where the person is looking.
+pub fn fail_page(retry: &str) -> String {
+    let code: String = retry.chars().map(|c| match c {
+        '&' => "&amp;".to_string(),
+        '<' => "&lt;".to_string(),
+        '>' => "&gt;".to_string(),
+        '"' => "&quot;".to_string(),
+        c => c.to_string(),
+    }).collect();
+    format!("<!doctype html><meta charset=utf-8><title>Impeccable</title><p>Sign-in didn't finish. To try again, run this in your terminal: <code>{code}</code>")
+}
 
 impl Pending {
     /// Wait for the browser to come back with a code, until `timeout` has
@@ -386,14 +402,14 @@ impl Pending {
         match self.judge(query, issuer) {
             Some(Ok(code)) => Some(Ok((
                 code,
-                Callback { stream: Some(stream), setup_url: self.setup_url.clone() },
+                Callback { stream: Some(stream), setup_url: self.setup_url.clone(), fail_page: self.fail_page.clone() },
             ))),
             Some(Err(e)) => {
-                page(&mut stream, PAGE_FAIL);
+                page(&mut stream, &self.fail_page);
                 Some(Err(e))
             }
             None => {
-                page(&mut stream, PAGE_FAIL);
+                page(&mut stream, &self.fail_page);
                 None
             }
         }
@@ -569,13 +585,25 @@ pub fn refresh(
 }
 
 /// RFC 7009: revoking the refresh token ends the grant. Best effort; the
-/// local sign-in is already gone when this runs.
-pub fn revoke(client: &Client, endpoint: &str, refresh_token: &str) -> Result<(), ApiError> {
-    let form = [
+/// local sign-in is already gone when this runs. `successor`: the refresh
+/// token of the sign-in that replaces it, so the service moves the old
+/// grant's open questions to the new one instead of stranding their answers.
+/// Without one it is a sign-out, and the service never moves them.
+pub fn revoke(
+    client: &Client,
+    endpoint: &str,
+    refresh_token: &str,
+    successor: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut form = vec![
         ("token", refresh_token),
         ("token_type_hint", "refresh_token"),
         ("client_id", CLIENT_ID),
     ];
+    match successor {
+        Some(successor) => form.push(("successor_token", successor)),
+        None => form.push(("reason", "logout")),
+    }
     client.post_form_empty(endpoint, &form)
 }
 
@@ -598,6 +626,7 @@ mod scope_tests {
             let callback = Callback {
                 stream: Some(server),
                 setup_url: Some("https://impeccable.style/app/-/setup?signed-in=cli".into()),
+                fail_page: fail_page("npx impeccable login"),
             };
             if signed_in { callback.signed_in() } else { drop(callback) }
             let mut got = String::new();
@@ -605,7 +634,7 @@ mod scope_tests {
             got
         };
         let failed = answer(false);
-        assert!(failed.starts_with("HTTP/1.1 200 OK") && failed.ends_with(PAGE_FAIL), "{failed}");
+        assert!(failed.starts_with("HTTP/1.1 200 OK") && failed.ends_with(&fail_page("npx impeccable login")), "{failed}");
         let done = answer(true);
         assert!(done.starts_with("HTTP/1.1 303 See Other\r\nlocation: https://impeccable.style/app/-/setup?signed-in=cli\r\n"), "{done}");
     }

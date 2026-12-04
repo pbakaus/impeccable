@@ -197,10 +197,13 @@ describe('live reference authoring contract', () => {
     }
   });
 
-  it('discloses the Apply subprocess route in the README', () => {
+  it('says Apply goes only to the chat agent, in the README and the contract', () => {
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8');
-    assert.match(readme, /--permission-mode bypassPermissions/);
-    assert.match(readme, /IMPECCABLE_LIVE_COPY_AGENT=chat/);
+    const contract = readFileSync(join(ROOT, 'docs/CLI-CONTRACT.md'), 'utf-8');
+    assert.match(readme, /never starts an agent CLI/);
+    for (const doc of [readme, contract]) {
+      assert.doesNotMatch(doc, /BYPASS_PERMISSIONS|COPY_AGENT_(MODEL|EFFORT)|codex exec|--permission-mode/);
+    }
   });
 });
 

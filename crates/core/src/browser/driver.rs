@@ -4,7 +4,7 @@
 //! of `collect_browser_findings`.)
 
 #![allow(unused_imports)]
-use super::dom::{tag_lower, Dom, ElId, Rect};
+use super::dom::{tag_lower, Dom, ElId, Rect, SelectorError};
 use super::element_checks::check_element_borders_dom;
 use super::{BrowserConfig, BrowserFinding, DisabledValue, FindingGroup};
 use crate::js_ext_a::JsMap;
@@ -29,7 +29,7 @@ pub fn scoped_ignore_active(dom: &dyn Dom, el: ElId, rule_id: &str) -> bool {
                 return true;
             }
         }
-        cur = dom.parent(c);
+        cur = super::dom::composed_parent(dom, c);
     }
     false
 }
@@ -1229,6 +1229,14 @@ fn pattern_finding_stands<'s>(
     if !matches.iter().any(|&el| computed_paint_applies(dom, el, selector, &f.id, &f.snippet)) {
         return None;
     }
+    // Repeating-gradient hatches on data marks (progress/meter fills, chart
+    // bars, legend swatches) or patterns repeated in a live legend/key swatch
+    // encode data rather than surface ornament (REN-2880).
+    if f.id == "repeating-stripes-gradient"
+        && matches.iter().all(|&el| live_stripe_is_data_mark_or_legend_pattern(dom, el))
+    {
+        return None;
+    }
     // A side bar from the style text stands at 2px on any element it
     // paints, and thinner on a rounded one; a band across the top or bottom
     // only on a card rounded away from it.
@@ -1327,6 +1335,112 @@ fn computed_paint_applies(dom: &dyn Dom, el: ElId, selector: &str, rule: &str, s
         Some(name) => pseudo(name),
         None => host(),
     })
+}
+
+fn token_in_ident(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let i = start + rel;
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let next_ok = i + nlen == bytes.len() || !bytes[i + nlen].is_ascii_alphanumeric();
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = i + 1;
+    }
+    false
+}
+
+fn live_el_is_data_mark_or_legend_container(dom: &dyn Dom, el: ElId) -> bool {
+    let tag = dom.tag_name(el).to_ascii_lowercase();
+    if matches!(tag.as_str(), "progress" | "meter") {
+        return true;
+    }
+    if let Some(role) = dom.attr(el, "role") {
+        let rl = role.trim().to_ascii_lowercase();
+        if matches!(rl.as_str(), "progressbar" | "meter" | "graphics-document") {
+            return true;
+        }
+        if rl == "img" && tag == "figure" {
+            return true;
+        }
+    }
+    if dom.attr(el, "aria-valuenow").is_some()
+        || dom.attr(el, "aria-valuemin").is_some()
+        || dom.attr(el, "aria-valuemax").is_some()
+    {
+        return true;
+    }
+    for attr in ["class", "id", "aria-label"] {
+        if let Some(v) = dom.attr(el, attr) {
+            let vl = v.to_ascii_lowercase();
+            if ["progressbar", "progress-bar", "progress-fill", "meter-bar", "meter-fill", "chart-bar", "chart-bars", "bar-chart", "legend", "swatch", "map-key", "chart-key"]
+                .iter()
+                .any(|tok| token_in_ident(&vl, tok))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn live_el_is_legend_swatch(dom: &dyn Dom, el: ElId) -> bool {
+    let r = dom.rect(el);
+    if !r.all_finite() || r.width <= 0.0 || r.height <= 0.0 || r.width > 64.0 || r.height > 64.0 {
+        return false;
+    }
+    let mut cur = Some(el);
+    for _ in 0..3 {
+        let Some(c) = cur else { break };
+        for attr in ["class", "id", "aria-label"] {
+            if let Some(v) = dom.attr(c, attr) {
+                let vl = v.to_ascii_lowercase();
+                if ["legend", "swatch", "map-key", "chart-key", "key"]
+                    .iter()
+                    .any(|tok| token_in_ident(&vl, tok))
+                {
+                    return true;
+                }
+            }
+        }
+        cur = dom.parent(c);
+    }
+    false
+}
+
+fn live_stripe_is_data_mark_or_legend_pattern(dom: &dyn Dom, el: ElId) -> bool {
+    let mut cur = Some(el);
+    for _ in 0..3 {
+        let Some(c) = cur else { break };
+        if live_el_is_data_mark_or_legend_container(dom, c) {
+            return true;
+        }
+        cur = dom.parent(c);
+    }
+    if live_el_is_legend_swatch(dom, el) {
+        return true;
+    }
+    // Pattern repeated in a live legend/key swatch sharing the same computed
+    // repeating-gradient `backgroundImage`.
+    let bg = dom.style(el, "backgroundImage").to_ascii_lowercase();
+    if bg.contains("repeating-") {
+        if let Ok(all) = dom.query_all(None, "*") {
+            for other in all {
+                if other == el {
+                    continue;
+                }
+                if live_el_is_legend_swatch(dom, other)
+                    && dom.style(other, "backgroundImage").to_ascii_lowercase() == bg
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// For each part of a selector list (split on commas outside quotes,
@@ -2504,37 +2618,57 @@ pub fn build_selector_segment(dom: &dyn Dom, el: ElId) -> String {
                 .join("."),
         );
     }
-    if let Some(parent) = dom.parent(el) {
-        match dom.query_all(Some(parent), &format!(":scope > {sel}")) {
-            Ok(matching) => {
-                if matching.len() > 1 {
-                    let tag_name = dom.tag_name(el);
-                    let same_type: Vec<ElId> = dom
-                        .children(parent)
-                        .into_iter()
-                        .filter(|c| dom.tag_name(*c) == tag_name)
-                        .collect();
-                    let idx = same_type.iter().position(|c| *c == el).map(|i| i as i64).unwrap_or(-1) + 1;
-                    sel.push_str(&format!(":nth-of-type({idx})"));
-                }
+    // A top-level node of a shadow tree has no parent; its siblings are the
+    // tree's other top-level nodes.
+    let (matching, siblings) = if let Some(parent) = dom.parent(el) {
+        (dom.query_all(Some(parent), &format!(":scope > {sel}")), dom.children(parent))
+    } else if let Some(host) = dom.shadow_host(el) {
+        let sibs = dom.shadow_children(host);
+        let matching = sibs.iter().try_fold(Vec::new(), |mut v, &s| {
+            if dom.matches(s, &sel)? {
+                v.push(s);
             }
-            Err(_) => {
-                let idx = dom
-                    .children(parent)
-                    .iter()
-                    .position(|c| *c == el)
-                    .map(|i| i as i64)
-                    .unwrap_or(-1)
-                    + 1;
-                sel = format!("{tag}:nth-child({idx})");
+            Ok(v)
+        });
+        (matching, sibs)
+    } else {
+        return sel;
+    };
+    match matching {
+        Ok(matching) => {
+            if matching.len() > 1 {
+                let tag_name = dom.tag_name(el);
+                let same_type: Vec<ElId> = siblings.into_iter().filter(|c| dom.tag_name(*c) == tag_name).collect();
+                let idx = same_type.iter().position(|c| *c == el).map(|i| i as i64).unwrap_or(-1) + 1;
+                sel.push_str(&format!(":nth-of-type({idx})"));
             }
+        }
+        Err(_) => {
+            let idx = siblings.iter().position(|c| *c == el).map(|i| i as i64).unwrap_or(-1) + 1;
+            sel = format!("{tag}:nth-child({idx})");
         }
     }
     sel
 }
 
-/// JS: index.mjs#generateSelector(el)
+/// JS: index.mjs#generateSelector(el). An element inside an open shadow tree
+/// gets the selector through each host, `host >>> inner` (Playwright-style),
+/// so a light-DOM twin is never picked in its place.
 pub fn generate_selector(dom: &dyn Dom, el: ElId) -> String {
+    if let Some(host) = super::dom::tree_host(dom, el) {
+        let inner = selector_in_tree(dom, el, &|s| super::dom::query_shadow_root(dom, host, s));
+        return format!("{} >>> {inner}", generate_selector(dom, host));
+    }
+    selector_in_tree(dom, el, &|s| dom.query_all(None, s))
+}
+
+/// The selector for `el` within its own tree; `query` lists what a selector
+/// matches in that tree.
+fn selector_in_tree(
+    dom: &dyn Dom,
+    el: ElId,
+    query: &dyn Fn(&str) -> Result<Vec<ElId>, SelectorError>,
+) -> String {
     let body = dom.body();
     let root = dom.document_element();
     if Some(el) == body {
@@ -2571,7 +2705,7 @@ pub fn generate_selector(dom: &dyn Dom, el: ElId) -> String {
             break;
         }
         let try_selector = parts.join(" > ");
-        if let Ok(matches) = dom.query_all(None, &try_selector) {
+        if let Ok(matches) = query(&try_selector) {
             if matches.len() == 1 && matches[0] == el {
                 return try_selector;
             }
@@ -2611,7 +2745,7 @@ pub fn visual_contrast_result_el(dom: &dyn Dom, result: &serde_json::Value) -> O
         return None;
     }
     let sel = js_string_or_empty(selector);
-    match dom.query_one(None, &sel) {
+    match super::dom::query_one_deep(dom, &sel) {
         Ok(Some(el)) => Some(el),
         _ => None,
     }
@@ -2985,7 +3119,7 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
     // Product mockups the page declares are not content (decision 1 of round
     // 13), and boxes labelled as a screenshot report as advisory (r13-t5).
     let mockups = super::hidden_mockup::HiddenMockups::scan(dom);
-    let all_elements = dom.query_all(None, "*").unwrap_or_default();
+    let all_elements = super::dom::elements_deep(dom);
     for &el in &all_elements {
         if !element_is_scanned(dom, el) {
             continue;
@@ -3092,13 +3226,14 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
         add_browser_findings(dom, &mut groups, el, findings);
 
         // Hero eyebrow: highlight the previous sibling instead.
-        let eyebrow: Vec<BrowserFinding> = hits(ec::check_element_hero_eyebrow_dom(dom, el))
-            .into_iter()
-            .filter(|f| rule_ok(&f.type_))
-            .collect();
+        let eyebrow: Vec<BrowserFinding> =
+            hits(ec::check_element_hero_eyebrow_dom_with_url(dom, el, config.page_url.as_deref()))
+                .into_iter()
+                .filter(|f| rule_ok(&f.type_))
+                .collect();
         if !eyebrow.is_empty() {
-            if let Some(prev) = dom.previous_element_sibling(el) {
-                add_browser_findings(dom, &mut groups, prev, eyebrow);
+            if let Some(target) = ec::hero_eyebrow_target_dom(dom, el) {
+                add_browser_findings(dom, &mut groups, target, eyebrow);
             }
         }
     }
@@ -3179,7 +3314,10 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
         check_browser_design_system_sources(dom, design_system.as_ref(), &mut design_seen),
     );
     page_pass(&mut groups, &mut page_level, pc::check_typography(dom));
-    el_pass(&mut groups, tc::check_kicker_above_heading_dom(dom, design_system.as_ref()));
+    el_pass(
+        &mut groups,
+        tc::check_kicker_above_heading_dom_with_url(dom, design_system.as_ref(), config.page_url.as_deref()),
+    );
     page_pass(&mut groups, &mut page_level, hits(tc::check_numbered_section_labels_dom(dom)));
     page_pass(&mut groups, &mut page_level, hits(tc::check_repeated_container_text_dom(dom)));
     page_pass(&mut groups, &mut page_level, hits(tc::check_em_dash_overuse_dom(dom)));
@@ -3663,6 +3801,50 @@ mod tests {
         };
         assert_eq!(run(true), vec!["dark-glow", "repeating-stripes-gradient"]);
         assert!(run(false).is_empty());
+    }
+
+    #[test]
+    fn repeating_stripes_exempts_live_data_marks_and_legend_swatches() {
+        let grad = "repeating-linear-gradient(135deg, rgba(0, 0, 0, 0) 0px, rgba(0, 0, 0, 0) 5px, rgba(125, 95, 12, 0.55) 5px, rgba(125, 95, 12, 0.55) 6px)";
+        let run = |with_role_progressbar: bool, with_legend_swatch: bool| -> Vec<String> {
+            let mut d = FakeDom::new();
+            let (html, body) = d.with_page();
+            d.set_rect(html, 0.0, 0.0, 1280.0, 2000.0);
+            d.set_rect(body, 0.0, 0.0, 1280.0, 2000.0);
+            d.el_mut(html).scroll_width = 1280.0;
+
+            let track = d.add(Some(body), "div");
+            d.set_rect(track, 20.0, 100.0, 300.0, 16.0);
+            if with_role_progressbar {
+                d.set_attr(track, "role", "progressbar");
+                d.set_attr(track, "aria-valuenow", "60");
+            }
+            let fill = d.add(Some(track), "div");
+            d.add_selector(fill, ".fill");
+            d.set_rect(fill, 20.0, 100.0, 180.0, 16.0);
+            d.set_styles(fill, &[("backgroundImage", grad), ("maskImage", "none")]);
+
+            if with_legend_swatch {
+                let legend = d.add(Some(body), "div");
+                d.set_attr(legend, "class", "map-key");
+                d.set_rect(legend, 20.0, 40.0, 200.0, 24.0);
+                let swatch = d.add(Some(legend), "span");
+                d.set_attr(swatch, "class", "swatch");
+                d.set_rect(swatch, 20.0, 40.0, 34.0, 22.0);
+                d.set_styles(swatch, &[("backgroundImage", grad), ("maskImage", "none")]);
+            }
+
+            d.html_for_patterns = "<html><head><style>.fill { background: #edcb5f repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px); }</style></head><body><div><div class=\"fill\"></div></div></body></html>".into();
+            scoped_html_pattern_findings(&d)
+                .into_iter()
+                .filter(|f| f.type_ == "repeating-stripes-gradient")
+                .map(|f| f.type_)
+                .collect()
+        };
+
+        assert_eq!(run(false, false), vec!["repeating-stripes-gradient"]);
+        assert!(run(true, false).is_empty());
+        assert!(run(false, true).is_empty());
     }
 
     /// Second review of #1042: a stripe rule for a visible element inside an
@@ -4285,6 +4467,40 @@ mod tests {
         };
         assert!(undersized_on(visible), "{:?}", out.groups);
         assert!(!undersized_on(collapsed), "{:?}", out.groups);
+    }
+
+    /// An element in an open shadow root is scanned, named through its host
+    /// (`host >>> inner`), and a host's ignore covers its shadow tree.
+    #[test]
+    fn shadow_root_elements_are_scanned_and_named_through_their_host() {
+        let mut d = FakeDom::new();
+        let (html, body) = d.with_page();
+        d.set_rect(html, 0.0, 0.0, 1280.0, 800.0);
+        d.set_rect(body, 0.0, 0.0, 1280.0, 800.0);
+        d.el_mut(html).scroll_width = 1280.0;
+        let host = d.add(Some(body), "topo-card");
+        let label = |d: &mut FakeDom, y: f64| {
+            let s = d.add_shadow_child(host, "span");
+            d.add_text(s, "Meta 12:00");
+            d.set_attr(s, "class", "lbl");
+            d.add_selector(s, "span.lbl");
+            d.set_style(s, "fontSize", "9px");
+            d.set_rect(s, 40.0, y, 60.0, 12.0);
+            d.el_mut(s).check_visibility = Some(true);
+            s
+        };
+        let (a, b) = (label(&mut d, 100.0), label(&mut d, 140.0));
+        assert_eq!(generate_selector(&d, a), "topo-card >>> span.lbl:nth-of-type(1)");
+        assert_eq!(generate_selector(&d, b), "topo-card >>> span.lbl:nth-of-type(2)");
+        let undersized = |d: &FakeDom, el: ElId| {
+            collect_browser_findings(d, &BrowserConfig::default())
+                .groups
+                .iter()
+                .any(|g| g.el == el && g.findings.iter().any(|f| f.type_ == "undersized-ui-text"))
+        };
+        assert!(undersized(&d, a) && undersized(&d, b));
+        d.set_attr(host, "data-impeccable-ignore", "undersized-ui-text");
+        assert!(!undersized(&d, a));
     }
 
     #[test]

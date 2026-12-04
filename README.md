@@ -5,8 +5,10 @@ The design vocabulary for your coding agent. Steer with `polish` and `bolder`, r
 From your project root:
 
 ```bash
-npx impeccable install
+npx impeccable login
 ```
+
+It installs the skills for your coding tools if they aren't there yet. `npx impeccable install` still works too.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 
@@ -69,7 +71,7 @@ On Codex, open `/skills` or type `$impeccable` instead of the slash command.
 
 Live mode edits a local checkout only; don't inject it into a deployed site or weaken a production CSP to make it work. Applying copy edits runs your `package.json`'s optional `impeccable:manual-edit-validate` script with your permissions, so review it before using live mode in an unfamiliar repo.
 
-Apply sends staged copy edits to your chat agent while a live session is polling. If none has polled in the last minute, it runs the `codex` CLI from your PATH instead (or `claude` when codex is missing), with approvals, permission checks, and sandboxing off (`--dangerously-bypass-approvals-and-sandbox` or `--permission-mode bypassPermissions`) and your environment inherited. Its prompt carries the staged edits, the edited elements' HTML and nearby text, the page URL, and candidate source paths. Set `IMPECCABLE_LIVE_COPY_AGENT=chat` in the environment that starts live mode to keep Apply in your chat session, or `off` to disable Apply. The server reads it once at startup.
+Apply sends staged copy edits only to the chat agent running live mode; it never starts an agent CLI on its own. If no live session is polling, Apply stops and asks you to start live mode in your chat. `IMPECCABLE_LIVE_COPY_AGENT=off` turns Apply off.
 
 ## Three ways to run the detector
 

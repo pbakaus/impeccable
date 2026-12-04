@@ -29,8 +29,10 @@ use regex::Regex;
 const STRAGGLER_TAGS: &[&str] = &["p", "li", "dd", "blockquote", "figcaption"];
 
 /// A last line wider than this share of the widest line is a long word that
-/// fills its line, not a hole under the block.
-const STRAGGLER_MAX_FILL: f64 = 0.3;
+/// fills its line, not a hole under the block. Raised from 0.3 to 0.4 so a
+/// single long word (e.g. "stylesheet." in a ~35-char card column) still flags
+/// while genuinely line-filling words (>40% of the measure) pass.
+const STRAGGLER_MAX_FILL: f64 = 0.4;
 
 /// A column that holds fewer characters a line than this sets one-word lines
 /// whatever the wrap does: a narrow card, a sidebar list item.
@@ -610,9 +612,32 @@ mod tests {
             "Every product page now ships with automatic internationalization",
             &[420.0, 230.0],
         );
-        assert!(ids(&d, long).is_empty(), "long last word");
+        assert!(ids(&d, long).is_empty(), "long last word (55% fill)");
+        let over_cap = block(
+            &mut d,
+            body,
+            "p",
+            "Every product page now ships with automatic internationalization",
+            &[420.0, 175.0],
+        );
+        assert!(ids(&d, over_cap).is_empty(), "over 40% fill (42%)");
         let narrow = block(&mut d, body, "li", "Settings and account preferences", &[150.0, 100.0, 30.0]);
         assert!(ids(&d, narrow).is_empty(), "narrow column");
+    }
+
+    /// REN-2880: a single longer word like "stylesheet." in a ~35-char card
+    /// column fills ~32% of the measure and still leaves a straggler hole
+    /// under the paragraph; up to 40% flags.
+    #[test]
+    fn long_single_word_straggler_up_to_forty_percent_flags() {
+        let mut d = FakeDom::new();
+        let (_h, body) = d.with_page();
+        let copy = "Themes flip in one CSS rule, never a second set of files or a second stylesheet.";
+        let p = block(&mut d, body, "p", copy, &[255.4, 248.0, 81.4]);
+        let hits = check_element_line_breaks_dom(&d, p);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].id, "straggler");
+        assert_eq!(hits[0].snippet, "\"stylesheet.\" alone on the last of 3 lines (32% of the measure)");
     }
 
     /// A `<br>` sets where the line ends: a sign-off, an address.

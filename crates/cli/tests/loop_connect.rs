@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 
 struct Box {
     root: PathBuf,
@@ -29,6 +29,8 @@ impl Box {
         fs::create_dir_all(root.join("bin")).unwrap();
         let mut env = HashMap::new();
         env.insert("HOME".into(), root.join("home").display().to_string());
+        // The binary refuses any agent configuration under the real home (its test guard).
+        env.insert("IMPECCABLE_TEST_REAL_HOME".into(), std::env::var("HOME").unwrap_or_default());
         env.insert(
             "IMPECCABLE_HOME".into(),
             root.join("home/.impeccable").display().to_string(),
@@ -182,6 +184,17 @@ fn connect_refuses_plainly_without_loop() {
 }
 
 #[test]
+fn the_binary_refuses_agent_configuration_under_the_real_home() {
+    // Catches (4 Dec): a test whose agent configuration resolves under the person's own home.
+    let mut b = Box::new("guard");
+    b.env.insert("IMPECCABLE_TEST_REAL_HOME".into(), b.home().display().to_string());
+    let out = b.run(&["loop", "connect", "--mcp-only"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("test guard"), "{}", text(&out));
+    assert!(!b.home().join(".claude.json").exists(), "nothing written");
+}
+
+#[test]
 fn mcp_only_connects_the_server_without_loop_and_writes_nothing_of_loops() {
     // Catches: a person without the Loop app had no command that gave their agents the MCP server.
     let b = Box::new("mcp-only");
@@ -223,7 +236,7 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
     // No agent signs in on its own: one CLI sign-in serves every agent's server.
-    assert!(said.contains("Sign in: run impeccable login.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
+    assert!(said.contains("Sign in: run `npx impeccable login`.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
 
     // The MCP server: the local one, for both agents, in their own files.
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -580,7 +593,7 @@ fn loops_staging_server_is_the_one_every_entry_names() {
     let staging = "https://api.staging.impeccable.style";
     assert_eq!(claude_entry(&b.home().join(".claude.json"))["env"]["IMPECCABLE_ACCOUNT_URL"], staging);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["agents"][0]["signIn"], format!("run IMPECCABLE_ACCOUNT_URL={staging} impeccable login."));
+    assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable login`."));
     // Status agrees: the entry is the one Loop's server needs.
     let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     assert_eq!(status["account"], staging);
@@ -1220,7 +1233,7 @@ exit 0
     let said = text(&b.run(&["loop", "connect", "--agent", "claude"]));
     assert!(
         said.contains("Claude Code: connected.")
-            && said.contains("Sign in: run impeccable login."),
+            && said.contains("Sign in: run `npx impeccable login`."),
         "{said}"
     );
     assert!(!said.contains("Codex"), "{said}");
@@ -1679,7 +1692,7 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         let out = b.run(&args);
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["agents"][0]["signIn"], "run impeccable login.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
         let read = |file: &str| -> serde_json::Value {
             serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
         };
@@ -1820,7 +1833,7 @@ fn copilot_connect_roundtrip_merges_and_gates_hooks() {
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["agents"][0]["then"], serde_json::json!([FOLLOW_UP]));
-        assert_eq!(report["agents"][0]["signIn"], "run impeccable login.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
         let mcp: serde_json::Value = serde_json::from_slice(&fs::read(root.join("mcp-config.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"], serde_json::json!({"other":{"url":"https://other"},"impeccable":{"type":"local","command":b.launcher(),"args":["mcp"],"env":{"IMPECCABLE_ACCOUNT_URL":ACCOUNT},"tools":["*"]}}));
         if wake {
@@ -1981,6 +1994,14 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
             let quoted = format!("'{}'", helper.display().to_string().replace('\'', "'\\''"));
             assert_eq!(command, format!("/usr/bin/xattr -p com.apple.quarantine {quoted} 2>/dev/null | /usr/bin/grep -Eq '^[0-9a-fA-F]{{2}}[0-389abAB][0-9a-fA-F];' || exec {quoted} opencode"));
             assert!(plugin.contains("spawn(\"/bin/sh\", [\"-c\", COMMAND + \" \" + kind]"));
+            // REN-2504: Loop's tools are loop.*, and needs_you.* stays callable until REN-2759: both register.
+            let start = plugin.find("/^impeccable_").unwrap() + 1;
+            let pattern = &plugin[start..start + plugin[start..].find("$/").unwrap() + 1];
+            let registers = regex::Regex::new(pattern).unwrap();
+            for tool in ["impeccable_loop_post", "impeccable_loop_answer", "impeccable_needs_you_post", "impeccable_needs_you_withdraw"] {
+                assert!(registers.is_match(tool), "{tool}");
+            }
+            assert!(!registers.is_match("impeccable_taste_get") && !registers.is_match("impeccable_loopy_post"));
         } else { assert!(!root.join("plugin").exists()); }
         let record: serde_json::Value = serde_json::from_slice(&fs::read(b.support().join("opencode-install.json")).unwrap()).unwrap();
         assert_eq!(record, serde_json::json!({"enabled":true,"harness":"opencode","executable":b.root.join("bin/opencode").display().to_string()}));

@@ -1,0 +1,529 @@
+name: release
+# One run and one approval releases engine, skill and CLI to beta (REN-2842).
+# Dispatch it on the release/… branch the cut produced; every job builds and
+# publishes that one commit. Stable promotion is a separate workflow (REN-2843).
+#
+#   gates -> build -> publish (environment `release`: Paul's one approval):
+#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums
+#
+# Every publishing step lives in the one `publish` job, so nothing publishes
+# without the `release` approval whatever secrets the repository holds, and
+# only an explicit dispatch with dry_run false reaches it. dry_run (the
+# default) runs the gates and builds for real and prints the publish plan.
+# Every step is wired. A real run needs the release environment, the Azure
+# credential, npm trusted publishing and the impeccable-release app (one setup
+# card for Paul); it refuses to publish until the environment exists.
+#
+# Runners come from repository variables, so a sandbox copy without Namespace
+# runners can prove the workflow on GitHub-hosted ones. Third-party actions are
+# pinned to commit SHAs.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, X.Y.Z (the skill and CLI version; from 4.14.0 the engine too)
+        required: true
+        type: string
+      engine_version:
+        description: Before 4.14.0 only, the engine version (two-version mode, said loudly in the gates)
+        required: false
+        type: string
+      ticket:
+        description: The REN ticket carrying Paul's release decision; pristine and the site name it in their bot PRs (decision-trace, REN-2151)
+        required: true
+        type: string
+      channel:
+        description: Every release goes to beta first
+        required: true
+        type: choice
+        default: beta
+        options: [beta]
+      dry_run:
+        description: Run the gates and build, then print the publish plan instead of publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the inputs and pin the commit
+        id: pin
+        env:
+          VERSION: ${{ inputs.version }}
+          ENGINE: ${{ inputs.engine_version }}
+          TICKET: ${{ inputs.ticket }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          [ -z "$ENGINE" ] || [[ "$ENGINE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::engine_version must be X.Y.Z"; exit 1; }
+          [[ "$TICKET" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must be a REN id, like REN-2897"; exit 1; }
+          # Anywhere but the real repository (a sandbox copy), only a dry run.
+          if [ "$DRY" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+            echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the pinned toolchain
+        run: rustup show
+      # The changelog lives in the private impeccable-site repo. Its entry merges
+      # and deploys before the release, so the gate reads the public page and
+      # this job needs no credentials.
+      # A failed download is not a failure here: the changelog gate then
+      # reports "no changelog found" with the other gates, so a dry run during
+      # a site outage still shows every other result.
+      - name: Fetch the published changelog
+        run: |
+          if ! curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html; then
+            rm -f changelog.html
+            echo "::warning::Could not fetch https://impeccable.style/changelog/; the changelog gate will report it."
+          fi
+      - name: Run every release gate
+        # A dry run reports failing gates without stopping, so the rest of the
+        # shape can still be proven; a real run stops here.
+        continue-on-error: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          ENGINE: ${{ inputs.engine_version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -uo pipefail
+          args=(--version "$VERSION" --channel "$CHANNEL" --changelog changelog.html --json)
+          [ -z "$ENGINE" ] || args+=(--engine-version "$ENGINE")
+          node scripts/release-gates.mjs "${args[@]}" > gates.json
+          status=$?
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("gates.json", "utf8"));
+            const rows = r.gates.map((g) => `| ${g.ok ? "pass" : "FAIL"} | ${g.id} | ${g.detail.replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
+            console.log([`## Release gates for ${r.version} (${r.channel})`, "", "| | gate | detail |", "|---|---|---|", ...rows].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gates
+          path: gates.json
+          if-no-files-found: ignore
+
+  build-engine:
+    needs: gates
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin, short: darwin-arm64 }
+          - { os: macos-15, target: x86_64-apple-darwin, short: darwin-x64 }
+          - { os: linux, target: x86_64-unknown-linux-musl, short: linux-x64 }
+          - { os: linux, target: aarch64-unknown-linux-musl, short: linux-arm64, cross: true }
+          - { os: windows, target: x86_64-pc-windows-msvc, short: windows-x64 }
+    runs-on: ${{ matrix.os == 'linux' && (vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable') || matrix.os == 'windows' && (vars.RELEASE_RUNNER_WINDOWS || 'namespace-profile-impeccable-windows') || matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show && rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: matrix.cross
+        run: cargo install cross --locked
+      - name: Build, locked
+        shell: bash
+        env: { IMPECCABLE_RELEASE_BUILD: "1" }
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked -p impeccable --target ${{ matrix.target }}
+      - name: The binary reports the engine version
+        if: ${{ !matrix.cross }}
+        shell: bash
+        env:
+          WANT: ${{ inputs.engine_version || inputs.version }}
+        run: |
+          set -e
+          got="$(target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }} engine-probe)"
+          [ "$got" = "impeccable-engine $WANT" ] || { echo "::error::engine-probe printed '$got', want 'impeccable-engine $WANT'"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Unsigned: Windows signing runs after the approval, in publish-engine.
+          name: ${{ matrix.short == 'windows-x64' && 'unsigned-windows-x64' || format('impeccable-{0}', matrix.short) }}
+          path: target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  build-skill:
+    needs: gates
+    runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Build the release output
+        run: bun run build:release
+      - name: Pack the npm shim
+        run: npm pack --pack-destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Unsigned: the bundle is signed after the approval, once the engine checksums are recorded.
+          name: skill-unsigned
+          path: |
+            dist/universal.zip
+            dist/impeccable-*.tgz
+          if-no-files-found: error
+      - name: The committed copies match the build
+        # As in gates: a dry run reports drift without stopping.
+        continue-on-error: ${{ inputs.dry_run }}
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::build:release changed committed files; the release branch's copies are not synced:"
+            git status --porcelain | head -40
+            exit 1
+          fi
+
+  # The dry-run path: the approval page's text and every publish step's plan,
+  # printed. It runs no publishing code and is the only path a dry run takes.
+  publish-plan:
+    needs: [gates, build-engine, build-skill]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: What the approval would release, and each publish step's plan
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dry run: approve ${VERSION} to beta"
+            echo
+            echo "- Commit: \`${SHA}\` on \`${GITHUB_REF_NAME}\`"
+            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
+            echo "- Gates and artifacts: ${RUN}"
+            echo
+            echo "### Publish plan"
+            echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
+            echo "2. publish-skill: build:release with the recorded checksums; sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
+            echo "3. pro: dispatch pristine engine-bump.yml rev=<engine-v${ENGINE} sha>; auto-merge only if the diff is exactly the pinned revision; wait for pristine main to pin it; cli-pro-release.yml engine=${ENGINE} staging, then production; require /cli/v1/manifest for all five targets"
+            echo "4. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
+            echo "5. checksums: commit ${ENGINE}'s recorded engine-checksums.txt to ${GITHUB_REF_NAME} (the promote PR brings it to main)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The real path, and the one approval: Paul approves this job's deployment
+  # to the `release` environment. Every publishing step lives in this one job,
+  # so nothing can publish without that approval whatever secrets the
+  # repository holds, and a dry run never reaches it. It runs on Windows
+  # because signing needs Windows, and each further job on a protected
+  # environment would ask for another approval.
+  #
+  # Rerun this job, not the workflow, after a failure: an engine release that
+  # already exists is reused (downloaded and verified), never re-signed or
+  # rebuilt, and published npm versions are skipped.
+  publish:
+    needs: [gates, build-engine, build-skill]
+    # Only an explicit dispatch with dry_run false: an empty input (another
+    # trigger added later) is never a real run.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' }}
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write # the engine-v tag and GitHub release
+      id-token: write # Azure signing and npm trusted publishing, both OIDC
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      SHA: ${{ needs.gates.outputs.sha }}
+      TICKET: ${{ inputs.ticket }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only pbakaus/impeccable publishes, and only from a protected environment
+        env:
+          # An environment variable set only on the real `release` environment,
+          # beside its required reviewer. GitHub creates a missing environment on
+          # first use with no protection; that one lacks this variable and stops here.
+          PROTECTED: ${{ vars.RELEASE_ENVIRONMENT_PROTECTED }}
+        run: |
+          [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
+          [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gates.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: npm supports trusted publishing
+        run: |
+          v="$(npm --version)"
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v" \
+            || { echo "::error::npm $v predates trusted publishing (11.5.1)"; exit 1; }
+
+      - name: Does engine-v${{ env.ENGINE }} already exist?
+        id: existing
+        run: |
+          if gh release view "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::engine-v${ENGINE} exists: reusing its published assets"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # publish-engine, first run: sign, lay out, release.
+      - if: steps.existing.outputs.release == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: impeccable-*
+          path: artifacts
+      - if: steps.existing.outputs.release == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows-x64
+          path: unsigned
+      - name: Azure login (OIDC)
+        if: steps.existing.outputs.release == 'false'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the Windows engine
+        if: steps.existing.outputs.release == 'false'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: impeccable-signing
+          certificate-profile-name: impeccable-windows
+          files: ${{ github.workspace }}\unsigned\impeccable.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Impeccable engine
+          description-url: https://impeccable.style
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
+      - name: Verify the Windows signature
+        if: steps.existing.outputs.release == 'false'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signature = Get-AuthenticodeSignature -LiteralPath 'unsigned/impeccable.exe'
+          if ($signature.Status -ne 'Valid') { throw "Invalid Windows signature: $($signature.Status) $($signature.StatusMessage)" }
+          $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          if ($publisher -cne 'Renaissance Geek, Inc.') { throw "Unexpected Windows publisher: $publisher" }
+          if ($null -eq $signature.TimeStamperCertificate) { throw 'The Windows signature has no timestamp.' }
+          New-Item -ItemType Directory -Force -Path artifacts/impeccable-windows-x64 | Out-Null
+          Copy-Item unsigned/impeccable.exe artifacts/impeccable-windows-x64/impeccable.exe
+      - name: Publish the engine-v${{ env.ENGINE }} release
+        if: steps.existing.outputs.release == 'false'
+        run: |
+          set -euo pipefail
+          node scripts/release-publish-engine.mjs layout --artifacts artifacts --out out
+          # gh creates a draft, uploads every asset, then publishes, and deletes
+          # the draft if a step fails, so the release is never public half-filled.
+          gh release create "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "impeccable engine engine-v${ENGINE}" \
+            --notes "Prebuilt impeccable engine binaries (engine-v${ENGINE}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
+            out/*
+
+      # publish-engine, rerun: the release exists, so continue from its bits.
+      - name: Reuse the published engine-v${{ env.ENGINE }} assets
+        if: steps.existing.outputs.release == 'true'
+        run: node scripts/release-publish-engine.mjs reuse --engine "$ENGINE" --out out
+
+      - name: Publish the platform packages (npm trusted publishing)
+        run: node scripts/release-publish-engine.mjs npm --engine "$ENGINE" --assets out
+      - name: Record and check the engine checksums
+        run: |
+          set -euo pipefail
+          [ "$(tr -d '[:space:]' < ENGINE_VERSION)" = "$ENGINE" ] || { echo "::error::ENGINE_VERSION is not ${ENGINE}"; exit 1; }
+          node scripts/release-publish-engine.mjs checksums --engine "$ENGINE"
+          # The file must now name this engine (a no-op would leave the last one).
+          grep -q "^${ENGINE} impeccable-" skill/scripts/engine-checksums.txt || { echo "::error::engine-checksums.txt does not name ${ENGINE}"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-checksums
+          path: skill/scripts/engine-checksums.txt
+          if-no-files-found: error
+
+      # publish-skill: the Linux-built bundle and npm package, with the recorded
+      # checksums patched in place (every other byte and mode as built), signed,
+      # released as prereleases, and the shim on npm's beta tag.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skill-unsigned
+          path: skill-dist
+      - name: Patch the engine checksums into the bundle and the npm package
+        run: |
+          set -euo pipefail
+          node scripts/release-publish-skill.mjs patch --checksums skill/scripts/engine-checksums.txt \
+            --zip skill-dist/universal.zip --tgz "skill-dist/impeccable-${VERSION}.tgz"
+      - name: Does skill-v${{ env.VERSION }} already exist?
+        id: skill
+        run: |
+          state="$(gh release view "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          echo "skill-v${VERSION}: ${state}"
+      # A draft holding a locally signed pair (the key stayed in 1Password):
+      # publish exactly what was signed, after checking it is this run's bundle.
+      - name: Verify the locally signed bundle
+        if: steps.skill.outputs.state == 'draft'
+        run: |
+          set -euo pipefail
+          mkdir -p signed
+          gh release download "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --dir signed --pattern universal.zip --pattern universal.zip.sig.json
+          node -e 'const f=require("fs"); process.exit(f.readFileSync(process.argv[1]).equals(f.readFileSync(process.argv[2])) ? 0 : 1)' signed/universal.zip skill-dist/universal.zip \
+            || { echo "::error::the draft's universal.zip is not this run's bundle"; exit 1; }
+          node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
+          # The draft's tag must be this run's commit, so the release's source is
+          # what built the download. An existing tag has to resolve to $SHA; a
+          # draft with no tag yet gets $SHA as its target when it is published.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${SHA}"; exit 1; }
+          fi
+      - name: Sign the bundle
+        if: steps.skill.outputs.state == 'none'
+        id: sign
+        env:
+          # Only if Paul moves the key into this environment (his decision);
+          # without it the job stops here for local signing.
+          SKILL_SIGNING_KEY: ${{ secrets.SKILL_SIGNING_KEY }}
+        run: |
+          set +e
+          node scripts/release-publish-skill.mjs sign --version "$VERSION" --zip skill-dist/universal.zip
+          code=$?
+          echo "needs_local=$([ "$code" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+      - name: Hand the bundle over for local signing
+        if: steps.sign.outputs.needs_local == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universal-zip-to-sign
+          path: skill-dist/universal.zip
+          if-no-files-found: error
+      - name: Stop for local signing
+        if: steps.sign.outputs.needs_local == 'true'
+        run: |
+          {
+            echo "## Sign ${VERSION} locally, then rerun this job"
+            echo
+            echo "1. Download the \`universal-zip-to-sign\` artifact from this run."
+            echo "2. \`node scripts/sign-bundle.mjs ${VERSION} universal.zip\` (1Password)."
+            echo "3. \`gh release create skill-v${VERSION} --draft --target ${SHA} universal.zip universal.zip.sig.json\`"
+            echo "4. Rerun this job: it checks the draft holds this run's bundle and a valid signature, then publishes."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::No signing key in the release environment; the summary lists the local signing steps."
+          exit 1
+      - name: Publish skill-v${{ env.VERSION }} as a prerelease
+        if: steps.skill.outputs.state != 'published'
+        run: |
+          set -euo pipefail
+          notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
+          if [ "${{ steps.skill.outputs.state }}" = draft ]; then
+            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
+          else
+            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Skill ${VERSION} (beta)" \
+              --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
+          fi
+      - name: Publish cli-v${{ env.VERSION }} as a prerelease
+        run: |
+          set -euo pipefail
+          if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists"; exit 0; fi
+          gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "CLI ${VERSION} (beta)" \
+            --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
+            --prerelease --latest=false
+      - name: Publish the npm shim to the beta tag
+        run: |
+          set -euo pipefail
+          if npm view "impeccable@${VERSION}" version > /dev/null 2>&1; then
+            echo "impeccable@${VERSION} is on npm"
+          else
+            npm publish "skill-dist/impeccable-${VERSION}.tgz" --access public --provenance --tag beta
+          fi
+          beta="$(npm view impeccable@beta version)"
+          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}"; exit 1; }
+          latest="$(npm view impeccable@latest version)"
+          [ "$latest" != "$VERSION" ] || { echo "::error::npm latest moved to ${VERSION}; a beta release must not move it"; exit 1; }
+
+      # pro (REN-2844): pristine pins the engine commit, then its Pro build is
+      # published to staging, then production, before the beta pointer moves.
+      # The cross-repository steps mint their own impeccable-release app tokens,
+      # one repository each, and renew them: an installation token lives an
+      # hour and these steps can wait longer (scripts/lib/app-token.mjs).
+      - name: Pin the engine in pristine and publish its Pro build
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set +e
+          node scripts/release-pro.mjs --engine "$ENGINE" --sha "$SHA" --ticket "$TICKET"
+          code=$?
+          if [ "$code" = 4 ]; then
+            {
+              echo "## Pro needs a person"
+              echo
+              echo "pristine's engine bump PR can't be merged by the run (see the error above): read it, merge it (or fix it), then rerun this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+
+      # beta-pointer: only after Pro, so nobody is offered a version whose Pro build 404s.
+      - name: Move the beta pointer
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          beta="$(npm view impeccable@beta version)"
+          [ "$beta" = "$VERSION" ] || { echo "::error::npm's beta tag names ${beta}, not ${VERSION}: the pointer and the npm tag move together"; exit 1; }
+          zip=skill-dist/universal.zip
+          [ -f signed/universal.zip ] && zip=signed/universal.zip
+          sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
+          node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
+
+      # checksums: onto the release branch, which merges only at promotion
+      # (REN-2843); main keeps the checksums for the engine it pins.
+      - name: Record the engine checksums on the release branch
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: node scripts/release-finish.mjs checksums --branch "$GITHUB_REF_NAME" --file skill/scripts/engine-checksums.txt
+      - name: Released to beta
+        run: |
+          {
+            echo "## ${VERSION} is on beta"
+            echo
+            echo "- Engine ${ENGINE}: engine-v${ENGINE}, the platform packages, and its Pro build (staging and production)"
+            echo "- skill-v${VERSION} and cli-v${VERSION} prereleases; impeccable@beta is ${VERSION}"
+            echo "- The beta pointer serves ${VERSION}; ${GITHUB_REF_NAME} carries the recorded checksums"
+            echo "- Stable moves only by promotion (REN-2843)"
+          } >> "$GITHUB_STEP_SUMMARY"

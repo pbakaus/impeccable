@@ -254,6 +254,65 @@ fn append_build_path_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str) {
     }
 }
 
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn read_polish_align_at(root: &str) -> Option<bool> {
+    let mut found: Option<bool> = None;
+    for name in ["config.json", "config.local.json"] {
+        if let Some(raw) = read_json(&jsp::join(&[root, ".impeccable", name])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                found = Some(v);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
+/// within a root `config.local.json` overrides `config.json`.
+fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
+    if let Some(raw) = env.get("IMPECCABLE_POLISH_ALIGN") {
+        if let Some(flag) = parse_bool_flag(raw) {
+            return flag;
+        }
+    }
+    let mut roots: Vec<String> = Vec::new();
+    for r in [if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &ctx.repo_root] {
+        if r.is_empty() {
+            continue;
+        }
+        let a = jsp::resolve(r, &[]);
+        if !roots.contains(&a) {
+            roots.push(a);
+        }
+    }
+    if let Some(v) = roots.iter().find_map(|root| read_polish_align_at(root)) {
+        return v;
+    }
+    let home = crate::util::homedir(env);
+    if !home.is_empty() {
+        if let Some(raw) = read_json(&jsp::join(&[&home, ".impeccable", "config.json"])) {
+            if let Some(v) = raw.get("polishAlign").and_then(|v| v.as_bool()) {
+                return v;
+            }
+        }
+    }
+    false
+}
+
+fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
+    if !is_native(ctx.platform.as_deref()) && polish_align_enabled(ctx, cwd, env) {
+        parts.push("INSTRUMENTS: measure align available; polish runs it.".to_string());
+    }
+}
+
 fn append_image_gen_directive(parts: &mut Parts, env: &Env, provider: &Provider) {
     if !env.get("OPENAI_API_KEY").map(|v| !v.is_empty()).unwrap_or(false) {
         return;
@@ -761,7 +820,16 @@ pub fn js_parse_int(s: &str) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
-fn fetch_latest_skill_version(env: &Env) -> Option<String> {
+/// What `/api/version` says for `channel`: the version (`channel::version_field`),
+/// whether it came from a real `beta` field rather than the fallback to `skills`,
+/// and `quiet`, the stable version promoted without a notice (REN-2843), if any.
+struct LatestSkill {
+    version: String,
+    via_beta: bool,
+    quiet: Option<String>,
+}
+
+fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Option<LatestSkill> {
     let host = env
         .get("IMPECCABLE_UPDATE_HOST")
         .filter(|v| !v.is_empty())
@@ -778,12 +846,31 @@ fn fetch_latest_skill_version(env: &Env) -> Option<String> {
     }
     let text = res.into_string().ok()?;
     let data: Value = serde_json::from_str(&text).ok()?;
-    data.get("skills").and_then(|v| v.as_str()).map(|s| s.to_string())
+    let version = crate::channel::version_field(&data, channel)?;
+    let via_beta = channel == crate::channel::Channel::Beta && data.get("beta").and_then(|v| v.as_str()) == Some(version.as_str());
+    let quiet = data.get("quiet").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string);
+    Some(LatestSkill { version, via_beta, quiet })
 }
 
-fn build_update_directive(local: &str, latest: &str) -> String {
+/// The beta channel's own update cache, beside the stable one: `update-check.json`
+/// becomes `update-check-beta.json`. Engines that predate channels share the stable
+/// file, so no key a beta install writes (check time, version, notified marks) can
+/// reach them, and none of theirs can stall or erase the beta install's.
+fn beta_cache_path(stable: &str) -> String {
+    match stable.strip_suffix(".json") {
+        Some(stem) => format!("{stem}-beta.json"),
+        None => format!("{stable}-beta"),
+    }
+}
+
+/// `cmd` is `npx impeccable update`, or `npx impeccable@beta update` when the
+/// version came from the beta pointer: npm's `latest` shim may carry an engine that
+/// predates channels, which would ignore the saved channel and fetch the stable
+/// bundle. The release that moves the beta pointer publishes the npm `beta` tag, so
+/// `@beta` is named only once a beta pointer exists.
+fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     format!(
-        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `npx impeccable update`.\" Do not run `npx impeccable update` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
+        "UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v{}, latest v{}). Mention it once, in this form: \"A newer Impeccable (v{}) is available. Update now? It runs `{cmd}`.\" Do not run `{cmd}` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.",
         local, latest, latest
     )
 }
@@ -813,21 +900,36 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telem
         return None;
     }
     let now = now_ms();
-    let cache_path = update_cache_path(env);
+    let channel = crate::channel::resolve(env);
+    let beta = channel == crate::channel::Channel::Beta;
+    let cache_path = if beta { beta_cache_path(&update_cache_path(env)) } else { update_cache_path(env) };
     let mut cache: Map<String, Value> = read_json(&cache_path).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let last_check = cache.get("lastCheck").and_then(|v| v.as_f64()).unwrap_or(0.0);
     if last_check == 0.0 || now - last_check > CHECK_INTERVAL_MS {
-        let latest = fetch_latest_skill_version(env);
+        let latest = fetch_latest_skill_version(env, channel);
         cache.insert("lastCheck".into(), Value::from(now as i64));
-        if let Some(l) = latest {
+        if let Some(LatestSkill { version: l, via_beta, quiet }) = latest {
             if !l.is_empty() {
                 cache.insert("latestVersion".into(), Value::String(l));
+                if beta {
+                    cache.insert("viaBeta".into(), Value::Bool(via_beta));
+                }
+                // Each answer replaces the last: a notifying promote has no `quiet`.
+                match quiet {
+                    Some(q) => cache.insert("quietVersion".into(), Value::String(q)),
+                    None => cache.remove("quietVersion"),
+                };
             }
         }
         write_update_cache(&cache_path, &cache);
     }
     let latest = cache.get("latestVersion").and_then(|v| v.as_str()).map(|s| s.to_string())?;
     if latest.is_empty() || compare_semver(&latest, &local) <= 0 {
+        return None;
+    }
+    // A quiet promotion: no notice for exactly that version, and no notified mark,
+    // so a later notifying promote of the same or a newer version still announces.
+    if cache.get("quietVersion").and_then(|v| v.as_str()) == Some(latest.as_str()) {
         return None;
     }
     let notified = cache.get("notifiedVersion").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -838,7 +940,9 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telem
     cache.insert("notifiedVersion".into(), Value::String(latest.clone()));
     cache.insert("notifiedAt".into(), Value::from(now as i64));
     write_update_cache(&cache_path, &cache);
-    Some(build_update_directive(&local, &latest))
+    let via_beta = beta && cache.get("viaBeta").and_then(|v| v.as_bool()) == Some(true);
+    let cmd = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
+    Some(build_update_directive(&local, &latest, cmd))
 }
 
 fn write_update_cache(path: &str, cache: &Map<String, Value>) {
@@ -982,6 +1086,7 @@ pub fn run_with_hook_repair(
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
+        append_instruments_directive(&mut parts, &ctx, &cwd, &env);
         append_autonomy_counter_directive(&mut parts);
         append_subagent_authorization_directive(&mut parts);
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -1010,6 +1115,7 @@ pub fn run_with_hook_repair(
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
+    append_instruments_directive(&mut parts, &ctx, &cwd, &env);
     append_autonomy_counter_directive(&mut parts);
     append_subagent_authorization_directive(&mut parts);
     if should_warn_missing_target(&ctx, target_provided, target_exists) {
@@ -2155,6 +2261,216 @@ mod update_check_tests {
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // A quiet promotion (REN-2843): /api/version names the quiet version, and the
+    // engine skips UPDATE_AVAILABLE for exactly that version without marking it
+    // notified. The next answer replaces the mark, so a notifying promote of the
+    // same version announces, and a pointer without the field is unchanged.
+    #[test]
+    fn a_quiet_version_is_not_announced_until_a_notifying_promote() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.14.0\n---\n").unwrap();
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        std::fs::write(tmp.join(".impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        let cache = tmp.join("update-check.json");
+        let boot = |host: &str| {
+            // Each call checks afresh, as a new day would.
+            let _ = std::fs::write(&cache, std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|mut v| {
+                v["lastCheck"] = Value::from(0);
+                v.to_string()
+            }).unwrap_or_else(|| "{}".to_string()));
+            let t = tmp.to_string_lossy().into_owned();
+            let env = Env::from([
+                ("HOME".to_string(), t.clone()),
+                ("USERPROFILE".to_string(), t.clone()),
+                ("IMPECCABLE_SKILL_DIR".to_string(), t),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), host.to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap() };
+
+        let quiet = version_server(r#"{"skills":"4.15.0","quiet":"4.15.0"}"#);
+        assert!(!boot(&quiet).contains("UPDATE_AVAILABLE"), "a quiet version is not announced");
+        assert_eq!(read()["quietVersion"], "4.15.0");
+        assert!(read().get("notifiedVersion").is_none(), "and not marked notified");
+
+        let loud = version_server(r#"{"skills":"4.15.0"}"#);
+        assert!(boot(&loud).contains("installed v4.14.0, latest v4.15.0"), "a notifying promote of it announces");
+        assert!(read().get("quietVersion").is_none(), "the field's absence clears the mark");
+
+        let _ = std::fs::remove_file(&cache);
+        let other = version_server(r#"{"skills":"4.16.0","quiet":"4.15.0"}"#);
+        assert!(boot(&other).contains("latest v4.16.0"), "quiet names one version, not the channel");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Serves `body` as `/api/version` to every request until the test ends.
+    fn version_server(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    // A stable install is never told about a beta and a beta install is. The beta
+    // install keeps its own cache file, so the stable file (shared with engines
+    // that predate channels) never holds a beta key, and the `@beta` command is
+    // named only when the version came from a real beta pointer.
+    #[test]
+    fn beta_channel_has_its_own_cache_and_stable_never_sees_a_beta() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-beta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.14.0\n---\n").unwrap();
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        std::fs::write(tmp.join(".impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+        let stable_cache = tmp.join("update-check.json");
+        let beta_cache = tmp.join("update-check-beta.json");
+        let boot = |channel: Option<&str>, host: &str| {
+            let t = tmp.to_string_lossy().into_owned();
+            let mut env = Env::from([
+                ("HOME".to_string(), t.clone()),
+                ("USERPROFILE".to_string(), t.clone()),
+                ("IMPECCABLE_SKILL_DIR".to_string(), t),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), stable_cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), host.to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            if let Some(c) = channel {
+                env.insert("IMPECCABLE_CHANNEL".to_string(), c.to_string());
+            }
+            let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let read = |p: &std::path::Path| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+
+        let host = version_server(r#"{"skills":"4.14.0","beta":"4.14.2"}"#);
+        assert!(!boot(None, &host).contains("UPDATE_AVAILABLE"), "stable is not told about a beta");
+        let out = boot(Some("beta"), &host);
+        assert!(out.contains("installed v4.14.0, latest v4.14.2"), "{out}");
+        // npm's latest shim may predate channels and fetch stable, so beta names the beta shim.
+        assert!(out.contains("It runs `npx impeccable@beta update`"), "{out}");
+        let stable = read(&stable_cache);
+        assert_eq!(stable["latestVersion"], "4.14.0");
+        assert!(stable.get("latestBeta").is_none() && stable.get("viaBeta").is_none(), "{stable}");
+        assert_eq!(read(&beta_cache)["latestVersion"], "4.14.2");
+        assert_eq!(read(&beta_cache)["viaBeta"], true);
+
+        // No beta pointer yet: beta falls back to stable and names the plain command.
+        std::fs::remove_file(&beta_cache).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.13.0\n---\n").unwrap();
+        let host = version_server(r#"{"skills":"4.14.0"}"#);
+        let out = boot(Some("beta"), &host);
+        assert!(out.contains("latest v4.14.0") && out.contains("It runs `npx impeccable update`"), "{out}");
+        assert_eq!(read(&beta_cache)["viaBeta"], false);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod instruments_flag_tests {
+    use super::*;
+
+    #[test]
+    fn polish_align_flag_prints_instruments_directive_for_env_and_config_on_web_only() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-polish-align-flag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        let project = repo.join("apps/web");
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(project.join(".impeccable")).unwrap();
+        std::fs::write(repo.join("package.json"), r#"{"workspaces":["apps/*"]}"#).unwrap();
+        std::fs::write(project.join("package.json"), r#"{"name":"web"}"#).unwrap();
+        let boot = |extra: &[(&str, &str)]| -> String {
+            let h = home.to_string_lossy().into_owned();
+            let mut env = Env::from([
+                ("HOME".to_string(), h.clone()),
+                ("USERPROFILE".to_string(), h),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            for (k, v) in extra {
+                env.insert((*k).to_string(), (*v).to_string());
+            }
+            let (mut io, cap) = impeccable_common::Io::captured("", repo.clone(), env);
+            assert_eq!(super::run(&["--target".to_string(), "apps/web".to_string()], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let has_line = |s: &str| s.contains("INSTRUMENTS: measure align available; polish runs it.");
+
+        // 1. Default off across separate home, repo, and child project dirs.
+        let base = boot(&[]);
+        assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
+        assert!(!base.contains("INSTRUMENTS:"));
+
+        // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let out = boot(&[("IMPECCABLE_POLISH_ALIGN", truthy)]);
+            assert!(has_line(&out), "expected INSTRUMENTS for env={truthy:?}: {out}");
+        }
+
+        // 3. Separate user config (~/.impeccable/config.json) enables it when repo & project are unset.
+        let home_cfg = home.join(".impeccable/config.json");
+        let repo_cfg = repo.join(".impeccable/config.json");
+        let proj_cfg = project.join(".impeccable/config.json");
+        let proj_local = project.join(".impeccable/config.local.json");
+        std::fs::write(&home_cfg, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "user-only config should enable INSTRUMENTS");
+
+        // 4. Repo config overrides user config; child project config overrides both.
+        std::fs::write(&repo_cfg, r#"{"polishAlign": false}"#).unwrap();
+        let out = boot(&[]);
+        assert!(!out.contains("INSTRUMENTS:"), "repo false should override user true: {out}");
+        std::fs::write(&repo_cfg, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "repo true should enable INSTRUMENTS");
+        std::fs::write(&proj_cfg, r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"), "project false should override repo/user true");
+
+        // 5. Project config.local.json overrides project config.json.
+        std::fs::write(&proj_local, r#"{"polishAlign": true}"#).unwrap();
+        assert!(has_line(&boot(&[])), "project config.local.json true should override project config.json false");
+
+        // 6. Env falsy spellings override config; unrecognized env falls back to config.
+        for falsy in ["0", "false", "FALSE", "no", "off"] {
+            assert!(
+                !boot(&[("IMPECCABLE_POLISH_ALIGN", falsy)]).contains("INSTRUMENTS:"),
+                "env={falsy:?} should override config true"
+            );
+        }
+        assert!(
+            has_line(&boot(&[("IMPECCABLE_POLISH_ALIGN", "maybe")])),
+            "unrecognized env spelling should fall back to config"
+        );
+        std::fs::remove_file(&proj_local).unwrap();
+
+        // 7. Native platform stays silent even with flag on.
+        std::fs::write(project.join("PRODUCT.md"), "# Native App\n\n## Platform\n\nios\n").unwrap();
+        assert!(!boot(&[("IMPECCABLE_POLISH_ALIGN", "1")]).contains("INSTRUMENTS:"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

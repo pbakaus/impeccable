@@ -113,7 +113,15 @@ describe('agent session', () => {
     'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 50 ? { nodeName: 'INPUT', attributes: ['type', 'password'] } : { nodeName: 'BUTTON', attributes: [] } }),
     'DOM.getBoxModel': () => ({ model: { border: [100, 200, 180, 200, 180, 240, 100, 240] } }),
     'Page.captureScreenshot': () => ({ data: btoa('still') }),
+    'Page.getLayoutMetrics': () => metrics,
   };
+  // The offscreen core and the agent's tab, as `browser_look align` and `view` reach them (service-worker.js): what
+  // each was asked, and what it answers (as each test says).
+  const core = { asked: [], answer: () => ({}) };
+  // Where the tab is scrolled and zoomed, as each test says.
+  let metrics = { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, cssVisualViewport: { offsetX: 0, offsetY: 0, scale: 1 } };
+  const page = { asked: [], answer: () => undefined };
+  let visibleCaptures = 0;
   globalThis.self = { location: { origin: 'chrome-extension://ext' } };
   globalThis.WebSocket = class { static OPEN = 1; close() {} };
   globalThis.createImageBitmap = async () => ({ close() {} });
@@ -125,7 +133,13 @@ describe('agent session', () => {
   globalThis.chrome = {
     runtime: {
       id: 'ext', lastError: undefined, onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
-      getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
+      getURL: (file) => `chrome-extension://ext/${file}`, getManifest: () => MANIFEST,
+      async sendMessage(msg) {
+        if (msg?.target !== 'impeccable-offscreen') return undefined;
+        if (msg.action === 'ping') return { ok: true, ready: true };
+        core.asked.push(msg);
+        return core.answer(msg);
+      },
       // Whether the side panel is open: as each test says.
       async getContexts({ contextTypes }) { return contextTypes.includes('SIDE_PANEL') ? panel.windows.map((windowId) => ({ contextType: 'SIDE_PANEL', windowId })) : []; },
       connectNative(name) {
@@ -148,19 +162,24 @@ describe('agent session', () => {
     },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } }, onChanged: event('storage-changed') },
     tabs: {
-      onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {}, async query({ active }) { return active ? [{ id: 3, windowId: 1 }] : []; },
+      onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async query({ active }) { return active ? [{ id: 3, windowId: 1 }] : []; },
+      async sendMessage(tabId, msg) { page.asked.push([tabId, msg]); return page.answer(msg); },
+      async captureVisibleTab() { visibleCaptures += 1; return 'data:image/png;base64,'; },
       async create() { tabs.created += 1; return { id: 11, windowId: 1 }; }, async get() { return { id: 11, windowId: 1, width: 800, height: 600, active: true, title: 'Issues' }; },
       async group() { return 5; }, async remove(id) { tabs.removed.push(id); }, async update() {},
     },
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
     windows: { async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; }, async getLastFocused() { return { id: 7 }; } },
     sidePanel: { async open({ windowId }) { panel.opened.push(windowId); }, async close({ windowId }) { panel.closed.push(windowId); }, async setPanelBehavior() {}, async setOptions() {} },
+    offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
     scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
     declarativeNetRequest: { rules: [], async getSessionRules() { return this.rules; }, async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((r) => !removeRuleIds.includes(r.id)), ...addRules]; } },
   };
   const loaded = (async () => {
     await import('../extension/walks/worker.js');
+    // The detector's worker beside it, as Chrome's background loads both (chrome-worker.js): the agent's align and view.
+    await import('../extension/background/service-worker.js');
     const store = await import('../extension/walks/store.js');
     await store.ready;
     return { ...store, driver: await import('../extension/walks/driver.js') };
@@ -248,6 +267,105 @@ describe('agent session', () => {
     const result = await call('browser_look', { kind: 'screenshot' });
     assert.equal(result.content[0].type, 'image');
     assert.equal(result.content[0].mimeType, 'image/jpeg');
+  });
+
+  it('measures alignment on its own tab, as compact JSON: twenty findings at most, then counts', async () => {
+    const finding = (n, check) => ({
+      instrument: 'align', check, severity: 'warn', summary: `Move .b${n} 2px left`, group: `g${n}`, why: 'stacked with two others',
+      measure: { value: -2, unit: 'px', window: [0.5, 4] }, fix: { selector: `.b${n}`, px: 2, direction: 'left' },
+      crop: { rect: { x: 0, y: 0, w: 300, h: 160 }, scale: 2 }, marks: [{ x: 1 }],
+      subject: { selector: `.b${n}`, label: 'Plans', kind: 'text', rect: { x: 102, y: 120, w: 220, h: 40 }, at: 102, measured_by: 'glyph ink' },
+      anchor: { selector: '.a', label: 'Pricing', kind: 'text', rect: { x: 100, y: 60, w: 220, h: 40 }, at: 100, measured_by: 'glyph ink' },
+    });
+    const findings = [...Array.from({ length: 22 }, (_, n) => finding(n, 'align.left')), finding(22, 'align.top'), finding(23, 'align.top')];
+    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, instrument: 'align', target: {}, devicePixelRatio: 2, findings, stats: { considered: [] } } } : undefined);
+    const at = page.asked.length;
+    const result = await call('browser_look', { kind: 'align' });
+    assert.equal(result.isError, undefined, said(result));
+    assert.deepEqual(page.asked.slice(at).map(([tab, msg]) => [tab, msg.action]), [[11, 'align']], 'the agent’s tab, no other');
+    const answer = JSON.parse(said(result));
+    assert.equal(answer.findings.length, 20);
+    assert.deepEqual(answer.more, { 'align.left': 2, 'align.top': 2 });
+    assert.deepEqual(answer.findings[0], {
+      check: 'align.left', summary: 'Move .b0 2px left', fix: { px: 2, direction: 'left' },
+      subject: { selector: '.b0', label: 'Plans' }, anchor: { selector: '.a', label: 'Pricing' }, why: 'stacked with two others',
+    });
+    assert.ok(said(result).length < 4500, `compact: ${said(result).length} chars`);
+  });
+
+  it('measures nothing on a page it can’t check, as it pictures nothing there', async () => {
+    const { driver } = await loaded;
+    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, findings: [] } } : undefined);
+    const at = page.asked.length;
+    driver.walk.lost = true;
+    try {
+      for (const args of [{ kind: 'screenshot' }, { kind: 'align' }, { kind: 'view', view: 'boxes' }]) {
+        assert.equal((await call('browser_look', args)).isError, true, args.kind);
+      }
+    } finally {
+      driver.walk.lost = false;
+    }
+    assert.deepEqual(page.asked.slice(at), [], 'the tab was not asked');
+    page.answer = () => undefined;
+  });
+
+  it('keeps the align answer small whatever the page names its elements', async () => {
+    const { alignAnswer } = await import('../extension/walks/agent.js');
+    const long = `.${'x'.repeat(1_000_000)}`;
+    const f = { check: 'align.left', summary: `Move ${long} 2px left`, why: 'stacked', fix: { px: 2, direction: 'left' }, subject: { selector: long, label: long }, anchor: { selector: long, label: 'Pricing' } };
+    const answer = alignAnswer({ schema: 1, findings: Array.from({ length: 30 }, () => f) });
+    assert.ok(JSON.stringify(answer).length < 9_000, `${JSON.stringify(answer).length} chars`);
+    // A selector is never cut: one too long to show is counted, not shown broken.
+    assert.ok(answer.findings.every((x) => !x.subject.selector.includes('…') && !x.anchor.selector.includes('…')));
+    const ok = { ...f, subject: { selector: '.b', label: 'Plans' }, anchor: { selector: '.a', label: 'Pricing' } };
+    assert.deepEqual(alignAnswer({ schema: 1, findings: [f, ok] }).findings.map((x) => x.subject.selector), ['.b']);
+    assert.equal(answer.findings.length + answer.more['align.left'], 30, 'every finding shown or counted');
+  });
+
+  // Edge 2 of the approved design (Loop answer 01a234ac): a page past the capture's caps is a plain refusal.
+  it('refuses plainly a page it couldn’t capture', async () => {
+    for (const error of ['page has more than 30000 elements', 'snapshot is 50331649 bytes (limit 50331648)']) {
+      page.answer = (msg) => (msg.action === 'align' || msg.action === 'layout' ? { error } : undefined);
+      for (const args of [{ kind: 'align' }, { kind: 'view', view: 'boxes' }]) {
+        const result = await call('browser_look', args);
+        assert.deepEqual([result.isError, said(result)], [true, 'Couldn’t measure this page.'], `${args.kind}: ${error}`);
+      }
+    }
+    page.answer = () => undefined;
+  });
+
+  it('draws a view over its own covered screenshot, never Chrome’s capture of the tab in front', async () => {
+    core.answer = (msg) => (msg.action === 'view' ? { data: btoa('drawn'), width: 800, height: 600 } : {});
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 0, w: 800, h: 600 } } : undefined);
+    for (const view of ['squint', 'notan', 'weight', 'guides', 'boxes', 'gaps']) {
+      const [shots, asked, tabAsked] = [sent.filter((m) => m === 'Page.captureScreenshot').length, core.asked.length, page.asked.length];
+      const result = await call('browser_look', { kind: 'view', view });
+      assert.deepEqual(result.content, [{ type: 'image', data: btoa('drawn'), mimeType: 'image/jpeg' }], view);
+      assert.equal(sent.filter((m) => m === 'Page.captureScreenshot').length, shots + 1, `${view}: the agent’s own screenshot`);
+      const [drawing] = core.asked.slice(asked);
+      assert.deepEqual([drawing.action, drawing.kind, drawing.dataUrl], ['view', view, `data:image/png;base64,${btoa('still')}`]);
+      // A layout view draws over the capture its own tab parked, under the id the core is asked for.
+      const parked = page.asked.slice(tabAsked).filter(([, msg]) => msg.action === 'layout');
+      if (['guides', 'boxes', 'gaps'].includes(view)) assert.deepEqual(parked.map(([tab, msg]) => [tab, msg.id]), [[11, drawing.id]]);
+      else assert.deepEqual([parked.length, drawing.id], [0, null]);
+    }
+    assert.equal(visibleCaptures, 0);
+    // Gray and mirror stay the CLI's alone (REN-2750).
+    for (const view of ['gray', 'mirror', 'guides-hairlines']) assert.equal((await call('browser_look', { kind: 'view', view })).isError, true, view);
+    // The page scrolled between the picture and its capture: no drawing of one over the other.
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 120, w: 800, h: 600 } } : undefined);
+    const moved = await call('browser_look', { kind: 'view', view: 'guides' });
+    assert.deepEqual([moved.isError, said(moved)], [true, 'The page moved while it was measured. Look again once it is still.']);
+    // Pinch-zoomed: a layout view can't place its marks; a pixel view still draws the picture.
+    page.answer = (msg) => (msg.action === 'layout' ? { ok: true, at: { x: 0, y: 0, w: 800, h: 600 } } : undefined);
+    const plain = metrics;
+    metrics = { ...plain, cssVisualViewport: { offsetX: 40, offsetY: 0, scale: 2 } };
+    const zoomed = await call('browser_look', { kind: 'view', view: 'boxes' });
+    assert.deepEqual([zoomed.isError, said(zoomed)], [true, 'The page is zoomed in. Views need it at its own size.']);
+    assert.equal((await call('browser_look', { kind: 'view', view: 'squint' })).isError, undefined);
+    metrics = plain;
+    core.answer = () => ({});
+    page.answer = () => undefined;
   });
 
   it('asks again for another site, and goes there once allowed for this session alone', async () => {
@@ -423,5 +541,58 @@ describe('agent session', () => {
     await driver.ops.open({ url: 'http://localhost:3000/', name: 'Mira', agent: true });
     assert.equal(driver.walk.agent, false);
     await driver.ops.close();
+  });
+});
+
+// Edge 3 of the approved design (Loop answer 01a234ac): align places a small icon by the pixels already drawn on the
+// page (16-instrument-facts.js `opaque`). A cross-origin image taints the canvas and the browser refuses the read: the
+// icon is placed by its box instead, and nothing is fetched or loaded to read it another way.
+describe('align on a cross-origin icon', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const source = readFileSync(path.join(ROOT, 'browser-bundle/16-instrument-facts.js'), 'utf8');
+  /** The instrument facts of a page holding one 32 px icon, its canvas tainted or not; and what was loaded. */
+  function factsOf(tainted) {
+    const loaded = [];
+    const canvas = () => ({
+      width: 0, height: 0,
+      getContext: () => ({
+        font: '', measureText: () => ({}),
+        drawImage() {},
+        // As Chrome does: drawing a cross-origin image works, reading it back throws.
+        getImageData(x, y, w, h) {
+          if (tainted) throw Object.assign(new Error('The canvas has been tainted by cross-origin data.'), { name: 'SecurityError' });
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let py = 32; py < 96; py++) for (let px = 32; px < 96; px++) data[(py * w + px) * 4 + 3] = 255;
+          return { data };
+        },
+      }),
+    });
+    const icon = {
+      isConnected: true, tagName: 'IMG', parentElement: null, children: [], complete: true, naturalWidth: 32, naturalHeight: 32,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      set src(v) { loaded.push(['src', v]); }, set crossOrigin(v) { loaded.push(['crossOrigin', v]); },
+    };
+    const context = {
+      __impeccableSnapshot: {},
+      document: { body: {}, createElement: (tag) => (tag === 'canvas' ? canvas() : loaded.push(['element', tag])), createTreeWalker: () => ({ nextNode: () => null }) },
+      NodeFilter: { SHOW_TEXT: 4 },
+      getComputedStyle: () => ({ display: 'inline', objectFit: 'fill', textAlign: 'left' }),
+      window: { devicePixelRatio: 1 },
+      Image: function Image() { loaded.push(['Image']); },
+      fetch: (url) => { loaded.push(['fetch', url]); return Promise.reject(new Error('no')); },
+      XMLHttpRequest: function XMLHttpRequest() { loaded.push(['XMLHttpRequest']); },
+      createImageBitmap: () => { loaded.push(['createImageBitmap']); return Promise.reject(new Error('no')); },
+    };
+    runInNewContext(source, context);
+    const facts = context.__impeccableSnapshot.instrumentFacts({ elements: [null, icon] });
+    return { drawn: JSON.parse(JSON.stringify(facts.drawn)), loaded };
+  }
+
+  it('reads a same-origin icon’s drawn pixels, and refuses a cross-origin one’s, loading nothing either way', () => {
+    const same = factsOf(false);
+    assert.deepEqual(same.drawn.map(([id, d]) => [id, d.how, d.rect.left, d.rect.right]), [[1, 'opaque pixels', 18, 34]]);
+    const cross = factsOf(true);
+    assert.deepEqual(cross.drawn.map(([id, d]) => [id, d.how, d.rect.left, d.rect.right]), [[1, 'content box', 10, 42]]);
+    assert.deepEqual([...same.loaded, ...cross.loaded], []);
   });
 });

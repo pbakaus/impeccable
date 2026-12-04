@@ -1,0 +1,104 @@
+//! Every sign-in failure ends with the command that fixes it (REN-2669),
+//! spelled the way this run was started: the skill's launcher path when it
+//! exported `IMPECCABLE_SELF`, else `npx impeccable`, which works with or
+//! without a global install.
+
+use std::collections::HashMap;
+
+/// `<self> login`, the command a sign-in failure names.
+pub fn login_command(env: &HashMap<String, String>) -> String {
+    let own = env
+        .get("IMPECCABLE_SELF")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
+        .unwrap_or_else(|| "npx impeccable".to_string());
+    format!("{own} login")
+}
+
+/// ` Run \`<self> login\`.`: the closing words of a sign-in failure line.
+pub fn run_login(env: &HashMap<String, String>) -> String {
+    format!("Run `{}`.", login_command(env))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::SessionError;
+    use impeccable_common::Io;
+
+    const SELF: &str = "/p/.claude/skills/impeccable/scripts/impeccable";
+
+    fn env(dir: &std::path::Path, own: Option<&str>) -> HashMap<String, String> {
+        let mut env: HashMap<String, String> = [
+            ("IMPECCABLE_HOME".to_string(), dir.to_string_lossy().into_owned()),
+            ("IMPECCABLE_CREDENTIAL_STORE".to_string(), "file".to_string()),
+        ]
+        .into();
+        if let Some(own) = own {
+            env.insert("IMPECCABLE_SELF".into(), own.into());
+        }
+        env
+    }
+
+    #[test]
+    fn the_command_is_spelled_as_this_run_was_started() {
+        let dir = std::env::temp_dir();
+        assert_eq!(login_command(&env(&dir, Some(SELF))), format!("{SELF} login"));
+        assert_eq!(login_command(&env(&dir, None)), "npx impeccable login");
+        assert_eq!(login_command(&env(&dir, Some("  "))), "npx impeccable login");
+        assert_eq!(login_command(&env(&dir, Some("npx impeccable"))), "npx impeccable login");
+    }
+
+    // Catches (review, Greptile): a launcher under a folder with a space,
+    // printed unquoted, so the pasted command runs the wrong path.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_path_with_a_space_is_quoted_for_the_shell() {
+        let dir = std::env::temp_dir().join(format!("impeccable-next-step-space-{}", std::process::id()));
+        let launcher = dir.join("My Project/impeccable");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "").unwrap();
+        let raw = launcher.to_string_lossy().into_owned();
+        assert_eq!(login_command(&env(&dir, Some(&raw))), format!("'{raw}' login"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches a sign-in failure that leaves the person guessing what to run,
+    // or names a spelling this run can't use.
+    #[test]
+    fn every_sign_in_failure_ends_with_the_command() {
+        let dir = std::env::temp_dir().join(format!("impeccable-next-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = env(&dir, Some(SELF));
+        let end = format!("`{SELF} login`.");
+
+        let (mut io, cap) = Io::captured("", dir.clone(), env.clone());
+        assert_eq!(crate::run_whoami(&[], &mut io), 1);
+        let whoami = String::from_utf8_lossy(&cap.stderr.borrow()).trim_end().to_string();
+
+        let insufficient = SessionError::Api(crate::http::ApiError::Status {
+            status: 403,
+            code: Some("insufficient_scope".into()),
+        });
+        let lines = [
+            ("login", crate::sign_in_failed(&env, "the sign-in was cancelled")),
+            ("whoami", whoami),
+            ("world signed out", crate::world::failure("w", &SessionError::NotSignedIn, &env)),
+            ("world expired", crate::world::failure("w", &SessionError::Expired, &env)),
+            ("world scope", crate::world::failure("w", &insufficient, &env)),
+            ("taste", crate::taste::login_needed(&env)),
+            ("journeys signed out", crate::journeys::signed_out(&env)),
+            ("journeys expired", crate::journeys::expired(&env)),
+            ("journeys unreadable", crate::journeys::unreadable(&env, "permission denied")),
+        ];
+        for (what, line) in lines {
+            assert!(line.trim_end().ends_with(&end), "{what}: {line:?}");
+        }
+        // The browser page names it too: that tab is where the person looks.
+        let page = crate::oauth::fail_page(&login_command(&env));
+        assert!(page.ends_with(&format!("<code>{SELF} login</code>")), "{page}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

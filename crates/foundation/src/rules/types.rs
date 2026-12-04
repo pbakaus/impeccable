@@ -413,7 +413,19 @@ pub struct HeroEyebrowOpts {
     /// alone does not make it tracked caps. `false` is the JS contract.
     #[serde(default)]
     pub sibling_holds_time: bool,
+    /// Whether the sibling renders as a non-interactive pill chip carrying a
+    /// leading decorative icon or status dot (REN-2693: sentence-case pills
+    /// such as Tailwind `text-xs font-medium rounded-full` with a sparkle SVG
+    /// or dot directly above a hero `h1`). `false` keeps the frozen JS vector
+    /// contract unchanged.
+    #[serde(default)]
+    pub sibling_is_icon_pill: bool,
 }
+
+/// The minimum `h1` font size (in px) for the sentence-case icon-pill hero
+/// eyebrow signature (REN-2693). Modern hero headlines frequently sit at
+/// 36–42px on desktop and 32px on mobile (e.g. critique-bench `h45` at 42px).
+pub const HERO_PILL_MIN_HEADING_PX: f64 = 32.0;
 
 /// The fixed tracking floor of the hero eyebrow's tracked-caps signature.
 pub const HERO_EYEBROW_TRACKING_PX: f64 = 1.6;

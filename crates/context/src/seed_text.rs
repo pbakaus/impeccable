@@ -84,6 +84,10 @@ pub const REROLL_DERIVE_TEXT: &str = " Derive\n  genuinely new grounded candidat
 // new-work.md stays the source of truth; change the two together.
 pub const PRESENTATION_HEADER: &str = "PRESENTATION (the decision round, condensed from new-work.md; follow it even when your read of that file came back cut):";
 
+// The ask step (new-work.md step 2), printed on a first roll because a run that
+// rolls first or reads new-work.md cut short otherwise never asks (REN-2754).
+pub const PRESENT_ASK_FIRST: &str = "- Ask first: unless the user already answered this surface's questions in this session, ask them two or three product questions before you present this hand, through the structured question tool in one call (in chat, then wait for the answers, when there is none); new-work.md step 2 names them per mode. PRODUCT.md does not answer them.";
+
 pub const PRESENT_FIRST: &str = "- Present this hand on the decision page: write the options payload (`@@SQ@@ --schema` prints its shape), run `@@SQ@@ --start --payload <file>`, and open the URL it prints for the user.";
 
 pub const PRESENT_REROLL: &str = "- Re-roll round: while the page is open on a key, deliver this hand to it with `@@SQ@@ --update --key <same key> --payload <file>` and never --start a second server. A re-roll made before any page opened starts one with `@@SQ@@ --start --payload <file>`; a round already on the structured-tool fallback stays there.";

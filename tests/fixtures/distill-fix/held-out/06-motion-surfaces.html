@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Held-out Motion & Surfaces</title>
+  <style>
+    body { margin: 0; padding: 32px; font-family: Georgia, serif; background: #0f172a; color: #f8fafc; }
+    .hero-wrap {
+      padding: 36px; background-color: #0f172a;
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    .crushed-h1 { font-size: 46px; letter-spacing: -0.11em; margin: 0 0 12px; }
+    .stripe-callout {
+      padding: 20px; background-color: #1e293b;
+      background-image: repeating-linear-gradient(45deg, rgba(56,189,248,0.16) 0 10px, transparent 10px 20px);
+      transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .promo-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: #38bdf8; animation: pulse 2s infinite; }
+    .online-indicator { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: #22c55e; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    .cad-viewport {
+      width: 360px; height: 180px; background-color: #0b1120;
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .sync-progress { width: 220px; height: 10px; background-image: repeating-linear-gradient(45deg, #60a5fa 0 6px, #2563eb 6px 12px); }
+  </style>
+</head>
+<body>
+  <section class="hero-wrap">
+    <h1 class="crushed-h1">Vector Indexing Engine</h1>
+    <p><span class="promo-dot"></span> Now available in twelve regions.</p>
+  </section>
+  <section class="stripe-callout">
+    <h2>Low-latency recall</h2>
+    <p>Consistent query budgets at billion-vector scale.</p>
+  </section>
+  <div role="status"><span class="online-indicator"></span> Connected to primary replica</div>
+  <div class="cad-viewport" role="application" aria-label="Grid canvas"></div>
+  <div class="sync-progress" role="progressbar" aria-valuenow="40"></div>
+</body>
+</html>

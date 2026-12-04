@@ -87,6 +87,7 @@ async function main() {
 async function runCommand(command, suiteName) {
   const runId = makeRunId(REPO_ROOT);
   const env = {
+    IMPECCABLE_MAX_CONCURRENT_BROWSERS: '2',
     ...process.env,
     [RUN_ID_ENV]: runId,
     // The hash is what matching uses; the path rides along for a human reading

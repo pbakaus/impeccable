@@ -14,12 +14,6 @@ use crate::hook_lib::{
 const FIELD: &str = "stopBaseline";
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_FINDINGS: usize = 256;
-pub const UNKNOWN_NOTE: &str = "Findings marked attribution unknown may predate this session; do not treat them as regressions or broaden the task to chase them.";
-pub const COMPACT_UNKNOWN_NOTE: &str = "Unknown findings may predate this session; keep them out of scope.";
-
-fn independent(finding: &Finding) -> bool {
-    !finding.antipattern.starts_with("design-system-")
-}
 
 // Exclude line numbers so an unrelated insertion/deletion does not make old
 // debt new. Preserve multiplicity so adding an identical occurrence is new.
@@ -31,7 +25,7 @@ fn key(finding: &Finding) -> String {
 
 fn counts(findings: &[Finding]) -> Map<String, Value> {
     let mut counts = Map::new();
-    for finding in findings.iter().filter(|f| independent(f)) {
+    for finding in findings {
         let key = key(finding);
         let count = counts.get(&key).and_then(Value::as_u64).unwrap_or(0);
         counts.insert(key, Value::from(count + 1));
@@ -68,8 +62,8 @@ fn baseline(cache: &Cache, session: &str, file: &str) -> Option<Map<String, Valu
 }
 
 /// Called before the first primary edit is recorded. An entry without a
-/// baseline (old cache, co-scan, incomplete payload) must stay unknown rather
-/// than adopting a later, already-edited file as its starting point.
+/// baseline (old cache, co-scan, incomplete payload) leaves `stopBaseline`
+/// absent rather than adopting a later, already-edited file as its starting point.
 pub fn capture(
     rt: &Runtime,
     event: &Map<String, Value>,
@@ -77,6 +71,7 @@ pub fn capture(
     session: &str,
     file: &str,
     html: bool,
+    scan: &HookScanOptions,
 ) {
     if html || session.is_empty() || session == "unknown" || entry(cache, session, file).is_some() {
         return;
@@ -162,7 +157,7 @@ pub fn capture(
     if std::fs::read_to_string(file).ok().as_deref() != Some(expected.as_str()) {
         return;
     }
-    let findings = detector_detect_text(original, file, &HookScanOptions { rule_pack: rt.rule_pack, ..HookScanOptions::default() });
+    let findings = detector_detect_text(original, file, scan);
     if findings.len() > MAX_FINDINGS {
         return;
     }
@@ -204,7 +199,6 @@ pub struct Classified {
     pub kept: Vec<usize>,
     pub pre_existing: usize,
     pub new: usize,
-    pub unknown: usize,
 }
 
 pub fn classify(
@@ -220,9 +214,8 @@ pub fn classify(
         baseline(cache, session, file)
     };
     let mut result = Classified::default();
-    for (index, mut finding) in findings.into_iter().enumerate() {
-        let known = baseline.as_mut().filter(|_| independent(&finding));
-        if let Some(counts) = known {
+    for (index, finding) in findings.into_iter().enumerate() {
+        if let Some(counts) = baseline.as_mut() {
             let key = key(&finding);
             let count = counts.get(&key).and_then(Value::as_u64).unwrap_or(0);
             if count > 0 {
@@ -231,10 +224,6 @@ pub fn classify(
                 continue;
             }
             result.new += 1;
-            finding.name = format!("[new] {}", finding.name);
-        } else {
-            result.unknown += 1;
-            finding.name = format!("[attribution unknown] {}", finding.name);
         }
         result.findings.push(finding);
         result.kept.push(index);
@@ -248,20 +237,18 @@ mod tests {
     use impeccable_core::findings::finding;
 
     #[test]
-    fn stop_baseline_dependency_sensitive_findings_stay_unknown() {
+    fn stop_baseline_suppresses_pre_existing_design_system_findings_when_recorded() {
         let mut cache = Cache::new();
         let font = finding("design-system-font", "a.css", "font-family: serif", 1.0);
-        let css = finding("side-tab", "a.html", "border-left: 4px solid red", 1.0);
         ensure_file(&mut cache, "s", "a.css").insert(
             FIELD.into(),
             json!({
-                "version": 1, "engine": env!("CARGO_PKG_VERSION"), "counts": {},
+                "version": 1, "engine": env!("CARGO_PKG_VERSION"), "counts": counts(std::slice::from_ref(&font)),
             }),
         );
-        // Even a known text preimage cannot establish the state of DESIGN.md
-        // before the session, or of the stylesheets a DOM scan reads.
-        assert_eq!(classify(&cache, "s", "a.css", false, vec![font]).unknown, 1);
-        assert_eq!(classify(&cache, "s", "a.css", true, vec![css]).unknown, 1);
+        let res = classify(&cache, "s", "a.css", false, vec![font]);
+        assert_eq!(res.pre_existing, 1);
+        assert!(res.findings.is_empty());
     }
 
     #[test]
@@ -288,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_baseline_old_engine_and_malformed_cache_stay_unknown() {
+    fn stop_baseline_old_engine_and_malformed_cache_keep_findings_without_suppressing() {
         let mut cache = Cache::new();
         let f = finding("side-tab", "a.css", "border-left: 4px solid red", 1.0);
         for record in [
@@ -296,10 +283,10 @@ mod tests {
             json!({"version": 1, "engine": env!("CARGO_PKG_VERSION"), "counts": {"bad": -1}}),
         ] {
             ensure_file(&mut cache, "s", "a.css").insert(FIELD.into(), record);
-            assert_eq!(
-                classify(&cache, "s", "a.css", false, vec![f.clone()]).unknown,
-                1
-            );
+            let res = classify(&cache, "s", "a.css", false, vec![f.clone()]);
+            assert_eq!(res.pre_existing, 0);
+            assert_eq!(res.findings.len(), 1);
+            assert!(!res.findings[0].name.contains("[attribution unknown]"));
         }
     }
 }

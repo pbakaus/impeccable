@@ -208,15 +208,23 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     let mut cache = read_cache(&project_cwd);
     let session_id = session_key(&session_value);
+    let mut session_state = if session_value.is_some() {
+        crate::hook_sessions::load_session_state(rt, &session_id, &[&project_cwd])
+    } else {
+        crate::hook_sessions::SessionState::default()
+    };
+    let mut session_delta = crate::hook_sessions::SessionState::default();
+    let mut already_reported: Vec<String> = session_state.reported_for(&project_cwd).to_vec();
+    for k in reported_findings(&cache, &session_id) {
+        if !already_reported.contains(&k) {
+            already_reported.push(k);
+        }
+    }
     let mut scans = HashMap::new();
     let tiered = per_edit_tiering_active(&config, harness);
 
-    struct Pending {
-        file_path: String,
-        known: Vec<String>,
-    }
-    let mut pending_winner: Option<Pending> = None;
     let mut clean_winner: Option<String> = None;
+    let mut already_reported_hit = false;
     let mut fresh_groups: Vec<Group> = Vec::new();
     let mut suppression_winner: Option<String> = None;
     let mut clean_ack_deduped = false;
@@ -280,40 +288,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
         }
 
-        // A live variant session owns a file carrying preview markers: stand
-        // down before the per-session edit cap can turn the variants wrap
-        // into a suppression notice.
-        if primary_files.contains(file_path) {
-            if let Ok(bytes) = std::fs::read(file_path) {
-                if crate::hook_lib::has_live_preview_markers(&String::from_utf8_lossy(&bytes)) {
-                    if live_preview_edit.is_none() {
-                        live_preview_edit = Some(file_path.clone());
-                    }
-                    last_skip = "live-preview";
-                    continue;
-                }
-            }
-        }
-        let use_html_engine = uses_html_engine(file_path, &config.extensions);
-        if primary_files.contains(file_path) {
-            if harness == "claude" {
-                stop_baseline::capture(rt, &event, &mut cache, &session_id, file_path, use_html_engine);
-            }
-            let edit_count = bump_edit_count(&mut cache, &session_id, file_path);
-            cache_dirty = true;
-            audit.insert("editCount".into(), Value::from(edit_count as u64));
-            if edit_count > EDIT_COUNT_THRESHOLD as f64 {
-                stop_baseline::invalidate(&mut cache, &session_id, file_path);
-                let just_crossed = edit_count == (EDIT_COUNT_THRESHOLD + 1) as f64;
-                if just_crossed && suppression_winner.is_none() {
-                    suppression_winner = Some(file_path.clone());
-                }
-                last_skip = "suppressed";
-                suppressed_hit = true;
-                continue;
-            }
-        }
-
         let content = match std::fs::read(file_path) {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(e) => {
@@ -340,9 +314,36 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             last_skip = "live-preview";
             continue;
         }
+        let use_html_engine = uses_html_engine(file_path, &config.extensions);
         let scan = scans.entry(file_path.clone()).or_insert_with(|| {
-            design_system_options_for_file(rt, &config, &project_cwd, file_path)
+            design_system_options_for_file_content(rt, &config, &project_cwd, file_path, Some(&content))
         });
+        let is_primary = primary_files.contains(file_path);
+        if is_primary {
+            if session_state.record_edited_file(&project_cwd, file_path) {
+                session_delta.record_edited_file(&project_cwd, file_path);
+            }
+            if harness == "claude" {
+                stop_baseline::capture(rt, &event, &mut cache, &session_id, file_path, use_html_engine, scan);
+            }
+            let edit_count = bump_edit_count(&mut cache, &session_id, file_path);
+            cache_dirty = true;
+            audit.insert("editCount".into(), Value::from(edit_count as u64));
+            if edit_count > EDIT_COUNT_THRESHOLD as f64 {
+                stop_baseline::invalidate(&mut cache, &session_id, file_path);
+                let just_crossed = edit_count == (EDIT_COUNT_THRESHOLD + 1) as f64;
+                if just_crossed && suppression_winner.is_none() {
+                    suppression_winner = Some(file_path.clone());
+                }
+                last_skip = "suppressed";
+                suppressed_hit = true;
+                continue;
+            }
+        } else {
+            mark_co_scanned(&mut cache, &session_id, file_path);
+            cache_dirty = true;
+        }
+
         let mut detector_threw = false;
         let findings: Vec<Finding> = if use_html_engine {
             match detector_detect_html(rt, file_path, scan) {
@@ -367,11 +368,15 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         };
         if !deferred.is_empty() {
             touch_file(&mut cache, &session_id, file_path);
+            if !is_primary {
+                mark_co_scanned(&mut cache, &session_id, file_path);
+            }
             cache_dirty = true;
             deferred_total += deferred.len();
         }
         let immediate_keys = finding_cache_keys(&immediate);
-        let fresh = dedupe_against_cache(&immediate, &immediate_keys, &mut cache, &session_id, file_path);
+        let fresh_pairs = filter_unreported_findings(rt, &project_cwd, file_path, &immediate, &already_reported);
+        let fresh: Vec<Finding> = fresh_pairs.iter().map(|(f, _)| f.clone()).collect();
         audit.insert("findings".into(), Value::from(raw_count));
         audit.insert("freshFindings".into(), Value::from(fresh.len()));
         if deferred_total > 0 {
@@ -381,15 +386,15 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             detector_threw_any = true;
             continue;
         }
-        // JS: Grok ignores PostToolUse stdout, so Stop is the user-visible
-        // pass. Remembering here would dedupe those findings out of Stop.
-        // Touch the file so Stop has it, and leave the finding list empty
-        // (#646).
+        // JS: Grok and Antigravity ignore PostToolUse stdout, so Stop is the
+        // user-visible pass. Remembering here would dedupe those findings out
+        // of Stop. Touch the file so Stop has it, and leave reported empty (#646).
         if matches!(harness, "grok" | "antigravity") {
             touch_file(&mut cache, &session_id, file_path);
+            if !is_primary {
+                mark_co_scanned(&mut cache, &session_id, file_path);
+            }
         } else {
-            // Deferred findings a Stop pass already reported stay remembered;
-            // the rest of the old list is dropped (see the Stop pass).
             let known = known_findings(ensure_file(&mut cache, &session_id, file_path));
             let mut keys = immediate_keys;
             keys.extend(finding_cache_keys(&deferred).into_iter().filter(|k| known.contains(k)));
@@ -404,12 +409,9 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             });
             continue;
         }
-        if !immediate.is_empty() && pending_winner.is_none() {
-            pending_winner = Some(Pending {
-                file_path: file_path.clone(),
-                known: immediate.iter().map(pending_label).collect(),
-            });
-        } else if immediate.is_empty() && clean_winner.is_none() {
+        if !immediate.is_empty() {
+            already_reported_hit = true;
+        } else if clean_winner.is_none() {
             if quiet_mode || !should_emit_ack_for_file(file_path, &config) {
                 clean_winner = Some(file_path.clone());
             } else if truthy_value(
@@ -438,9 +440,9 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
     if !fresh_groups.is_empty() && harness != "antigravity" {
         let scan = &scans[&fresh_groups[0].file_path];
-        let short = footer_mode_short(&mut cache, &session_id);
-        let reserve = design_note_reserve(rt, scan, &mut cache, &session_id);
-        let rendered = render_grouped_template(
+        let short = claim_footer_mode_short(rt, &mut cache, &mut session_state, &session_id);
+        let reserve = design_note_reserve(rt, scan, &mut cache, &session_state, &session_id);
+        let rendered = render_grouped_template_with_shown(
             rt,
             &fresh_groups,
             &config,
@@ -450,11 +452,47 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 reserve_chars: reserve,
             },
         );
-        let text =
-            append_design_system_note_once(rt, &rendered, scan, &mut cache, &session_id, &config);
-        commit_footer_shown(rt, &mut cache, &session_id, &text);
+        let note_before = session_state.design_note_shown;
+        let footer_before = session_state.footer_shown;
+        let text = append_design_system_note_once(
+            rt,
+            &rendered.text,
+            scan,
+            &mut cache,
+            &mut session_state,
+            &session_id,
+            &config,
+        );
+        commit_footer_shown(rt, &mut cache, &mut session_state, &session_id, &text);
+        if !note_before && session_state.design_note_shown {
+            session_delta.design_note_shown = true;
+        }
+        if !footer_before && session_state.footer_shown {
+            session_delta.footer_shown = true;
+        }
+        let mut shown_keys: Vec<String> = Vec::new();
+        for &(gi, fi) in &rendered.shown {
+            let k = reported_finding_key(
+                rt,
+                &project_cwd,
+                &fresh_groups[gi].file_path,
+                &fresh_groups[gi].findings[fi],
+            );
+            if !shown_keys.contains(&k) {
+                shown_keys.push(k);
+            }
+        }
+        if harness != "grok" && !shown_keys.is_empty() {
+            record_reported_findings(&mut cache, &session_id, &shown_keys);
+            for k in &shown_keys {
+                session_delta.record_reported(&project_cwd, k);
+            }
+        }
         if persist_cache(rt, &project_cwd, &cache) {
             record_session_root(rt, harness, &session_value, &project_cwd);
+        }
+        if session_value.is_some() && !session_delta.is_empty() {
+            crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
         }
         let all: usize = fresh_groups.iter().map(|g| g.findings.len()).sum();
         return RunResult {
@@ -473,61 +511,41 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         };
     }
 
-    enum Ack {
-        Pending(String),
-        Clean(String),
-    }
-    let mut ack: Option<Ack> = None;
-    if !quiet_mode {
-        if let Some(p) = pending_winner
+    let mut clean_ack: Option<String> = None;
+    let note_before = session_state.design_note_shown;
+    if !quiet_mode && !already_reported_hit && suppression_winner.is_none() && !clean_ack_deduped {
+        if let Some(c) = clean_winner
             .as_ref()
-            .filter(|p| should_emit_ack_for_file(&p.file_path, &config))
+            .filter(|c| should_emit_ack_for_file(c, &config))
         {
-            let base = render_pending_ack(rt, &p.file_path, &p.known, &project_cwd);
-            let scan = &scans[&p.file_path];
-            ack = Some(Ack::Pending(append_design_system_note_once(
+            let base = render_clean_ack(rt, c, &project_cwd);
+            let scan = &scans[c];
+            clean_ack = Some(append_design_system_note_once(
                 rt,
                 &base,
                 scan,
                 &mut cache,
+                &mut session_state,
                 &session_id,
                 &config,
-            )));
-        } else if suppression_winner.is_none() && !clean_ack_deduped {
-            if let Some(c) = clean_winner
-                .as_ref()
-                .filter(|c| should_emit_ack_for_file(c, &config))
-            {
-                let base = render_clean_ack(rt, c, &project_cwd);
-                let scan = &scans[c];
-                ack = Some(Ack::Clean(append_design_system_note_once(
-                    rt,
-                    &base,
-                    scan,
-                    &mut cache,
-                    &session_id,
-                    &config,
-                )));
-            }
+            ));
         }
     }
+    let note_flipped = !note_before && session_state.design_note_shown;
+    if note_flipped {
+        session_delta.design_note_shown = true;
+    }
 
-    // JS: an already-present `.impeccable/` dir marks a project that opted
-    // in (issues #344, #305). An existing cache file also counts as opted
-    // in: under IMPECCABLE_CACHE_ROOT (issue #422) state lives outside the
-    // project, so the project dir alone can't carry the marker — without
-    // this, clean-edit editCount bumps would stop persisting the moment
-    // state relocates. Under stock paths the cache sits inside
-    // `.impeccable/`, so the extra check changes nothing there.
-    // Antigravity skips the emit branch above (its PostToolUse stdout is
-    // ignored), which is where every other harness persists fresh findings.
-    // Persist them here instead so Stop sees the touched file even in a
-    // project with no `.impeccable/` yet.
     let wants_persist = deferred_total > 0
+        || note_flipped
         || (harness == "antigravity" && !fresh_groups.is_empty())
         || (cache_dirty
             && (exists(&jsp::join(&[&project_cwd, ".impeccable"])) || exists(&get_cache_path(&project_cwd))));
     if wants_persist && persist_cache(rt, &project_cwd, &cache) {
+        record_session_root(rt, harness, &session_value, &project_cwd);
+    }
+    if session_value.is_some() && !session_delta.is_empty() {
+        crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
         record_session_root(rt, harness, &session_value, &project_cwd);
     }
 
@@ -544,7 +562,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         };
     }
 
-    if detector_threw_any && pending_winner.is_none() && clean_winner.is_none() {
+    if detector_threw_any && !already_reported_hit && clean_winner.is_none() {
         return result(
             &audit,
             vec![
@@ -564,23 +582,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             ],
         );
     }
-    if let Some(Ack::Pending(text)) = &ack {
-        let p = pending_winner.as_ref().unwrap();
-        return RunResult {
-            stdout: payload(text, "PostToolUse", harness),
-            audit: with(
-                &audit,
-                vec![
-                    ("file", Value::String(p.file_path.clone())),
-                    ("emitted", Value::Bool(true)),
-                    ("kind", Value::from("pending")),
-                    ("pending", Value::from(p.known.len())),
-                    ("chars", Value::from(utf16_len(text))),
-                    ("durationMs", ms_since(started)),
-                ],
-            ),
-        };
-    }
     if let Some(sw) = &suppression_winner {
         let text = suppression_notice(rt, &relativize(rt, sw, &project_cwd));
         return RunResult {
@@ -596,7 +597,17 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             ),
         };
     }
-    if let Some(Ack::Clean(text)) = &ack {
+    if already_reported_hit {
+        return result(
+            &audit,
+            vec![
+                ("emitted", Value::Bool(false)),
+                ("skipped", Value::from("already-reported")),
+                ("durationMs", ms_since(started)),
+            ],
+        );
+    }
+    if let Some(text) = &clean_ack {
         let c = clean_winner.as_ref().unwrap();
         return RunResult {
             stdout: payload(text, "PostToolUse", harness),
@@ -612,7 +623,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             ),
         };
     }
-    if pending_winner.is_some() || clean_winner.is_some() {
+    if clean_winner.is_some() {
         return result(
             &audit,
             vec![
@@ -767,23 +778,10 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             ],
         );
     }
-    // Native projects skip the build-completion reminder, and the scan below
-    // keeps only their web code. Resolving the platform reads PRODUCT.md, so
-    // it is paid only when there is a build state to remind about or touched
-    // files to scan.
-    let mut platform_memo: Option<ProjectPlatform> = None;
-    let native_skip = |audit: &Map<String, Value>, platform: Option<String>| -> RunResult {
-        result(
-            audit,
-            vec![
-                ("skipped", Value::from("native-platform")),
-                ("platform", Value::String(platform.unwrap_or_default())),
-                ("durationMs", ms_since(started)),
-            ],
-        )
-    };
+    // Native projects skip the build-completion reminder. Resolving the
+    // platform reads PRODUCT.md, so it is paid only when a build state exists.
     let native_build = std::path::Path::new(&session_cwd).join(".impeccable/build/state.json").is_file()
-        && platform_memo.get_or_insert_with(|| resolve_project_platform(rt, &session_cwd)).is_native();
+        && resolve_project_platform(rt, &session_cwd).is_native();
     let mut cache = read_cache(&session_cwd);
     if !native_build && matches!(harness, "claude" | "codex" | "gemini" | "hermes") {
         if let Some(message) = crate::build_completion::reminder(rt, &session_cwd, &session_id, stop_hook_active, &mut cache) {
@@ -800,29 +798,10 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         return result(&audit, vec![("skipped", Value::from("no-build-continuation")), ("durationMs", ms_since(started))]);
     }
     // The roots to scan: the nearest one from the session cwd up whose cache
-    // this session touched (#1088), then every root the per-edit pass
-    // recorded for this session (#1101), which finds projects below a session
-    // cwd that sits above them. Without a recorded root this is the walk up
-    // alone, as before.
-    // Shell writes never reach the per-edit pass, so Stop also scans UI files
-    // modified since the session started, when the event says when that was.
-    let stop_started = std::time::SystemTime::now();
-    // Discovery covers this turn: a file changed before the session's last
-    // Stop pass was that pass's to report, or no write of this session's (#1670).
-    let session_start = crate::stop_discovery::session_start_ms(&event).map(|start| {
-        let last = if named_session { crate::hook_sessions::last_stop_ms(rt, &session_id, stop_started) } else { None };
-        last.map_or(start, |last| last.max(start))
-    });
-    let home = rt.resolve(&[&rt.homedir()]);
-    let mut first_root = resolve_stop_cwd(rt, &session_cwd, &session_id);
-    // A session started inside a project (`src/`) keys to that project, as the
-    // per-edit pass does, so discovery neither writes a cache into the
-    // subfolder nor walks it outside the project's skip rules.
-    if session_start.is_some() && !looks_like_project_root(&first_root) {
-        if let Some(project) = crate::stop_discovery::owning_project(&first_root, &home) {
-            first_root = project;
-        }
-    }
+    // this session edited (#1088), then every root the per-edit pass recorded
+    // for this session (#1101). Stop reports ONLY files THIS session edited —
+    // never filesystem-discovered files from other sessions or git checkouts.
+    let first_root = resolve_stop_cwd(rt, &session_cwd, &session_id);
     let mut roots = vec![first_root];
     if named_session {
         for root in crate::hook_sessions::recorded_roots(rt, &session_id) {
@@ -831,6 +810,12 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
         }
     }
+    let mut session_state = if named_session {
+        crate::hook_sessions::load_session_state(rt, &session_id, &roots)
+    } else {
+        crate::hook_sessions::SessionState::default()
+    };
+    let mut session_delta = crate::hook_sessions::SessionState::default();
 
     // Each root is scanned under its own config and cache, as the per-edit
     // pass did. The session cwd's cache keeps the build marker.
@@ -840,16 +825,14 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         cache: Cache,
         groups: Vec<Group>,
         scans: HashMap<String, HookScanOptions>,
+        newly_reported: Vec<String>,
         dirty: bool,
     }
     let mut passes: Vec<RootPass> = Vec::new();
     let mut first_skip: Option<RunResult> = None;
     let mut scanned = 0usize;
-    let mut discovered_scanned = 0usize;
-    let mut discovery_capped = false;
     let mut pre_existing = 0usize;
     let mut new_findings = 0usize;
-    let mut unknown = 0usize;
     for root in &roots {
         let mut root_audit = audit.clone();
         if *root != session_cwd {
@@ -865,55 +848,16 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             continue;
         }
         let mut root_cache = if at_session_cwd { cache.clone() } else { read_cache(root) };
-        // Discovery walks a root only when it is a project (a session started
-        // inside one was keyed to it above), so a session cwd above several
-        // projects never scans them under its settings; each recorded project
-        // root walks itself. Discovered files keep their own budget and never
-        // push out files the per-edit pass recorded.
-        let cached = touched_files(&root_cache, &session_id);
-        let discovered: Vec<String> = match session_start {
-            Some(since) if looks_like_project_root(root) => {
-                let (files, cut) = crate::stop_discovery::changed_since(
-                    root,
-                    &home,
-                    &rt.env,
-                    since,
-                    &root_config.extensions,
-                    root_config.limits.max_file_bytes,
-                    &cached,
-                );
-                // Files discovery didn't name are still unchecked: the window stays.
-                discovery_capped |= cut;
-                files
+        let mut already_reported: Vec<String> = session_state.reported_for(root).to_vec();
+        for k in reported_findings(&root_cache, &session_id) {
+            if !already_reported.contains(&k) {
+                already_reported.push(k);
             }
-            _ => Vec::new(),
-        };
-        if !discovered.is_empty() {
-            let total = audit.get("discovered").and_then(Value::as_u64).unwrap_or(0) + discovered.len() as u64;
-            audit.insert("discovered".into(), Value::from(total));
-            root_audit.insert("discovered".into(), Value::from(discovered.len()));
         }
-        let mut touched: Vec<(String, bool)> = cached
-            .into_iter()
-            .map(|file| (file, false))
-            .chain(discovered.into_iter().map(|file| (file, true)))
-            .collect();
-        // Native source in a native project is left alone; its web code is
-        // scanned (#1644). Files the per-edit pass recorded already passed
-        // that rule (a web file's stylesheets included), so only discovered
-        // files are checked. Resolving the platform reads PRODUCT.md, so it
-        // is paid only once there are touched files.
-        if !touched.is_empty() {
-            let project = match (at_session_cwd, &platform_memo) {
-                (true, Some(p)) => p.clone(),
-                _ => resolve_project_platform(rt, root),
-            };
-            if project.is_native() {
-                touched.retain(|(file, found)| !*found || !project.skips(file));
-                if touched.is_empty() {
-                    first_skip.get_or_insert(native_skip(&root_audit, project.platform));
-                    continue;
-                }
+        let mut touched = edited_files(&root_cache, &session_id);
+        for f in session_state.edited_files_for(root) {
+            if !touched.contains(f) {
+                touched.push(f.clone());
             }
         }
         if touched.is_empty() {
@@ -925,12 +869,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         }
         // A plugin hook next to a project hook fires this pass twice at once:
         // only the first copy scans, as PostToolUse does.
-        // The key covers only what the pass below can scan, under the same
-        // filters and caps, so it never reads a file the pass would skip.
-        let (mut cached_n, mut found_n) = (0usize, 0usize);
         let touched_paths: Vec<String> = touched
             .iter()
-            .filter(|(f, _)| {
+            .filter(|f| {
                 let ext = js::to_lower_case(&jsp::extname(f));
                 !has_path_traversal(f)
                     && !is_sensitive_path(f)
@@ -940,12 +881,8 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                     && exists(f)
                     && is_scan_target_inside_project(rt, f, root)
             })
-            .filter(|(_, found)| {
-                let n = if *found { &mut found_n } else { &mut cached_n };
-                *n += 1;
-                *n <= STOP_MAX_FILES
-            })
-            .map(|(f, _)| f.clone())
+            .take(STOP_MAX_FILES)
+            .cloned()
             .collect();
         let design_inputs = stop_design_inputs(rt, root);
         if crate::hook_claim::claim_stop(rt, &event, root, &touched_paths, &design_inputs) == crate::hook_claim::Claim::Duplicate {
@@ -959,13 +896,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         let mut scans = HashMap::new();
         let mut groups: Vec<Group> = Vec::new();
         let mut dirty = false;
-        for (file_path, found) in &touched {
-            if *found && discovered_scanned >= STOP_MAX_FILES {
-                discovery_capped = true;
+        for file_path in &touched {
+            if scanned >= STOP_MAX_FILES {
                 break;
-            }
-            if !*found && scanned >= STOP_MAX_FILES {
-                continue;
             }
             if has_path_traversal(file_path)
                 || is_sensitive_path(file_path)
@@ -984,11 +917,7 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             if !exists(file_path) || !is_scan_target_inside_project(rt, file_path, root) {
                 continue;
             }
-            if *found {
-                discovered_scanned += 1;
-            } else {
-                scanned += 1;
-            }
+            scanned += 1;
             let content = match std::fs::read(file_path) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(_) => continue,
@@ -998,12 +927,8 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             }
             let use_html_engine = uses_html_engine(file_path, &root_config.extensions);
             let scan = scans.entry(file_path.clone()).or_insert_with(|| {
-                design_system_options_for_file(rt, &root_config, root, file_path)
+                design_system_options_for_file_content(rt, &root_config, root, file_path, Some(&content))
             });
-            // JS: a detector failure tells us nothing about the file. Leave
-            // whatever was remembered alone rather than recording an empty scan
-            // as truth. (detectText cannot throw here: the Rust engine returns
-            // findings directly.)
             let findings = if use_html_engine {
                 match detector_detect_html(rt, file_path, scan) {
                     Ok(f) => f,
@@ -1019,17 +944,9 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
             let classified = stop_baseline::classify(&root_cache, &session_id, file_path, use_html_engine, filtered.clone());
             pre_existing += classified.pre_existing;
             new_findings += classified.new;
-            unknown += classified.unknown;
-            // Occurrence numbers come from the whole scan: classify drops the
-            // pre-existing findings, and counting over the survivors would
-            // shift the keys of the ones that stay.
             let keys = finding_cache_keys(&filtered);
-            let kept_keys: Vec<String> = classified.kept.iter().map(|&i| keys[i].clone()).collect();
-            let fresh = dedupe_against_cache(&classified.findings, &kept_keys, &mut root_cache, &session_id, file_path);
-            // JS: sync to the live scan, including empty. Remembering only
-            // `fresh` (or skipping the write on a clean Stop) left stale keys in
-            // place, so a finding that was fixed and later reintroduced never
-            // fired again.
+            let fresh_pairs = filter_unreported_findings(rt, root, file_path, &classified.findings, &already_reported);
+            let fresh: Vec<Finding> = fresh_pairs.iter().map(|(f, _)| f.clone()).collect();
             remember_findings(&mut root_cache, &session_id, file_path, &keys);
             dirty = true;
             if !fresh.is_empty() {
@@ -1039,12 +956,15 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 });
             }
         }
-        passes.push(RootPass { cwd: root.clone(), config: root_config, cache: root_cache, groups, scans, dirty });
-    }
-    // A capped pass leaves the window where it was: the files it scanned are
-    // cached now, so the next pass reaches the ones it left.
-    if named_session && session_start.is_some() && !discovery_capped {
-        crate::hook_sessions::record_stop(rt, &session_id, stop_started);
+        passes.push(RootPass {
+            cwd: root.clone(),
+            config: root_config,
+            cache: root_cache,
+            groups,
+            scans,
+            newly_reported: Vec::new(),
+            dirty,
+        });
     }
     if passes.is_empty() {
         // Every root fell out at a gate: report the first, as a single root did.
@@ -1056,13 +976,15 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     if passes.len() > 1 {
         audit.insert("roots".into(), Value::from(passes.len()));
     }
-    audit.insert("scannedFiles".into(), Value::from(scanned + discovered_scanned));
+    audit.insert("scannedFiles".into(), Value::from(scanned));
     audit.insert("preExistingFindings".into(), Value::from(pre_existing));
     audit.insert("newFindings".into(), Value::from(new_findings));
-    audit.insert("unknownFindings".into(), Value::from(unknown));
     let emitting: Vec<usize> = (0..passes.len()).filter(|&i| !passes[i].groups.is_empty()).collect();
     if emitting.is_empty() {
-        for pass in passes.iter().filter(|p| p.dirty) {
+        for pass in passes.iter().filter(|p| {
+            p.dirty
+                && (exists(&jsp::join(&[&p.cwd, ".impeccable"])) || exists(&get_cache_path(&p.cwd)))
+        }) {
             persist_cache(rt, &pass.cwd, &pass.cache);
         }
         return result(
@@ -1079,57 +1001,43 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
     // from several roots render as one grouped list, root by root, with paths
     // relative to the session cwd so each names its project.
     let lead = emitting[0];
-    let fresh_groups: Vec<Group> = emitting.iter().flat_map(|&i| std::mem::take(&mut passes[i].groups)).collect();
-    let display_cwd = if emitting.len() == 1 { passes[lead].cwd.clone() } else { session_cwd.clone() };
+    let mut fresh_groups: Vec<Group> = Vec::new();
+    let mut group_roots: Vec<usize> = Vec::new();
+    for &i in &emitting {
+        for g in std::mem::take(&mut passes[i].groups) {
+            fresh_groups.push(g);
+            group_roots.push(i);
+        }
+    }
+    let lead_cwd = passes[lead].cwd.clone();
+    let display_cwd = if emitting.len() == 1 { lead_cwd.clone() } else { session_cwd.clone() };
     let config = passes[lead].config.clone();
     let scan = passes[lead].scans[&fresh_groups[0].file_path].clone();
-    let short = footer_mode_short(&mut passes[lead].cache, &session_id);
-    let first_unknown = fresh_groups.iter().flat_map(|group| &group.findings)
-        .position(|f| f.name.starts_with("[attribution unknown]"));
-    let mut attribution_note = if first_unknown.is_some() {
-        format!("{ENVELOPE_PREFIX} {}", stop_baseline::UNKNOWN_NOTE)
-    } else {
-        String::new()
-    };
-    // Findings and attribution take priority. Append the lower-priority stale
-    // DESIGN.md notice only if it fits, without consuming its session flag.
-    let render = |note: &str, render_config: &HookConfig| render_grouped_template(
+    let short = claim_footer_mode_short(rt, &mut passes[lead].cache, &mut session_state, &session_id);
+    let reserve = design_note_reserve(rt, &scan, &mut passes[lead].cache, &session_state, &session_id);
+    let rendered = render_grouped_template_with_shown(
         rt,
         &fresh_groups,
-        render_config,
+        &config,
         &RenderOpts {
             cwd: Some(display_cwd.clone()),
             short_footer: short,
-            reserve_chars: if note.is_empty() { 0.0 } else { (utf16_len(note) + 2) as f64 },
+            reserve_chars: reserve,
         },
     );
-    let mut rendered = render(&attribution_note, &config);
-    if !attribution_note.is_empty() && !rendered.lines().any(|line| {
-        line.starts_with("- ") && (line.contains("[attribution unknown]") || line.contains("[new]"))
-    }) {
-        // At the minimum budget, a grouped header and policy footer may crowd
-        // out even the first finding. Shorten the notice before losing it.
-        attribution_note = format!("{ENVELOPE_PREFIX} {}", stop_baseline::COMPACT_UNKNOWN_NOTE);
-        rendered = render(&attribution_note, &config);
+    let note_before = session_state.design_note_shown;
+    let text = append_design_system_note_once(
+        rt,
+        &rendered.text,
+        &scan,
+        &mut passes[lead].cache,
+        &mut session_state,
+        &session_id,
+        &config,
+    );
+    if !note_before && session_state.design_note_shown {
+        session_delta.design_note_shown = true;
     }
-    // maxFindings / maxChars may also remove all unknown findings. Do not
-    // attach their guidance to an output that only shows confirmed new debt.
-    let shows_unknown = rendered.lines().any(|line| {
-        line.starts_with("- ") && line.contains("[attribution unknown]")
-    });
-    if !shows_unknown {
-        if let Some(prefix @ 1..) = first_unknown {
-            // Reclaim the unused notice budget for the known-new prefix.
-            // Keep the unknown suffix omitted: simply expanding the budget
-            // could reveal an unknown finding without its required guidance.
-            let mut visible_config = config.clone();
-            visible_config.limits.max_findings = cap_of(&config).min(prefix) as f64;
-            rendered = render("", &visible_config);
-        }
-    }
-    let text = if shows_unknown { format!("{attribution_note}\n\n{rendered}") } else { rendered };
-    let text =
-        append_design_system_note_once(rt, &text, &scan, &mut passes[lead].cache, &session_id, &config);
     // Findings shown over a comp build already recorded as shipped: a fix voids
     // that finish, so say so with the findings, not after the agent stops.
     let note = match passes.iter().position(|p| p.cwd == session_cwd) {
@@ -1147,12 +1055,37 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
         Some(note) => format!("{text}\n\n{note}"),
         None => text,
     };
+    for &(gi, fi) in &rendered.shown {
+        let pass_idx = group_roots[gi];
+        let root_cwd = passes[pass_idx].cwd.clone();
+        let k = reported_finding_key(
+            rt,
+            &root_cwd,
+            &fresh_groups[gi].file_path,
+            &fresh_groups[gi].findings[fi],
+        );
+        if !passes[pass_idx].newly_reported.contains(&k) {
+            passes[pass_idx].newly_reported.push(k.clone());
+        }
+        session_delta.record_reported(&root_cwd, &k);
+    }
     for &i in &emitting {
-        commit_footer_shown(rt, &mut passes[i].cache, &session_id, &text);
+        let reported_keys = passes[i].newly_reported.clone();
+        let footer_before = session_state.footer_shown;
+        commit_footer_shown(rt, &mut passes[i].cache, &mut session_state, &session_id, &text);
+        if !footer_before && session_state.footer_shown {
+            session_delta.footer_shown = true;
+        }
+        if !reported_keys.is_empty() {
+            record_reported_findings(&mut passes[i].cache, &session_id, &reported_keys);
+        }
         passes[i].dirty = true;
     }
     for pass in passes.iter().filter(|p| p.dirty) {
         persist_cache(rt, &pass.cwd, &pass.cache);
+    }
+    if named_session && !session_delta.is_empty() {
+        crate::hook_sessions::save_session_state(rt, &session_id, &session_delta);
     }
     let all: usize = fresh_groups.iter().map(|g| g.findings.len()).sum();
     RunResult {

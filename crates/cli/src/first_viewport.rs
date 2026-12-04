@@ -15,8 +15,8 @@
 
 use std::time::Duration;
 
-use impeccable_browser::cdp::{default_chrome_args, Browser, EvalOutcome, Page, Viewport};
-use impeccable_browser::{discovery, fullpage};
+use impeccable_browser::cdp::{Browser, EvalOutcome, Page, Viewport};
+use impeccable_browser::fullpage;
 use impeccable_common::Io;
 use serde_json::Value;
 
@@ -208,29 +208,10 @@ const CLICK_JS: &str = r#"((sel) => new Promise((resolve) => {
 }))"#;
 
 pub(crate) fn launch(io: &Io) -> Result<Browser, String> {
-    let exe = discovery::find_browser(&io.env)?;
-    let mut user_args: Vec<String> = Vec::new();
-    if io.env.get("CI").map(|v| !v.is_empty()).unwrap_or(false) {
-        user_args.push("--no-sandbox".into());
-        user_args.push("--disable-setuid-sandbox".into());
-    }
-    let dangerous = io.env.get("PUPPETEER_DANGEROUS_NO_SANDBOX").map(String::as_str) == Some("true");
-    let _ = default_chrome_args(&user_args, dangerous);
-    Browser::launch(&exe, &user_args, dangerous).map_err(|e| e.message)
+    impeccable_browser::acquire::launch(&io.env)
 }
 
-/// A `file://` URL for an absolute path, on Windows too (without the `\\?\\`
-/// prefix `canonicalize` adds there).
-pub(crate) fn file_url(path: &std::path::Path) -> String {
-    let shown = path.display().to_string();
-    let plain = std::path::PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown));
-    url::Url::from_file_path(&plain).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{shown}"))
-}
-
-pub(crate) fn parse_viewport(s: &str) -> Option<Viewport> {
-    let (w, h) = s.split_once('x')?;
-    Some(Viewport { width: w.trim().parse().ok()?, height: h.trim().parse().ok()? })
-}
+pub(crate) use impeccable_browser::acquire::{file_url, parse_viewport, settle};
 
 fn js_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
@@ -262,16 +243,6 @@ pub(crate) fn full_page_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u
         &impeccable_comp::raster::Image { width: width as usize, height: height as usize, data: rgba },
         &[],
     )
-}
-
-/// Let the page finish arriving: lazy images loaded (below the fold they would
-/// capture as blank boxes), fonts ready, and a short beat for late scripts.
-pub(crate) fn settle(page: &mut Page<'_>) {
-    let _ = page.evaluate(
-        "(async () => { for (const i of document.querySelectorAll('img[loading=lazy]')) i.loading = 'eager'; \
-         await Promise.all([...document.images].map((i) => i.complete ? null : new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); setTimeout(r, 5000); }))); \
-         await document.fonts.ready; await new Promise((r) => setTimeout(r, 400)); })()",
-    );
 }
 
 fn check(page: &mut Page<'_>, url: &str, vp: Viewport, o: &Options<'_>) -> Result<(Vec<String>, bool), String> {

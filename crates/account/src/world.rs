@@ -216,7 +216,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
         },
         Err(e) => {
-            io.err(&failure(&id, &e));
+            io.err(&failure(&id, &e, &io.env));
             return 1;
         }
     };
@@ -373,19 +373,20 @@ fn css_color(v: &str) -> Option<(u8, u8, u8)> {
     Some((enc(lin[0]), enc(lin[1]), enc(lin[2])))
 }
 
-fn failure(id: &str, e: &SessionError) -> String {
+pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMap<String, String>) -> String {
+    let run = crate::next_step::run_login(env);
     use crate::http::ApiError;
     match e {
         SessionError::NotSignedIn => {
-            "Using a world needs your Impeccable account. Run npx impeccable login, then try again.\n".into()
+            format!("Using a world needs your Impeccable account. {run}\n")
         }
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
-            "Your sign-in expired. Run npx impeccable login, then try again.\n".into()
+            format!("Your sign-in expired. {run}\n")
         }
         SessionError::Api(ApiError::Status { status: 403, code })
             if code.as_deref() == Some("insufficient_scope") =>
         {
-            "Using a world needs a fresh sign-in. Run npx impeccable login, then try again.\n".into()
+            format!("Using a world needs a fresh sign-in. {run}\n")
         }
         SessionError::Api(ApiError::Status { status: 403, .. }) => {
             format!("The world {id} needs Pro. {}\n", crate::pro::PRICING)
