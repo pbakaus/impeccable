@@ -150,3 +150,78 @@ fn kept_answers_belong_to_the_sign_in_that_fetched_them() {
     login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
     assert!(up.kept("tools/list").is_none(), "a later sign-in");
 }
+
+/// Records what reaches the service, and lists Loop, Taste and an already-underscored tool.
+#[derive(Default)]
+struct Listing(std::sync::Mutex<Vec<Value>>);
+impl impeccable_mcp::Upstream for Listing {
+    fn call(&self, request: &Value) -> Result<Value, impeccable_mcp::Failure> {
+        self.0.lock().unwrap().push(request.clone());
+        let result = if request["method"] == "tools/list" {
+            json!({ "tools": [
+                { "name": "loop.post", "inputSchema": { "type": "object" } },
+                { "name": "taste.get", "inputSchema": { "type": "object" } },
+                { "name": "apps_list", "inputSchema": { "type": "object" } },
+            ] })
+        } else {
+            json!({})
+        };
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+    }
+    fn sign_in(&self) -> Result<(), String> { Ok(()) }
+}
+impl Listing {
+    fn by_id(&self, id: u64) -> Value {
+        self.0.lock().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+}
+
+/// The names a client was listed, and what reached the service for each call, from one session.
+fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
+    let mut lines = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": client } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    ];
+    for (i, name) in calls.iter().enumerate() {
+        lines.push(json!({ "jsonrpc": "2.0", "id": 10 + i, "method": "tools/call", "params": { "name": name, "arguments": { "title": "t" } } }));
+    }
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let up = std::sync::Arc::new(Listing::default());
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
+    let listed: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
+    let names = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    let seen = (0..calls.len()).map(|i| up.by_id(10 + i as u64)["params"].clone()).collect();
+    (names, seen)
+}
+
+// Catches (REN-2509) Antigravity seeing Loop's tools with no parameters, since it drops the schema of any tool whose
+// name holds a dot, so it could never post a card; and an underscore call losing the claim, receipt and session name
+// the proxy gives `loop.post`.
+#[test]
+fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
+    let (names, seen) = session_as("antigravity-client", &["loop_post", "taste_get", "loop.post", "apps_list"]);
+    assert_eq!(names, ["loop_post", "taste_get", "apps_list"]);
+    assert_eq!(seen[0]["name"], "loop.post");
+    assert_eq!(seen[0]["arguments"]["from"], "antigravity-client", "an underscore Loop call is still named for its agent");
+    assert_eq!(seen[1]["name"], "taste.get");
+    assert_eq!(seen[2]["name"], "loop.post");
+    assert_eq!(seen[2]["arguments"]["from"], "antigravity-client");
+    assert_eq!(seen[3]["name"], "apps_list");
+}
+
+// Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the
+// underscore form still works for them.
+#[test]
+fn claude_and_codex_keep_dotted_names_and_take_either_form() {
+    for client in ["claude-code", "codex-mcp-client"] {
+        let (names, seen) = session_as(client, &["loop.post", "loop_post", "needs_you_post"]);
+        assert_eq!(names, ["loop.post", "taste.get", "apps_list"], "{client}");
+        for (i, call) in seen.iter().enumerate() {
+            assert_eq!(call["arguments"]["from"], client, "{client} call {i}");
+        }
+        assert_eq!(seen[0]["name"], "loop.post");
+        assert_eq!(seen[1]["name"], "loop.post");
+        assert_eq!(seen[2]["name"], "needs_you.post");
+    }
+}

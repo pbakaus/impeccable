@@ -3630,6 +3630,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   set to `1`, `true`, `yes` or `on` as `impeccable login` reads it, or Linux
   without `DISPLAY`/`WAYLAND_DISPLAY`): no wait, and the tool error result is the one
   line ``Sign in again: run `npx impeccable login` ``.
+- **Underscore names for Antigravity** (REN-2509). Antigravity drops the schema of a tool whose name holds a dot, so
+  a client whose `clientInfo.name` contains `antigravity` (or is `agy`) is listed every dotted tool under its
+  underscore name (`loop_post`, `taste_get`, `artifact_asset`), unless that name is already taken. Every other client,
+  Claude Code and Codex included, keeps the dotted names its Loop line uses. Calls work in either form from any client:
+  a name the session was listed with underscores, and any `loop_*` or `needs_you_*` call, reach the service under the
+  dotted name, so the inbox claim, the delivery receipt and the `from` below apply to both forms.
 - **Each agent its own asker.** Every agent on the machine shares the CLI's
   one sign-in, so a `loop.*` call (or `needs_you.*`, its old name, until REN-2759) whose arguments carry no `from` is sent
   with `from` set to the `clientInfo.name` the agent gave at `initialize`

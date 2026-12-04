@@ -204,6 +204,10 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
+    // `renamed` maps each name it was given back to the service's.
+    let mut underscores = false;
+    let mut renamed: HashMap<String, String> = HashMap::new();
     let mut presence: Option<presence::Presence> = None;
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
     // thread, which owns the connection, so a site approval's wait holds up nothing else.
@@ -266,7 +270,7 @@ pub fn serve_limited(
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                         }
                     }
                 }
@@ -282,7 +286,7 @@ pub fn serve_limited(
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                                frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                                frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                             }
                         }
                     }
@@ -297,8 +301,13 @@ pub fn serve_limited(
                         continue;
                     };
                     let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                    // A call reaches the service, and everything below, under the service's own (dotted) name.
+                    if method == "tools/call" {
+                        dotted(&mut request, &renamed);
+                    }
                     if method == "initialize" {
                         agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
+                        underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
@@ -318,7 +327,7 @@ pub fn serve_limited(
                     let ticket = inbox.as_ref().filter(|_| is_loop_call(&request)).map(|c| c.called());
                     // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
                     // deliveries are receipted only under it: both wait (on their own thread) for a claim in flight.
-                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.post" | "needs_you.answer" | "loop.post" | "loop.answer"));
+                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some(n) if matches!(loop_name(n).as_str(), "loop.post" | "loop.answer"));
                     let settle = inbox.clone().zip(ticket).filter(|_| waits);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
@@ -363,7 +372,7 @@ pub fn serve_limited(
                         "tools/list" => {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -417,7 +426,7 @@ fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<Strin
         }
     }
     match reply.get("result") {
-        Some(result) if matches!(request.pointer("/params/name").and_then(Value::as_str), Some("needs_you.answer" | "loop.answer")) => claims::deliveries(result),
+        Some(result) if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
         _ => Vec::new(),
     }
 }
@@ -528,9 +537,61 @@ fn agent_label(name: &str) -> String {
 
 /// Every agent on this machine shares the CLI's one sign-in, so a Loop call that doesn't name its session is
 /// named for the agent that made it (its `clientInfo.name`): Claude Code and Codex keep their own questions.
-/// A Loop tool, by its name: `loop.*`, or `needs_you.*`, its old name, callable until REN-2759.
+/// A Loop tool, by its name: `loop.*`, or `needs_you.*`, its old name, callable until REN-2759; either with an
+/// underscore for the dot (`loop_post`), as clients that drop dotted tools call them.
 fn is_loop_tool(name: &str) -> bool {
-    name.starts_with("loop.") || name.starts_with("needs_you.")
+    ["loop.", "loop_", "needs_you.", "needs_you_"].iter().any(|p| name.starts_with(p))
+}
+
+/// A Loop tool's name in the one form this proxy matches on: `loop.post` for `loop_post`, `needs_you.post` and
+/// `needs_you_post` alike. Any other name comes back as it is.
+fn loop_name(name: &str) -> String {
+    for prefix in ["loop.", "loop_", "needs_you.", "needs_you_"] {
+        if let Some(verb) = name.strip_prefix(prefix) {
+            return format!("loop.{verb}");
+        }
+    }
+    name.to_string()
+}
+
+/// Whether a client drops the schema of a tool whose name holds a dot: Antigravity (`antigravity-client`, and `agy`).
+/// Claude Code and Codex read dotted names, and their Loop line says `loop.post`, so they keep them.
+fn wants_underscores(client: &str) -> bool {
+    let client = client.trim().to_ascii_lowercase();
+    client.contains("antigravity") || client == "agy" || client.starts_with("agy-") || client.starts_with("agy ")
+}
+
+/// A tool list as a client that drops dotted tools needs it: every `a.b` as `a_b`, unless that name is taken, with
+/// each rename kept so the call comes back under the service's name. Other clients get the list unchanged.
+fn named_for(mut reply: Value, underscores: bool, renamed: &mut HashMap<String, String>) -> Value {
+    if !underscores {
+        return reply;
+    }
+    if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+        let taken: std::collections::HashSet<String> = list.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        for tool in list.iter_mut() {
+            let Some(name) = tool["name"].as_str().filter(|n| n.contains('.')).map(str::to_string) else { continue };
+            let flat = name.replace('.', "_");
+            if !taken.contains(&flat) {
+                tool["name"] = json!(flat);
+                renamed.insert(flat, name);
+            }
+        }
+    }
+    reply
+}
+
+/// A call under the name the service knows: a name this session listed with underscores goes back to its own, and a
+/// Loop tool called as `loop_post` (or `needs_you_post`) becomes `loop.post`, from any client.
+fn dotted(request: &mut Value, renamed: &HashMap<String, String>) {
+    let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else { return };
+    let service = match renamed.get(name) {
+        Some(original) => original.clone(),
+        None if name.starts_with("loop_") => format!("loop.{}", &name["loop_".len()..]),
+        None if name.starts_with("needs_you_") => format!("needs_you.{}", &name["needs_you_".len()..]),
+        None => return,
+    };
+    request["params"]["name"] = json!(service);
 }
 
 /// The `from` a Loop call names itself with, if any.
