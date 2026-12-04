@@ -76,7 +76,9 @@ async function account() {
   await chosen;
   session.retry();
   const server = UNPACKED ? { server: issuer, unpacked: true } : {};
-  if (!(await session.available())) return { ok: true, available: false, ...server };
+  // `undecided`: the server was not heard in time, so sign-in is not known to be off, and the panel asks again.
+  const offered = await session.available();
+  if (offered !== true) return { ok: true, available: false, ...(offered === null ? { undecided: true } : {}), ...server };
   if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...server };
   const me = await session.me();
   // `live`: `ready`, or `scope` when a sign-in would add Live's scope; left out when Live is not there.
