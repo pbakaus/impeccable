@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 /// other account URL is refused, never followed and never replaced by production.
 const ACCOUNTS: [&str; 2] = [impeccable_account::config::DEFAULT_ACCOUNT_URL, "https://api.impeccable-staging.style"];
 /// The web MCP servers earlier connects wrote: an entry naming one is connect's own and is
-/// replaced by the local server.
-const WEB_MCP: [&str; 2] = ["https://api.impeccable.style/mcp", "https://api.impeccable-staging.style/mcp"];
+/// replaced by the local server. Staging's retired host stays here, read only, so an entry
+/// written before staging moved to its own domain is still replaced rather than refused.
+const WEB_MCP: [&str; 3] = ["https://api.impeccable.style/mcp", "https://api.impeccable-staging.style/mcp", "https://api.staging.impeccable.style/mcp"];
 /// Loop's preferences, where its Settings keep the person's server pick, and the bundle key
 /// naming the server a Loop was built for (Loop's own reading of both).
 const LOOP_PREFERENCES: &str = "Library/Preferences/style.impeccable.loop.plist";
@@ -2272,6 +2273,7 @@ mod account_tests {
         for own in [
             json!({"type": "http", "url": "https://api.impeccable.style/mcp"}),
             json!({"url": "https://api.impeccable-staging.style/mcp"}),
+            json!({"url": "https://api.staging.impeccable.style/mcp"}),
             json!({"command": "/Users/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {}}),
             json!({"command": "npx", "args": ["-y", "impeccable", "mcp"]}),
             json!({"type": "local", "command": ["/opt/bin/impeccable", "mcp"], "enabled": true}),
