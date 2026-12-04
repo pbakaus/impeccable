@@ -110,10 +110,10 @@ export function isLoopLiveOrigin(url) {
 /**
  * Our own app, API and sign-in pages, which no walk opens in any build: a walk in a signed-in Chrome must never reach
  * the account that started it. By name: `impeccable.reviews` and every host under it, every host under
- * `impeccable.style`, the local stand-ins `app.localhost` and `api.localhost`, and the sign-in dialog's path on any
+ * `impeccable.style`, `impeccable-staging.style` and every host under it (staging's own zone), the local stand-ins `app.localhost` and `api.localhost`, and the sign-in dialog's path on any
  * host. Plain `localhost` stays walkable: it is where a person's own app runs.
  */
-const OWN_HOSTS = [/^(.+\.)?impeccable\.reviews$/, /^.+\.impeccable\.style$/, /^(app|api)\.localhost$/];
+const OWN_HOSTS = [/^(.+\.)?impeccable\.reviews$/, /^.+\.impeccable\.style$/, /^(.+\.)?impeccable-staging\.style$/, /^(app|api)\.localhost$/];
 const OWN_PATHS = ['/app/oauth/authorize'];
 
 /**

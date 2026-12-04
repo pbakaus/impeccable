@@ -42,7 +42,7 @@ export const CARD_SIGHTS = ['older-eyes', 'colour-blind'];
 const MAX = { name: 120, role: 200, errand: 120, goal: 2000, check: 300 };
 
 /** Our staging hosts, which only a development build (shared/build.js) takes a walk from, as it does this machine's. */
-const STAGING = /^(app\.)?staging\./;
+const STAGING = /^(app\.)?impeccable-staging\.style$/;
 
 /**
  * The socket's origin for a page of ours, or null for any other page: `wss:` on the paired host, `ws:` on this machine
