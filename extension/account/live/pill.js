@@ -73,6 +73,7 @@
     [hidden] { display: none !important; }
     /* A picked picture is an ink ring with a paper halo, so it shows on any page. */
     .ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
+    .ring.rm { border-style: dashed; }
     .run { position: fixed; overflow: visible; }
     .run rect { fill: none; }
     .run .b { stroke: var(--paper); stroke-width: 4; opacity: .7; }
@@ -194,10 +195,13 @@
 
   /* ------------------------------ drawing and checks ------------------------------ */
 
+  /** Where an insert's versions go against the pick, in Loop's insert mode; else they replace it. */
+  const inserting = () => (LP?.mode === 'insert' ? LP.place ?? 'after' : undefined);
+
   /** Shows the version on view again, or the element itself: after a check drew another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
+    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     else L.render.restore();
   }
 
@@ -207,7 +211,7 @@
     const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
     let reasons = [];
     try {
-      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
+      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
       reasons = L.checks.verdict(S.action, S.counts, L.checks.count(wrapper));
     } catch {
       reasons = null;
@@ -259,8 +263,8 @@
     return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
   }
 
-  async function go(action) {
-    const ask = $.pa.querySelector('.inp')?.value.trim() ?? '';
+  async function go(action, said) {
+    const ask = said ?? $.pa.querySelector('.inp')?.value.trim() ?? '';
     if (!action && !ask) return;
     S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0;
     S.streaming = true;
@@ -273,7 +277,9 @@
   }
 
   function stop() {
-    send({ stop: true });
+    // Instant's request stops whoever owns the tab; the designer's draw is Loop's to cancel.
+    if (LP) dropDraw();
+    if (port || !LP) send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
@@ -281,13 +287,31 @@
 
   /* ------------------------------ the person's moves ------------------------------ */
 
-  function pick(el) {
+  /** Where an insert goes against `el`, from the click (loop-mac, REN-2916): its top quarter before, its bottom quarter
+   * after, else inside where it can hold children, else after. */
+  const HOLDS_NONE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|iframe|video|audio|canvas|svg|select|textarea|button|object|picture)$/;
+  function placeOf(el, at) {
+    const r = el.getBoundingClientRect();
+    if (at && r.height > 0) {
+      if (at.y < r.top + r.height / 4) return 'before';
+      if (at.y > r.bottom - r.height / 4) return 'after';
+    }
+    const textOnly = el.children.length === 0 && el.textContent.trim() !== '';
+    return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
+  }
+
+  function pick(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
+    selGen++;
+    if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
     S.counts = L.checks.count(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
+    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
+    // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
+    if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
 
@@ -332,7 +356,7 @@
   // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
   async function keep() {
     const v = S.versions[S.cur - 1];
-    if (!v) return;
+    if (!v || LP) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
     S.draw++; S.streaming = false; S.pending = 0; S.line = ''; S.cmp = false;
@@ -373,7 +397,7 @@
     if (!e.isTrusted || !picking() || ours(e) || !pickable(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (e.type === 'click') pick(e.target);
+    if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
   function onKey(e) {
     if (!e.isTrusted || S.mode === 'off') return;
@@ -435,18 +459,20 @@
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
     // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
       pa.innerHTML = h;
-      pa.hidden = !h;
+      pa.hidden = !h || Boolean(LP);
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
     }
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
+    $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
+    if (LP) report();
   }
 
   const px = (n) => `${Math.round(n)}px`;
@@ -525,6 +551,241 @@
     loop = requestAnimationFrame(tick);
   }
 
+  /* ------------------------------- Loop (REN-2916) ------------------------------- */
+
+  // Loop's line stands in for the bar only while Loop owns this tab, and only the worker says so (account/live/loop.js).
+  // Until then, and from the moment its lease lapses here (the pill keeps its own clock), none of this runs: the pill
+  // is exactly the pill.
+  let LP = null; // { ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev }
+  let selGen = 0;
+  let leaseTimer = 0;
+  const O = () => L.outbound;
+  /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
+  const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
+  /**
+   * Every id and class in a secret field the pick touches, read from the page itself (the capture's HTML may be cut
+   * short): the whole field the pick sits in, and every secret field inside the pick. CSS naming them doesn't leave.
+   */
+  const secretNames = () => {
+    const names = new Set();
+    const add = (root) => {
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if (el.id) names.add(`#${el.id}`);
+        for (const c of el.classList) names.add(`.${c}`);
+      }
+    };
+    let around = null;
+    for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) around = el;
+    if (around) add(around);
+    for (const el of S.el?.querySelectorAll('*') ?? []) if (O()?.isSecret(el)) add(el);
+    return names;
+  };
+
+  function stateNow() {
+    const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
+    return {
+      selGen, mode: LP?.mode ?? 'pick',
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
+        ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
+      // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
+      viewport: { w: innerWidth, h: innerHeight },
+      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
+      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
+      ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
+    };
+  }
+
+  function report() {
+    const state = stateNow();
+    const key = JSON.stringify(state);
+    if (key === LP.last) return;
+    LP.last = key;
+    LP.rev++;
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, state: { ...state, rev: LP.rev } } }).catch(() => undefined);
+  }
+
+  /** The versions' ids as Loop knows them: the designer's own, or Instant's, named by its draw and number. */
+  const ids = () => (LP?.drewWith === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
+
+  /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
+  function dropDraw() {
+    if (!LP) return;
+    if (LP.drawId) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
+    LP.drawId = null;
+    LP.ids = [];
+  }
+
+  function own(ownerGen, ms) {
+    // The same ownership again: only its deadline moves.
+    if (LP?.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
+    // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
+    if (S.mode === 'working' || S.mode === 'ready') {
+      stop();
+      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+    }
+    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
+    clearInterval(leaseTimer);
+    leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
+    if (S.mode === 'off') start();
+    draw();
+  }
+
+  function unown() {
+    if (!LP) return;
+    clearInterval(leaseTimer);
+    const designer = LP.drawId || LP.ids.length;
+    LP = null;
+    if (port && (S.mode === 'working' || S.streaming)) send({ stop: true });
+    // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
+    // comes back where the person can ask again.
+    if (designer || S.mode === 'working' || S.mode === 'ready') {
+      S.draw++; S.streaming = false; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+      return;
+    }
+    draw();
+  }
+
+  /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
+  function loopDraw(steer) {
+    if (!S.el || !S.pick) return 'stale';
+    dropDraw();
+    LP.drewWith = 'designer';
+    S.draw++; S.streaming = true; S.pending = 0; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
+    L.render.restore();
+    set('working');
+    const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
+    const at = S.draw;
+    const gen = LP.ownerGen;
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer } } }).then((r) => {
+      if (!LP || LP.ownerGen !== gen || S.draw !== at) return;
+      if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
+    }, () => { if (LP && S.draw === at) fail('failed'); });
+    return 'done';
+  }
+
+  /** The designer's versions, rendered as data through the sanitizer and wrapper, as Instant's are. */
+  function loopVersions({ drawId, variants }) {
+    if (drawId !== LP.drawId || S.mode !== 'working') return;
+    const sorted = [...variants].sort((a, b) => a.n - b.n);
+    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
+    LP.ids = sorted.map((v) => v.id);
+    S.streaming = false;
+    S.mode = 'ready'; S.cur = 1;
+    showCurrent();
+    draw();
+  }
+
+  /** The destination's answer to a removal: refused, the element stays as it was; else it collapses, and the line says where it went. */
+  function removed(outcome, atGen) {
+    // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
+    if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
+    LP.removing = false;
+    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
+    draw();
+  }
+
+  /** A command from Loop's line, run only for the selection it was sent for. */
+  function loopCmd(cmd, atGen) {
+    if (atGen !== selGen) return { outcome: 'stale' };
+    if (cmd.kind === 'mode') {
+      // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
+      if (S.mode === 'working' || S.mode === 'ready') stop();
+      selGen++;
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false;
+      S.el = null; S.pick = null; S.line = '';
+      set('picking');
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
+    if (cmd.kind === 'place') {
+      if (LP.mode !== 'insert' || !S.el) return { outcome: 'stale' };
+      LP.place = cmd.place;
+      if (S.cur) showCurrent();
+      draw();
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'remove') {
+      if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
+      // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
+      const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+      LP.removing = selGen;
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+    }
+    if (cmd.kind === 'steer' && LP.engine === 'instant') {
+      if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
+      LP.drewWith = 'instant';
+      void go(null, String(cmd.text).trim());
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
+    if (cmd.kind === 'letGo') {
+      dropDraw();
+      if (port) send({ stop: true });
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
+      L.render.restore();
+      set('picking');
+      return { outcome: 'done' };
+    }
+    const original = cmd.variantId === 'original' || cmd.variantId === '';
+    const at = original ? 0 : ids().indexOf(cmd.variantId) + 1;
+    if (!original && at === 0) return { outcome: 'stale' };
+    if (cmd.kind === 'version') {
+      S.cur = at;
+      if (at) showCurrent(); else L.render.restore();
+      draw();
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
+      // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
+      if (!at || S.mode !== 'ready') return { outcome: 'stale' };
+      S.cur = at; showCurrent();
+      const v = S.versions[at - 1];
+      const out = O().element(v.html, v.css, { secret: inSecret(), hidden: secretNames() });
+      S.line = 'Sent to your designer';
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+    }
+    if (cmd.kind === 'keep') {
+      // Only the draw the worker approved: a newer draw since is another Keep.
+      if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
+      S.cur = at; showCurrent();
+      // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
+      S.line = 'Sent to your designer';
+      draw();
+      return { outcome: 'done', drawId: LP.drawId };
+    }
+    return { outcome: 'refused' };
+  }
+
+  // Only the worker reaches this listener (a page can't send to an extension's content world).
+  globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
+    const m = message?.liveLoop;
+    if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
+    // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
+    if (m.report) { reply({ state: stateNow() }); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
+    // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
+    if (LP && Date.now() > LP.until) unown();
+    if (m.own === false) { if (LP?.ownerGen === m.ownerGen) unown(); reply({ ok: true }); return false; }
+    if (!LP || m.ownerGen !== LP.ownerGen) { reply({ ok: false, outcome: 'refused' }); return false; }
+    if (m.renew) { LP.until = Date.now() + m.until; reply({ ok: true }); return false; }
+    if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
+    else if (m.versions) { loopVersions(m.versions); reply({}); }
+    else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
+    else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
+    else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
+    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
+    else reply({});
+    return false;
+  });
+
   /* ------------------------------- mount and close ------------------------------- */
 
   function mount() {
@@ -572,6 +833,13 @@
   }
 
   function close() {
+    if (LP) {
+      // Loop's ownership ends with the pill: the worker hears it, and the designer's draw is cancelled.
+      dropDraw();
+      chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
+      clearInterval(leaseTimer);
+      LP = null;
+    }
     if (S.streaming || S.pending) send({ stop: true });
     L.render.restore();
     cancelAnimationFrame(loop);

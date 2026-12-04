@@ -96,6 +96,18 @@ export function isLocalApp(url) {
 }
 
 /**
+ * Where Loop may take Live over (REN-2916, CHANNEL.md "Who shows Live"): the person's own app on a loopback host only
+ * (localhost, 127.0.0.1, ::1, `*.localhost`), never our own pages (`app.localhost`, `api.localhost`, the consent path).
+ * Narrower than `isLocalApp`: no `.local`, `.test` or private network addresses.
+ */
+export function isLoopLiveOrigin(url) {
+  let at;
+  try { at = new URL(url); } catch { return false; }
+  if (!['http:', 'https:'].includes(at.protocol) || isOwnPage(url) || isConsentPage(url)) return false;
+  return isLoopback(at.hostname);
+}
+
+/**
  * Our own app, API and sign-in pages, which no walk opens in any build: a walk in a signed-in Chrome must never reach
  * the account that started it. By name: `impeccable.reviews` and every host under it, every host under
  * `impeccable.style`, the local stand-ins `app.localhost` and `api.localhost`, and the sign-in dialog's path on any

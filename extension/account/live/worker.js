@@ -5,7 +5,7 @@
 // server offers Live, and the grant holds `live:generate`.
 import { isLocalApp } from '../../walks/guard.js';
 
-const FILES = ['sanitize', 'edits', 'capture', 'render', 'checks', 'pill'].map((f) => `account/live/${f}.js`);
+const FILES = ['sanitize', 'edits', 'capture', 'render', 'checks', 'outbound', 'pill'].map((f) => `account/live/${f}.js`);
 const SCOPE = 'live:generate';
 /** How a stream may end, as the server says it; anything else (or no end at all) is a failed draw. */
 const WHYS = ['not-started', 'too-many', 'budget', 'timeout'];
@@ -104,9 +104,11 @@ export async function* redrawVariant({ pick, variant, receipt, reasons, previous
  * never stranded. Only on the person's own app as they develop it (guard.js `isLocalApp`), and only into the document
  * that was checked. Resolves to that document's id, or null.
  */
-async function inject(tabId) {
+async function inject(tabId, expected = null) {
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
   if (!frame || !isLocalApp(frame.url)) return null;
+  // Only into the document it was asked for (Loop's own): a tab that navigated since gets nothing.
+  if (expected && frame.documentId !== expected) return null;
   // A Chrome without document ids injects into frame 0 and checks again that it is still the same address after.
   const target = frame.documentId ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [0] };
   const [{ result: there, documentId } = {}] = await chrome.scripting.executeScript({ target, func: () => Boolean(globalThis.ImpeccableLive?.pill) });
@@ -151,7 +153,7 @@ export function serveLive({ session, chosen, panel }) {
     port.onMessage.addListener(async (message) => {
       const tabId = message?.start;
       // A grant without Live's scope still opens the pill, which says to sign in again when asked to draw.
-      const id = Number.isInteger(tabId) && Boolean(await state()) ? await inject(tabId).catch(() => null) : null;
+      const id = Number.isInteger(tabId) && Boolean(await state()) ? await injectOnce(tabId) : null;
       if (id) await docs.set(tabId, id);
       try { port.postMessage({ started: Boolean(id) }); } catch { /* the panel closed */ }
     });
@@ -236,6 +238,23 @@ export function serveLive({ session, chosen, panel }) {
     port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
   }
 
+  /** One injection a tab at a time, whoever asks (the panel's start or Loop's): a second waits for the first. */
+  const injecting = new Map();
+  const injectOnce = (tabId, expected = null) => {
+    // In turn: the second finds Live already there and only shows the pill again.
+    const run = (injecting.get(tabId) ?? Promise.resolve()).then(() => inject(tabId, expected).catch(() => null));
+    injecting.set(tabId, run);
+    void run.finally(() => { if (injecting.get(tabId) === run) injecting.delete(tabId); });
+    return run;
+  };
+  /** Live into tab `tabId` and remembered as that tab's document, as the panel's start does: for Loop (account/live/loop.js). */
+  async function start(tabId, expected) {
+    if ((await state()) !== 'ready') return null;
+    const id = await injectOnce(tabId, expected);
+    if (id) await docs.set(tabId, id);
+    return id;
+  }
+
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'live') return;
     const sender = port.sender;
@@ -244,4 +263,5 @@ export function serveLive({ session, chosen, panel }) {
     else if (Number.isInteger(sender.tab?.id) && sender.frameId === 0 && typeof sender.documentId === 'string') fromPill(port, sender);
     else port.disconnect();
   });
+  return { start };
 }

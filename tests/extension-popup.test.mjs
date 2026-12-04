@@ -301,6 +301,9 @@ test('reopening restores scan progress and a failed scan message without old fin
   assert.equal(failed.node('scan-error').textContent, 'Snapshot failed');
   failed.broadcast({ action: 'scan-started', tabId: 7 });
   assert.equal(failed.node('scan-error').textContent, '');
+  // Catches REN-2936: a page past the capture's caps offered Scan again, which can't succeed.
+  const big = await popup({ initial: { findings: [], url: '', scanComplete: false, scanning: false, scanError: 'This page is too big to scan. Try a smaller page.', scanTooBig: true } });
+  assert.equal(big.node('panel-scan').dataset.state, 'blocked');
 });
 
 const signedIn = { ok: true, available: true, signedIn: true, email: 'mira@example.com' };

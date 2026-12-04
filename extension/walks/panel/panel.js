@@ -285,7 +285,8 @@ function accountMenu() {
   return [
     el('div', { class: 'acct-scrim', 'aria-hidden': true, onclick: () => closeMenu() }),
     el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': COPY.account.title },
-      signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email })) : null,
+      signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
+        account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       el('button', { class: 'btn btn-sec full', type: 'button', 'data-act': 'help',
         onclick: () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); } },
@@ -1448,7 +1449,8 @@ function connect() {
 const connected = () => [el('div', { class: 'mid connected', role: 'status' },
   el('span', { class: 'done-mark' }, icon('check')),
   el('h2', { class: 'hd', text: COPY.connected.line }),
-  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null)];
+  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null,
+  account?.planLine ? el('p', { class: 'task plan', text: account.planLine }) : null)];
 
 function signedOut() {
   const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
