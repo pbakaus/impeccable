@@ -4964,5 +4964,86 @@ body { background: #090d16; }
             "orb referenced in another linked stylesheet must skip whole-element removal"
         );
         let _ = std::fs::remove_dir_all(&dir2);
+
+        // (g) Greptile PR #1857 P1: unselected rule in sibling `@media` (`box-shadow` when only
+        //     `radial-spotlight-glow` is selected) must refuse whole-orb removal.
+        let radial_only: HashSet<String> = ["radial-spotlight-glow".to_string()].into_iter().collect();
+        let unselected_shadow_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .orb {
+    box-shadow: 0 0 60px rgba(56, 189, 248, 0.6);
+  }
+}
+</style></head><body><div class="orb"></div></body></html>"#;
+        let (_, r_unsel) =
+            process_source(unselected_shadow_html, "orb-unsel.html", "html", Some(&radial_only));
+        assert!(
+            !r_unsel.changed,
+            "sibling @media box-shadow must block whole-orb removal when dark-glow is not selected"
+        );
+
+        // (h) Greptile PR #1857 P1: non-removable radial artwork in sibling `@media` (rich opaque
+        //     multi-stop sphere preserved by `check_rule_radial_glow`) must refuse whole-orb removal.
+        let artwork_sibling_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .orb {
+    background: radial-gradient(circle at 30% 30%, #fde68a 0%, #f59e0b 45%, #78350f 100%);
+  }
+}
+</style></head><body><div class="orb"></div></body></html>"#;
+        let (_, r_art) =
+            process_source(artwork_sibling_html, "orb-art.html", "html", Some(&glow_and_radial));
+        assert!(
+            !r_art.changed,
+            "rich opaque radial-gradient artwork in sibling @media must block whole-orb removal"
+        );
+
+        // (i) Greptile PR #1857 P2: escaped comma in comma-grouped sibling selector (`.card\,wide, .orb`)
+        //     must NOT split on `\,` — surviving selector must remain `.card\,wide`.
+        let escaped_comma_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.orb {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.35), transparent 70%);
+  filter: blur(40px);
+}
+@media (max-width: 768px) {
+  .card\,wide, .orb {
+    width: 200px;
+  }
+}
+</style></head><body><div class="card,wide">hi</div><div class="orb"></div></body></html>"#;
+        let (esc_out, r_esc) =
+            process_source(escaped_comma_html, "orb-esc.html", "html", Some(&glow_and_radial));
+        assert!(r_esc.changed, "orb with escaped-comma sibling should still be cleanly removed");
+        assert!(
+            esc_out.contains(".card\\,wide {"),
+            "escaped comma in surviving selector must stay intact without inserting space: {esc_out}"
+        );
+        assert!(
+            !esc_out.contains(".card\\, wide"),
+            "escaped comma must never be split into descendant selector: {esc_out}"
+        );
     }
 }

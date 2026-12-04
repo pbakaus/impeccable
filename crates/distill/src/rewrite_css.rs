@@ -2388,7 +2388,7 @@ fn collapse_all_emptied_css_rules(
 }
 
 /// Split a raw CSS selector prelude into top-level comma-separated branches,
-/// respecting `/* ... */` comments, `"..."`/`'...'` strings, `(...)`, and `[...]`.
+/// respecting CSS backslash escapes, `/* ... */` comments, `"..."`/`'...'` strings, `(...)`, and `[...]`.
 fn split_css_selector_branches(raw_sel: &str) -> Vec<&str> {
     let mut branches = Vec::new();
     let bytes = raw_sel.as_bytes();
@@ -2411,13 +2411,23 @@ fn split_css_selector_branches(raw_sel: &str) -> Vec<&str> {
         }
         if let Some(q) = in_quote {
             if b == b'\\' {
-                i += 2;
+                i += 1;
+                if let Some(ch) = raw_sel[i..].chars().next() {
+                    i += ch.len_utf8();
+                }
                 continue;
             }
             if b == q {
                 in_quote = None;
             }
             i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            i += 1;
+            if let Some(ch) = raw_sel[i..].chars().next() {
+                i += ch.len_utf8();
+            }
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
@@ -2468,6 +2478,16 @@ fn strip_css_comments(s: &str) -> String {
                 i += ch.len_utf8();
             } else {
                 break;
+            }
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            out.push('\\');
+            if let Some(ch) = s[i + 1..].chars().next() {
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+            } else {
+                i += 1;
             }
             continue;
         }
@@ -2535,12 +2555,26 @@ fn selector_branch_strictly_targets_class(branch: &str, cls: &str) -> bool {
     true
 }
 
-fn rule_decl_has_non_glow_paint(decls: &[CssDeclSpan]) -> bool {
-    decls.iter().any(|d| {
+/// Verify that a sibling rule referencing a glow-only orb introduces NO paint
+/// outside what the currently selected glow rules (`ctx.allows(...)`) would
+/// themselves completely delete. Pure geometry/sizing/filter/animation/display
+/// sibling rules pass immediately; any non-glow paint (`border*`, `outline`,
+/// `color`, `background-color`, non-empty `content`) is rejected; and any
+/// `background`/`background-image`/`box-shadow`/`text-shadow` declaration must
+/// be completely removed by the selected rewrite checks (so unselected rules
+/// and non-removable radial artwork are never deleted).
+fn sibling_rule_paint_is_selected_removable(
+    other: &CssRuleSpan,
+    all_rules: &[CssRuleSpan],
+    matched_els: &[StaticElement<'_>],
+    ctx: &CssRewriteCtx<'_>,
+) -> bool {
+    let mut glow_paint_decls: Vec<&CssDeclSpan> = Vec::new();
+    for d in &other.decls {
         let p = d.prop_lower.as_str();
         let v = d.value_raw.trim();
         if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
-            return false;
+            continue;
         }
         match p {
             "border"
@@ -2552,28 +2586,35 @@ fn rule_decl_has_non_glow_paint(decls: &[CssDeclSpan]) -> bool {
             | "border-inline-end"
             | "outline"
             | "color"
-            | "background-color" => true,
-            "background" | "background-image" => split_top_level_commas(v).iter().any(|layer| {
-                let lt = layer.trim();
-                let ll = lt.to_ascii_lowercase();
-                !ll.is_empty()
-                    && ll != "none"
-                    && ll != "transparent"
-                    && (!ll.contains("radial-gradient(")
-                        || ll.contains("url(")
-                        || ll.contains("linear-gradient(")
-                        || ll.contains("conic-gradient(")
-                        || (p == "background" && extract_trailing_color_after_gradient(lt).is_some())
-                        || (p == "background"
-                            && lt.split_whitespace().next().is_some_and(|first| {
-                                !first.to_ascii_lowercase().starts_with("radial-gradient(")
-                                    && parse_any_color(Some(first))
-                                        .is_some_and(|c| c.alpha_or_one() > 0.01)
-                            })))
-            }),
-            "content" => !matches!(v, "\"\"" | "''" | "normal"),
-            _ => false,
+            | "background-color" => return false,
+            "content" => {
+                if !matches!(v, "\"\"" | "''" | "normal") {
+                    return false;
+                }
+            }
+            "background" | "background-image" | "box-shadow" | "text-shadow" => {
+                glow_paint_decls.push(d);
+            }
+            _ => {}
         }
+    }
+    if glow_paint_decls.is_empty() {
+        return true;
+    }
+
+    let mut sib_edits: Vec<SpanEdit> = Vec::new();
+    let mut sib_skipped: Vec<SkipRecord> = Vec::new();
+    if ctx.allows("dark-glow") {
+        check_rule_dark_glow(other, all_rules, matched_els, ctx, &mut sib_edits, &mut sib_skipped);
+    }
+    if ctx.allows("radial-halo") || ctx.allows("radial-spotlight-glow") {
+        check_rule_radial_glow(other, all_rules, matched_els, ctx, &mut sib_edits, &mut sib_skipped);
+    }
+
+    glow_paint_decls.iter().all(|d| {
+        sib_edits.iter().any(|e| {
+            e.replacement.is_empty() && e.start <= d.full_start && e.end >= d.full_end
+        })
     })
 }
 
@@ -2700,7 +2741,7 @@ fn can_remove_dedicated_glow_orb_whole_with_siblings(
         if other_has_nested {
             return None;
         }
-        if rule_decl_has_non_glow_paint(&other.decls) {
+        if !sibling_rule_paint_is_selected_removable(other, all_rules, matched_els, ctx) {
             return None;
         }
         if other.selector_end > ctx.file_source.len() || other.selector_start >= other.selector_end {
