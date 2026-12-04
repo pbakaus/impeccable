@@ -232,7 +232,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "skills" => {
             let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
-            if code == 0 && rest.first().map(String::as_str) == Some("install") {
+            // An install handing the agent the usage question has installed everything too.
+            let installed = code == 0 || code == impeccable_skills::commands::EXIT_ASK_PERSON;
+            if installed && rest.first().map(String::as_str) == Some("install") {
                 register_browser_host(&rest[1..], io);
             }
             if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
@@ -257,6 +259,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             if code == 0 {
                 register_browser_host(rest, io);
                 crate::install_sign_in::after_install(rest, io, &engines, pack.rule_pack);
+            } else if code == impeccable_skills::commands::EXIT_ASK_PERSON {
+                // Installed, and the agent still has to ask the person: browser setup, nothing else.
+                register_browser_host(rest, io);
             }
             code
         }

@@ -133,6 +133,13 @@ pub fn notice() -> &'static str {
     "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n"
 }
 
+/// What "Show me what you'd share first" shows, in the terminal picker and in the
+/// question an agent's install hands over. It matches impeccable.style/privacy.
+pub const SHARE_LIST: &str = "Sent each time you pick a design:\n  - IDs of the templates shown and picked\n  - The design card you picked\n  - The kind of page, like \"landing page\" or \"app\" (never its content)\n  - A random key for that pick (stored only as a hash)\n  - Impeccable and catalog versions\nDaily:\n  - An update check\nNever sent:\n  - Code, files or file paths\n  - Project or repo names\n  - Your prompts or brief\n  - Anything that identifies you, like your name, email or device\nMore details: impeccable.style/privacy\n";
+
+/// What a person hears after saying yes, in the terminal or from their agent.
+pub const THANKS: &str = "You're all set, and thank you. You're helping make Impeccable better for everyone.";
+
 /// What the agent says, once, for an install that never showed `notice`.
 pub const AGENT_NOTICE: &str = "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
 

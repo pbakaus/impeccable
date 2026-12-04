@@ -82,17 +82,61 @@ pub(crate) fn telemetry_notice(args: &[String], io: &mut Io) {
     io.err(&format!("\n{}", telemetry::notice()));
     let on = match impeccable_common::steps::Steps::new(io) {
         Some(mut steps) => {
-            let options = [("Yes", Some("recommended")), ("No, opt out", Some(OPT_OUT_COST))];
+            let options = [("Yes", Some("recommended")), ("Show me what you'd share first", None), ("No, opt out", Some(OPT_OUT_COST))];
             let Ok(choice) = steps.choose(io, TELEMETRY_QUESTION, &options, 0) else { return };
-            choice == 0
+            if choice == 1 {
+                // The list, then the same question with the two answers that decide it.
+                io.err(&format!("\n{}\n", telemetry::SHARE_LIST));
+                let options = [("Yes", Some("recommended")), ("No, opt out", Some(OPT_OUT_COST))];
+                let Ok(choice) = steps.choose(io, TELEMETRY_QUESTION, &options, 0) else { return };
+                choice == 0
+            } else {
+                choice == 0
+            }
         }
         None => {
-            io.err(&format!("Saying no {OPT_OUT_COST}.\n"));
-            let Some(on) = answer(io, TELEMETRY_QUESTION) else { return };
+            io.err(&format!("Saying no {OPT_OUT_COST}. Type s to see what's shared first.\n"));
+            let on = match answer_or_show(io, TELEMETRY_QUESTION) {
+                Some(Answer::Yes) => true,
+                Some(Answer::No) => false,
+                Some(Answer::Show) => {
+                    io.err(&format!("\n{}\n", telemetry::SHARE_LIST));
+                    let Some(on) = answer(io, TELEMETRY_QUESTION) else { return };
+                    on
+                }
+                None => return,
+            };
             on
         }
     };
     record_telemetry(io, on);
+}
+
+enum Answer {
+    Yes,
+    No,
+    Show,
+}
+
+/// The plain prompt's first ask, where `s` shows the list before deciding.
+fn answer_or_show(io: &mut Io, question: &str) -> Option<Answer> {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin's descriptor only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    io.err(&format!("{question} [Y/n/s] "));
+    let _ = io.stderr.flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 => match line.trim().to_ascii_lowercase().as_str() {
+            "" | "y" | "yes" => Some(Answer::Yes),
+            "n" | "no" => Some(Answer::No),
+            "s" | "show" => Some(Answer::Show),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether the user already answered or opted out, so install never asks twice.
@@ -112,11 +156,12 @@ fn record_telemetry(io: &mut Io, on: bool) {
         });
         return;
     }
-    io.err(if on {
-        "You're all set. Change it any time: npx impeccable telemetry off\n"
+    let said = if on {
+        format!("{}\nChange it any time: npx impeccable telemetry off\n", impeccable_context::telemetry::THANKS)
     } else {
-        "Telemetry is off. Turn it back on any time: npx impeccable telemetry on\n"
-    });
+        "Telemetry is off. Turn it back on any time: npx impeccable telemetry on\n".to_string()
+    };
+    io.err(&said);
 }
 
 /// The offer prints after install's own "Done!", so its init step is said again,
@@ -292,7 +337,7 @@ mod tests {
         assert!(!config.exists());
         assert!(!telemetry_decided(&io_with(&[]).0));
         assert!(telemetry_decided(&io_with(&[("DO_NOT_TRACK", "1")]).0), "an opt-out is never asked about");
-        for (on, said) in [(false, "Telemetry is off."), (true, "You're all set.")] {
+        for (on, said) in [(false, "Telemetry is off."), (true, "You're all set, and thank you.")] {
             let (mut io, cap) = io_with(&[]);
             record_telemetry(&mut io, on);
             assert!(stderr(&cap).starts_with(said));
