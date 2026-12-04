@@ -39,7 +39,7 @@ describe('agent host', () => {
 // mint or revoke a credential, hold the account or billing, or answer Needs you; never production; never for a persona.
 describe('agent on our staging app', async () => {
   const { isOwnPage, verdict } = await import('../extension/walks/guard.js');
-  const STAGING = 'https://app.staging.impeccable.style';
+  const STAGING = 'https://app.impeccable-staging.style';
   it('opens the staging app for an agent, and none of its sensitive pages, however the path is written', () => {
     for (const path of ['/app/acme', '/app/acme/runs/r1', '/app/-/worlds', '/app/acme/personas/mira', '/app/-/me', '/app/acme/apps/web']) assert.equal(isOwnPage(`${STAGING}${path}`, true), false, path);
     for (const path of ['/app/login', '/app/logout', '/app/oauth/authorize', '/app/cli/authorize', '/app/-/account', '/app/-/account/grants', '/app/acme/account', '/app/-/billing/checkout',
@@ -65,8 +65,8 @@ describe('agent on our staging app', async () => {
     assert.equal(verdict({ resourceType: 'Fetch', frameId: 'main', request: { url: `${STAGING}/app/logout`, method: 'GET' } }, 'main', ['http://localhost:3000'], ['http://localhost:3000']), 'continue');
   });
   it('keeps production, the API and admin hosts, http and other ports, and every persona walk refused', () => {
-    for (const url of ['https://app.impeccable.style/app/acme', 'https://api.staging.impeccable.style/mcp', 'https://admin.staging.impeccable.style/admin/today', 'https://staging.impeccable.reviews/app/acme',
-      'http://app.staging.impeccable.style/app/acme', 'https://app.staging.impeccable.style:8443/app/acme']) assert.equal(isOwnPage(url, true), true, url);
+    for (const url of ['https://app.impeccable.style/app/acme', 'https://api.impeccable-staging.style/mcp', 'https://admin.impeccable-staging.style/admin/today', 'https://impeccable-staging.style/app/acme',
+      'http://app.impeccable-staging.style/app/acme', 'https://app.impeccable-staging.style:8443/app/acme']) assert.equal(isOwnPage(url, true), true, url);
     assert.equal(isOwnPage(`${STAGING}/app/acme`), true, 'a persona walk');
   });
 });
@@ -502,31 +502,31 @@ describe('agent session', () => {
   // refused pages there, as a held request and as a move the agent asks for.
   it('drives our staging app through the driver, and holds its refused pages there', async () => {
     const { current } = await loaded;
-    const opening = call('browser_open', { url: 'https://app.staging.impeccable.style/app/acme' });
+    const opening = call('browser_open', { url: 'https://app.impeccable-staging.style/app/acme' });
     await until(() => current().ask?.kind === 'site', 'the question');
-    assert.equal(current().ask.what, 'app.staging.impeccable.style');
+    assert.equal(current().ask.what, 'app.impeccable-staging.style');
     await press('once');
     const opened = await opening;
     assert.equal(opened.isError, undefined, said(opened));
     const at = sent.length;
-    const ask = (requestId, path, method = 'GET') => fire('Fetch.requestPaused', { requestId, resourceType: 'Document', frameId: 'main', request: { url: `https://app.staging.impeccable.style${path}`, method } });
+    const ask = (requestId, path, method = 'GET') => fire('Fetch.requestPaused', { requestId, resourceType: 'Document', frameId: 'main', request: { url: `https://app.impeccable-staging.style${path}`, method } });
     ask('account', '/app/-/account');
     ask('runs', '/app/acme/runs');
     ask('lock', '/app/acme/apps/web?/lock', 'POST');
     await until(() => sent.slice(at).filter((m) => m.startsWith('Fetch.')).length >= 3, 'all three answered');
     const answered = Object.fromEntries(args.slice(at).map((p, i) => [p?.requestId, sent[at + i]]).filter(([id]) => id));
     assert.deepEqual([answered.account, answered.runs, answered.lock], ['Fetch.failRequest', 'Fetch.continueRequest', 'Fetch.failRequest']);
-    const refused = await call('browser_act', { op: 'goto', url: 'https://app.staging.impeccable.style/app/-/account' });
+    const refused = await call('browser_act', { op: 'goto', url: 'https://app.impeccable-staging.style/app/-/account' });
     assert.equal(refused.isError, true);
     // What the Fetch hold doesn't see (a frame in its own process, a worker, a popup) meets Chrome's own rules for the
     // same pages while the session lasts: the refused ones for every method, the look-only ones for writes.
     const staging = () => chrome.declarativeNetRequest.rules.filter((r) => r.id >= 20550);
     await until(() => staging().length > 0, 'the staging rules');
     // A host written with its trailing dot is the same host: the rules hold it too.
-    assert.ok(staging().some((r) => new RegExp(r.condition.regexFilter, 'i').test('https://app.staging.impeccable.style./app/-/account')));
+    assert.ok(staging().some((r) => new RegExp(r.condition.regexFilter, 'i').test('https://app.impeccable-staging.style./app/-/account')));
     const caught = (url, method) => staging().some((r) => new RegExp(r.condition.regexFilter, 'i').test(url) && (!r.condition.requestMethods || r.condition.requestMethods.includes(method)));
-    assert.deepEqual([caught('https://app.staging.impeccable.style/app/acme/api/setup-token', 'get'), caught('https://app.staging.impeccable.style/app/acme/runs', 'post'),
-      caught('https://app.staging.impeccable.style/app/acme/apps/web?/lock', 'post'), caught('https://app.staging.impeccable.style/app/acme/apps/web', 'get'),
+    assert.deepEqual([caught('https://app.impeccable-staging.style/app/acme/api/setup-token', 'get'), caught('https://app.impeccable-staging.style/app/acme/runs', 'post'),
+      caught('https://app.impeccable-staging.style/app/acme/apps/web?/lock', 'post'), caught('https://app.impeccable-staging.style/app/acme/apps/web', 'get'),
       staging().some((r) => r.condition.tabIds && r.condition.resourceTypes.includes('main_frame'))], [true, false, true, false, false]);
     await call('browser_end');
     await until(() => staging().length === 0, 'the staging rules to go');

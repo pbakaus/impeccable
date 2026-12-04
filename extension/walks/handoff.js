@@ -19,8 +19,8 @@ const HANDOFF_VERSION = 1;
 const SOCKET_HOST = {
   'impeccable.reviews': 'impeccable.reviews',
   'app.impeccable.style': 'impeccable.reviews',
-  'staging.impeccable.reviews': 'staging.impeccable.reviews',
-  'app.staging.impeccable.style': 'staging.impeccable.reviews',
+  'impeccable-staging.style': 'impeccable-staging.style',
+  'app.impeccable-staging.style': 'impeccable-staging.style',
 };
 const LOCAL_SOCKET_HOST = { localhost: 'localhost', 'app.localhost': 'localhost' };
 const OUTING_PATH = /^\/app\/[^/]+\/outings\/[^/]+\/?$/;

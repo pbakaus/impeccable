@@ -2581,7 +2581,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   there, so it never runs an engine older than the one that connected. On Windows the entry
   names the engine itself, from the version cache when it's there. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
-  `https://api.staging.impeccable.style/mcp`, or a command whose last argument is `mcp` run
+  `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
   CLI replacement that fails puts the earlier entry back. Any other entry of that name is left
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
@@ -3196,7 +3196,7 @@ Exact stderr lines:
 - `Not in a repository, so nothing was scanned. Run impeccable detect in one to add it to your account.`
 - `Git didn't answer in time, so nothing was scanned. Run impeccable detect here to add this repository to your account.` when `git rev-parse` gets no answer within 2 seconds.
 - `Scanning this repository for your account (Ctrl-C skips it)...`, after a blank line
-- `Added this repository to your account: {n findings} in {files} files.`, then `Sent its name, finding counts and foundations checks, never your code or file names.`, then `See it in Foundations:` and `{home}/-/foundations` alone on the next line for the production and staging accounts (`https://app.impeccable.style/app`, `https://app.staging.impeccable.style/app`), or `Find it under Foundations in your Impeccable account.` for any other.
+- `Added this repository to your account: {n findings} in {files} files.`, then `Sent its name, finding counts and foundations checks, never your code or file names.`, then `See it in Foundations:` and `{home}/-/foundations` alone on the next line for the production and staging accounts (`https://app.impeccable.style/app`, `https://app.impeccable-staging.style/app`), or `Find it under Foundations in your Impeccable account.` for any other.
 - `Scanned this repository ({n findings}), but couldn't add it to your account just now. Run impeccable detect here to try again.`
 - `Couldn't scan this repository. Run impeccable detect here to add it to your account.`
 

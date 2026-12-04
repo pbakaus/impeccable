@@ -562,7 +562,7 @@ fn an_earlier_web_entry_becomes_the_local_server_and_another_server_stays() {
     let b = Box::new("replace-web");
     b.install_loop();
     fs::write(b.home().join(".codex/config.toml"), "[mcp_servers.impeccable]\nurl = \"https://api.impeccable.style/mcp\"\n").unwrap();
-    fs::write(b.home().join(".claude.json"), r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.staging.impeccable.style/mcp"}}}"#).unwrap();
+    fs::write(b.home().join(".claude.json"), r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#).unwrap();
     let out = b.run(&["loop", "connect"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -586,11 +586,11 @@ fn loops_staging_server_is_the_one_every_entry_names() {
     let b = Box::new("loop-staging");
     b.install_loop_version("0.2.2");
     let info = b.home().join("Applications/Impeccable Loop.app/Contents/Info.plist");
-    let plist = fs::read_to_string(&info).unwrap().replace("</dict>", "<key>ImpeccableServer</key><string>https://api.staging.impeccable.style</string></dict>");
+    let plist = fs::read_to_string(&info).unwrap().replace("</dict>", "<key>ImpeccableServer</key><string>https://api.impeccable-staging.style</string></dict>");
     fs::write(&info, plist).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "claude", "--json"]);
     assert!(out.status.success(), "{}", text(&out));
-    let staging = "https://api.staging.impeccable.style";
+    let staging = "https://api.impeccable-staging.style";
     assert_eq!(claude_entry(&b.home().join(".claude.json"))["env"]["IMPECCABLE_ACCOUNT_URL"], staging);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable login`."));
@@ -2059,7 +2059,7 @@ fn a_connected_codex_moves_to_another_account_and_keeps_its_approval() {
     // engine's journal no longer matched and every later connect refused.
     let mut b = Box::new("codex-move");
     b.install_loop();
-    b.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.staging.impeccable.style".into());
+    b.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.impeccable-staging.style".into());
     let out = b.run(&["loop", "connect", "--agent", "codex"]);
     assert!(out.status.success(), "{}", text(&out));
     b.env.remove("IMPECCABLE_ACCOUNT_URL");
@@ -2126,7 +2126,7 @@ exit 0
 
 /// Seed the daily answer to "does the service offer sign-in?" for both of Loop's accounts.
 fn sign_in_offered(home: &Path, offered: bool) {
-    for issuer in ["https://api.impeccable.style", "https://api.staging.impeccable.style"] {
+    for issuer in ["https://api.impeccable.style", "https://api.impeccable-staging.style"] {
         let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
