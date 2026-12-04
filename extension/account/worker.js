@@ -229,7 +229,7 @@ async function create({ description, device, disability }) {
  */
 async function personas({ url, app, faceless }) {
   // `url`: the side panel's tab, by its origin alone (the server matches an app by host); `app`: one app's, from Make a persona.
-  // `faceless`: the panel waiting for its own personas' faces, by slug: only theirs are fetched.
+  // `faceless`: the panel waiting for faces (its own personas', or defaults not drawn yet), by slug: only theirs are fetched.
   let origin = null;
   try { origin = /^https?:\/\//.test(url) ? new URL(url).origin : null; } catch { /* no address */ }
   const only = Array.isArray(faceless) ? { faceless: faceless.filter((slug) => typeof slug === 'string').slice(0, 10) } : {};
