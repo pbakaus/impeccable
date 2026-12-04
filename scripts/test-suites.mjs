@@ -91,6 +91,7 @@ export const SUITES = {
           'tests/vscode-extension.test.mjs',
           'tests/process-group.test.mjs',
           'tests/release.test.mjs',
+          'tests/release-gates.test.mjs',
           'tests/bundle-signing.test.mjs',
           'tests/skill-reference.test.mjs',
           'tests/token-budget.test.mjs',
