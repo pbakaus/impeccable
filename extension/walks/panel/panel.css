@@ -60,10 +60,10 @@ b { font-weight: 500; }
 /*
  * The first row lines up with Chrome's own side-panel header above it: 16px down like the panel's foot is 16px up,
  * its words (or a ghost icon's ink) starting where the header's name starts (28px in), and its last icon centred
- * under the header's pin (38.75px from the edge, measured from Chrome's header). Its icon buttons ghost like the
- * header's pin and close, 32px apart.
+ * under the header's pin, 45px from the edge (Abdul, in Chrome, 4 December; 38.75px from a 2x capture sat 6px right of
+ * it). Its icon buttons ghost like the header's pin and close, 32px apart.
  */
-.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 0 2.75px 12px 8px; }
+.top { position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 0 9px 12px 8px; }
 .top > .icon-only { background: transparent; }
 .top > .icon-only:hover, .top > .icon-only[aria-expanded="true"] { background: var(--paper-deep); }
 .top > .icon-only:first-child, .top > .icon-only + .icon-only { margin-left: -8px; }
