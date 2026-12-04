@@ -992,7 +992,7 @@ fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
     let pro = ["  taste ", "  walkthrough ", "  loop ", "  world ", "  foundations ", "  journeys "];
     let closed = help();
     assert!(closed.contains("  detect "), "{closed}");
-    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro:"), "{closed}");
+    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro"), "{closed}");
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
     std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();

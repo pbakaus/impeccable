@@ -82,7 +82,7 @@ Commands:
   logout                           Sign out on this machine
   taste                            Pro: read your taste for the kind of work (--focus web|slides|motion)
   context                          Read project context and task-focused taste
-  whoami                           Show the signed-in account and whether it includes Pro rules
+  whoami                           Show the signed-in account
   status                           Show what Impeccable is connected to for you, and the one next step
   walkthrough <recording>          Pro: turn a screen recording into a Loop walkthrough (MP4, poster, chapters)
   loop <command>                   Pro: install Loop, the Mac app where your agents' questions reach you, and connect your agents (install, connect, status, update, disconnect)
