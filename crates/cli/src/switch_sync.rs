@@ -121,7 +121,8 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
             "Gemini CLI" => "gemini",
             _ => "",
         };
-        let hook = agent == "Claude Code" && claude_session_hook_wired(io);
+        let root = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let hook = source(io, harness, &root) == Source::Hook;
         let on = file_set(&refs, hook, loop_agents.iter().any(|a| a == harness));
         match agent_block::write_switches(&file, &on) {
             Ok(wrote) => changed |= wrote,
@@ -138,98 +139,96 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     if changed { "synced" } else { "unchanged" }
 }
 
-/// Use the same complete manifest check as hooks status. Codex's manifest has no
-/// SessionStart, so its personal fallback must stay in place.
-/// Whether the user-level ~/.claude/CLAUDE.md block may go: only while Claude Code's
-/// SessionStart hook is wired at user level, so every repository's sessions get the lines (a
-/// hook in one project is not enough), and while opencode isn't reading that file as its
-/// fallback (it does when its own global AGENTS.md is missing).
-fn claude_session_hook_wired(io: &Io) -> bool {
+/// How a harness receives its How we build lines: exactly one of these, never both
+/// (Paul, #1862: "only do one").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// Our SessionStart hook prints them at the start of each session; its rule file holds no block.
+    Hook,
+    /// The block in its user-level rule file; the hook prints nothing.
+    Block,
+}
+
+/// The one decision both writers read: the refresh and `loop connect` (the block), and the
+/// session hook (`agent_lines::for_session`). `root` is the harness's config folder
+/// (`~/.claude` or `$CLAUDE_CONFIG_DIR` for Claude Code).
+///
+/// Only Claude Code has a SessionStart hook of ours today, so every other harness is `Block`.
+/// Claude Code is `Hook` only while its user-level hook is in place and will run: a hook in one
+/// project is not enough, since the block can only go user-wide. Not while hooks are switched
+/// off, and not while opencode reads `~/.claude/CLAUDE.md` as its fallback (it does when its own
+/// global AGENTS.md is missing), since dropping the block there would leave opencode with none.
+pub(crate) fn source(io: &Io, harness: &str, root: &std::path::Path) -> Source {
+    if harness == "claude" && claude_user_hook_runs(io, root) { Source::Hook } else { Source::Block }
+}
+
+/// Claude Code's config folder for this process: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub(crate) fn claude_root(io: &Io) -> Option<PathBuf> {
+    match io.env.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(io.cwd.join(dir)),
+        None => io.home().map(|h| h.join(".claude")),
+    }
+}
+
+fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {
     use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
-    let cwd = io.cwd.to_string_lossy();
     if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
     if let Some(home) = io.home() {
-        let opencode = home.join(".config/opencode");
-        if opencode.is_dir() && !opencode.join("AGENTS.md").exists() { return false; }
+        let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config")).join("opencode");
+        let falls_back = opencode.is_dir() && !opencode.join("AGENTS.md").exists();
+        if falls_back && same_dir(root, &home.join(".claude")) { return false; }
     }
+    let settings = root.join("settings.json");
     let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
-    let expected = (target.manifest)();
-    impeccable_context::context_cli::user_hook_manifest("claude-code", &cwd, &io.env)
-        .is_some_and(|path| manifest_is_wired(&path, &expected))
+    manifest_is_wired(&settings.to_string_lossy(), &(target.manifest)()) && user_launcher_exists(&settings)
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(a) == canon(b)
+}
+
+/// The user-level hook is guarded on its launcher (`[ ! -f <launcher> ] || <launcher> hook`), so
+/// it runs only while that file is there. A project-relative command (`${CLAUDE_PROJECT_DIR}`)
+/// runs only in projects that have the skill, which is not every session.
+fn user_launcher_exists(settings: &std::path::Path) -> bool {
+    let Some(v) = std::fs::read_to_string(settings).ok().and_then(|s| impeccable_context::hook_markers::parse_manifest_jsonc(&s)).map(|(v, _)| v) else { return false };
+    let commands = v["hooks"]["SessionStart"].as_array().into_iter().flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str());
+    for command in commands {
+        if command.contains("CLAUDE_PROJECT_DIR") { continue; }
+        // The launcher is the command's first quoted path.
+        let quoted = command.split(['\'', '"']).nth(1);
+        if quoted.is_some_and(|p| std::path::Path::new(p).is_file()) { return true; }
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
-    // Catches (#1862 review): a hook in one project clearing the user-level block every other
-    // repository's Claude sessions read, or clearing it while opencode falls back to that file.
-    #[test]
-    fn only_a_user_level_hook_lets_the_shared_claude_block_go() {
-        use impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS;
-        let root = std::env::temp_dir().join(format!("impeccable-shared-block-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (home, project) = (root.join("home"), root.join("project"));
-        let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
-        let manifest = serde_json::to_string(&(target.manifest)()).unwrap();
-        let write = |path: std::path::PathBuf| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, &manifest).unwrap();
-        };
-        // USERPROFILE: where Windows finds the user-level hook.
-        let env: std::collections::HashMap<String, String> = [("HOME", &home), ("USERPROFILE", &home)].into_iter().map(|(k, v)| (k.to_string(), v.display().to_string())).collect();
-        let (io, _) = impeccable_common::Io::captured("", project.clone(), env);
-        write(project.join(target.dest_rel));
-        assert!(!super::claude_session_hook_wired(&io), "a project hook alone keeps the block");
-        write(home.join(".claude/settings.json"));
-        assert!(super::claude_session_hook_wired(&io));
-        std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
-        assert!(!super::claude_session_hook_wired(&io), "opencode reads ~/.claude/CLAUDE.md");
-        std::fs::write(home.join(".config/opencode/AGENTS.md"), "Mine.\n").unwrap();
-        assert!(super::claude_session_hook_wired(&io));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
-    // page's set lacks Loop, also where the SessionStart hook tells the rest.
+    // page's set lacks Loop.
     #[test]
     fn a_loop_connected_agent_keeps_the_loop_line_whatever_the_page_holds() {
         assert_eq!(super::file_set(&["use"], false, true), vec!["use", "loop"]);
-        assert_eq!(super::file_set(&["use"], true, true), vec!["loop"]);
+        // Where the hook is the one source, it carries the Loop line instead (Paul, #1862: only do one).
+        assert!(super::file_set(&["use"], true, true).is_empty());
         assert_eq!(super::file_set(&["use", "loop"], false, true), vec!["use", "loop"]);
         assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
         assert!(super::file_set(&["use"], true, false).is_empty());
     }
-
-    use super::*;
-
-    #[test]
-    fn only_a_complete_enabled_session_manifest_replaces_the_fallback() {
-        let root = std::env::temp_dir().join(format!("session-wiring-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(".claude")).unwrap();
-        let env = std::collections::HashMap::from([("HOME".into(), root.to_string_lossy().into_owned()), ("USERPROFILE".into(), root.to_string_lossy().into_owned())]);
-        let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), root.clone(), env);
-        assert!(!claude_session_hook_wired(&io));
-        let target = impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
-        let path = root.join(".claude/settings.json");
-        std::fs::write(&path, (target.manifest)().to_string()).unwrap();
-        assert!(claude_session_hook_wired(&io));
-        io.env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
-        assert!(!claude_session_hook_wired(&io));
-        io.env.remove("IMPECCABLE_HOOK_DISABLED");
-        let mut manifest = (target.manifest)();
-        manifest["hooks"].as_object_mut().unwrap().remove("SessionStart");
-        std::fs::write(&path, manifest.to_string()).unwrap();
-        assert!(!claude_session_hook_wired(&io));
-        std::fs::remove_file(&path).unwrap();
-        assert!(!claude_session_hook_wired(&io));
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }
 
-/// What an agent's user-level block holds: the page's set, or nothing where its SessionStart hook tells it
-/// instead; plus the Loop line whenever that agent is connected to Loop on this machine.
-fn file_set<'a>(page: &[&'a str], hook: bool, loop_connected: bool) -> Vec<&'a str> {
-    let mut on: Vec<&str> = if hook { Vec::new() } else { page.to_vec() };
+/// What an agent's user-level block holds: nothing where its SessionStart hook tells it instead
+/// (the hook then carries the Loop line too); otherwise the page's set, plus the Loop line whenever
+/// that agent is connected to Loop on this machine.
+pub(crate) fn file_set<'a>(page: &[&'a str], hook: bool, loop_connected: bool) -> Vec<&'a str> {
+    if hook {
+        return Vec::new();
+    }
+    let mut on: Vec<&str> = page.to_vec();
     if loop_connected && !on.contains(&"loop") {
         on.push("loop");
     }

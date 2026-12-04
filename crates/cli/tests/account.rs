@@ -451,10 +451,9 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     // one or outside it, so refreshes from different repositories never disagree.
     let reads = fake.record.lock().unwrap().agents_reads.clone();
     assert!(!reads.is_empty() && reads.iter().all(String::is_empty), "{reads:?}");
-    // Only a verified SessionStart manifest removes Claude's fallback; Codex keeps it.
-    let target = impeccable_context::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
+    // Only a verified user-level SessionStart hook removes Claude's fallback; Codex keeps it.
     let manifest = home.join(".claude/settings.json");
-    std::fs::write(&manifest, (target.manifest)().to_string()).unwrap();
+    wire_user_claude_hook(&home);
     refresh();
     assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
     assert!(std::fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap().contains("PRODUCT.md"));
@@ -932,6 +931,8 @@ fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own(
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
+    // The session hook prints only where it is Claude Code's one source: the user-level hook in place.
+    wire_user_claude_hook(&home);
     let hook = |disabled: bool| {
         use std::io::Write;
         let mut cmd = impeccable(&env, &["hook"]);
@@ -1000,6 +1001,18 @@ fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own(
 
 }
 
+/// Claude Code's user-level Impeccable hook, as `hooks on` at user scope writes it: guarded on the
+/// user skill's launcher, which is there. With it, the hook is Claude Code's one source of How we
+/// build lines and CLAUDE.md holds no block.
+fn wire_user_claude_hook(home: &std::path::Path) {
+    let launcher = home.join(".claude/skills/impeccable/scripts/impeccable");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::write(&launcher, "").unwrap();
+    let q = format!("'{}'", launcher.display());
+    let manifest = impeccable_context::hook_wiring::claude_manifest_for_command(&format!("[ ! -f {q} ] || {q} hook"));
+    std::fs::write(home.join(".claude/settings.json"), manifest.to_string()).unwrap();
+}
+
 #[test]
 fn session_start_reads_cached_team_lines_from_the_events_working_copy() {
     use std::io::Write;
@@ -1011,12 +1024,15 @@ fn session_start_reads_cached_team_lines_from_the_events_working_copy() {
     }
     let env = std::collections::HashMap::from([
         ("HOME".into(), root.to_string_lossy().into_owned()),
+        // Where Windows finds the user-level hook.
+        ("USERPROFILE".into(), root.to_string_lossy().into_owned()),
         ("IMPECCABLE_HOME".into(), root.join("data").to_string_lossy().into_owned()),
         ("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into()),
         ("IMPECCABLE_HOOK_HARNESS".into(), "claude".into()),
         // A loaded runner can take seconds to answer git, which names the repository (REN-2117).
         ("IMPECCABLE_TEST_GIT_DEADLINE_MS".into(), "20000".into()),
     ]);
+    wire_user_claude_hook(&root);
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
     let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
