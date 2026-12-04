@@ -424,6 +424,9 @@ fn plan_lines(p: &plans::Plan) -> String {
     out
 }
 
+/// What `whoami` says to a signed-in person with no plan: what works anyway, and the one way to get one.
+const NO_PLAN: &str = "No plan yet. The skill, CLI and detector work without one.\nStart your 14-day Pro trial: https://impeccable.style/pricing\n";
+
 pub fn run_logout(args: &[String], io: &mut Io) -> i32 {
     if unknown_args(args, &[], io, "logout") {
         return 1;
@@ -508,8 +511,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         Ok(e) => {
             io.out(&format!("Signed in to {}.\n", account.display_name()));
             match &plan {
-                Some(p) => io.out(&plan_lines(p)),
-                None if e.pro => io.out("Pro rules: included.\n"),
+                // The catalog's `free` entry is the open tools, which need no account: not a plan to name.
+                Some(p) if p.id != "free" => io.out(&plan_lines(p)),
+                _ if e.pro => io.out("Pro rules: included.\n"),
+                Some(_) => io.out(NO_PLAN),
                 None => {}
             }
             0

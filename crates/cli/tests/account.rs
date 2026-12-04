@@ -210,13 +210,23 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
         serde_json::json!({ "text": "Live++", "soon": true })
     );
 
-    // Not entitled reads the Free plan.
+    // No plan: what works without one and where a trial starts. The catalog's `free` entry is never named as a plan.
     fake.knobs.lock().unwrap().entitled = false;
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("Plan: Free. Includes:\n  - The skill\n"),
-        "{text}"
+    let (account, rest) = text.split_once('\n').unwrap();
+    assert!(account.starts_with("Signed in to Impeccable (127.0.0.1:"), "{text}");
+    assert_eq!(
+        rest,
+        "No plan yet. The skill, CLI and detector work without one.\nStart your 14-day Pro trial: https://impeccable.style/pricing\n"
+    );
+    // A program still reads the catalog's entry, in the same shape.
+    let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["pro"].as_bool(), Some(false));
+    assert_eq!(
+        v["plan"],
+        serde_json::json!({ "id": "free", "name": "Free", "builds": null, "adds": [{ "text": "The skill", "soon": false }] })
     );
 
     // A plan the entitlement names wins over the pro flag (Team, later).
@@ -225,11 +235,11 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
         "/cli/v1/entitlement",
         200,
         vec![("content-type", "application/json".into())],
-        r#"{"pro":true,"reason":"operator","plan":"free"}"#,
+        r#"{"pro":false,"reason":"not_entitled","plan":"pro"}"#,
     );
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Plan: Free."), "{text}");
+    assert!(text.contains("Plan: Pro. Everything in Free, plus:"), "{text}");
 }
 
 /// Signs in with `login --no-browser` (stdin is not a terminal) from `cwd` and returns
