@@ -7,7 +7,10 @@ The npm package is a small launcher. It runs the `impeccable` engine binary for 
 ## Quick Start
 
 ```bash
-# Install skills into your AI harness (Claude, Cursor, Gemini, etc.)
+# Set up: installs skills into your AI harness (Claude, Cursor, Gemini, etc.) if needed, then signs in
+npx impeccable login
+
+# Install skills without signing in
 npx impeccable install
 
 # Non-interactive install for a specific scope

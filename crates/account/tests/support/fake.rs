@@ -231,6 +231,10 @@ impl Fake {
     /// An env for one test: a fresh IMPECCABLE_HOME, this service, the file backend.
     pub fn env(&self, name: &str) -> HashMap<String, String> {
         let home = temp_home(name);
+        // Someone who installed the skill already, globally: `login` only signs them in.
+        let skill = home.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
         HashMap::from([
             (
                 "IMPECCABLE_HOME".to_string(),

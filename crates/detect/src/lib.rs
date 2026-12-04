@@ -76,7 +76,7 @@ Commands:
   update                           Update skills to the latest version
   check                            Check if skill updates are available
   telemetry off|on|status          Turn the roll API's anonymous usage data off or on, or show it
-  login                            Sign in to your Impeccable account
+  login                            Set up: installs the skills if needed, then signs in
   logout                           Sign out on this machine
   taste                            Read your taste for the kind of work (--focus web|slides|motion)
   context                          Read project context and task-focused taste

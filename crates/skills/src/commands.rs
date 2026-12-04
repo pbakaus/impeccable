@@ -713,6 +713,22 @@ fn link(flags: &[String], io: &mut Io) -> R<()> {
 const EXIT_1: &str = "\u{0}exit1";
 
 /// JS: install(flags)
+/// Whether the skills are in place here, in this project or globally, so `login`
+/// installs first (as `install -y` does) only when they're missing. Decided on a
+/// silent copy of `io`: the plan's notes are install's to print, not login's. A
+/// machine with no agent to install into counts as installed: login still signs in.
+pub fn installed(io: &Io) -> bool {
+    let (mut quiet, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    let (sys, mut prompt) = ctx(&quiet);
+    let project_root = sys.find_project_root();
+    match choose_install_plan(&sys, &mut prompt, &mut quiet, &project_root, &[], true) {
+        // A global install counts as well as the project one `-y` would write.
+        Ok(plan) => sys.is_already_installed(&plan.install_root, Some(plan.scope)).is_some()
+            || sys.is_already_installed(&sys.home, Some(Scope::User)).is_some(),
+        Err(_) => true,
+    }
+}
+
 fn install(flags: &[String], io: &mut Io) -> R<()> {
     let (mut sys, mut prompt) = ctx(io);
     apply_channel_flag(&mut sys, flags, io)?;
