@@ -2520,7 +2520,7 @@ fn strip_css_comments(s: &str) -> String {
 }
 
 /// Returns `true` when `branch` strictly targets `.{cls}` as its sole subject class
-/// (e.g. `.glowEffect`, `.hero .glowEffect`, `.glowEffect:hover`) and NEVER uses
+/// (e.g. `.glowEffect`, `.hero .glowEffect`, `.glowEffect:nth-child(2)`) and NEVER uses
 /// `.{cls}` as an ancestor/sibling combinator (`.glowEffect + .title`, `.glowEffect .child`),
 /// inside `:has(.glowEffect)`/`:not(.glowEffect)`, or compounded with another class.
 fn selector_branch_strictly_targets_class(branch: &str, cls: &str) -> bool {
@@ -2634,6 +2634,126 @@ fn doc_scripts_mention_class(docs: &[&StaticDocument], cls: &str) -> bool {
     false
 }
 
+/// Extract class names toggled by inline `<script>` in `docs`:
+/// - `classList.toggle('cls', ...)` / `.toggleClass('cls', ...)` (first string arg)
+/// - `classList.replace('old', 'new')` (both string args)
+/// - `classList.add('cls', ...)` / `.addClass('cls')` paired with
+///   `classList.remove('cls', ...)` / `.removeClass('cls')` in the same document
+///   (excluding one-way scroll-reveal `classList.add('reveal')` that never removes).
+fn collect_doc_script_toggled_classes(docs: &[&StaticDocument]) -> HashSet<String> {
+    let mut toggled = HashSet::new();
+    let push_lit = |raw_arg: &str, dst: &mut HashSet<String>| {
+        if let Some(lit) = parse_js_constant_literal(raw_arg) {
+            for tok in lit.split_whitespace() {
+                if !tok.is_empty() && !matches!(tok, "true" | "false" | "null" | "undefined") {
+                    dst.insert(tok.to_string());
+                }
+            }
+        }
+    };
+    for doc in docs {
+        let mut added = HashSet::new();
+        let mut removed = HashSet::new();
+        for script in doc.query_selector_all("script") {
+            let js = script.direct_text();
+            if js.is_empty() {
+                continue;
+            }
+            for needle in ["classList.toggle(", ".toggleClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        if let Some(first) = split_commas_quoted(inner).into_iter().next() {
+                            push_lit(&first, &mut toggled);
+                        }
+                    }
+                }
+            }
+            for (idx, _) in js.match_indices("classList.replace(") {
+                if let Some(inner) =
+                    extract_balanced_paren_inner(&js[idx + "classList.replace(".len()..])
+                {
+                    for arg in split_commas_quoted(inner).into_iter().take(2) {
+                        push_lit(&arg, &mut toggled);
+                    }
+                }
+            }
+            for needle in ["classList.add(", ".addClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        for arg in split_commas_quoted(inner) {
+                            push_lit(&arg, &mut added);
+                        }
+                    }
+                }
+            }
+            for needle in ["classList.remove(", ".removeClass("] {
+                for (idx, _) in js.match_indices(needle) {
+                    if let Some(inner) = extract_balanced_paren_inner(&js[idx + needle.len()..]) {
+                        for arg in split_commas_quoted(inner) {
+                            push_lit(&arg, &mut removed);
+                        }
+                    }
+                }
+            }
+        }
+        for cls in added.intersection(&removed) {
+            toggled.insert(cls.clone());
+        }
+    }
+    toggled
+}
+
+fn selector_mentions_any_class(selector: &str, classes: &HashSet<String>) -> bool {
+    if classes.is_empty() {
+        return false;
+    }
+    classes.iter().any(|c| {
+        let dot = format!(".{c}");
+        count_ident_occurrences(selector, &dot) > 0
+    })
+}
+
+/// Returns `true` when `branch` is an interactive-state or script-toggled dynamic rule
+/// that must refuse whole-element glow-orb removal:
+/// - carries any interactive/form state pseudo-class (`:hover`, `:focus`, `:focus-within`,
+///   `:focus-visible`, `:active`, `:checked`, `:disabled`, `:target`, etc.) anywhere in the branch,
+/// - references a script-toggled state class (`classList.toggle`/`replace`/paired `add`+`remove`), or
+/// - matches zero elements in the static page DOM (catching runtime/external-JS state classes
+///   such as `.card.is-dragging .orb`, `.panel.open .orb`, or `[data-active="true"] .orb`).
+fn branch_is_interactive_or_dynamic_state(
+    branch: &str,
+    toggled_classes: &HashSet<String>,
+    matched_els: &[StaticElement<'_>],
+    docs: &[&StaticDocument],
+) -> bool {
+    let clean = strip_css_comments(branch);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if strip_all_state_pseudos(trimmed) != trimmed {
+        return true;
+    }
+    if selector_mentions_any_class(trimmed, toggled_classes) {
+        return true;
+    }
+    let matches_any_orb = docs.iter().any(|d| {
+        let doc_ptr = *d as *const StaticDocument as usize;
+        let cand_ids: Vec<_> = matched_els
+            .iter()
+            .filter(|e| e.doc as *const StaticDocument as usize == doc_ptr)
+            .map(|e| e.id())
+            .collect();
+        !cand_ids.is_empty()
+            && d.matching_ids_quiet(trimmed, &cand_ids)
+                .is_some_and(|ids| !ids.is_empty())
+    });
+    if !matches_any_orb {
+        return true;
+    }
+    false
+}
+
 /// Verify every invariant required to remove a dedicated glow-only orb whole (its base
 /// rule, all sibling `@media` / responsive selector references, orphaned `@keyframes`,
 /// and its empty DOM `<div>`/`<span>`):
@@ -2660,6 +2780,10 @@ fn can_remove_dedicated_glow_orb_whole_with_siblings(
     let dot_cls = format!(".{cls}");
 
     if doc_scripts_mention_class(ctx.docs, &cls) {
+        return None;
+    }
+    let toggled_classes = collect_doc_script_toggled_classes(ctx.docs);
+    if branch_is_interactive_or_dynamic_state(&rule.selector, &toggled_classes, matched_els, ctx.docs) {
         return None;
     }
 
@@ -2753,7 +2877,9 @@ fn can_remove_dedicated_glow_orb_whole_with_siblings(
         for branch in branches {
             if count_ident_occurrences(branch, &dot_cls) > 0 {
                 saw_cls_branch = true;
-                if !selector_branch_strictly_targets_class(branch, &cls) {
+                if !selector_branch_strictly_targets_class(branch, &cls)
+                    || branch_is_interactive_or_dynamic_state(branch, &toggled_classes, matched_els, ctx.docs)
+                {
                     return None;
                 }
             }
@@ -3128,13 +3254,21 @@ fn collapse_dead_css_rule_inner(
         && (has_filter_blur || has_animation || has_other_css_rules);
 
     if is_dedicated_glow_orb_shell {
+        let base_is_interactive_or_dynamic =
+            strip_all_state_pseudos(rule.selector.trim()) != rule.selector.trim()
+                || ctx_opt.is_some_and(|ctx| {
+                    let toggled = collect_doc_script_toggled_classes(ctx.docs);
+                    selector_mentions_any_class(&rule.selector, &toggled)
+                });
         let can_remove_no_siblings = !has_nested_block
             && !has_remaining_paint
+            && !base_is_interactive_or_dynamic
             && all_matched_empty_boxes
             && !has_other_css_rules;
         let removable_with_siblings_cls = if !can_remove_no_siblings
             && !has_nested_block
             && !has_remaining_paint
+            && !base_is_interactive_or_dynamic
             && all_matched_empty_boxes
         {
             match (all_rules, ctx_opt) {

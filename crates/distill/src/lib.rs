@@ -5045,5 +5045,90 @@ body { background: #070b14; }
             !esc_out.contains(".card\\, wide"),
             "escaped comma must never be split into descendant selector: {esc_out}"
         );
+
+        // (j) Interactive-state refusal: sibling `:hover`/`:focus`/`:active` rule on the orb
+        //     or an ancestor (like Case 7 `.s404-char-2:hover .s404-zero-glow`) must refuse removal.
+        let hover_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage:hover .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage"><div class="zero-glow"></div><span>0</span></div></body></html>"#;
+        let (_, r_hover) =
+            process_source(hover_orb_html, "orb-hover.html", "html", Some(&glow_and_radial));
+        assert!(
+            !r_hover.changed,
+            "orb with ancestor :hover interactive sibling rule must refuse whole-element removal"
+        );
+
+        // (k) Interactive-state refusal: script-toggled state class on an ancestor (both when
+        //     initially present in DOM and toggled via `classList.toggle`, and when absent from
+        //     static DOM like `.card.is-dragging .zero-glow` toggled by inline or external JS).
+        let script_state_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage.is-active .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage is-active"><div class="zero-glow"></div><span>0</span></div><script>document.querySelector('.stage').classList.toggle('is-active');</script></body></html>"#;
+        let (_, r_script_state) = process_source(
+            script_state_orb_html,
+            "orb-script-state.html",
+            "html",
+            Some(&glow_and_radial),
+        );
+        assert!(
+            !r_script_state.changed,
+            "orb with script-toggled ancestor state class must refuse whole-element removal"
+        );
+
+        let dynamic_unmatched_orb_html = r#"<!doctype html><html><head><style>
+body { background: #070b14; }
+.stage { position: relative; }
+.zero-glow {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(242, 212, 0, 0.6), transparent 75%);
+  filter: blur(28px);
+  pointer-events: none;
+}
+.stage.is-dragging .zero-glow {
+  transform: scale(1.4);
+  opacity: 1;
+}
+</style></head><body><div class="stage"><div class="zero-glow"></div><span>0</span></div></body></html>"#;
+        let (_, r_dyn) = process_source(
+            dynamic_unmatched_orb_html,
+            "orb-dyn-state.html",
+            "html",
+            Some(&glow_and_radial),
+        );
+        assert!(
+            !r_dyn.changed,
+            "orb with runtime-only ancestor state class (.is-dragging) must refuse whole-element removal"
+        );
     }
 }
