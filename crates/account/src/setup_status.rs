@@ -10,7 +10,7 @@ use crate::{
 use impeccable_common::Io;
 use serde_json::Value;
 /// What signing in brings, under signed-out `status` while sign-in is offered.
-pub(crate) const SIGN_IN_BRINGS: &str = "Signing in saves your taste and critiques across projects, and brings your agents' questions to Loop.";
+pub(crate) const SIGN_IN_BRINGS: &str = "With Impeccable Pro or Team, signing in saves your taste and critiques across projects and brings your agents' questions to Loop.";
 
 
 const PATH: &str = "/cli/v1/setup";

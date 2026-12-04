@@ -208,14 +208,11 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
         serde_json::json!({ "text": "Live++", "soon": true })
     );
 
-    // Not entitled reads the Free plan.
+    // Not entitled names no plan: there is no free account (REN-3034).
     fake.knobs.lock().unwrap().entitled = false;
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("Plan: Free. Includes:\n  - The skill\n"),
-        "{text}"
-    );
+    assert!(!text.contains("Plan:"), "{text}");
 
     // A plan the entitlement names wins over the pro flag (Team, later).
     fake.route(

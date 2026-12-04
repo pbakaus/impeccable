@@ -471,10 +471,8 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
     // What the plan includes, from the public catalog; optional.
     let plan = result.as_ref().ok().and_then(|e| {
-        let id = e
-            .plan
-            .as_deref()
-            .unwrap_or(if e.pro { "pro" } else { "free" });
+        // No plan named and no Pro: there is no free account to describe (REN-3034).
+        let id = e.plan.as_deref().or(e.pro.then_some("pro"))?;
         plans::fetch(&account, id)
     });
     if json {

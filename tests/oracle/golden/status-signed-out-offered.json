@@ -1,6 +1,6 @@
 {
   "stdout": "",
-  "stderr": "Not signed in. Run npx impeccable login.\nSigning in saves your taste and critiques across projects, and brings your agents' questions to Loop.\n",
+  "stderr": "Not signed in. Run npx impeccable login.\nWith Impeccable Pro or Team, signing in saves your taste and critiques across projects and brings your agents' questions to Loop.\n",
   "exit": 1,
   "signal": null,
   "files": {}
