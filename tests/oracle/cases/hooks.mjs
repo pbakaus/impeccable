@@ -76,6 +76,47 @@ export default [
       { verb: 'hook', stdin: stop() },
     ],
   })),
+  // REN-2921: Stop reports only files THIS session edited (never other sessions'
+  // writes in a shared checkout), drops [attribution unknown], skips design-system
+  // rules on non-UI files, and emits the stale-sidecar notice at most once.
+  {
+    id: 'hook-stop-session-only-no-discovery', workspace: 'hook-project', files: CACHE_FILES,
+    setup(ws) {
+      fs.mkdirSync(`${ws}/src/pipeline`, { recursive: true });
+      fs.writeFileSync(`${ws}/src/other.css`, '.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n');
+      fs.writeFileSync(`${ws}/src/pipeline/token-pairing.ts`, "export const swatch = '#ff00aa';\n");
+      fs.writeFileSync(`${ws}/src/mine.css`, '.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n');
+    },
+    steps: [
+      { verb: 'hook', stdin: stop({ session_id: '019a0000-0000-7000-8000-000000000001' }) },
+      { verb: 'hook', stdin: claudeEdit('src/mine.css', { session_id: '019a0000-0000-7000-8000-000000000001' }) },
+      { verb: 'hook', stdin: stop({ session_id: '019a0000-0000-7000-8000-000000000001' }) },
+      { verb: 'hook', stdin: stop({ session_id: '019a0000-0000-7000-8000-000000000001' }) },
+    ],
+  },
+  {
+    id: 'hook-design-system-skips-non-ui', workspace: 'hook-project', files: CACHE_FILES,
+    setup(ws) {
+      fs.mkdirSync(`${ws}/.impeccable`, { recursive: true });
+      fs.mkdirSync(`${ws}/src/pipeline`, { recursive: true });
+      fs.mkdirSync(`${ws}/tests`, { recursive: true });
+      fs.writeFileSync(`${ws}/package.json`, JSON.stringify({ name: 'ui-app', dependencies: { react: '19.0.0' } }) + '\n');
+      fs.writeFileSync(`${ws}/.impeccable/config.json`, JSON.stringify({ detector: { advisoryRules: 'include' } }) + '\n');
+      fs.writeFileSync(`${ws}/DESIGN.md`, '---\ncolors:\n  primary: "#112233"\n---\n');
+      fs.writeFileSync(`${ws}/.impeccable/design.json`, '{}\n');
+      fs.utimesSync(`${ws}/.impeccable/design.json`, 1600000000, 1600000000);
+      fs.writeFileSync(`${ws}/src/pipeline/token-pairing.ts`, "export const swatch = '#ff00aa';\n");
+      fs.writeFileSync(`${ws}/tests/hillclimb.test.ts`, "export const html = `<div style=\"color: #ff00aa\">x</div>`;\n");
+      fs.writeFileSync(`${ws}/src/a.css`, '.a { color: #ff00aa; }\n');
+      fs.writeFileSync(`${ws}/src/b.css`, '.b { color: #ee11bb; }\n');
+    },
+    steps: [
+      { verb: 'hook', stdin: claudeEdit('src/pipeline/token-pairing.ts') },
+      { verb: 'hook', stdin: claudeEdit('tests/hillclimb.test.ts') },
+      { verb: 'hook', stdin: claudeEdit('src/a.css') },
+      { verb: 'hook', stdin: claudeEdit('src/b.css') },
+    ],
+  },
   // --- hook.mjs: per-edit ---
   { id: 'hook-edit-tsx-fresh', verb: 'hook', workspace: 'hook-project', stdin: claudeEdit('src/components/Card.tsx'), files: CACHE_FILES },
   { id: 'hook-edit-css-fresh', verb: 'hook', workspace: 'hook-project', stdin: claudeEdit('src/components/Card.module.css'), files: CACHE_FILES },

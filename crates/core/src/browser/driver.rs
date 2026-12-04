@@ -3226,13 +3226,14 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
         add_browser_findings(dom, &mut groups, el, findings);
 
         // Hero eyebrow: highlight the previous sibling instead.
-        let eyebrow: Vec<BrowserFinding> = hits(ec::check_element_hero_eyebrow_dom(dom, el))
-            .into_iter()
-            .filter(|f| rule_ok(&f.type_))
-            .collect();
+        let eyebrow: Vec<BrowserFinding> =
+            hits(ec::check_element_hero_eyebrow_dom_with_url(dom, el, config.page_url.as_deref()))
+                .into_iter()
+                .filter(|f| rule_ok(&f.type_))
+                .collect();
         if !eyebrow.is_empty() {
-            if let Some(prev) = dom.previous_element_sibling(el) {
-                add_browser_findings(dom, &mut groups, prev, eyebrow);
+            if let Some(target) = ec::hero_eyebrow_target_dom(dom, el) {
+                add_browser_findings(dom, &mut groups, target, eyebrow);
             }
         }
     }
@@ -3313,7 +3314,10 @@ pub fn collect_browser_findings(dom: &dyn Dom, config: &BrowserConfig) -> Collec
         check_browser_design_system_sources(dom, design_system.as_ref(), &mut design_seen),
     );
     page_pass(&mut groups, &mut page_level, pc::check_typography(dom));
-    el_pass(&mut groups, tc::check_kicker_above_heading_dom(dom, design_system.as_ref()));
+    el_pass(
+        &mut groups,
+        tc::check_kicker_above_heading_dom_with_url(dom, design_system.as_ref(), config.page_url.as_deref()),
+    );
     page_pass(&mut groups, &mut page_level, hits(tc::check_numbered_section_labels_dom(dom)));
     page_pass(&mut groups, &mut page_level, hits(tc::check_repeated_container_text_dom(dom)));
     page_pass(&mut groups, &mut page_level, hits(tc::check_em_dash_overuse_dom(dom)));

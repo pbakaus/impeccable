@@ -538,8 +538,9 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
 
 const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
 
-Sign in to your Impeccable account in the browser. Already signed in, it says so
-and opens nothing.
+Set up Impeccable: installs the skills for your coding tools first if they aren't
+there yet (as `impeccable install -y` does), then signs in to your Impeccable
+account in the browser. Already signed in, it says so and opens nothing.
 
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser

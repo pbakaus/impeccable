@@ -301,6 +301,9 @@ test('reopening restores scan progress and a failed scan message without old fin
   assert.equal(failed.node('scan-error').textContent, 'Snapshot failed');
   failed.broadcast({ action: 'scan-started', tabId: 7 });
   assert.equal(failed.node('scan-error').textContent, '');
+  // Catches REN-2936: a page past the capture's caps offered Scan again, which can't succeed.
+  const big = await popup({ initial: { findings: [], url: '', scanComplete: false, scanning: false, scanError: 'This page is too big to scan. Try a smaller page.', scanTooBig: true } });
+  assert.equal(big.node('panel-scan').dataset.state, 'blocked');
 });
 
 const signedIn = { ok: true, available: true, signedIn: true, email: 'mira@example.com' };
@@ -636,7 +639,7 @@ for (const reduced of ['never', 'from the start', 'partway']) {
 test('the side panel asks for the personas again until each of the person’s own has its face, swaps it in where the letter was, and stops', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const photo = 'data:image/jpeg;base64,/9j/AAAA';
-  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true };
+  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true, face: photo };
   const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
   const asks = (h) => h.sent.filter((m) => m.account === 'personas').length;
   const faces = (h, slug) => h.app.querySelectorAll('span.face').filter((node) => node.attributes['data-face'] === slug).map((node) => [String(node.attributes.style).includes(`url("${photo}")`), node.children.length]);
@@ -675,6 +678,26 @@ test('the side panel asks for the personas again until each of the person’s ow
     for (const ms of [3000, 6000, 12000, 20000, 60_000]) await wait(ms);
     assert.equal(asks(home) - loaded, expected, label);
   }
+});
+
+// Catches production's first read (4 Dec, alpha): the defaults came before the server had drawn them, and their letters
+// stayed for good, as only the person's own were asked for again.
+test('the side panel asks again for the defaults’ faces the server hadn’t drawn yet, and swaps them in', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const photo = 'data:image/jpeg;base64,/9j/BBBB';
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  // Mira is an app's persona: slugs repeat across apps, so hers is never asked for again (nor painted from another list).
+  const personas = [{ name: 'Maya', role: '', slug: 'default:maya', default: true }, { name: 'Daniel', role: '', slug: 'default:daniel', default: true }, { name: 'Mira', role: '', slug: 'mira' }];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas });
+  const asked = () => h.sent.filter((m) => m.account === 'personas');
+  const painted = (slug) => h.app.querySelectorAll('span.face').some((node) => node.attributes['data-face'] === slug && String(node.attributes.style).includes(photo));
+  const loaded = asked().length;
+  personas[0] = { ...personas[0], face: photo };
+  personas[1] = { ...personas[1], face: photo };
+  await wait(3000);
+  assert.deepEqual([asked().length - loaded, asked().at(-1).faceless, 'url' in asked().at(-1), painted('default:maya'), painted('default:daniel')], [1, ['default:maya', 'default:daniel'], false, true, true], 'asked once, with no address, for the defaults alone');
+  for (const ms of [6000, 12000, 20000, 60_000]) await wait(ms);
+  assert.equal(asked().length - loaded, 1, 'every face in: no more asks');
 });
 
 // Six personas or fewer (+ the seventh tile): four to a row, larger. More: five to a row.

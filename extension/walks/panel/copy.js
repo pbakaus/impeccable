@@ -150,6 +150,13 @@ export const COPY = {
     plan: 'That plan ran out. Send the task again.',
     'too-many': 'That’s a lot of journeys for now. Try again later.',
     'no-plan': 'Couldn’t make a plan. Try again.',
+    'not-team': 'Journeys in this workspace need Impeccable Teams.',
+    'not-enabled': 'Journeys aren’t on for this workspace yet.',
+    'no-persona': 'This persona isn’t in an app you can reach. Pick another.',
+    busy: 'A journey is already running. Wait for it to finish.',
+    'not-started': 'Couldn’t start it on our side. Try again in a minute.',
+    'bad-url': 'A journey can’t open this page. Try a public web page.',
+    'no-repo': 'This persona’s repository isn’t connected any more. Pick another.',
     failed: 'Couldn’t do that. Try again.',
   },
   plan: {

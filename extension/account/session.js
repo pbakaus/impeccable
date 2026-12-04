@@ -102,7 +102,12 @@ function planOf(plan) {
 /** Why creating a persona did not happen, by the server's answer. */
 const CREATE_WHY = { 404: 'unavailable', 409: 'limit', 429: 'quota' };
 /** The server's refusal of a person whose account has no Impeccable Pro: it decides on every request, never this code. */
+/** The plan in the server's words for a comped person ("Pro, on us until 16 May 2027"): one plain line, at most 120 characters. */
+const planLineOf = (line) => (typeof line === 'string' && line.trim() && line.length <= 120 && !/[\u0000-\u001F\u007F]/.test(line) ? { planLine: line.trim() } : {});
 const notPro = (answer) => answer?.status === 403 && answer.json?.error === 'not-pro';
+/** The server's refusals of a journey that the panel names in words of its own (walks/panel/copy.js `why`), not as a failure. */
+const NAMED_REFUSALS = ['not-team', 'not-enabled', 'no-persona', 'busy', 'not-started', 'bad-url', 'no-repo'];
+const namedRefusal = (answer) => (answer && answer.status >= 400 && NAMED_REFUSALS.includes(answer.json?.error) ? answer.json.error : null);
 /** How long asking whether sign-in is offered may take, each read and its body: past it, no. */
 export const OFFER_DEADLINE_MS = 4000;
 const within = (pending) => Promise.race([pending, new Promise((_, no) => { setTimeout(() => no(new Error('the account server is slow')), OFFER_DEADLINE_MS); })]);
@@ -387,7 +392,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * request carries its own idempotency key, the same on a retry after a refresh, so the server admits it once.
      */
     async live(path, body, signal) {
-      if (!/^\/live\/[a-z]+$/.test(path)) return null;
+      if (!/^\/live\/[a-z]+(?:-[a-z]+)*$/.test(path)) return null;
       return send(issuer(), path, body, 'POST', signal, { 'idempotency-key': crypto.randomUUID() });
     },
 
@@ -417,14 +422,14 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async me() {
       const me = await read(issuer(), '/me');
-      return typeof me?.email === 'string' ? { email: me.email, name: typeof me.name === 'string' ? me.name : '', pro: me.pro === true, widths: me.widths === true, ownApp: me.ownApp === true, ownTraits: me.ownTraits === true } : null;
+      return typeof me?.email === 'string' ? { email: me.email, name: typeof me.name === 'string' ? me.name : '', pro: me.pro === true, widths: me.widths === true, ownApp: me.ownApp === true, ownTraits: me.ownTraits === true, ...planLineOf(me.planLine) } : null;
     },
 
     /**
      * The signed-in person's personas, `[{ name, role, slug?, mine?, face? }]`, or null. `url`: the tab's address, for
      * the personas of the app there, else the six defaults (the server matches by host). `app`: one app's
      * (`{ workspace, repo, app }`) instead. `face`: the face sheet as a `data:` address, for those with one stored.
-     * `faceless`: the slugs of the person's own still waiting for a face: only theirs are fetched (the panel's re-asks).
+     * `faceless`: the slugs still waiting for a face (the person's own, or a default not drawn yet): only theirs are fetched (the panel's re-asks).
      */
     async personas({ url, app, faceless } = {}) {
       const at = issuer();
@@ -435,7 +440,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const rows = rowsOf(list, 'personas', (p) => typeof p?.name === 'string')?.slice(0, 100);
       if (!rows) return null;
       const only = Array.isArray(faceless) ? faceless : null;
-      const faces = await Promise.all(rows.map((p) => (!only || (p.mine === true && only.includes(p.slug)) ? faceOf(at, p.face) : null)));
+      const faces = await Promise.all(rows.map((p) => (!only || only.includes(p.slug) ? faceOf(at, p.face) : null)));
       return rows.map((p, i) => ({ ...personaOf(p), ...(faces[i] ? { face: faces[i] } : {}) }));
     },
 
@@ -516,6 +521,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     async startWalk(body) {
       // `can`: this extension reads a page out, so a persona who hears it may walk here (as `personas` says).
       const answer = await call(issuer(), '/walks?can=hears', body).catch(() => null);
+      const named = namedRefusal(answer);
+      if (named) return { ok: false, why: named };
       if (answer?.status === 404) return { ok: false, why: 'unavailable' };
       if (notPro(answer)) return { ok: false, why: 'not-pro' };
       if (answer?.status === 403 && answer.json?.error === 'insufficient_scope') return { ok: false, why: 'scope' };
@@ -540,6 +547,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      */
     async planWalk(body, { early = false } = {}) {
       const answer = await call(issuer(), `/walks/plan?can=hears${early ? '&early=1' : ''}`, body).catch(() => null);
+      const named = namedRefusal(answer);
+      if (named) return { ok: false, why: named };
       if (answer?.status === 404) return { ok: false, why: 'unavailable' };
       if (notPro(answer)) return { ok: false, why: 'not-pro' };
       if (answer?.status === 403 && answer.json?.error === 'insufficient_scope') return { ok: false, why: 'scope' };

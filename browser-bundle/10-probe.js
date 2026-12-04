@@ -121,6 +121,7 @@ const __impeccableDom = {
   scroll_x() { return window.scrollX; },
   scroll_y() { return window.scrollY; },
   hostname() { return location.hostname; },
+  pathname() { return location.pathname || ''; },
   element_from_point(x, y) { return __intern(__snapDeepTop(x, y)); },
   elements_from_point(x, y) {
     return __ids_of(__snapDeepStack(x, y));

@@ -6,7 +6,11 @@
 //! 1. `IMPECCABLE_BROWSER` (explicit override)
 //! 2. `PUPPETEER_EXECUTABLE_PATH` (what puppeteer honors)
 //! 3. `CHROME_PATH` (chrome-launcher convention)
-//! 4. Per-OS standard locations: Google Chrome, Chromium, Microsoft Edge,
+//! 4. Cached Chrome for Testing (`~/.cache/puppeteer/chrome/<platform>-<newest>/...`,
+//!    or `$PUPPETEER_CACHE_DIR/chrome/...`), newest numeric version first. On macOS
+//!    this avoids launching `/Applications/Google Chrome.app` (which shares the
+//!    user's bundle ID and triggers expensive code-sign clones under WindowServer).
+//! 5. Per-OS standard locations: Google Chrome, Chromium, Microsoft Edge,
 //!    Brave (macOS `/Applications` and `~/Applications` bundles; Linux
 //!    binaries on `PATH`; Windows Program Files / LOCALAPPDATA paths).
 
@@ -22,6 +26,39 @@ pub const ENV_KEYS: [&str; 3] = [
 
 /// Message when nothing is found (rendered by detect as `Error: ${message}`).
 pub const NOT_FOUND_MESSAGE: &str = "No Chrome, Chromium, Edge, or Brave installation found for URL scanning. Install Google Chrome, or point IMPECCABLE_BROWSER at a Chromium-based browser executable.";
+
+/// One `@puppeteer/browsers` Chrome for Testing platform directory prefix and
+/// the relative executable path inside that version directory.
+#[derive(Debug, Clone, Copy)]
+struct CftSpec {
+    prefix: &'static str,
+    rel_exe: &'static str,
+}
+
+const CFT_MAC_ARM: CftSpec = CftSpec {
+    prefix: "mac_arm-",
+    rel_exe: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+};
+const CFT_MAC_X64: CftSpec = CftSpec {
+    prefix: "mac-",
+    rel_exe: "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+};
+const CFT_LINUX_X64: CftSpec = CftSpec {
+    prefix: "linux-",
+    rel_exe: "chrome-linux64/chrome",
+};
+const CFT_LINUX_ARM: CftSpec = CftSpec {
+    prefix: "linux_arm-",
+    rel_exe: "chrome-linux-arm64/chrome",
+};
+const CFT_WIN64: CftSpec = CftSpec {
+    prefix: "win64-",
+    rel_exe: r"chrome-win64\chrome.exe",
+};
+const CFT_WIN32: CftSpec = CftSpec {
+    prefix: "win32-",
+    rel_exe: r"chrome-win32\chrome.exe",
+};
 
 /// Locate a browser executable, honoring env overrides then standard paths.
 /// An env override that names a missing file is reported instead of being
@@ -58,9 +95,113 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// The per-OS candidate list, in priority order (Chrome, Chromium, Edge, Brave).
+fn env_lookup<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    if cfg!(target_os = "windows") {
+        env.iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(name) && !v.trim().is_empty())
+            .map(|(_, v)| v.trim())
+    } else {
+        env.get(name).map(|v| v.trim()).filter(|v| !v.is_empty())
+    }
+}
+
+fn home_dir(env: &HashMap<String, String>) -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        env_lookup(env, "USERPROFILE")
+            .or_else(|| env_lookup(env, "HOME"))
+            .map(PathBuf::from)
+    } else {
+        env_lookup(env, "HOME")
+            .or_else(|| env_lookup(env, "USERPROFILE"))
+            .map(PathBuf::from)
+    }
+}
+
+/// Parses a 4-component numeric Chrome version suffix (`158.0.8127.88`).
+fn parse_chrome_version(suffix: &str) -> Option<[u64; 4]> {
+    let mut parts = suffix.split('.');
+    let mut out = [0u64; 4];
+    for slot in &mut out {
+        let seg = parts.next()?;
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *slot = seg.parse::<u64>().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(out)
+}
+
+/// Filters `names` to `<prefix><v0>.<v1>.<v2>.<v3>` entries and sorts them
+/// newest-first by numeric Chrome version (matching `scripts/find-chrome.mjs`).
+fn cached_versions(names: &[String], prefix: &str) -> Vec<String> {
+    let mut matched: Vec<([u64; 4], &str)> = names
+        .iter()
+        .filter_map(|name| {
+            let suffix = name.strip_prefix(prefix)?;
+            let ver = parse_chrome_version(suffix)?;
+            Some((ver, name.as_str()))
+        })
+        .collect();
+    matched.sort_by(|(av, an), (bv, bn)| bv.cmp(av).then_with(|| bn.cmp(an)));
+    matched.into_iter().map(|(_, n)| n.to_string()).collect()
+}
+
+fn cft_candidates_in(chrome_cache_dir: &Path, specs: &[CftSpec]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(chrome_cache_dir) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let mut out = Vec::new();
+    for spec in specs {
+        for dir_name in cached_versions(&names, spec.prefix) {
+            out.push(chrome_cache_dir.join(dir_name).join(spec.rel_exe));
+        }
+    }
+    out
+}
+
+fn cft_specs_for(os: &str, arch: &str) -> &'static [CftSpec] {
+    match (os, arch) {
+        ("macos", "aarch64") => &[CFT_MAC_ARM],
+        ("macos", _) => &[CFT_MAC_X64],
+        ("windows", _) => &[CFT_WIN64, CFT_WIN32],
+        (_, "aarch64") => &[CFT_LINUX_ARM],
+        _ => &[CFT_LINUX_X64],
+    }
+}
+
+fn host_cft_specs() -> &'static [CftSpec] {
+    cft_specs_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn puppeteer_chrome_cache_dirs(env: &HashMap<String, String>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(override_dir) = env_lookup(env, "PUPPETEER_CACHE_DIR") {
+        dirs.push(Path::new(override_dir).join("chrome"));
+    }
+    if let Some(home) = home_dir(env) {
+        let default_dir = home.join(".cache").join("puppeteer").join("chrome");
+        if !dirs.contains(&default_dir) {
+            dirs.push(default_dir);
+        }
+    }
+    dirs
+}
+
+/// The per-OS candidate list, in priority order: cached Chrome for Testing
+/// (newest version first), then system Chrome, Chromium, Edge, Brave.
 pub fn standard_candidates(env: &HashMap<String, String>) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    let specs = host_cft_specs();
+    for cache_dir in puppeteer_chrome_cache_dirs(env) {
+        out.extend(cft_candidates_in(&cache_dir, specs));
+    }
     if cfg!(target_os = "macos") {
         let bundles = [
             "Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -70,7 +211,7 @@ pub fn standard_candidates(env: &HashMap<String, String>) -> Vec<PathBuf> {
             "Brave Browser.app/Contents/MacOS/Brave Browser",
         ];
         let mut roots = vec![PathBuf::from("/Applications")];
-        if let Some(home) = env.get("HOME") {
+        if let Some(home) = env_lookup(env, "HOME") {
             roots.push(Path::new(home).join("Applications"));
         }
         for bundle in bundles {
@@ -146,6 +287,27 @@ fn windows_roots(env: &HashMap<String, String>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TmpDir(PathBuf);
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "impeccable-discovery-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn env_override_wins_and_missing_override_errors() {
@@ -186,5 +348,123 @@ mod tests {
         assert!(!list.is_empty());
         let first = list[0].to_string_lossy().to_lowercase();
         assert!(first.contains("chrome"), "{first}");
+    }
+
+    #[test]
+    fn cached_versions_sorts_numerically_descending_and_ignores_non_versions() {
+        let names: Vec<String> = [
+            "mac_arm-99.0.9999.1",
+            "mac_arm-156.0.8078.47",
+            "mac_arm-158.0.8127.88",
+            "mac_arm-157.0.8103.50",
+            "mac_arm-157.0.8103.78",
+            "mac_arm-latest",
+            "mac_arm-158.0.8127",
+            "linux-160.0.0.1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            cached_versions(&names, "mac_arm-"),
+            vec![
+                "mac_arm-158.0.8127.88",
+                "mac_arm-157.0.8103.78",
+                "mac_arm-157.0.8103.50",
+                "mac_arm-156.0.8078.47",
+                "mac_arm-99.0.9999.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn chrome_for_testing_precedes_system_chrome_and_honors_env_override() {
+        let tmp = TmpDir::new("cft-order");
+        let spec = host_cft_specs()[0];
+        let cache = tmp.0.join(".cache").join("puppeteer").join("chrome");
+
+        // Create an older version, a newest version, and an even-newer incomplete
+        // directory (missing the binary) to verify fallthrough.
+        let v_old = cache.join(format!("{}99.0.1.0", spec.prefix)).join(spec.rel_exe);
+        let v_new = cache.join(format!("{}158.0.8127.88", spec.prefix)).join(spec.rel_exe);
+        let v_broken = cache.join(format!("{}159.0.0.1", spec.prefix));
+        std::fs::create_dir_all(v_old.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(v_new.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&v_broken).unwrap();
+        std::fs::write(&v_old, b"old").unwrap();
+        std::fs::write(&v_new, b"new").unwrap();
+
+        let mut env = HashMap::new();
+        env.insert("HOME".to_string(), tmp.0.to_string_lossy().into_owned());
+        env.insert("USERPROFILE".to_string(), tmp.0.to_string_lossy().into_owned());
+
+        let candidates = standard_candidates(&env);
+        let idx_broken = candidates.iter().position(|p| *p == v_broken.join(spec.rel_exe)).unwrap();
+        let idx_new = candidates.iter().position(|p| *p == v_new).unwrap();
+        let idx_old = candidates.iter().position(|p| *p == v_old).unwrap();
+        assert!(idx_broken < idx_new && idx_new < idx_old, "expected newest CFT first: {candidates:?}");
+        // System browsers must come strictly after all cached CFT candidates.
+        assert!(idx_old + 1 < candidates.len(), "system candidates still follow CFT");
+
+        // find_browser skips the incomplete 159 dir and picks 158 over any system Chrome.
+        assert_eq!(find_browser(&env).unwrap(), v_new);
+
+        // Explicit env override still takes highest priority over Chrome for Testing.
+        let custom = tmp.0.join("custom-chrome");
+        std::fs::write(&custom, b"custom").unwrap();
+        env.insert("IMPECCABLE_BROWSER".to_string(), custom.to_string_lossy().into_owned());
+        assert_eq!(find_browser(&env).unwrap(), custom);
+    }
+
+    #[test]
+    fn chrome_for_testing_candidates_cover_macos_linux_and_windows_layouts() {
+        let tmp = TmpDir::new("cft-os");
+        let cache = tmp.0.join("chrome");
+        for dir in [
+            "mac_arm-156.0.8078.47",
+            "mac_arm-158.0.8127.88",
+            "mac-157.0.8103.50",
+            "linux-157.0.0.1",
+            "linux-158.0.0.2",
+            "win64-158.0.0.2",
+            "win32-158.0.0.2",
+        ] {
+            std::fs::create_dir_all(cache.join(dir)).unwrap();
+        }
+        let mac = cft_candidates_in(&cache, &[CFT_MAC_ARM, CFT_MAC_X64]);
+        assert_eq!(
+            mac,
+            vec![
+                cache.join("mac_arm-158.0.8127.88").join(CFT_MAC_ARM.rel_exe),
+                cache.join("mac_arm-156.0.8078.47").join(CFT_MAC_ARM.rel_exe),
+                cache.join("mac-157.0.8103.50").join(CFT_MAC_X64.rel_exe),
+            ]
+        );
+        let linux = cft_candidates_in(&cache, &[CFT_LINUX_X64]);
+        assert_eq!(
+            linux,
+            vec![
+                cache.join("linux-158.0.0.2").join(CFT_LINUX_X64.rel_exe),
+                cache.join("linux-157.0.0.1").join(CFT_LINUX_X64.rel_exe),
+            ]
+        );
+        let win = cft_candidates_in(&cache, &[CFT_WIN64, CFT_WIN32]);
+        assert_eq!(
+            win,
+            vec![
+                cache.join("win64-158.0.0.2").join(CFT_WIN64.rel_exe),
+                cache.join("win32-158.0.0.2").join(CFT_WIN32.rel_exe),
+            ]
+        );
+        // ARM64 hosts never fall back to x64 Chrome for Testing binaries that
+        // may not be executable without emulation.
+        assert_eq!(cft_specs_for("linux", "aarch64").len(), 1);
+        assert_eq!(cft_specs_for("linux", "aarch64")[0].prefix, "linux_arm-");
+        assert_eq!(cft_specs_for("linux", "x86_64").len(), 1);
+        assert_eq!(cft_specs_for("linux", "x86_64")[0].prefix, "linux-");
+        assert_eq!(cft_specs_for("macos", "aarch64").len(), 1);
+        assert_eq!(cft_specs_for("macos", "aarch64")[0].prefix, "mac_arm-");
+        assert_eq!(cft_specs_for("macos", "x86_64")[0].prefix, "mac-");
+        assert_eq!(cft_specs_for("windows", "x86_64").len(), 2);
     }
 }

@@ -182,12 +182,19 @@ async function ensureContentScriptInjected(tabId, scanId) {
   }
 }
 
-function reportScanFailure(tabId, message, scanId) {
+/** The capture's caps (30,000 elements, 48 MB: browser-bundle/15-snapshot.js), as it words them. */
+const TOO_BIG = /^page has more than \d+ elements$|^snapshot is \d+ bytes \(limit \d+\)$/;
+const TOO_BIG_LINE = 'This page is too big to scan. Try a smaller page.';
+
+function reportScanFailure(tabId, raw, scanId) {
   const state = tabState.get(tabId);
   if (!scanId || state?.scanId !== scanId) return;
-  Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message });
+  // A page past the caps can't be scanned again as it is: said in words, with no Scan again (REN-2936).
+  const tooBig = TOO_BIG.test(raw);
+  const message = tooBig ? TOO_BIG_LINE : raw;
+  Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message, scanTooBig: tooBig });
   updateBadge(tabId);
-  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message }).catch(() => {});
+  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
 async function sendScanToTab(tabId) {

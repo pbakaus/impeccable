@@ -557,6 +557,11 @@ describe('account worker', () => {
       globalThis.fetch = async (url, init = {}) => (url.startsWith(`${ISSUER}/extension/v1/me`) ? json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', ...said }) : served(url, init));
       assert.equal((await ask({ account: 'status' }, fromPopup)).pro, false, JSON.stringify(said));
     }
+    // REN-2886 item 11: a comped person's plan in the server's words, one plain line; anything else is left out.
+    for (const [planLine, shown] of [['Pro, on us until 16 May 2027', 'Pro, on us until 16 May 2027'], ['x'.repeat(121), undefined], ['Pro\non us', undefined]]) {
+      globalThis.fetch = async (url, init = {}) => (url.startsWith(`${ISSUER}/extension/v1/me`) ? json(init.headers?.authorization ? 200 : 401, { email: 'mira@example.com', planLine }) : served(url, init));
+      assert.equal((await ask({ account: 'status' }, fromPopup)).planLine, shown);
+    }
     const { dispatch } = await import('../extension/walks/store.js');
     dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
     dispatch({ type: 'stop' });
@@ -576,6 +581,9 @@ describe('account worker', () => {
     ['asks to sign in again for a grant made before walks', () => json(403, { error: 'insufficient_scope' }), { ok: false, why: 'scope' }],
     ['says the account has no Pro when the server refuses it', () => json(403, { error: 'not-pro' }), { ok: false, why: 'not-pro' }],
     ['says too many when the server caps the person’s journeys', () => json(429, { error: 'too-many' }), { ok: false, why: 'too-many' }],
+    // Catches 3 Dec: a workspace the start refuses read as “Couldn’t do that. Try again.”, with no reason.
+    ['names a refusal the server names', () => json(403, { error: 'not-team' }), { ok: false, why: 'not-team' }],
+    ['names a refusal the server names, on a 404 too', () => json(404, { error: 'not-enabled' }), { ok: false, why: 'not-enabled' }],
     // Refused after the server made the outing: called off at once, so it does not block the next start for two minutes.
     ['hands nothing over for a socket off the server’s pair, and calls the outing off', () => json(201, { handoff: { ...HANDOFF, socket: 'wss://example.com/api/outings/o9/socket' } }), { ok: false, why: 'failed' }, true],
     ['hands nothing over for a block of another site than the tab’s, and calls the outing off', () => json(201, { handoff: { ...HANDOFF, url: 'https://other.example.com/' } }), { ok: false, why: 'failed' }, true],
@@ -801,8 +809,9 @@ describe('account worker', () => {
     records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 
-  // The panel waiting for a new persona's photo asks again every few seconds: one face a round, not every one.
-  it('fetches only the faces of the person’s own personas the side panel says are still faceless', async () => {
+  // The panel waiting for a new persona's photo, or a default's the server is still drawing, asks again every few
+  // seconds: only the faces still missing, not every one.
+  it('fetches only the faces the side panel says are still missing, the person’s own or a default', async () => {
     await loaded;
     session.personaCreate = null;
     const asked = [];
@@ -816,7 +825,7 @@ describe('account worker', () => {
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/jpeg' } });
     };
     const answer = await ask({ account: 'personas', faceless: ['nora', 'default:maya'] }, fromPanel);
-    assert.deepEqual([asked, answer.personas.map((p) => Boolean(p.face))], [[`${ISSUER}/extension/v1/faces?link=Nora`], [true, false, false]]);
+    assert.deepEqual([asked.sort(), answer.personas.map((p) => Boolean(p.face))], [[`${ISSUER}/extension/v1/faces?link=Maya`, `${ISSUER}/extension/v1/faces?link=Nora`], [true, false, true]]);
     records.set(ISSUER, kept(ISSUER, 'refresh-walk'));
   });
 

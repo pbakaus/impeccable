@@ -11,11 +11,12 @@ use crate::html_spans::{map_doc_nodes_to_spans, scan_html_source, HtmlElementSpa
 use crate::rewrite_css::{
     chromatic_glow_layer_alpha, cleanup_empty_at_rules, cleanup_orphan_keyframes, contrast_ratio,
     control_has_visible_non_shadow_edge, count_ident_occurrences, extract_trailing_single_class,
-    extreme_lightness_bg_note, infer_dark_page_from_css, is_decorative_radial_orb_element,
+    extreme_lightness_bg_note, infer_dark_page_from_css, inline_style_is_non_painting_overlay,
+    is_decorative_radial_orb_element, is_non_painting_overlay_utility,
     min_text_contrast_for_element_with_rules, parent_heading_has_proven_readable_ink,
-    parse_tailwind_color_spec, resolve_bg_for_text, resolve_inherited_text_color,
-    rewrite_css_rules, rewrite_inline_css_rule, shadow_is_sole_visible_edge_against_parent,
-    strip_script_blocks, CssRewriteCtx,
+    parse_tailwind_color_spec_with_rules, resolve_bg_for_text, resolve_inherited_text_color,
+    rewrite_css_rules, rewrite_inline_css_rule, rule_selector_after_edits,
+    shadow_is_sole_visible_edge_against_parent, strip_script_blocks, CssRewriteCtx,
 };
 use impeccable_core::checks::measures::resolve_length_px;
 use impeccable_core::checks::rules::{check_glow, resolve_hero_heading_size_px, GlowOpts};
@@ -122,14 +123,37 @@ pub fn rewrite_html_file_with_options(
 
     let dark_page = infer_dark_page(&doc, &all_css_rules);
     let docs_slice = [&doc];
-    // Parse all cascaded stylesheet rules (both `<style>` and linked CSS) so
-    // custom-property reference checks, shadow-override checks, and gradient
-    // animation checks see the entire stylesheet set.
-    let cascaded_rules: Vec<CssRuleSpan> = if css.text.is_empty() {
-        Vec::new()
-    } else {
-        parse_css_rules_spanned(&css.text, 0)
-    };
+    // Parse all stylesheet rules (raw `<style>` blocks + raw linked local stylesheets
+    // + cascaded CSS text) so `@media (prefers-color-scheme: ...)` overrides stripped by
+    // `screen_styles` remain visible to custom-property and theme-conflict checks.
+    let mut cascaded_rules: Vec<CssRuleSpan> = all_css_rules.clone();
+    for link in doc.query_selector_all("link") {
+        let rel = link.get_attribute("rel").unwrap_or("");
+        let href = link.get_attribute("href").unwrap_or("");
+        if !rel.to_ascii_lowercase().contains("stylesheet")
+            || href.is_empty()
+            || href.starts_with("http://")
+            || href.starts_with("https://")
+            || href.starts_with("//")
+            || href.starts_with("data:")
+        {
+            continue;
+        }
+        let clean_href = href.split(['?', '#']).next().unwrap_or(href);
+        let candidate = file_dir.join(clean_href.trim_start_matches('/'));
+        let fallback = file_dir.join(clean_href);
+        let target = if fallback.exists() {
+            fallback
+        } else {
+            candidate
+        };
+        if let Ok(raw_css) = std::fs::read_to_string(&target) {
+            cascaded_rules.extend(parse_css_rules_spanned(&raw_css, 0));
+        }
+    }
+    if !css.text.is_empty() {
+        cascaded_rules.extend(parse_css_rules_spanned(&css.text, 0));
+    }
     let effective_full_css = if css.text.is_empty() {
         full_css.as_str()
     } else {
@@ -152,11 +176,7 @@ pub fn rewrite_html_file_with_options(
         dark_page,
         full_css: effective_full_css,
         is_inline: false,
-        stylesheet_rules: if cascaded_rules.is_empty() {
-            &all_css_rules
-        } else {
-            &cascaded_rules
-        },
+        stylesheet_rules: &cascaded_rules,
         extra_sources: &[],
         doc_ignores: &doc_ignores,
     };
@@ -272,11 +292,8 @@ fn cleanup_dead_overlay_elements_for_removed_rules(
                 if let Some(cls) = extract_trailing_single_class(&rule.selector) {
                     let dot_cls = format!(".{cls}");
                     let still_referenced = all_css_rules.iter().any(|other| {
-                        !(css_edits.iter().any(|ce| {
-                            ce.replacement.is_empty()
-                                && ce.start <= other.rule_start
-                                && ce.end >= other.rule_end
-                        })) && count_ident_occurrences(&other.selector, &dot_cls) > 0
+                        rule_selector_after_edits(other, css_edits)
+                            .is_some_and(|sel| count_ident_occurrences(sel, &dot_cls) > 0)
                     });
                     if !still_referenced && !removed_classes.iter().any(|(c, _)| c == &cls) {
                         removed_classes.push((cls, e.rule.clone()));
@@ -306,22 +323,6 @@ pub fn cleanup_dead_overlay_elements_for_classes(
     cleanup_dead_overlay_elements_in_doc(&doc, source, &index.elements, &node_spans, removed_classes)
 }
 
-fn is_non_painting_overlay_utility(tok: &str) -> bool {
-    matches!(
-        tok,
-        "absolute"
-            | "fixed"
-            | "inset-0"
-            | "pointer-events-none"
-            | "overflow-hidden"
-            | "select-none"
-            | "block"
-    ) || tok.starts_with("inset-")
-        || tok.starts_with("opacity-")
-        || tok.starts_with("z-")
-        || tok.starts_with("-z-")
-}
-
 fn script_mentions_class(source: &str, cls: &str) -> bool {
     let lower = source.to_ascii_lowercase();
     let mut pos = 0usize;
@@ -338,42 +339,6 @@ fn script_mentions_class(source: &str, cls: &str) -> bool {
         pos = end;
     }
     false
-}
-
-fn inline_style_is_non_painting_overlay(style_raw: &str) -> bool {
-    let trimmed = style_raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let decls = parse_inline_decls_spanned(trimmed, 0);
-    if decls.is_empty() {
-        return false;
-    }
-    decls.iter().all(|d| {
-        matches!(
-            d.prop_lower.as_str(),
-            "opacity"
-                | "transform"
-                | "will-change"
-                | "position"
-                | "inset"
-                | "top"
-                | "right"
-                | "bottom"
-                | "left"
-                | "z-index"
-                | "pointer-events"
-                | "display"
-                | "animation"
-                | "animation-delay"
-                | "animation-duration"
-                | "animation-name"
-                | "transition"
-                | "user-select"
-                | "overflow"
-                | "visibility"
-        )
-    })
 }
 
 fn is_gradient_text_animate_utility(tok: &str) -> bool {
@@ -1851,9 +1816,13 @@ fn decide_tailwind_gradient_fallback(
                 continue;
             }
             if let Some(spec) = tok.strip_prefix(prefix) {
-                if let Some(rgba) = parse_tailwind_color_spec(spec) {
+                if let Some(rgba) = parse_tailwind_color_spec_with_rules(spec, stylesheet_rules) {
                     if rgba.alpha_or_one() >= 0.5 {
-                        let clean_spec = spec.split('/').next().unwrap_or(spec);
+                        let clean_spec = if spec.starts_with('[') {
+                            spec.rfind(']').map_or(spec, |end| &spec[..=end])
+                        } else {
+                            spec.split('/').next().unwrap_or(spec)
+                        };
                         stops.push((format!("text-{clean_spec}"), rgba));
                     }
                 }
