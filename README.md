@@ -5,8 +5,10 @@ The design vocabulary for your coding agent. Steer with `polish` and `bolder`, r
 From your project root:
 
 ```bash
-npx impeccable install
+npx impeccable login
 ```
+
+It installs the skills for your coding tools if they aren't there yet. `npx impeccable install` still works too.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 

@@ -583,6 +583,8 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    // The fake's global skill made ~/.claude; this person has no Claude Code.
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
     for d in [".gemini", ".copilot", ".config/opencode"] {
         std::fs::create_dir_all(home.join(d)).unwrap();
     }
@@ -901,4 +903,53 @@ fn a_signed_out_boot_with_usage_data_off_never_asks_the_service() {
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
+}
+
+#[test]
+fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
+    // Catches: login asking a new person to run install first, or reinstalling on every sign-in.
+    let fake = Fake::start();
+    let mut env = fake.env("login-installs");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    // A local bundle with a staged engine binary keeps the install off the network.
+    let bundle = home.join("bundle/.claude/skills/impeccable");
+    let bin = bundle.join(format!("scripts/bin/{}-{}", std::env::consts::OS, match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", a => a }));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bundle.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    std::fs::write(bin.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    env.insert("IMPECCABLE_BUNDLE_PATH".into(), home.join("bundle").to_string_lossy().into_owned());
+
+    let (out, err) = login_output(&env, &project);
+    let installed = project.join(".claude/skills/impeccable/SKILL.md");
+    assert!(installed.exists(), "{out}\n{err}");
+    let (out, err) = login_output(&env, &project);
+    assert!(!format!("{out}{err}").contains("Installed impeccable"), "{out}\n{err}");
+
+    // A mistyped option is refused before anything is installed.
+    let typo = home.join("typo");
+    std::fs::create_dir_all(typo.join(".git")).unwrap();
+    std::fs::create_dir_all(typo.join(".claude")).unwrap();
+    let out = impeccable(&env, &["login", "--no-browsr"]).current_dir(&typo).output().unwrap();
+    assert!(!out.status.success());
+    assert!(!typo.join(".claude/skills").exists());
+
+    // Before launch (sign-in closed) a missing skill is installed and nothing names an account.
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    let closed = home.join("closed");
+    std::fs::create_dir_all(closed.join(".git")).unwrap();
+    std::fs::create_dir_all(closed.join(".claude")).unwrap();
+    let mut env = env.clone();
+    env.insert("IMPECCABLE_HOME".into(), home.join("closed-home").to_string_lossy().into_owned());
+    let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(closed.join(".claude/skills/impeccable/SKILL.md").exists(), "{text}");
+    for word in ["sign in", "Sign in", "sign-in", "account", "login", "http"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
 }
