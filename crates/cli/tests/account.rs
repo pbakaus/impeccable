@@ -1110,7 +1110,7 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     env.insert("IMPECCABLE_HOME".into(), closed_home.to_string_lossy().into_owned());
     // The real staging service, whose tools login would add, answering closed from the day's
     // cache so nothing reads the network.
-    let staging = "https://api.staging.impeccable.style";
+    let staging = "https://api.impeccable-staging.style";
     env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
     let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
     std::fs::create_dir_all(&offer).unwrap();

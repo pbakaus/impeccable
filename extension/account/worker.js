@@ -88,7 +88,7 @@ async function account() {
 function siteOf(at) {
   const url = new URL(at);
   if (url.hostname === 'api.localhost') return `http://localhost${url.port ? `:${url.port}` : ''}`;
-  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.staging.impeccable.style': 'https://staging.impeccable.reviews' }[url.hostname] ?? null;
+  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.impeccable-staging.style': 'https://impeccable-staging.style' }[url.hostname] ?? null;
 }
 /** The socket's origin for a walk the account server `at` starts: its website's, over a socket. */
 const socketOf = (at) => siteOf(at)?.replace(/^http/, 'ws') ?? null;

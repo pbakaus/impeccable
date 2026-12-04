@@ -67,7 +67,7 @@ function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
   return { crops: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1) };
 }
 
-async function serve(w, issuer = () => 'https://api.staging.impeccable.style') {
+async function serve(w, issuer = () => 'https://api.impeccable-staging.style') {
   const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
   // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
   const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
@@ -91,7 +91,7 @@ async function owned(w, ownerGen = 1) {
 describe('Live via Loop: the extension’s end', () => {
   it('names the host for the server in use, and takes loopback apps only', () => {
     assert.equal(hostFor('https://api.impeccable.style'), 'style.impeccable.loop_live');
-    assert.equal(hostFor('https://api.staging.impeccable.style'), 'style.impeccable.loop_live_staging');
+    assert.equal(hostFor('https://api.impeccable-staging.style'), 'style.impeccable.loop_live_staging');
     assert.equal(hostFor('http://api.localhost:8787'), 'style.impeccable.loop_live_dev', 'a local stack: an unsigned dev Loop');
     for (const yes of ['http://localhost:5173/', 'http://127.0.0.1:3000/x', 'http://[::1]:8080/', 'http://shop.localhost/']) assert.equal(isLoopLiveOrigin(yes), true, yes);
     for (const no of ['http://app.localhost/app/x', 'http://api.localhost/', 'http://192.168.1.4:3000/', 'http://fern.test/', 'https://example.com/', 'http://localhost:5173/app/oauth/authorize?x=1', 'file:///x.html']) assert.equal(isLoopLiveOrigin(no), false, no);

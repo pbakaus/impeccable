@@ -24,10 +24,11 @@ use std::time::{Duration, Instant};
 /// The account services an agent's server may use, as `normalize_origin` spells them. The
 /// entry pins one in the agent's own configuration, where it outlives the variable, so any
 /// other account URL is refused, never followed and never replaced by production.
-const ACCOUNTS: [&str; 2] = [impeccable_account::config::DEFAULT_ACCOUNT_URL, "https://api.staging.impeccable.style"];
+const ACCOUNTS: [&str; 2] = [impeccable_account::config::DEFAULT_ACCOUNT_URL, "https://api.impeccable-staging.style"];
 /// The web MCP servers earlier connects wrote: an entry naming one is connect's own and is
-/// replaced by the local server.
-const WEB_MCP: [&str; 2] = ["https://api.impeccable.style/mcp", "https://api.staging.impeccable.style/mcp"];
+/// replaced by the local server. Staging's retired host stays here, read only, so an entry
+/// written before staging moved to its own domain is still replaced rather than refused.
+const WEB_MCP: [&str; 3] = ["https://api.impeccable.style/mcp", "https://api.impeccable-staging.style/mcp", "https://api.staging.impeccable.style/mcp"];
 /// Loop's preferences, where its Settings keep the person's server pick, and the bundle key
 /// naming the server a Loop was built for (Loop's own reading of both).
 const LOOP_PREFERENCES: &str = "Library/Preferences/style.impeccable.loop.plist";
@@ -2271,7 +2272,7 @@ mod account_tests {
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]));
         assert_eq!(account_for(&io_for(&home, Some(" "))), Ok(ACCOUNTS[0]));
         assert_eq!(account_for(&io_for(&home, Some("https://api.impeccable.style/"))), Ok(ACCOUNTS[0]));
-        assert_eq!(account_for(&io_for(&home, Some("https://API.staging.impeccable.style"))), Ok(ACCOUNTS[1]));
+        assert_eq!(account_for(&io_for(&home, Some("https://API.impeccable-staging.style"))), Ok(ACCOUNTS[1]));
         for other in ["https://evil.example", "https://api.impeccable.style.evil.test", "http://127.0.0.1:8787", "https://impeccable.style", "not a url"] {
             assert!(account_for(&io_for(&home, Some(other))).is_err(), "{other}");
         }
@@ -2286,11 +2287,11 @@ mod account_tests {
         let _ = fs::remove_dir_all(&home);
         let info = home.join(APP).join("Contents/Info.plist");
         let picks = home.join(LOOP_PREFERENCES);
-        plist(&info, LOOP_BUNDLE_SERVER, "https://api.staging.impeccable.style");
+        plist(&info, LOOP_BUNDLE_SERVER, "https://api.impeccable-staging.style");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[1]), "the server it was built for");
         plist(&picks, LOOP_PICK, "production");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]), "the person's pick in Settings");
-        assert_eq!(account_for(&io_for(&home, Some("https://api.staging.impeccable.style"))), Ok(ACCOUNTS[1]), "the variable first");
+        assert_eq!(account_for(&io_for(&home, Some("https://api.impeccable-staging.style"))), Ok(ACCOUNTS[1]), "the variable first");
         // A Loop built for a local rehearsal never moves a real agent's server.
         plist(&info, LOOP_BUNDLE_SERVER, "http://127.0.0.1:8764");
         assert_eq!(account_for(&io_for(&home, None)), Ok(ACCOUNTS[0]));
@@ -2316,6 +2317,7 @@ mod account_tests {
         // left beside the local one.
         for own in [
             json!({"type": "http", "url": "https://api.impeccable.style/mcp"}),
+            json!({"url": "https://api.impeccable-staging.style/mcp"}),
             json!({"url": "https://api.staging.impeccable.style/mcp"}),
             json!({"command": "/Users/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {}}),
             json!({"command": "npx", "args": ["-y", "impeccable", "mcp"]}),

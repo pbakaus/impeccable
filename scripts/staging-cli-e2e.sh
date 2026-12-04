@@ -11,7 +11,7 @@
 #   PRISTINE_DIR            required: pristine checkout whose `bun run staging-admin` works
 #   E2E_IMPECCABLE_BIN      optional: engine binary (default: target/release/impeccable in this repo,
 #                           built with `cargo build --release -p impeccable`)
-#   E2E_ISSUER              optional, default https://api.staging.impeccable.style
+#   E2E_ISSUER              optional, default https://api.impeccable-staging.style
 #   E2E_DISPATCH_REQUIRED   optional, default 0; 1 makes Pro dispatch count toward the result:
 #                           a Pro build installs and a Pro-only rule (pristine/placeholder-copy) fires.
 #                           Needs a staging Pro build for the binary's engine version, and a binary
@@ -26,7 +26,7 @@ BIN=${E2E_IMPECCABLE_BIN:-$ROOT/target/release/impeccable}
 # The scans run from a scratch repo: a relative path must not depend on where they run.
 case "$BIN" in /*) ;; *) BIN="$PWD/$BIN" ;; esac
 PRISTINE=${PRISTINE_DIR:-}
-ISSUER=${E2E_ISSUER:-https://api.staging.impeccable.style}
+ISSUER=${E2E_ISSUER:-https://api.impeccable-staging.style}
 [ -x "$BIN" ] || { echo "FAIL inputs: no engine binary at $BIN (cargo build --release -p impeccable)"; echo "RESULT FAIL"; exit 3; }
 [ -d "$PRISTINE" ] || { echo "FAIL inputs: PRISTINE_DIR is not a directory"; echo "RESULT FAIL"; exit 3; }
 for tool in curl jq git bun; do command -v "$tool" >/dev/null || { echo "FAIL inputs: $tool not on PATH"; echo "RESULT FAIL"; exit 3; }; done
@@ -46,7 +46,7 @@ unset CI IMPECCABLE_BIN IMPECCABLE_PRO DO_NOT_TRACK IMPECCABLE_NO_TELEMETRY
 failed=0
 # The Home URL the CLI names for staging's issuer; another issuer skips that check.
 case "$ISSUER" in
-  https://api.staging.impeccable.style) HOME_URL=https://app.staging.impeccable.style/app ;;
+  https://api.impeccable-staging.style) HOME_URL=https://app.impeccable-staging.style/app ;;
   *) HOME_URL="" ;;
 esac
 pass() { echo "PASS $1"; }

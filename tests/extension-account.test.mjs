@@ -71,8 +71,8 @@ describe('account sign-in flow', () => {
 
   for (const [issuer, unpacked, allowed] of [
     [PRODUCTION, false, true],
-    ['https://api.staging.impeccable.style', false, false],
-    ['https://api.staging.impeccable.style', true, true],
+    ['https://api.impeccable-staging.style', false, false],
+    ['https://api.impeccable-staging.style', true, true],
     ['http://api.localhost:8787', true, true],
     ['http://localhost:8787', true, false],
     ['https://evil.example', true, false],

@@ -287,7 +287,7 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("HOME".to_string(), dir.display().to_string());
         env.insert("IMPECCABLE_HOME".to_string(), dir.join(".impeccable").display().to_string());
-        env.insert("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.staging.impeccable.style".to_string());
+        env.insert("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable-staging.style".to_string());
         (dir, env)
     }
 

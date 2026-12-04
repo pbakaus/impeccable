@@ -56,8 +56,8 @@
       "matches": [
         "https://impeccable.reviews/app/*/outings/*",
         "https://app.impeccable.style/app/*/outings/*",
-        "https://staging.impeccable.reviews/app/*/outings/*",
-        "https://app.staging.impeccable.style/app/*/outings/*",
+        "https://impeccable-staging.style/app/*/outings/*",
+        "https://app.impeccable-staging.style/app/*/outings/*",
         "http://localhost/app/*/outings/*",
         "http://app.localhost/app/*/outings/*"
       ],
@@ -70,14 +70,14 @@
       "matches": [
         "https://impeccable.reviews/app/*/outings/*",
         "https://app.impeccable.style/app/*/outings/*",
-        "https://staging.impeccable.reviews/app/*/outings/*",
-        "https://app.staging.impeccable.style/app/*/outings/*",
+        "https://impeccable-staging.style/app/*/outings/*",
+        "https://app.impeccable-staging.style/app/*/outings/*",
         "http://localhost/app/*/outings/*",
         "http://app.localhost/app/*/outings/*",
         "https://impeccable.reviews/app/cli/authorize*",
         "https://app.impeccable.style/app/cli/authorize*",
-        "https://staging.impeccable.reviews/app/cli/authorize*",
-        "https://app.staging.impeccable.style/app/cli/authorize*",
+        "https://impeccable-staging.style/app/cli/authorize*",
+        "https://app.impeccable-staging.style/app/cli/authorize*",
         "http://localhost/app/cli/authorize*",
         "http://app.localhost/app/cli/authorize*"
       ],
@@ -89,7 +89,7 @@
     {
       "matches": [
         "https://impeccable.reviews/pro/welcome*",
-        "https://staging.impeccable.reviews/pro/welcome*",
+        "https://impeccable-staging.style/pro/welcome*",
         "http://localhost/pro/welcome*"
       ],
       "js": [

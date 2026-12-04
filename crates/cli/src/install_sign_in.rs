@@ -367,7 +367,7 @@ mod tests {
             e
         };
         assert_eq!(signed_in_service(&env(None)).as_deref(), Some(impeccable_account::config::DEFAULT_ACCOUNT_URL));
-        assert_eq!(signed_in_service(&env(Some("https://api.staging.impeccable.style"))).as_deref(), Some("https://api.staging.impeccable.style"));
+        assert_eq!(signed_in_service(&env(Some("https://api.impeccable-staging.style"))).as_deref(), Some("https://api.impeccable-staging.style"));
     }
 
     // Catches the MCP step's rerun hint shown when there is no agent to connect.
