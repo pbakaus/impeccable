@@ -12,6 +12,9 @@
  *   target/   the engine built from it (`cargo build --release -p impeccable`)
  *   home/     a scratch IMPECCABLE_HOME with the file credential store, so a
  *             sign-in made while trying never reaches your keychain or real home
+ *   bin/      the engine wrapper the agent and shell run: the branch build with
+ *             the scratch home as HOME, CODEX_HOME, COPILOT_HOME and the other agent
+ *             config roots, so settings and agent configs stay in the scratch dir
  *   env.sh    the environment to start your agent with
  *
  * The skill is built from the branch (`bun run build`) and that build's
@@ -177,11 +180,41 @@ function readManifest(dir) {
   }
 }
 
+/**
+ * The engine as the agent and this shell reach it: a wrapper that runs the branch
+ * build with the scratch home as HOME and every agent's config root. Commands
+ * like `login` and `loop connect` write each agent's MCP entry (through the
+ * agent CLIs they start) under HOME; with the real one, those entries would
+ * point at this scratch dir, which --undo deletes. The agent itself still starts
+ * with the real HOME, so its sign-in keeps working.
+ */
+export function writeTryBin(dir, bin, home) {
+  const file = path.join(dir, 'bin', 'impeccable');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const homes = {
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: path.join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    COPILOT_HOME: path.join(home, '.copilot'),
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+  };
+  const lines = [
+    '#!/bin/sh',
+    '# Written by scripts/try-branch.mjs: the branch engine, kept out of your real agent configs.',
+    ...Object.entries(homes).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
+    `exec ${shellQuote(bin)} "$@"`,
+    '',
+  ];
+  fs.writeFileSync(file, lines.join('\n'), { mode: 0o755 });
+  return file;
+}
+
 function writeEnvFile(dir, bin, home) {
   const file = path.join(dir, 'env.sh');
   const lines = [
     '# Written by scripts/try-branch.mjs. Source it, then start your agent from this shell.',
-    `export IMPECCABLE_BIN=${shellQuote(bin)}`,
+    `export IMPECCABLE_BIN=${shellQuote(writeTryBin(dir, bin, home))}`,
     `export IMPECCABLE_HOME=${shellQuote(home)}`,
     'export IMPECCABLE_CREDENTIAL_STORE=file',
     // The boot caches live under ~/.impeccable, not IMPECCABLE_HOME; keep this
@@ -190,8 +223,6 @@ function writeEnvFile(dir, bin, home) {
     `export IMPECCABLE_STALENESS_CACHE=${shellQuote(path.join(home, 'staleness-check.json'))}`,
     // `impeccable ...` typed in this shell runs the branch, not the npm shim.
     'impeccable() { "$IMPECCABLE_BIN" "$@"; }',
-    // Until the engine reads config.json from IMPECCABLE_HOME, say so where it matters.
-    'echo "try-branch: settings changed here (telemetry, --channel) still write your real ~/.impeccable/config.json" >&2',
     '',
   ];
   fs.writeFileSync(file, lines.join('\n'));
@@ -322,7 +353,8 @@ function tryBranch(branch, project, { providers, replace }) {
   console.log('  (or codex, or `impeccable <verb>` in that shell, which runs the branch engine)');
   console.log('\nNotes:');
   console.log('  · Sign-ins made there land in the scratch home with the file store, never your keychain.');
-  console.log('  · Settings changed there (telemetry, --channel) still write your real ~/.impeccable/config.json.');
+  console.log('  · The branch engine runs with the scratch home as HOME, so the MCP entries login and loop connect add stay there, not in your agents\' real configs.');
+  console.log('  · Settings changed there (telemetry, --channel) go to the scratch home\'s .impeccable/config.json, not your real one.');
   console.log('  · A user-level impeccable skill (~/.claude/skills, ~/.agents/skills) still loads beside the project copy.');
   console.log('  · Pick up new commits on the branch by running the same command again.');
   console.log(`\nUndo: node scripts/try-branch.mjs --undo ${branch}`);
