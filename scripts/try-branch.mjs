@@ -13,7 +13,8 @@
  *   home/     a scratch IMPECCABLE_HOME with the file credential store, so a
  *             sign-in made while trying never reaches your keychain or real home
  *   bin/      the engine wrapper the agent and shell run: the branch build with
- *             the scratch home as HOME, CODEX_HOME and the other agent config roots
+ *             the scratch home as HOME, CODEX_HOME, COPILOT_HOME and the other agent
+ *             config roots, so settings and agent configs stay in the scratch dir
  *   env.sh    the environment to start your agent with
  *
  * The skill is built from the branch (`bun run build`) and that build's
@@ -195,6 +196,7 @@ export function writeTryBin(dir, bin, home) {
     USERPROFILE: home,
     CODEX_HOME: path.join(home, '.codex'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    COPILOT_HOME: path.join(home, '.copilot'),
     XDG_CONFIG_HOME: path.join(home, '.config'),
   };
   const lines = [
@@ -221,8 +223,6 @@ function writeEnvFile(dir, bin, home) {
     `export IMPECCABLE_STALENESS_CACHE=${shellQuote(path.join(home, 'staleness-check.json'))}`,
     // `impeccable ...` typed in this shell runs the branch, not the npm shim.
     'impeccable() { "$IMPECCABLE_BIN" "$@"; }',
-    // Until the engine reads config.json from IMPECCABLE_HOME, say so where it matters.
-    'echo "try-branch: settings changed here (telemetry, --channel) still write your real ~/.impeccable/config.json" >&2',
     '',
   ];
   fs.writeFileSync(file, lines.join('\n'));
@@ -354,7 +354,7 @@ function tryBranch(branch, project, { providers, replace }) {
   console.log('\nNotes:');
   console.log('  · Sign-ins made there land in the scratch home with the file store, never your keychain.');
   console.log('  · The branch engine runs with the scratch home as HOME, so the MCP entries login and loop connect add stay there, not in your agents\' real configs.');
-  console.log('  · Settings changed there (telemetry, --channel) still write your real ~/.impeccable/config.json.');
+  console.log('  · Settings changed there (telemetry, --channel) go to the scratch home\'s .impeccable/config.json, not your real one.');
   console.log('  · A user-level impeccable skill (~/.claude/skills, ~/.agents/skills) still loads beside the project copy.');
   console.log('  · Pick up new commits on the branch by running the same command again.');
   console.log(`\nUndo: node scripts/try-branch.mjs --undo ${branch}`);
