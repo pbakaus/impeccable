@@ -48,6 +48,9 @@ function git(cwd, ...args) {
 // fixture does not have. Most scenarios exercise neither, so both start off;
 // the scenarios for each guard switch it back on through `env`.
 const ENGINE_GUARDS_OFF = { IMPECCABLE_SKIP_ENGINE_CHECK: '1', IMPECCABLE_SKIP_ENGINE_SOURCE_CHECK: '1' };
+// The pre-launch copy check asks the account server whether sign-in is open.
+// A closed local port answers "no" at once, which is the state before launch.
+const ACCOUNT_OFF = { IMPECCABLE_ACCOUNT_URL: 'http://127.0.0.1:9' };
 
 function runRelease(cwd, ...args) {
   return runReleaseWith({}, cwd, ...args);
@@ -59,7 +62,7 @@ function runReleaseWith(env, cwd, ...args) {
       cwd,
       encoding: 'utf-8',
       timeout: 60000,
-      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...env },
+      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, ...env },
     });
     return { code: 0, stdout, stderr: '' };
   } catch (err) {
@@ -425,6 +428,42 @@ describe('release.mjs guards', () => {
     assert.equal(code, 0, stdout);
     assert.match(stdout, /CLI 9\.9\.9/);
     assert.match(stdout, /- \*\*New detect flags\.\*\*/);
+  });
+
+  // cli-v4.13.3's prerelease notes named Pro before launch. The entry is
+  // public the moment the tag is, so the words stop the release.
+  const preLaunchEntry = () => {
+    write('site/pages/changelog.astro', CHANGELOG.replace(
+      '<li><strong>New detect flags.</strong> Adds <code>--fast</code>.</li>',
+      '<li><strong>Designer.</strong> With Impeccable Pro, pick a variant once you sign in to your account.</li>',
+    ));
+    git(workDir, 'commit', '-qam', 'pre-launch words');
+    git(workDir, 'push', '-q', 'origin', 'main');
+  };
+
+  it('refuses release notes that name Pro or an account while sign-in is off', () => {
+    preLaunchEntry();
+    const { code, stderr, stdout } = runRelease(workDir, 'cli');
+    assert.equal(code, 1, stdout);
+    assert.match(stderr, /sign-in is not open yet/);
+    assert.match(stderr, /"Pro"/);
+    assert.match(stderr, /"sign in"/);
+    assert.match(stderr, /"account"/);
+    assert.match(stderr, /--allow-prelaunch-copy/);
+    assert.doesNotMatch(stdout, /Creating annotated tag/);
+  });
+
+  it('ships pre-launch words with --allow-prelaunch-copy, and says so', () => {
+    preLaunchEntry();
+    const { code, stdout } = runRelease(workDir, 'cli', '--allow-prelaunch-copy');
+    assert.equal(code, 0, stdout);
+    assert.match(stdout, /--allow-prelaunch-copy: shipping pre-launch words on purpose/);
+  });
+
+  it('passes an entry with no pre-launch words', () => {
+    const { code, stdout } = runRelease(workDir, 'cli');
+    assert.equal(code, 0, stdout);
+    assert.match(stdout, /names no Pro, account, sign-in or subscription/);
   });
 
   // --channel beta (REN-2897): released from an unmerged release/… branch, so
