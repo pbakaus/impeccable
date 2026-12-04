@@ -242,6 +242,7 @@ mod tests {
         assert_eq!(claude["loop"]["questionHook"], true);
         assert_eq!(claude["seenRunning"], true);
         let codex = all.iter().find(|h| h["id"] == "codex").unwrap();
+        assert_eq!(codex["loop"]["wakes"]["since"], "0.1.4", "Codex waits through its Stop hold, from Loop 0.1.4");
         assert_eq!(codex["designHook"]["file"], ".codex/hooks.json");
         let replit = all.iter().find(|h| h["id"] == "replit").unwrap();
         assert_eq!(replit["designHook"], Value::Null, "Replit reads Codex's dir, and the hook there is Codex's");

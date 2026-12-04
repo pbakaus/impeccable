@@ -404,7 +404,16 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
                 } else {
                     None
                 },
-                wakes_since: d.wake_gate.as_ref().map(|v| v.to_string()),
+                // The hook that waits for the answer is the Stop one (`Stop`, `stop`, `agentStop`); a session
+                // wakes only from the Loop that gets it, and from the agent's own wake gate.
+                wakes_since: d
+                    .hooks
+                    .iter()
+                    .filter(|h| h.kind == "lifecycle" && h.event.to_ascii_lowercase().ends_with("stop"))
+                    .filter_map(|h| h.since.as_ref())
+                    .chain(d.wake_gate.as_ref())
+                    .max()
+                    .map(|v| v.to_string()),
                 question_hook: has("adoption"),
                 context: has("context"),
                 presence: has("presence"),
