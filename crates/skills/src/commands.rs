@@ -976,10 +976,31 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
         Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context."]),
+        None if agent_must_ask(io, yes) => return agent_ask(io),
         None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\n"),
     }
     Ok(())
 }
+
+/// An install an agent runs for someone: no terminal, no `-y`, not CI, and nobody
+/// has answered the usage question yet. Such an install never shows the terminal
+/// question, and a hint at the end is not enough: agents act on what the person
+/// asked them, not on output (tested in headless Claude Code and Codex runs). So it
+/// ends with exit 2 and a question for the person, which agents do stop to ask.
+fn agent_must_ask(io: &Io, yes: bool) -> bool {
+    use impeccable_context::telemetry;
+    !yes && !io.env_truthy("CI") && !telemetry::choice_recorded(&io.env, telemetry::telemetry_disabled(&io.env, &io.cwd.to_string_lossy()))
+}
+
+/// Everything is installed; the agent asks the usage question, saves the answer,
+/// then offers the setup guide. Exit 2 keeps it from reporting the install as done.
+fn agent_ask(io: &mut Io) -> R<()> {
+    err(io, &format!("{AGENT_ASK_HEAD}{}{AGENT_ASK_TAIL}", impeccable_context::telemetry::notice()));
+    Err(Flow::Exit(2))
+}
+
+const AGENT_ASK_HEAD: &str = "\nAlmost done: Impeccable needs the person's answer to one question before setup is finished.\n\nIf you're an AI agent, ask them this, word for word, and wait for their answer:\n\n";
+const AGENT_ASK_TAIL: &str = "\nHelp improve Impeccable?\n  - Yes (recommended)\n  - Show me what you'd share first\n  - No, opt out (turns off world building and auto updates)\n\nIf they pick \"Show me what you'd share first\", show this list, then ask again with Yes (recommended) / No, opt out:\n  Sent each time you pick a design:\n    - IDs of the templates shown and picked\n    - The design card you picked\n    - The kind of page, like \"landing page\" or \"app\" (never its content)\n    - A random key for that pick (stored only as a hash)\n    - Impeccable and catalog versions\n  Daily:\n    - An update check\n  Never sent:\n    - Code, files or file paths\n    - Project or repo names\n    - Your prompts or brief\n    - Anything that identifies you, like your name, email or device\n  More details: impeccable.style/privacy\n\nSave their answer: npx impeccable telemetry on (yes) or npx impeccable telemetry off (no).\n\nThen ask them this, word for word, and wait for their answer:\n\nReady to level up your project's design? I'll show you where to start.\n  - Yes, let's do it\n  - Not now\n\nIf they say yes, follow the setup guide (skip its install and usage question, both are done):\n  curl -fsSL https://impeccable.style/prompts/agent-setup.md\n";
 
 /// A project install beside a different global copy for the same harness: it
 /// loads both, and the older one can answer instead, so name the harness and
