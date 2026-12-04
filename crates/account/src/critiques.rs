@@ -183,7 +183,7 @@ fn project_root(snapshot: &SavedReport) -> Option<&std::path::Path> {
 /// Signed out: at most once a day per project, so a run of critiques costs the
 /// customer's agent one line, not one per report.
 fn signed_out_nudge(account: &Account, root: Option<&std::path::Path>, report: Report) -> Option<String> {
-    daily_nudge(account, root, "sign-in", format!("Keep this {}'s history: npx impeccable login\n", report.noun()))
+    daily_nudge(account, root, "sign-in", format!("With Impeccable Pro, keep this {}'s history: npx impeccable login\n", report.noun()))
 }
 
 fn daily_nudge(account: &Account, root: Option<&std::path::Path>, kind: &str, line: String) -> Option<String> {

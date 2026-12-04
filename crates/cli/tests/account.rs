@@ -25,17 +25,15 @@ fn a_script_signs_in_checks_and_signs_out() {
     let fake = Fake::start();
     let mut env = fake.env("cli-login");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
-    // init's sign-in line reads `context`'s account line instead of a whoami call.
+    // `context` names no account, signed in or out: Free needs none, so the skill never sends
+    // anyone to sign in (REN-3034).
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
     let account_line = || {
         let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with("ACCOUNT:")).collect::<Vec<_>>().join("|")
     };
-    // The first boot has no answer kept yet: it names no account and asks in the background.
     assert_eq!(account_line(), "");
-    wait_for_answer(&env);
-    assert_eq!(account_line(), "ACCOUNT: not signed in");
     let mut child = impeccable(&env, &["login", "--no-browser"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -54,7 +52,7 @@ fn a_script_signs_in_checks_and_signs_out() {
         (v["signed_in"].as_bool(), v["pro"].as_bool()),
         (Some(true), Some(true))
     );
-    assert_eq!(account_line(), "ACCOUNT: signed in");
+    assert_eq!(account_line(), "");
 
     assert!(impeccable(&env, &["logout"]).status().unwrap().success());
     let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
@@ -851,41 +849,22 @@ fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
     assert_eq!(fake.signed_requests(), signed_before);
 }
 
-/// The kept answer to "does the service offer sign-in?", once the background refresh wrote it.
-fn wait_for_answer(env: &std::collections::HashMap<String, String>) -> String {
-    let issuer = env["IMPECCABLE_ACCOUNT_URL"].trim_end_matches('/').to_string();
-    let home = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]);
-    let file = impeccable_account::config::Account { issuer, home }.dir().join("sign-in-offered");
-    for _ in 0..100 {
-        if let Ok(s) = std::fs::read_to_string(&file) {
-            return s;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("no sign-in answer kept at {}", file.display());
-}
-
 #[test]
-fn context_names_no_account_while_the_service_has_sign_in_closed() {
-    // Catches: before launch, init's sign-in line firing because context printed `ACCOUNT: not signed in`.
+fn context_names_no_account_and_never_asks_the_service() {
+    // Catches (REN-3034): the skill sending a Free person to sign in because context named the
+    // account, or a skill run reaching the account service at all.
     let fake = Fake::start();
-    fake.knobs.lock().unwrap().sign_in_closed = true;
-    let mut env = fake.env("cli-sign-in-closed");
+    let mut env = fake.env("cli-context-no-account");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let context = |env: &std::collections::HashMap<String, String>| {
-        let out = impeccable(env, &["context"]).current_dir(&project).output().unwrap();
+    for _ in 0..2 {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert!(wait_for_answer(&env).starts_with("0 "));
-    // Kept for the day: later boots read no metadata.
-    let metadata = "/.well-known/oauth-authorization-server";
-    let before = fake.hits(metadata);
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert_eq!(fake.hits(metadata), before);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("ACCOUNT:"));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
 }
 
 #[test]
