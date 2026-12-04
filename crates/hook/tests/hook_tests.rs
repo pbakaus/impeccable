@@ -2255,6 +2255,27 @@ fn admin_run(r: &Runtime, args: &[&str]) -> (String, String, i32) {
 }
 
 #[test]
+fn admin_status_reads_the_dsh_profile_not_the_plugin_copy() {
+    // #1663: the bundle always ships inside the skill, so a copy on disk says
+    // nothing about coverage. The profile's bundle list is the signal, the
+    // same way the Hermes status reads `plugins.enabled`.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    let (before, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(!before.contains("wiring .dsh"), "{before}");
+
+    t.write(
+        ".test-home/.dsh/profiles/web/package.json",
+        r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#,
+    );
+    let (after, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(after.contains("wiring .dsh: wired (enabled plugin)"), "{after}");
+}
+
+#[test]
 fn admin_ignore_value_scoping_and_idempotency() {
     let t = Tmp::new();
     let cwd = t.path();
@@ -4861,4 +4882,44 @@ fn the_before_edit_gate_lets_a_plain_script_through_outside_impeccable_projects(
     assert_eq!(hbe(&r, &write).0, "{\"permission\":\"allow\"}");
     t.write("DESIGN.md", "# Design\n");
     assert!(hbe(&r, &write).0.starts_with("{\"permission\":\"deny\""), "with Impeccable context the gate scans it");
+}
+
+#[test]
+fn dsh_harness_keeps_a_clean_pass_silent_but_reports_findings() {
+    // #1663: DeepSeek Harness adds every returned text to the model's context
+    // and its plugin forwards whatever it gets, so the engine decides by
+    // saying nothing. A clean ack is dropped here rather than recognized by
+    // its wording in the plugin, and the pending reminder survives: it names
+    // the findings this session already saw.
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "dsh")]));
+    assert_eq!(
+        resolve_harness(&r, Some(&json!({"hook_event_name": "PostToolUse"}).as_object().unwrap().clone())),
+        "dsh"
+    );
+    // The advisory shape the plugin forwards, on both passes.
+    assert_eq!(
+        payload("t", "PostToolUse", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"t"}}"#
+    );
+    assert_eq!(
+        payload("t", "Stop", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"t"}}"#
+    );
+
+    let clean = t.write("src/Clean.tsx", "export const A = () => <p>hi</p>;\n");
+    let quiet = hook::run_hook(&r, &edit_event(&cwd, &clean, "dsh1"));
+    assert_eq!(audit_str(&quiet.audit, "harness"), Some("dsh"));
+    assert_eq!(audit_str(&quiet.audit, "skipped"), Some("clean-ack-silent"));
+    assert!(quiet.stdout.is_empty(), "a clean edit says nothing: {}", quiet.stdout);
+
+    let css = t.write("src/slop.css", GRADIENT_CSS);
+    let first = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert!(first.stdout.contains("[gradient-text]"), "{}", first.stdout);
+    // Editing the file again while its findings are still open returns the
+    // pending reminder, which the plugin has to forward.
+    let again = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert!(again.stdout.contains("Still has "), "{}", again.stdout);
 }

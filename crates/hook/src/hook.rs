@@ -609,6 +609,21 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     }
     if let Some(text) = &clean_ack {
         let c = clean_winner.as_ref().unwrap();
+        // DeepSeek Harness adds this text to the model's context on every
+        // edit, so a clean acknowledgement is a message the model reads and
+        // answers for nothing (#1663). Its plugin forwards whatever it gets,
+        // which makes silence here the whole skip: no wording to match.
+        if harness == "dsh" {
+            return result(
+                &audit,
+                vec![
+                    ("file", Value::String(c.clone())),
+                    ("emitted", Value::Bool(false)),
+                    ("skipped", Value::from("clean-ack-silent")),
+                    ("durationMs", ms_since(started)),
+                ],
+            );
+        }
         return RunResult {
             stdout: payload(text, "PostToolUse", harness),
             audit: with(
