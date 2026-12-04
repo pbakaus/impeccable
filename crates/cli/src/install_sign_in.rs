@@ -250,6 +250,11 @@ fn ask(io: &mut Io, question: &str) -> bool {
 
 /// A question whose Enter means no: `[y/N]`, yes only when typed.
 fn ask_no(io: &mut Io, question: &str) -> bool {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin's descriptor only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
     io.err(&format!("{question} [y/N] "));
     let _ = io.stderr.flush();
     let mut line = String::new();
