@@ -39,6 +39,9 @@ fn fixture(name: &str) -> Fixture {
     let (project, home, bundle) = (format!("{root}/project"), format!("{root}/home"), format!("{root}/bundle"));
     std::fs::create_dir_all(format!("{project}/.git")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
+    // The usage question is answered, so a piped install ends normally instead of
+    // handing the agent that question (install_agent_ask_tests covers that).
+    write(&format!("{home}/.impeccable/config.json"), "{\"telemetry\": true}\n");
     for provider in [".claude", ".agents", ".cursor"] {
         write(&format!("{bundle}/{provider}/skills/impeccable/SKILL.md"), SKILL);
     }

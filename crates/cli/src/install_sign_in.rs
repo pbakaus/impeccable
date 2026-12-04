@@ -66,33 +66,72 @@ pub(crate) fn after_install(
     offer_sign_in(io, engines, rule_pack);
 }
 
-const TELEMETRY_QUESTION: &str = "Help improve Impeccable?";
-const OPT_OUT_COST: &str = "turns off world building and auto updates";
-
 /// Asks a person at the terminal, once, whether to share usage data after
 /// install or update, with yes preselected. `-y`, CI and a run with no terminal ask
 /// nothing and record nothing, so `context` has the agent mention it instead; so does
 /// a cancelled or unclear answer.
 pub(crate) fn telemetry_notice(args: &[String], io: &mut Io) {
-    use impeccable_context::telemetry;
+    use impeccable_context::usage_question as q;
     let terminal = io.stdin_is_tty && std::io::IsTerminal::is_terminal(&std::io::stderr());
     if end(args, terminal, io.env_truthy("CI")) != End::Offer || telemetry_decided(io) {
         return;
     }
-    io.err(&format!("\n{}", telemetry::notice()));
+    io.err(&format!("\n{}", q::NOTICE));
     let on = match impeccable_common::steps::Steps::new(io) {
         Some(mut steps) => {
-            let options = [("Yes", Some("recommended")), ("No, opt out", Some(OPT_OUT_COST))];
-            let Ok(choice) = steps.choose(io, TELEMETRY_QUESTION, &options, 0) else { return };
-            choice == 0
+            let Ok(choice) = steps.choose(io, q::QUESTION, &q::CHOICES, 0) else { return };
+            if q::CHOICES[choice] == q::SHOW {
+                // The list, then the same question with the two answers that decide it.
+                io.err(&format!("\n{}\n", q::SHARE_LIST));
+                let Ok(choice) = steps.choose(io, q::QUESTION, &q::CHOICES_AFTER_SHOW, 0) else { return };
+                q::CHOICES_AFTER_SHOW[choice] == q::YES
+            } else {
+                q::CHOICES[choice] == q::YES
+            }
         }
         None => {
-            io.err(&format!("Saying no {OPT_OUT_COST}.\n"));
-            let Some(on) = answer(io, TELEMETRY_QUESTION) else { return };
+            io.err(&q::plain_prompt_lead());
+            let on = match answer_or_show(io) {
+                Some(Answer::Yes) => true,
+                Some(Answer::No) => false,
+                Some(Answer::Show) => {
+                    io.err(&format!("\n{}\n", q::SHARE_LIST));
+                    let Some(on) = answer(io, q::QUESTION) else { return };
+                    on
+                }
+                None => return,
+            };
             on
         }
     };
     record_telemetry(io, on);
+}
+
+enum Answer {
+    Yes,
+    No,
+    Show,
+}
+
+/// The plain prompt's first ask, where `s` shows the list before deciding.
+fn answer_or_show(io: &mut Io) -> Option<Answer> {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin's descriptor only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    io.err(&impeccable_context::usage_question::plain_prompt());
+    let _ = io.stderr.flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 => match line.trim().to_ascii_lowercase().as_str() {
+            "" | "y" | "yes" => Some(Answer::Yes),
+            "n" | "no" => Some(Answer::No),
+            "s" | "show" => Some(Answer::Show),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether the user already answered or opted out, so install never asks twice.
@@ -112,11 +151,9 @@ fn record_telemetry(io: &mut Io, on: bool) {
         });
         return;
     }
-    io.err(if on {
-        "You're all set. Change it any time: npx impeccable telemetry off\n"
-    } else {
-        "Telemetry is off. Turn it back on any time: npx impeccable telemetry on\n"
-    });
+    use impeccable_context::usage_question::{NO_TERMINAL, THANKS, YES_TERMINAL};
+    let said = if on { format!("{THANKS}\n{YES_TERMINAL}\n") } else { format!("{NO_TERMINAL}\n") };
+    io.err(&said);
 }
 
 /// The offer prints after install's own "Done!", so its init step is said again,
@@ -292,10 +329,11 @@ mod tests {
         assert!(!config.exists());
         assert!(!telemetry_decided(&io_with(&[]).0));
         assert!(telemetry_decided(&io_with(&[("DO_NOT_TRACK", "1")]).0), "an opt-out is never asked about");
-        for (on, said) in [(false, "Telemetry is off."), (true, "You're all set.")] {
+        use impeccable_context::usage_question::{NO_TERMINAL, THANKS, YES_TERMINAL};
+        for (on, said) in [(false, format!("{NO_TERMINAL}\n")), (true, format!("{THANKS}\n{YES_TERMINAL}\n"))] {
             let (mut io, cap) = io_with(&[]);
             record_telemetry(&mut io, on);
-            assert!(stderr(&cap).starts_with(said));
+            assert_eq!(stderr(&cap), said);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), format!("{{\n  \"telemetry\": {on}\n}}\n"));
             assert!(telemetry_decided(&io_with(&[]).0), "never asked twice");
         }

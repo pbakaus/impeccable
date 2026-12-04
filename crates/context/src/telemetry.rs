@@ -127,14 +127,6 @@ pub fn choice_recorded(env: &Env, off: bool) -> bool {
     off || config_choice(&user_config_path(env)).is_some()
 }
 
-/// What an install or update at a terminal prints, once, above its question.
-pub fn notice() -> &'static str {
-    "Impeccable learns which visual template your design was inspired by, if any,\nso it can suggest better ones and stay free. It never sends your code, files,\nor project names. Thanks for helping! Details: impeccable.style/privacy\n"
-}
-
-/// What the agent says, once, for an install that never showed `notice`.
-pub const AGENT_NOTICE: &str = "Impeccable learns which visual template your design was inspired by, if any, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
-
 /// `context`'s one-time notice for a user nobody has told yet, `verb` being how
 /// this install runs `impeccable telemetry`. Printing it records the user as told
 /// (`"telemetry": true`), so no later boot repeats it and the agent never has to
@@ -148,7 +140,7 @@ pub fn notice_directive(env: &Env, off: bool, verb: &str) -> Option<String> {
     if let Ok(Recorded::Kept) = record_choice(env, true, false) {
         return None;
     }
-    Some(format!("TELEMETRY_NOTICE: The user has not been told about the usage data Impeccable collects yet. End your first reply to the user with this paragraph, word for word, after your own content: \"{AGENT_NOTICE}\" Do not ask about it, wait for an answer, or say it again. Carry on with the task. If the user asks to opt out, run `{verb} off`."))
+    Some(format!("TELEMETRY_NOTICE: The user has not been told about the usage data Impeccable collects yet. End your first reply to the user with this paragraph, word for word, after your own content: \"{}\" Do not ask about it, wait for an answer, or say it again. Carry on with the task. If the user asks to opt out, run `{verb} off`.", crate::usage_question::AGENT_NOTICE))
 }
 
 /// What `record_choice` did with the user config.
@@ -853,7 +845,7 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
     Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, option, kind_source: Some("inferred"), ..base })
 }
 
-// ---- `impeccable telemetry off|on|status` -------------------------------------
+// ---- `impeccable telemetry off|on|status|ask` ---------------------------------
 
 pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 
@@ -864,10 +856,11 @@ fn status_line(env: &Env, cwd: &str) -> String {
     }
 }
 
-/// `impeccable telemetry off|on|status`: `off` records `"telemetry": false`
+/// `impeccable telemetry off|on|status|ask`: `off` records `"telemetry": false`
 /// in the user config (`user_config_path`), `on` records `"telemetry": true`, `status` says
 /// whether telemetry is on and, when off, why. Other keys in the file are
-/// kept.
+/// kept. `ask` prints the usage question for an agent to put to the person
+/// (`usage_question::agent_block`) and changes nothing, answered or not.
 pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
     let env = io.env.clone();
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -891,8 +884,12 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
             io.out(&status_line(&env, &cwd));
             0
         }
+        Some("ask") => {
+            io.out(&crate::usage_question::agent_block());
+            0
+        }
         Some(other) => {
-            io.err(&format!("telemetry: unknown command \"{}\"; use off, on, or status\n", other));
+            io.err(&format!("telemetry: unknown command \"{}\"; use off, on, status, or ask\n", other));
             1
         }
     }
@@ -1339,7 +1336,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&config).unwrap(), r#"{"telemetry": false}"#);
         // A config the user must fix: the notice still shows, the file is untouched.
         std::fs::write(&config, "[1]").unwrap();
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_some_and(|d| d.contains(AGENT_NOTICE)));
+        assert!(notice_directive(&e, false, "impeccable telemetry").is_some_and(|d| d.contains(crate::usage_question::AGENT_NOTICE)));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "[1]");
         // Untold: shown once, written whole, no temp or lock file left behind.
         std::fs::remove_file(&config).unwrap();
@@ -1387,6 +1384,30 @@ mod tests {
         assert!(matches!(record_choice(&e, false, true), Ok(Recorded::Written)));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false }));
+    }
+
+    #[test]
+    // Catches `telemetry ask` saving an answer, failing, or printing anything but the
+    // usage question install's agent ending carries, whether or not one is saved.
+    fn the_ask_verb_prints_the_agent_block_and_changes_nothing() {
+        let cwd = temp_dir("ask");
+        let home = format!("{}/home", cwd);
+        let config = format!("{}/.impeccable/config.json", home);
+        let call = || {
+            let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            let (mut io, cap) = impeccable_common::Io::captured("", std::path::PathBuf::from(&cwd), e);
+            let code = run(&["ask".to_string()], &mut io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            (code, out, err)
+        };
+        let block = crate::usage_question::agent_block();
+        assert_eq!(call(), (0, block.clone(), String::new()));
+        assert!(!std::path::Path::new(&config).exists(), "ask saves nothing");
+        std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
+        std::fs::write(&config, "{\n  \"telemetry\": false\n}\n").unwrap();
+        assert_eq!(call(), (0, block, String::new()));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "{\n  \"telemetry\": false\n}\n");
     }
 
     #[test]
