@@ -58,6 +58,11 @@ fn target() -> Target {
 /// The account service connect points agents at: `IMPECCABLE_ACCOUNT_URL` when set (Loop sets
 /// it when it runs connect), else the installed Loop's, else production. A set variable naming
 /// neither service is refused.
+/// Whether connect would write this run's account into an agent: production or staging.
+pub(crate) fn known_account(io: &Io) -> bool {
+    account_for(io).is_ok()
+}
+
 fn account_for(io: &Io) -> Result<&'static str> {
     if let Some(raw) = io.env(ACCOUNT_VAR).map(str::trim).filter(|s| !s.is_empty()) {
         let origin = impeccable_account::config::normalize_origin(raw);
@@ -1175,6 +1180,22 @@ fn home(io: &Io) -> Result<PathBuf> {
 }
 
 /// The agent as connect configures it today, if its CLI is found.
+/// A test must never reach a person's real agent configuration (4 Dec: an in-process unit
+/// test's agent CLI inherited the real HOME and rewrote ~/.claude.json). The real home is the
+/// test process's own HOME in a unit test, and `IMPECCABLE_TEST_REAL_HOME` for the binary
+/// under an integration test; neither exists in a person's run, where this does nothing.
+fn test_guard(io: &Io, paths: &[&Path]) {
+    let real = if cfg!(test) { std::env::var("HOME").ok() } else { io.env(TEST_REAL_HOME).map(str::to_string) };
+    let Some(real) = real.filter(|r| !r.is_empty()).map(PathBuf::from) else { return };
+    // The agent's CLI inherits this process's HOME, whatever the Io says.
+    let inherited = std::env::var_os("HOME").map(PathBuf::from);
+    for p in paths.iter().map(|p| p.to_path_buf()).chain(inherited) {
+        assert!(!p.starts_with(&real), "test guard: agent configuration at {} is under the real home {}", p.display(), real.display());
+    }
+}
+
+const TEST_REAL_HOME: &str = "IMPECCABLE_TEST_REAL_HOME";
+
 fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let executable = resolve(io, harness)?;
     // A relative folder means what it means to the agent started from here: resolved
@@ -1195,6 +1216,7 @@ fn agent(io: &Io, home: &Path, harness: &'static str) -> Option<Agent> {
     let root = custom.as_ref().map(|p| d.root_env_suffix.map_or_else(|| p.clone(), |suffix| p.join(suffix)))
         .unwrap_or_else(|| home.join(d.root));
     let mcp_root = if d.mcp_in_home { custom.as_deref().unwrap_or(home) } else { &root };
+    test_guard(io, &[&root, &mcp_root.join(d.mcp_file)]);
     Some(Agent {
         description: d, harness: d.harness, executable,
         mcp_file: mcp_root.join(d.mcp_file),
@@ -2134,6 +2156,24 @@ fn remove_taste(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches (4 Dec): an in-process test reaching an agent's CLI, which inherits this
+    // process's real HOME and rewrites the person's own agent configuration.
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "test guard")]
+    fn a_unit_test_never_reaches_an_agents_configuration() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("impeccable-guard-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // An agent CLI that does nothing, should the guard ever miss.
+        std::fs::write(bin.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [("HOME".to_string(), root.display().to_string()), ("PATH".to_string(), bin.display().to_string())].into();
+        let (io, _) = Io::captured("", root.clone(), env);
+        let _ = agent(&io, &root, "claude");
+    }
 
     #[test]
     fn a_failed_connect_puts_the_record_back_as_it_was() {

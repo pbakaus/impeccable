@@ -246,6 +246,8 @@ impl Fake {
                 "file".to_string(),
             ),
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            // The binary refuses any agent configuration under the real home (its test guard).
+            ("IMPECCABLE_TEST_REAL_HOME".to_string(), std::env::var("HOME").unwrap_or_default()),
             // A loaded Windows runner has taken over git's 2 s to answer (REN-2117).
             (
                 "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
