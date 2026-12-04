@@ -9,7 +9,7 @@ use impeccable_core::js;
 use serde_json::{Map, Value};
 
 use crate::hook_lib::{parse_github_tool_args, Runtime};
-use crate::util::{jsp, obj_field, str_field_any};
+use crate::util::{obj_field, str_field_any};
 
 pub const MAX_SCOPE_BYTES: usize = 512 * 1024;
 
@@ -64,6 +64,21 @@ pub fn extract(
     EditScope::default()
 }
 
+fn same_path(rt: &Runtime, cwd: &str, a: &str, b: &str) -> bool {
+    let a = js::trim(a);
+    let b = js::trim(b);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let ra = rt.resolve(&[cwd, a]);
+    let rb = rt.resolve(&[cwd, b]);
+    if cfg!(windows) {
+        ra.eq_ignore_ascii_case(&rb)
+    } else {
+        ra == rb
+    }
+}
+
 fn from_claude_tool_response(
     rt: &Runtime,
     event: &Map<String, Value>,
@@ -76,7 +91,7 @@ fn from_claude_tool_response(
         .get("cwd")
         .and_then(Value::as_str)
         .unwrap_or(&rt.proc_cwd);
-    if rt.resolve(&[cwd, path]) != file_path {
+    if !same_path(rt, cwd, path, file_path) {
         return None;
     }
     if response.get("userModified") == Some(&Value::Bool(true)) {
@@ -224,26 +239,17 @@ fn from_apply_patch(
         .get("cwd")
         .and_then(Value::as_str)
         .unwrap_or(&rt.proc_cwd);
-    let resolve_target = |raw: &str| -> String {
-        let p = js::trim(raw);
-        if jsp::is_absolute(p) {
-            p.to_string()
-        } else {
-            rt.resolve(&[cwd, p])
-        }
-    };
 
     let patch_lines: Vec<&str> = command.split('\n').map(|l| l.trim_end_matches('\r')).collect();
     let mut i = 0;
     while i < patch_lines.len() {
         let line = patch_lines[i];
         if let Some(rest) = line.strip_prefix("*** Add File: ") {
-            let target = resolve_target(rest);
             i += 1;
             while i < patch_lines.len() && !patch_lines[i].starts_with("*** ") {
                 i += 1;
             }
-            if target == file_path {
+            if same_path(rt, cwd, rest, file_path) {
                 return Some(EditScope {
                     original: Some(String::new()),
                     changed_lines: all_lines(post_content),
@@ -252,11 +258,11 @@ fn from_apply_patch(
             continue;
         }
         if let Some(rest) = line.strip_prefix("*** Update File: ") {
-            let mut target = resolve_target(rest);
+            let mut target = rest;
             i += 1;
             if i < patch_lines.len() {
                 if let Some(moved) = patch_lines[i].strip_prefix("*** Move to: ") {
-                    target = resolve_target(moved);
+                    target = moved;
                     i += 1;
                 }
             }
@@ -264,7 +270,7 @@ fn from_apply_patch(
             while i < patch_lines.len() && !patch_lines[i].starts_with("*** ") {
                 i += 1;
             }
-            if target == file_path {
+            if same_path(rt, cwd, target, file_path) {
                 return reverse_apply_update_hunks(&patch_lines[section_start..i], post_content);
             }
             continue;
@@ -825,5 +831,14 @@ mod tests {
             let scope = extract(&rt, event.as_object().unwrap(), "claude", "/proj/a.css", post);
             assert_eq!(scope, EditScope::default());
         }
+    }
+
+    #[test]
+    fn same_path_normalizes_both_sides_and_rejects_empty() {
+        let rt = test_rt("/proj");
+        assert!(same_path(&rt, "/proj", "./src/hero.html", "/proj/src/hero.html"));
+        assert!(same_path(&rt, "/proj", "/proj/src/../hero.html", "hero.html"));
+        assert!(!same_path(&rt, "/proj", "", "/proj"));
+        assert!(!same_path(&rt, "/proj", "/proj/a.html", "/proj/b.html"));
     }
 }
