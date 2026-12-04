@@ -1142,9 +1142,10 @@ pub fn run_with_session_lines(rt: &Runtime, stdin: &str, io: &mut impeccable_com
         if event.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart") {
             let cwd = rt.resolve(&[event.get("cwd").and_then(Value::as_str).unwrap_or(&rt.proc_cwd)]);
             let harness = resolve_harness(rt, Some(&event));
-            if !truthy(rt.env("IMPECCABLE_HOOK_DISABLED")) && matches!(harness, "claude" | "codex")
-                && read_config(&cwd).enabled {
-                if harness == "claude" {
+            // How we build's lines don't follow a project's design-hook setting: once they've left
+            // the rule file for the hook, that would leave the project with neither.
+            if !truthy(rt.env("IMPECCABLE_HOOK_DISABLED")) && matches!(harness, "claude" | "codex") {
+                if harness == "claude" && read_config(&cwd).enabled {
                     if let Some(session) = event.get("session_id").and_then(Value::as_str) {
                         crate::build_completion::persist_session_identity(rt, session);
                     }

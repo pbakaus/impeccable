@@ -1171,6 +1171,11 @@ fn codex_session_start_prints_how_we_build_once_and_never_beside_its_block() {
         String::from_utf8(out.stdout).unwrap()
     };
     assert_eq!(session(), "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n");
+    // A project that turned Impeccable's design hook off still gets its lines: they've left the
+    // rule file for the hook, so skipping them here would leave it with neither (#1875 review).
+    std::fs::create_dir_all(project.join(".impeccable")).unwrap();
+    std::fs::write(project.join(".impeccable/config.json"), r#"{"hook":{"enabled":false}}"#).unwrap();
+    assert_eq!(session(), "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n");
     std::fs::write(codex.join("AGENTS.md"), "<!-- impeccable start -->\nKeep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->\n").unwrap();
     assert_eq!(session(), "", "the block carries it");
     std::fs::remove_dir_all(root).unwrap();
