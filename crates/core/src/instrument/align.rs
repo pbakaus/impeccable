@@ -2412,7 +2412,7 @@ fn open_text(dom: &dyn Dom, el: ElId, out: &mut String) {
     }
 }
 
-fn label_of(dom: &dyn Dom, el: ElId) -> String {
+pub(crate) fn label_of(dom: &dyn Dom, el: ElId) -> String {
     // A secret field, or anything inside one, is named by its tag alone, whatever its aria-label or alt says.
     if in_secret(dom, el) {
         return dom.tag_name(el).to_ascii_lowercase();
