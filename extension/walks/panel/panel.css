@@ -421,14 +421,15 @@ b { font-weight: 500; }
 .screen-signed-out { --vivid: oklch(87% .2 85);
   --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 /* The panel can be dragged wide and sits tall on big screens: the column stops at a little past the width the tiles were
-   drawn for (498px inside) and stays centred, and The feel's row stops at the height it has in a 989px-tall panel. */
+   drawn for (498px inside) and stays centred, and The feel's row keeps one height whatever the panel's. */
 #app.screen-signed-out { width: 100%; max-width: 560px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; color: var(--ink); }
 .out-grp i { flex: 1; height: 1px; background: var(--rule); }
 .out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 132px 188px; gap: 10px; margin-bottom: 22px; }
-.out-feel { flex: 1; min-height: 340px; max-height: 400px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(0, 288fr); gap: 10px; }
+/* The feel is as tall as The look's tiles (132 + 10 + 188), so the two groups weigh the same (picked from 270 to 400). */
+.out-feel { flex: none; height: 330px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(0, 288fr); gap: 10px; }
 .out-line { margin-top: 12px; }
 
 /* Tiles: white with a thin edge at rest, vivid gold on hover; gold inside a picture turns white on hover so it still shows. */
@@ -450,7 +451,7 @@ b { font-weight: 500; }
 .out-tile.half { flex-direction: column; justify-content: flex-end; }
 .out-tile.half .pic { position: absolute; left: 50%; top: 14px; width: 170px; height: 100px; transform: translateX(-50%); }
 .out-tile.tall { flex-direction: column; justify-content: flex-start; }
-.t-heat .pic { position: absolute; left: 50%; top: 74px; width: min(170px, calc(100% - 24px)); height: auto; aspect-ratio: 150 / 230; transform: translateX(-50%); }
+.t-heat .pic { position: absolute; left: 50%; top: 74px; height: calc(100% - 90px); width: auto; max-width: calc(100% - 24px); aspect-ratio: 150 / 230; transform: translateX(-50%); }
 
 /* Slop check: the lens finds the pill and shows it bigger; the dot pings twice. */
 .t-slop .lens { transition: transform .7s var(--ease); }

@@ -65,7 +65,8 @@ export const PICTURES = {
   slop: svg('pic', '22 14 160 96', SLOP),
   focus: svg('pic', '0 0 170 100', FOCUS),
   align: svg('pic', '0 0 170 100', ALIGN),
-  heat: svg('pic', '0 0 150 230', HEAT),
+  // In a narrow panel the box is taller than the picture: keep the picture at the top, under the line.
+  heat: svg('pic', '0 0 150 230', HEAT, ' preserveAspectRatio="xMidYMin meet"'),
   journeys: svg('pic', '0 0 270 250', JOURNEYS, ' preserveAspectRatio="xMidYMid meet"'),
 };
 
