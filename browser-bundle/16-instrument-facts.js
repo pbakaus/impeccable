@@ -443,16 +443,19 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
         const po = parseFloat(paintOp);
         return colorAlpha(color) * (Number.isNaN(po) ? 1 : po) * effOp;
       };
-      const shapes = svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon, use, text');
+      const shapes = svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon, use, text, image, foreignObject');
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       let paintedCount = 0;
       for (const sh of shapes) {
-        if (sh.closest('defs, clipPath, mask, marker, symbol, pattern, foreignObject')) continue;
+        if (sh.closest('defs, clipPath, mask, marker, symbol, pattern')) continue;
+        const shTag = sh.tagName.toLowerCase();
+        if (shTag !== 'foreignobject' && sh.closest('foreignObject')) continue;
         const effOp = effectiveOpacity(sh);
         if (effOp <= 0.02) continue;
         const scs = getComputedStyle(sh);
-        const hasFill = scs.fill && scs.fill !== 'none' && paintAlpha(scs.fill, scs.fillOpacity, effOp) > 0.04;
-        const sw = scs.stroke && scs.stroke !== 'none' ? (parseFloat(scs.strokeWidth) || 0) : 0;
+        const isEmbeddedContent = shTag === 'image' || shTag === 'foreignobject';
+        const hasFill = isEmbeddedContent || (scs.fill && scs.fill !== 'none' && paintAlpha(scs.fill, scs.fillOpacity, effOp) > 0.04);
+        const sw = !isEmbeddedContent && scs.stroke && scs.stroke !== 'none' ? (parseFloat(scs.strokeWidth) || 0) : 0;
         const hasStroke = sw > 0 && paintAlpha(scs.stroke, scs.strokeOpacity, effOp) > 0.04;
         if (!hasFill && !hasStroke) continue;
         let bb, m;

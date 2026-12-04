@@ -186,9 +186,19 @@ fn is_rendered(dom: &dyn Dom, el: ElId) -> bool {
     true
 }
 
-fn has_rotated_or_skewed_transform(dom: &dyn Dom, el: ElId) -> bool {
+/// True when `el` or any ancestor applies a rotation, skew, scale, or 3D
+/// transform that changes rendered geometry relative to unscaled CSS lengths.
+fn has_non_translation_transform(dom: &dyn Dom, el: ElId) -> bool {
     let mut cur = Some(el);
     while let Some(e) = cur {
+        let sc = dom.style(e, "scale");
+        let sc_t = sc.trim();
+        if !sc_t.is_empty() && sc_t != "none" {
+            let parts: Vec<f64> = sc_t.split_whitespace().map(parse_float).collect();
+            if parts.iter().any(|v| v.is_finite() && (v - 1.0).abs() > 0.01) {
+                return true;
+            }
+        }
         let t = dom.style(e, "transform");
         let trimmed = t.trim();
         if !trimmed.is_empty() && trimmed != "none" {
@@ -200,7 +210,12 @@ fn has_rotated_or_skewed_transform(dom: &dyn Dom, el: ElId) -> bool {
                 .and_then(|s| s.strip_suffix(')'))
             {
                 let nums: Vec<f64> = inner.split(',').map(|p| parse_float(p.trim())).collect();
-                if nums.len() == 6 && (nums[1].abs() > 0.01 || nums[2].abs() > 0.01) {
+                if nums.len() == 6
+                    && ((nums[0] - 1.0).abs() > 0.01
+                        || nums[1].abs() > 0.01
+                        || nums[2].abs() > 0.01
+                        || (nums[3] - 1.0).abs() > 0.01)
+                {
                     return true;
                 }
             }
@@ -329,6 +344,15 @@ fn clamped_corner_radii(dom: &dyn Dom, el: ElId, rect: Rect) -> Option<[f64; 4]>
     if trimmed.is_empty() || trimmed == "0px" || trimmed == "none" {
         return None;
     }
+    // Elliptical corners (`rx / ry`, or percentage radii on a non-square box
+    // where horizontal and vertical percentages resolve to different px) cannot
+    // be represented by a single circular radius per corner.
+    if trimmed.contains('/') {
+        return None;
+    }
+    if trimmed.contains('%') && (rect.width - rect.height).abs() > 1.0 {
+        return None;
+    }
     let fs = style_px(dom, el, "fontSize");
     let em_px = if fs > 0.0 { fs } else { 16.0 };
     let min_dim = rect.width.min(rect.height);
@@ -348,7 +372,16 @@ fn clamped_corner_radii(dom: &dyn Dom, el: ElId, rect: Rect) -> Option<[f64; 4]>
     Some([tl * f, tr * f, br * f, bl * f])
 }
 
-fn nearest_opaque_backdrop_color(dom: &dyn Dom, el: ElId) -> Option<Rgba> {
+/// Effective painted backdrop colour behind `el`, compositing intervening
+/// translucent ancestor backgrounds over the nearest opaque surface (or page white).
+fn effective_backdrop_color(dom: &dyn Dom, el: ElId) -> Option<Rgba> {
+    let mut translucent = Vec::new();
+    let mut base = Rgba {
+        r: 255.0,
+        g: 255.0,
+        b: 255.0,
+        a: Some(1.0),
+    };
     let mut cur = dom.parent(el);
     while let Some(anc) = cur {
         let bg_img = dom.style(anc, "backgroundImage");
@@ -357,18 +390,22 @@ fn nearest_opaque_backdrop_color(dom: &dyn Dom, el: ElId) -> Option<Rgba> {
             return None;
         }
         if let Some(c) = parse_any_color(Some(&dom.style(anc, "backgroundColor"))) {
-            if c.alpha_or_one() >= 0.99 {
-                return Some(c);
+            let a = c.alpha_or_one();
+            if a >= 0.99 {
+                base = c;
+                break;
+            }
+            if a > 0.01 {
+                translucent.push(c);
             }
         }
         cur = dom.parent(anc);
     }
-    Some(Rgba {
-        r: 255.0,
-        g: 255.0,
-        b: 255.0,
-        a: Some(1.0),
-    })
+    let mut acc = base;
+    for layer in translucent.into_iter().rev() {
+        acc = composite_color_over(&layer, &acc);
+    }
+    Some(acc)
 }
 
 fn collect_scoped_elements(dom: &dyn Dom, selector: Option<&str>) -> Result<Vec<ElId>, String> {
@@ -452,7 +489,7 @@ fn nested_radius_pass(
         if rect.width < 24.0 || rect.height < 24.0 || rect.width > 1280.0 {
             continue;
         }
-        if has_rotated_or_skewed_transform(dom, el) || is_device_mockup_class(dom, el) {
+        if has_non_translation_transform(dom, el) || is_device_mockup_class(dom, el) {
             continue;
         }
         let Some(child_radii) = clamped_corner_radii(dom, el, rect) else {
@@ -479,7 +516,7 @@ fn nested_radius_pass(
             if Some(parent) == dom.document_element() || Some(parent) == dom.body() {
                 break;
             }
-            if has_rotated_or_skewed_transform(dom, parent) || is_device_mockup_class(dom, parent) {
+            if has_non_translation_transform(dom, parent) || is_device_mockup_class(dom, parent) {
                 break;
             }
             if !is_rendered(dom, parent) {
@@ -499,7 +536,7 @@ fn nested_radius_pass(
                 continue;
             }
             let p_tag = tag_lower(dom, parent);
-            let parent_backdrop = nearest_opaque_backdrop_color(dom, parent);
+            let parent_backdrop = effective_backdrop_color(dom, parent);
             let parent_b = nested_box_boundary(dom, parent, &p_tag, parent_backdrop);
             if !parent_b.is_visible() {
                 cur = dom.parent(parent);
@@ -851,35 +888,38 @@ fn is_all_caps_text(dom: &dyn Dom, el: ElId) -> bool {
     letters >= 2 && uppers == letters
 }
 
+fn is_isolation_boundary(dom: &dyn Dom, e: ElId) -> bool {
+    let tag = tag_lower(dom, e);
+    if matches!(
+        tag.as_str(),
+        "label" | "button" | "a" | "input" | "select" | "textarea" | "td" | "th" | "li"
+    ) {
+        return true;
+    }
+    if parse_any_color(Some(&dom.style(e, "backgroundColor")))
+        .is_some_and(|c| c.alpha_or_one() > 0.04)
+    {
+        return true;
+    }
+    let bg_img = dom.style(e, "backgroundImage");
+    if !bg_img.trim().is_empty() && bg_img.trim() != "none" {
+        return true;
+    }
+    ["Top", "Right", "Bottom", "Left"].iter().any(|side| {
+        style_px(dom, e, &format!("border{side}Width")) >= 0.5
+            && !matches!(dom.style(e, &format!("border{side}Style")).as_str(), "" | "none" | "hidden")
+            && parse_any_color(Some(&dom.style(e, &format!("border{side}Color"))))
+                .is_some_and(|c| c.alpha_or_one() > 0.04)
+    })
+}
+
 fn crosses_isolation_boundary(dom: &dyn Dom, start: ElId, stop: ElId) -> bool {
     let mut cur = dom.parent(start);
     while let Some(e) = cur {
         if e == stop {
             return false;
         }
-        let tag = tag_lower(dom, e);
-        if matches!(
-            tag.as_str(),
-            "label" | "button" | "a" | "input" | "select" | "textarea" | "td" | "th" | "li"
-        ) {
-            return true;
-        }
-        if parse_any_color(Some(&dom.style(e, "backgroundColor")))
-            .is_some_and(|c| c.alpha_or_one() > 0.04)
-        {
-            return true;
-        }
-        let bg_img = dom.style(e, "backgroundImage");
-        if !bg_img.trim().is_empty() && bg_img.trim() != "none" {
-            return true;
-        }
-        let has_border = ["Top", "Right", "Bottom", "Left"].iter().any(|side| {
-            style_px(dom, e, &format!("border{side}Width")) >= 0.5
-                && !matches!(dom.style(e, &format!("border{side}Style")).as_str(), "" | "none" | "hidden")
-                && parse_any_color(Some(&dom.style(e, &format!("border{side}Color"))))
-                    .is_some_and(|c| c.alpha_or_one() > 0.04)
-        });
-        if has_border {
+        if is_isolation_boundary(dom, e) {
             return true;
         }
         cur = dom.parent(e);
@@ -898,7 +938,11 @@ fn near_common_ancestor(dom: &dyn Dom, icon: &IconCand, text: &TextCand) -> Opti
         }
     }
     // Case B: Siblings or close cousins sharing a non-body/non-html ancestor within 2 hops each,
-    // without crossing an intermediate control or painted container boundary.
+    // without crossing an intermediate control/painted box and without pairing across a
+    // separate painted/control text element (e.g. a standalone icon next to a `<button>Save</button>`).
+    if is_isolation_boundary(dom, text.el) {
+        return None;
+    }
     let body = dom.body();
     let doc_el = dom.document_element();
     for &ia in icon.ancestors.iter().take(2) {
@@ -939,7 +983,7 @@ fn icon_text_pass(
         if let Some(drawn) = dom.drawn_bounds(el) {
             let is_icon_kind = matches!(tag.as_str(), "svg" | "img") || drawn.how == "glyph ink";
             if is_icon_kind
-                && !has_rotated_or_skewed_transform(dom, el)
+                && !has_non_translation_transform(dom, el)
                 && !has_active_animation(dom, el)
             {
                 let r = dom.rect(el);
@@ -1177,16 +1221,35 @@ fn icon_text_pass(
             r1(hgap)
         );
 
+        let shared_el = icon.el == text.el;
+        let summary = if shared_el {
+            format!(
+                "Leading glyph inside {icon_sel} sits {pxv}px {} the {anchor_label} of its label (wrap the glyph to nudge it {pxv}px {direction}).",
+                if delta > 0.0 { "below" } else { "above" }
+            )
+        } else {
+            format!(
+                "Move {icon_sel} {pxv}px {direction} so its painted ink meets the {anchor_label} of {text_sel}."
+            )
+        };
+        let fix = if shared_el {
+            None
+        } else {
+            Some(Fix {
+                selector: icon_sel.clone(),
+                px: pxv,
+                direction: direction.into(),
+            })
+        };
+
         findings.push(InstrumentFinding {
             instrument: "optical".into(),
             check: "optical.icon-text".into(),
             severity: if abs_delta >= 2.0 { Severity::Warn } else { Severity::Info },
-            summary: format!(
-                "Move {icon_sel} {pxv}px {direction} so its painted ink meets the {anchor_label} of {text_sel}."
-            ),
+            summary,
             group: format!("it{group_idx}"),
             subject: Subject {
-                selector: icon_sel.clone(),
+                selector: icon_sel,
                 label: icon_label,
                 kind: "media".into(),
                 rect: icon.ink_rect.doc(),
@@ -1206,11 +1269,7 @@ fn icon_text_pass(
                 unit: "px".into(),
                 window: Some([MIN_ICON_DELTA, MAX_ICON_DELTA]),
             },
-            fix: Some(Fix {
-                selector: icon_sel,
-                px: pxv,
-                direction: direction.into(),
-            }),
+            fix,
             why,
             crop: Crop {
                 rect: crop_box.doc(),
@@ -1480,5 +1539,98 @@ mod tests {
 
         let m = measure(&d, test_target(), &Options::default()).unwrap();
         assert!(m.findings.is_empty(), "expected 0 findings, got {:#?}", m.findings);
+    }
+
+    #[test]
+    fn handles_scaled_elliptical_translucent_controls_and_same_element_glyphs() {
+        let mut d = FakeDom::new();
+        let (_, body) = d.with_page();
+        d.set_style(body, "backgroundColor", "rgb(255, 255, 255)");
+
+        // 1. Scaled ancestor (`transform: matrix(2, 0, 0, 2, 0, 0)`) -> skip
+        let scaled = d.add(Some(body), "div");
+        d.set_rect(scaled, 20.0, 20.0, 400.0, 200.0);
+        d.set_style(scaled, "transform", "matrix(2, 0, 0, 2, 0, 0)");
+        let s_out = d.add(Some(scaled), "div");
+        d.set_rect(s_out, 20.0, 20.0, 320.0, 140.0);
+        d.set_style(s_out, "backgroundColor", "rgb(226, 232, 240)");
+        d.set_style(s_out, "borderRadius", "28px");
+        let s_in = d.add(Some(s_out), "div");
+        d.set_rect(s_in, 36.0, 36.0, 288.0, 108.0);
+        d.set_style(s_in, "backgroundColor", "rgb(15, 23, 42)");
+        d.set_style(s_in, "borderRadius", "20px");
+
+        // 2. Elliptical percentage radius on non-square box (`10%` on 320x120) -> skip
+        let e_out = d.add(Some(body), "div");
+        d.set_rect(e_out, 20.0, 240.0, 320.0, 120.0);
+        d.set_style(e_out, "backgroundColor", "rgb(226, 232, 240)");
+        d.set_style(e_out, "borderRadius", "10%");
+        let e_in = d.add(Some(e_out), "div");
+        d.set_rect(e_in, 28.0, 248.0, 304.0, 104.0);
+        d.set_style(e_in, "backgroundColor", "rgb(15, 23, 42)");
+        d.set_style(e_in, "borderRadius", "10%");
+
+        // 3. Translucent dark scrim `rgba(0,0,0,0.5)` over white -> effective gray `rgb(128,128,128)`,
+        //    so a `rgb(128,128,128)` outer container is invisible against the scrim -> skip
+        let scrim = d.add(Some(body), "div");
+        d.set_rect(scrim, 20.0, 380.0, 360.0, 160.0);
+        d.set_style(scrim, "backgroundColor", "rgba(0, 0, 0, 0.5)");
+        let t_out = d.add(Some(scrim), "div");
+        d.set_rect(t_out, 40.0, 400.0, 320.0, 120.0);
+        d.set_style(t_out, "backgroundColor", "rgb(128, 128, 128)");
+        d.set_style(t_out, "borderRadius", "16px");
+        let t_in = d.add(Some(t_out), "div");
+        d.set_rect(t_in, 48.0, 408.0, 304.0, 104.0);
+        d.set_style(t_in, "backgroundColor", "rgb(15, 23, 42)");
+        d.set_style(t_in, "borderRadius", "16px");
+
+        // 4. Standalone SVG next to a separate `<button>Save</button>` -> must NOT pair
+        let toolbar = d.add(Some(body), "div");
+        d.set_rect(toolbar, 20.0, 560.0, 240.0, 40.0);
+        let lone_ico = d.add(Some(toolbar), "svg");
+        d.set_rect(lone_ico, 24.0, 568.0, 16.0, 16.0);
+        d.el_mut(lone_ico).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(24.0, 568.0, 16.0, 16.0),
+            how: "drawn bbox".into(),
+        });
+        let sep_btn = d.add(Some(toolbar), "button");
+        d.set_rect(sep_btn, 48.0, 568.0, 72.0, 24.0);
+        d.set_style(sep_btn, "backgroundColor", "rgb(29, 78, 216)");
+        d.add_text(sep_btn, "SAVE");
+        d.el_mut(sep_btn).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(56.0, 574.0, 56.0, 16.0)],
+            first: None,
+            first_letter: None,
+            last: None,
+            baseline: 584.0,
+            cap_height: 10.0,
+            x_height: 7.0,
+            font_size: 14.0,
+        });
+
+        // 5. Same-element leading geometric glyph (`■ CRITICAL`) -> reports finding with `fix: None`
+        let badge = d.add(Some(body), "span");
+        d.set_rect(badge, 20.0, 640.0, 110.0, 24.0);
+        d.add_text(badge, "■ CRITICAL");
+        d.el_mut(badge).drawn_bounds = Some(DrawnBounds {
+            rect: Rect::from_xywh(24.0, 650.0, 8.0, 8.0), // ink cy = 654.0 (3px below cap_mid 651.0)
+            how: "glyph ink".into(),
+        });
+        d.el_mut(badge).glyph_edges = Some(GlyphEdges {
+            lines: vec![Rect::from_xywh(36.0, 644.0, 72.0, 16.0)],
+            first: None,
+            first_letter: None,
+            last: None,
+            baseline: 656.0,
+            cap_height: 10.0, // cap_mid = 651.0
+            x_height: 7.0,
+            font_size: 12.0,
+        });
+
+        let m = measure(&d, test_target(), &Options::default()).unwrap();
+        assert_eq!(m.findings.len(), 1, "only same-element badge should report: {:#?}", m.findings);
+        assert_eq!(m.findings[0].check, "optical.icon-text");
+        assert!(m.findings[0].fix.is_none(), "same-element glyph must omit move fix: {:#?}", m.findings[0]);
+        assert!(m.findings[0].summary.contains("wrap the glyph"), "{}", m.findings[0].summary);
     }
 }
