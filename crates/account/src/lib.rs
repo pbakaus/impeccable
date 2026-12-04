@@ -25,7 +25,7 @@ pub mod session;
 pub mod setup;
 pub mod setup_status;
 mod sign_in_offer;
-pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
+pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
 pub use next_step::login_command;
 mod stale_grant;
@@ -471,10 +471,8 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
     // What the plan includes, from the public catalog; optional.
     let plan = result.as_ref().ok().and_then(|e| {
-        let id = e
-            .plan
-            .as_deref()
-            .unwrap_or(if e.pro { "pro" } else { "free" });
+        // No plan named and no Pro: there is no free account to describe (REN-3034).
+        let id = e.plan.as_deref().or(e.pro.then_some("pro"))?;
         plans::fetch(&account, id)
     });
     if json {

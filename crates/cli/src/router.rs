@@ -87,7 +87,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     };
     // cli/bin/cli.js dispatch: help / version / detect / ignores / skills verbs
     let Some(verb) = args.first().map(String::as_str) else {
-        io.out(impeccable_detect::ROOT_USAGE);
+        io.out(&root_usage(io));
         return 0;
     };
     let rest = &args[1..];
@@ -135,7 +135,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     }
     match verb {
         "--help" | "-h" => {
-            io.out(impeccable_detect::ROOT_USAGE);
+            io.out(&root_usage(io));
             0
         }
         "--version" | "-v" => {
@@ -270,16 +270,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "help" | "link" | "check" => impeccable_skills::run(args, io),
         // skill scripts
-        "context" => {
-            let code = impeccable_hook::run_context(rest, io);
-            // init's sign-in line reads this, so a signed-out first run costs the agent no
-            // extra call. The stored state only: a context run never meets a Keychain prompt.
-            // Printed only while the service offers sign-in, so nothing invites it before launch.
-            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") && impeccable_account::sign_in_offered_at_boot(io) {
-                io.out(if impeccable_account::sign_in_recorded(io) { "ACCOUNT: signed in\n" } else { "ACCOUNT: not signed in\n" });
-            }
-            code
-        }
+        // No ACCOUNT line: Free needs no account, so the skill never sends anyone to sign in (REN-3034).
+        "context" => impeccable_hook::run_context(rest, io),
         "pin" => impeccable_context::run_pin(rest, io),
         "detect-csp" => impeccable_context::run_detect_csp(rest, io),
         "palette" => impeccable_context::run_palette(rest, io),
@@ -980,4 +972,27 @@ mod receipt_tests {
         assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// The commands `--help` lists only once sign-in is open: each is Pro (or Pro and Team), and says so
+/// there. `login` is one of them: there is no free account (REN-3034).
+/// Before launch nothing may reveal Pro, and an unlabelled Pro row would read as Free, so they
+/// stay out of the list (the verbs still run when typed).
+const PRO_ROWS: &[&str] = &["login", "taste", "walkthrough", "loop", "world", "health", "foundations", "journeys"];
+
+/// `impeccable --help`: the whole list once sign-in is open (the boot cache only, no network;
+/// missing or stale is closed), else without the Pro rows.
+fn root_usage(io: &Io) -> String {
+    help_for(impeccable_account::sign_in_offered_cached(io))
+}
+
+fn help_for(open: bool) -> String {
+    if open {
+        return impeccable_detect::ROOT_USAGE.to_string();
+    }
+    impeccable_detect::ROOT_USAGE
+        .lines()
+        .filter(|l| !PRO_ROWS.iter().any(|v| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) == Some(*v)))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }

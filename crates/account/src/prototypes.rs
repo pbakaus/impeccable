@@ -88,6 +88,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         },
         Ok(_) => "the account service gave an answer this version doesn't read; update with npx impeccable update".into(),
         Err(ApiError::Status { status: 401, .. }) => format!("your sign-in expired; {RELOGIN}"),
+        Err(error) if error.not_entitled() => return None,
         Err(ApiError::Status { status: 403, .. }) => format!("this sign-in can't save prototypes; {RELOGIN}"),
         Err(ApiError::Status { status: 409, .. }) => "it was made before you deleted your critique history".into(),
         Err(ApiError::Status { status: 429, .. }) => "you've reached the upload limit".into(),

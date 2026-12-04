@@ -1549,3 +1549,16 @@ fn a_sign_in_from_a_subdirectory_scans_with_the_root_config() {
     assert_eq!(all[0]["rules"], all[1]["rules"]);
     assert_eq!(all[0]["rulesetId"], all[1]["rulesetId"]);
 }
+
+#[test]
+fn a_sign_in_with_no_plan_scans_without_a_word_about_saving() {
+    // Catches (REN-3034): a lapsed trial or abandoned Checkout printing "Not saved" on every
+    // detect. Every CLI route answers a signed-in person with no plan 403 not_entitled.
+    let (fake, env) = signed_in("health-no-plan");
+    let root = repo(&env, None);
+    fake.route("POST", "/cli/v1/health/scans", 403, vec![], r#"{"error":"not_entitled"}"#);
+    let out = run(&env, &root, &["detect", "."]);
+    assert!(fake.hits("/cli/v1/health/scans") > 0, "the upload was tried");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Impeccable"), "{err}");
+}

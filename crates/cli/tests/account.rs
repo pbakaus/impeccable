@@ -25,17 +25,15 @@ fn a_script_signs_in_checks_and_signs_out() {
     let fake = Fake::start();
     let mut env = fake.env("cli-login");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
-    // init's sign-in line reads `context`'s account line instead of a whoami call.
+    // `context` names no account, signed in or out: Free needs none, so the skill never sends
+    // anyone to sign in (REN-3034).
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
     let account_line = || {
         let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with("ACCOUNT:")).collect::<Vec<_>>().join("|")
     };
-    // The first boot has no answer kept yet: it names no account and asks in the background.
     assert_eq!(account_line(), "");
-    wait_for_answer(&env);
-    assert_eq!(account_line(), "ACCOUNT: not signed in");
     let mut child = impeccable(&env, &["login", "--no-browser"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -54,7 +52,7 @@ fn a_script_signs_in_checks_and_signs_out() {
         (v["signed_in"].as_bool(), v["pro"].as_bool()),
         (Some(true), Some(true))
     );
-    assert_eq!(account_line(), "ACCOUNT: signed in");
+    assert_eq!(account_line(), "");
 
     assert!(impeccable(&env, &["logout"]).status().unwrap().success());
     let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
@@ -210,14 +208,11 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
         serde_json::json!({ "text": "Live++", "soon": true })
     );
 
-    // Not entitled reads the Free plan.
+    // Not entitled names no plan: there is no free account (REN-3034).
     fake.knobs.lock().unwrap().entitled = false;
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("Plan: Free. Includes:\n  - The skill\n"),
-        "{text}"
-    );
+    assert!(!text.contains("Plan:"), "{text}");
 
     // A plan the entitlement names wins over the pro flag (Team, later).
     fake.route(
@@ -857,41 +852,22 @@ fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
     assert_eq!(fake.signed_requests(), signed_before);
 }
 
-/// The kept answer to "does the service offer sign-in?", once the background refresh wrote it.
-fn wait_for_answer(env: &std::collections::HashMap<String, String>) -> String {
-    let issuer = env["IMPECCABLE_ACCOUNT_URL"].trim_end_matches('/').to_string();
-    let home = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]);
-    let file = impeccable_account::config::Account { issuer, home }.dir().join("sign-in-offered");
-    for _ in 0..100 {
-        if let Ok(s) = std::fs::read_to_string(&file) {
-            return s;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("no sign-in answer kept at {}", file.display());
-}
-
 #[test]
-fn context_names_no_account_while_the_service_has_sign_in_closed() {
-    // Catches: before launch, init's sign-in line firing because context printed `ACCOUNT: not signed in`.
+fn context_names_no_account_and_never_asks_the_service() {
+    // Catches (REN-3034): the skill sending a Free person to sign in because context named the
+    // account, or a skill run reaching the account service at all.
     let fake = Fake::start();
-    fake.knobs.lock().unwrap().sign_in_closed = true;
-    let mut env = fake.env("cli-sign-in-closed");
+    let mut env = fake.env("cli-context-no-account");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let context = |env: &std::collections::HashMap<String, String>| {
-        let out = impeccable(env, &["context"]).current_dir(&project).output().unwrap();
+    for _ in 0..2 {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert!(wait_for_answer(&env).starts_with("0 "));
-    // Kept for the day: later boots read no metadata.
-    let metadata = "/.well-known/oauth-authorization-server";
-    let before = fake.hits(metadata);
-    assert!(!context(&env).contains("ACCOUNT:"));
-    assert_eq!(fake.hits(metadata), before);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("ACCOUNT:"));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
 }
 
 #[test]
@@ -1123,4 +1099,31 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
         assert!(!text.contains(word), "{word}: {text}");
     }
     assert!(!calls.exists(), "{}", std::fs::read_to_string(&calls).unwrap_or_default());
+}
+
+#[test]
+fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
+    // Catches (Paul's hold on #1865, impeccable-lead): Pro commands in --help before launch, or
+    // listed with no plan, which reads as Free. Closed is pinned by the oracle's cli-help case.
+    let root = fake::temp_home("help-pro-rows");
+    let env = std::collections::HashMap::from([
+        ("HOME".to_string(), root.to_string_lossy().into_owned()),
+        ("USERPROFILE".to_string(), root.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".to_string(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+    ]);
+    let help = || String::from_utf8(impeccable(&env, &["--help"]).output().unwrap().stdout).unwrap();
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  foundations ", "  journeys "];
+    let closed = help();
+    assert!(closed.contains("  detect "), "{closed}");
+    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro"), "{closed}");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();
+    let open = help();
+    for row in pro {
+        let line = open.lines().find(|l| l.starts_with(row)).unwrap_or_else(|| panic!("{row} missing:\n{open}"));
+        assert!(line.contains("Pro"), "{line}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

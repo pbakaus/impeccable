@@ -328,6 +328,8 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
                 let _ = Local::update(&io.env, |l| l.noticed = Some(marker));
             }
         }
+        // No plan: nothing to save to, and nothing to say on every detect (REN-3034).
+        Err(error) if error.not_entitled() => {}
         Err(ApiError::Status { status: 403, .. }) => {
             crate::stale_grant::note_health_denied(&account, session.state.login);
             if !quiet { io.err("Not saved to Impeccable: this sign-in can't save scans. Run npx impeccable login.\n"); }

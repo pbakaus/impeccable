@@ -39,7 +39,7 @@ pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
 /// the agent is then told its tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";
 fn sign_in_tool() -> Value {
-    json!({ "name": SIGN_IN_TOOL, "description": "Sign in to Impeccable to use its tools (Needs you, taste, journeys, personas). Opens the person's browser once.",
+    json!({ "name": SIGN_IN_TOOL, "description": "Sign in to Impeccable to use its tools (Loop, taste, journeys, personas). Opens the person's browser once.",
         "inputSchema": { "type": "object", "properties": {} } })
 }
 /// How long a held call waits for the person's approval.

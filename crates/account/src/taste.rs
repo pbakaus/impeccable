@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 
 /// The read fetches only the person's own preferences, so a telemetry
 /// opt-out does not stop it; only its own switch does.
+/// A signed-in person with no plan asked for Taste (REN-3034: there is no free account).
+const TASTE_IS_PRO: &str = "Taste comes with Impeccable Pro and Team.";
+
 fn opted_out(io: &Io) -> bool {
     taste::disabled(&io.env)
 }
@@ -147,6 +150,10 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     let next = match answer {
         Ok((200, etag, body)) => cache(&body, &account.issuer, etag).ok_or_else(|| "The account service returned invalid taste.".to_string()),
         Ok((304, _, _)) => previous.map(|mut v| { v["fetchedAt"] = now().into(); v }).ok_or_else(|| "No cached taste for this revision.".to_string()),
+        Err(SessionError::Api(ref e)) if e.not_entitled() => {
+            store.clear_taste_holding(&taste_lock);
+            return Err(TASTE_IS_PRO.into());
+        }
         Err(SessionError::Api(ApiError::Status { status: 403 | 404, .. })) => {
             store.clear_taste_holding(&taste_lock);
             return Err(login_needed(&io.env));
@@ -387,6 +394,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
     let url = format!("{}/cli/v1/taste/calls", account.issuer);
     let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
+        SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
         SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
         _ => e.to_string(),
     })?;
