@@ -32,24 +32,44 @@ pub(crate) fn command(launcher: &Path) -> String {
     format!("{MARK} '{q}' hook")
 }
 
-fn read(path: &Path) -> Value {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}))
+/// `hooks.json` as Codex reads it: missing is empty; unreadable or not JSON is an error, so a
+/// person's file with a typo is never rewritten without their other hooks.
+fn read(path: &Path) -> Result<Value, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Codex's hooks.json isn't valid JSON".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
-fn ours(entry: &Value) -> bool {
-    entry["hooks"].as_array().is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().is_some_and(|c| c.starts_with(MARK))))
+fn ours(hook: &Value) -> bool {
+    hook["command"].as_str().is_some_and(|c| c.starts_with(MARK))
+}
+
+/// Our commands in `SessionStart`, each with its timeout, and nothing else from their groups.
+fn our_hooks(v: &Value) -> Vec<Value> {
+    v["hooks"]["SessionStart"].as_array().into_iter().flatten()
+        .flat_map(|e| e["hooks"].as_array().cloned().unwrap_or_default())
+        .filter(ours)
+        .collect()
 }
 
 /// Our `SessionStart` entry in `hooks.json`, written or taken out; every other entry stays.
 pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     let path = root.join("hooks.json");
-    let mut v = read(&path);
-    if !v.is_object() {
-        return Err("Codex's hooks.json isn't a JSON object".into());
+    let mut v = read(&path)?;
+    if !v.is_object() || !(v["hooks"].is_null() || v["hooks"].is_object()) {
+        return Err("Codex's hooks.json isn't shaped as Codex reads it".into());
     }
     let before = v.clone();
     let list = v["hooks"]["SessionStart"].as_array().cloned().unwrap_or_default();
-    let mut next: Vec<Value> = list.into_iter().filter(|e| !ours(e)).collect();
+    // Only our commands go; a person's command beside ours in the same group stays.
+    let mut next: Vec<Value> = list.into_iter().filter_map(|mut e| {
+        let Some(hooks) = e["hooks"].as_array().cloned() else { return Some(e) };
+        if !hooks.iter().any(ours) { return Some(e); }
+        let kept: Vec<Value> = hooks.into_iter().filter(|h| !ours(h)).collect();
+        (!kept.is_empty()).then(|| { e["hooks"] = Value::Array(kept); e })
+    }).collect();
     if let Some(command) = command {
         next.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": TIMEOUT, "statusMessage": "Reading How we build" }] }));
     }
@@ -93,14 +113,17 @@ pub(crate) fn install(io: &mut Io) {
 /// After a sign-out: the session hook out of Codex's hooks, its trust taken back first.
 pub(crate) fn remove(io: &mut Io) {
     let Some((exe, root)) = crate::loop_connect::codex(io) else { return };
-    let path = root.join("hooks.json");
-    let written: Vec<crate::codex_trust::Written> = read(&path)["hooks"]["SessionStart"].as_array().into_iter().flatten()
-        .filter(|e| ours(e))
-        .flat_map(|e| e["hooks"].as_array().cloned().unwrap_or_default())
+    let Ok(v) = read(&root.join("hooks.json")) else { return };
+    let written: Vec<crate::codex_trust::Written> = our_hooks(&v).iter()
         .filter_map(|h| Some((h["command"].as_str()?.to_string(), h["timeout"].as_u64())))
         .collect();
     if written.is_empty() {
         return;
+    }
+    // Loop stays connected after a sign-out, and with the hook gone only the rule file can say
+    // so: put its line back first (the refresh can't while signed out).
+    if crate::loop_connect::loop_enabled_for(io, "codex", &root) {
+        let _ = crate::agent_block::set(&rule_file(&root), "loop", true);
     }
     let _ = crate::codex_trust::untrust(&exe, &root, &written);
     let _ = set(&root, None);
@@ -108,11 +131,9 @@ pub(crate) fn remove(io: &mut Io) {
 
 /// Our hook is in `hooks.json` and the launcher it names is there to run.
 pub(crate) fn wired(root: &Path) -> bool {
-    read(&root.join("hooks.json"))["hooks"]["SessionStart"].as_array().into_iter().flatten()
-        .filter(|e| ours(e))
-        .flat_map(|e| e["hooks"].as_array().cloned().unwrap_or_default())
-        .filter_map(|h| h["command"].as_str().map(str::to_string))
-        .any(|c| crate::switch_sync::first_quoted(&c).is_some_and(|p| Path::new(&p).is_file()))
+    read(&root.join("hooks.json")).is_ok_and(|v| our_hooks(&v).iter()
+        .filter_map(|h| h["command"].as_str())
+        .any(|c| crate::switch_sync::first_quoted(c).is_some_and(|p| Path::new(&p).is_file())))
 }
 
 fn stamp_path(io: &Io, root: &Path) -> Option<PathBuf> {
@@ -142,9 +163,13 @@ pub(crate) fn stamp_fresh(io: &Io, root: &Path) -> bool {
 
 /// Codex's rule file holds an Impeccable block: then it, not the hook, carries the lines.
 pub(crate) fn block_present(root: &Path) -> bool {
+    crate::agent_block::switches_in(&rule_file(root)).is_ok_and(|s| !s.is_empty())
+}
+
+/// The file Codex reads its user-level rules from: the override when there is one.
+fn rule_file(root: &Path) -> PathBuf {
     let over = root.join("AGENTS.override.md");
-    let file = if over.exists() { over } else { root.join("AGENTS.md") };
-    crate::agent_block::switches_in(&file).is_ok_and(|s| !s.is_empty())
+    if over.exists() { over } else { root.join("AGENTS.md") }
 }
 
 #[cfg(test)]
@@ -164,11 +189,23 @@ mod tests {
         assert_eq!(cmd, "IMPECCABLE_HOOK_HARNESS=codex '/Users/O'\\''Brien/.impeccable/bin/mcp' hook");
         assert!(super::set(&root, Some(&cmd)).unwrap());
         assert!(!super::set(&root, Some(&cmd)).unwrap(), "a second login adds nothing");
-        let v = super::read(&root.join("hooks.json"));
+        let v = super::read(&root.join("hooks.json")).unwrap();
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
         assert_eq!(v["hooks"]["Stop"], theirs["hooks"]["Stop"]);
         assert!(super::set(&root, None).unwrap());
-        assert_eq!(super::read(&root.join("hooks.json")), theirs);
+        assert_eq!(super::read(&root.join("hooks.json")).unwrap(), theirs);
+        // A person's command put beside ours in the same group stays when ours goes.
+        assert!(super::set(&root, Some(&cmd)).unwrap());
+        let mut v = super::read(&root.join("hooks.json")).unwrap();
+        v["hooks"]["SessionStart"][1]["hooks"].as_array_mut().unwrap().push(serde_json::json!({"type": "command", "command": "echo beside"}));
+        std::fs::write(root.join("hooks.json"), v.to_string()).unwrap();
+        assert!(super::set(&root, None).unwrap());
+        let v = super::read(&root.join("hooks.json")).unwrap();
+        assert_eq!(v["hooks"]["SessionStart"][1]["hooks"], serde_json::json!([{"type": "command", "command": "echo beside"}]));
+        // A file Codex can't read either is left exactly as it is.
+        std::fs::write(root.join("hooks.json"), "{ \"hooks\": ").unwrap();
+        assert!(super::set(&root, Some(&cmd)).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("hooks.json")).unwrap(), "{ \"hooks\": ");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
