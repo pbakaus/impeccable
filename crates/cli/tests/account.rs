@@ -916,6 +916,20 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     let project = home.join("project");
     std::fs::create_dir_all(project.join(".git")).unwrap();
     std::fs::create_dir_all(project.join(".claude")).unwrap();
+    // Agent CLIs that only note being called: login gives agents Impeccable's tools only for
+    // the real service (never a rehearsal one like this fake), and none while sign-in is closed.
+    let calls = home.join("agent-calls");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = home.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for name in ["claude", "codex"] {
+            std::fs::write(tools.join(name), format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 0\n", calls.display())).unwrap();
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.insert("PATH".into(), format!("{}:/usr/bin:/bin", tools.display()));
+    }
     // A local bundle with a staged engine binary keeps the install off the network.
     let bundle = home.join("bundle/.claude/skills/impeccable");
     let bin = bundle.join(format!("scripts/bin/{}-{}", std::env::consts::OS, match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", a => a }));
@@ -944,7 +958,15 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     std::fs::create_dir_all(closed.join(".git")).unwrap();
     std::fs::create_dir_all(closed.join(".claude")).unwrap();
     let mut env = env.clone();
-    env.insert("IMPECCABLE_HOME".into(), home.join("closed-home").to_string_lossy().into_owned());
+    let closed_home = home.join("closed-home");
+    env.insert("IMPECCABLE_HOME".into(), closed_home.to_string_lossy().into_owned());
+    // The real staging service, whose tools login would add, answering closed from the day's
+    // cache so nothing reads the network.
+    let staging = "https://api.staging.impeccable.style";
+    env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
+    let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
+    std::fs::create_dir_all(&offer).unwrap();
+    std::fs::write(offer.join("sign-in-offered"), "0 99999999999\n").unwrap();
     let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
@@ -952,4 +974,5 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     for word in ["sign in", "Sign in", "sign-in", "account", "login", "http"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
+    assert!(!calls.exists(), "{}", std::fs::read_to_string(&calls).unwrap_or_default());
 }

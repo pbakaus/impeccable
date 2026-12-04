@@ -162,16 +162,7 @@ fn offer_sign_in(
     };
     crate::setup_report::schedule(io);
 
-    // The MCP server for each coding agent; an entry already there is kept.
-    let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
-    match connected {
-        Ok(text) => io.err(&text),
-        // No agent on this machine: nothing to rerun, the message says so.
-        Err(e) if no_agent_found(&report) => io.err(&format!("{e}\n")),
-        Err(e) => io.err(&format!(
-            "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
-        )),
-    }
+    add_mcp(io);
     crate::router::scan_after_login(io, engines, rule_pack);
 
     let includes_loop = impeccable_account::setup_status::read_for(io, &account)
@@ -206,6 +197,25 @@ fn offer(io: &mut Io, question: &str, yes: (&str, &str), later: &str) -> bool {
 }
 
 /// Whether the MCP step found no coding agent at all, rather than failing on one.
+/// After a sign-in (install's or `login`'s): Impeccable's MCP server for each coding agent
+/// found here. An entry already there is kept, so a second run adds nothing, and the
+/// agent's other servers are never touched. A sign-in to a service other than production
+/// or staging (a local rehearsal) adds none and says nothing: agents never point at it.
+pub(crate) fn add_mcp(io: &mut Io) {
+    if !crate::loop_connect::known_account(io) {
+        return;
+    }
+    let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
+    match connected {
+        Ok(text) => io.err(&text),
+        // No agent on this machine: nothing to rerun, the message says so.
+        Err(e) if no_agent_found(&report) => io.err(&format!("{e}\n")),
+        Err(e) => io.err(&format!(
+            "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
+        )),
+    }
+}
+
 fn no_agent_found(report: &serde_json::Value) -> bool {
     report["agents"]
         .as_array()

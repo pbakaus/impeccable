@@ -190,6 +190,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             // Help exits 0 too; only a finished sign-in earns the follow-ups.
             if code == 0 && !help {
                 crate::setup_report::schedule(io);
+                // Impeccable's tools for every coding agent here, as install's sign-in adds them.
+                crate::install_sign_in::add_mcp(io);
                 scan_after_login(io, &engines, pack.rule_pack);
                 crate::loop_install::after_login(io);
                 sign_in_summary(io);

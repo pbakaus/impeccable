@@ -58,6 +58,11 @@ fn target() -> Target {
 /// The account service connect points agents at: `IMPECCABLE_ACCOUNT_URL` when set (Loop sets
 /// it when it runs connect), else the installed Loop's, else production. A set variable naming
 /// neither service is refused.
+/// Whether connect would write this run's account into an agent: production or staging.
+pub(crate) fn known_account(io: &Io) -> bool {
+    account_for(io).is_ok()
+}
+
 fn account_for(io: &Io) -> Result<&'static str> {
     if let Some(raw) = io.env(ACCOUNT_VAR).map(str::trim).filter(|s| !s.is_empty()) {
         let origin = impeccable_account::config::normalize_origin(raw);
