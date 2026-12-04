@@ -251,7 +251,9 @@ const cases = [
     })),
   },
   { id: 'context-empty', verb: 'context', workspace: 'ctx-empty', env: env(), files: IMPECCABLE_FILES },
-  { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
+  // Nobody has answered the usage question: context stops with exit 2 and the
+  // question on stderr, prints no context and records nothing in the home config.
+  { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: [...IMPECCABLE_FILES, '.oracle-home/.impeccable/**'] },
   // The stable path for a user who never opts in (REN-2841, recorded against
   // main's binary before channels): the same UPDATE_AVAILABLE text, and no beta
   // cache file, directive or request. One case has a newer stable cached; one

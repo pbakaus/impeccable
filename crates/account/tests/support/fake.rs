@@ -235,6 +235,9 @@ impl Fake {
         let skill = home.join(".claude/skills/impeccable");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+        // They answered the usage question then, so `context` runs rather than stopping to ask.
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::write(home.join(".impeccable/config.json"), "{\"telemetry\": true}\n").unwrap();
         HashMap::from([
             (
                 "IMPECCABLE_HOME".to_string(),

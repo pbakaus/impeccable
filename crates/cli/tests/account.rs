@@ -906,6 +906,32 @@ fn a_signed_out_boot_with_usage_data_off_never_asks_the_service() {
 }
 
 #[test]
+fn an_unanswered_boot_asks_first_and_sends_nothing() {
+    // Catches: a first `context` for someone nobody asked the usage question (an install
+    // through the skills CLI or a plugin store) printing context, recording an answer,
+    // or reaching the network (update check, sign-in offer) before they answer.
+    let fake = Fake::start();
+    let mut env = fake.env("cli-unanswered");
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    std::fs::remove_file(home.join(".impeccable/config.json")).unwrap();
+    env.insert("IMPECCABLE_UPDATE_HOST".into(), fake.url.clone());
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for _ in 0..2 {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.starts_with("Almost done: Impeccable needs the person's answer to one question before it can start."), "{err}");
+        assert!(err.contains(&impeccable_context::usage_question::agent_block()), "{err}");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!home.join(".impeccable/config.json").exists(), "asking records no answer");
+    let hits = fake.record.lock().unwrap().hits.clone();
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
 fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     // Catches: login asking a new person to run install first, or reinstalling on every sign-in.
     let fake = Fake::start();
