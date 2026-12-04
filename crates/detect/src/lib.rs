@@ -65,7 +65,9 @@ pub fn looks_like_detect_target(arg: &str, cwd: &str) -> bool {
 }
 
 /// The root `impeccable --help` text (`cli.js`).
-pub const ROOT_USAGE: &str = "Usage: impeccable <command> [options]
+pub const ROOT_USAGE: &str = "Impeccable: the bar for what you ship when you build with AI agents.
+
+Usage: impeccable <command> [options]
 
 Commands:
   detect [file-or-dir-or-url...]   Scan for UI anti-patterns and design quality issues
@@ -83,7 +85,7 @@ Commands:
   whoami                           Show the signed-in account and whether it includes Pro rules
   status                           Show what Impeccable is connected to for you, and the one next step
   walkthrough <recording>          Turn a screen recording into a Loop walkthrough (MP4, poster, chapters)
-  loop <command>                   Install the Loop Mac app and connect your agents to it (install, connect, status, update, disconnect)
+  loop <command>                   Install Loop, the Mac app where your agents' questions reach you, and connect your agents (install, connect, status, update, disconnect)
   world <id> [--print]             Seed this project's DESIGN.md from a world in the Impeccable catalog
   health on|off|forget|status      Save each full scan's counts to your account, or stop and delete them
   foundations [path]               Check which product foundations this project has in place

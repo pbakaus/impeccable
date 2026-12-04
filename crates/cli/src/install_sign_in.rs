@@ -10,11 +10,12 @@
 use impeccable_common::Io;
 use std::io::Write;
 
-const HINT: &str = "Optional: npx impeccable login keeps your critiques and audits in your Impeccable account. It's free, and creates the account if you're new.\n";
+const HINT: &str = "Optional: npx impeccable login signs you in. Your account takes the loop past your agent: Loop, critiques on pull requests, and Taste that learns your calls. Signing in is free, and creates the account if you're new.\n";
 
 const OFFER: &str =
-    "\nSign in to keep your critiques and audits in your Impeccable account and see this
-repository on your Home. No account yet? Signing in creates one.
+    "\nSign in to take the loop past your agent: Loop, critiques on pull requests, and Taste
+that learns your calls, with this repository on your Home. No account yet? Signing in
+creates one.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -170,7 +171,7 @@ fn offer_sign_in(
         .is_some_and(impeccable_account::setup_status::plan_includes_loop);
     let installed = crate::loop_install::installed_app(io).is_some();
     if loop_offered(cfg!(target_os = "macos"), includes_loop, installed) {
-        io.err("\nImpeccable Loop is a Mac app that keeps every question your agents ask in one place.\n");
+        io.err("\nImpeccable Loop is a Mac app: every question from your agents that needs you arrives in one calm place.\n");
         if offer(io, "Install Loop?", ("Install Loop", "the Mac app, connected to your agents"), "later: impeccable loop install") {
             crate::loop_install::run(&["install".into(), "--connect".into()], io);
         } else if impeccable_common::steps::Steps::new(io).is_none() {
