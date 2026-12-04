@@ -420,9 +420,12 @@ b { font-weight: 500; }
    build/extension-captures/styles/panel-mock.html and slop-screen.html) ---------- */
 .screen-signed-out { --vivid: oklch(87% .2 85);
   --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
-/* The panel can be dragged wide and sits tall on big screens: the column stops at a little past the width the tiles were
-   drawn for (498px inside) and stays centred, and The feel's row keeps one height whatever the panel's. */
-#app.screen-signed-out { width: 100%; max-width: 560px; margin-inline: auto; }
+/* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
+   width the tiles were drawn for (498px) and stays centred, and The feel's row keeps one height whatever the panel's.
+   The top row spans the panel like Chrome's header above it, the home's cog centred under Chrome's pin, 45px from the
+   edge (Abdul, in Chrome, 4 December). */
+#app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
+#app.screen-signed-out > .top:not(.out-top) { margin-right: 9px; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; color: var(--ink); }
@@ -511,6 +514,8 @@ b { font-weight: 500; }
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
   #app.screen-signed-out { padding-inline: 16px; }
+  #app.screen-signed-out > .top { margin-left: 12px; }
+  #app.screen-signed-out > .top:not(.out-top) { margin-right: 13px; }
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .t-slop .pic { width: min(200px, 38%); }
