@@ -22,13 +22,12 @@ SVG logo; no font files or external font requests.
 STORY: Look at the options, build one, change one in a few words, or ask for more.
 FIRST VIEWPORT: Small brand at top; the heading; three pictures side by side
 with name, sentence and buttons; the three-more row under a rule.
-FORM: The picked prototype, `docs/picks/REN-3035-world-builder/a2` in the
-service repo; no concept roll required.
+FORM: The maintainer's picked prototype (REN-3035); no concept roll required.
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 
 ## Authority
 
-The decider picked the "Three pictures" prototype and said "Build this" on its
+The maintainer picked the "Three pictures" prototype and said "Build this" on its
 polished version (REN-3035, 4 Dec 2026). It replaces the card deck, whose
 words a first-time user could not read. Cut on purpose: the build-path switch,
 the safer and bolder buttons, declined options, each card's spec lines and

@@ -76,7 +76,6 @@
   /* Not drawn yet: one word and a slow fade, nothing that travels. */
   .pic.pending { display: grid; place-items: center; background: var(--ks-gray); box-shadow: none; }
   .pic .wait { color: var(--ks-text); }
-  .pic:not(.pending) > .wait { display: none; }
   .pic.pending::after { content: ""; position: absolute; inset: 0; background: var(--ks-paper); opacity: 0; animation: drawing 1.6s ease-in-out infinite alternate; }
   @keyframes drawing { to { opacity: .55; } }
   /* A layout drawn as boxes, in the page's own paper and ink. */
@@ -138,12 +137,12 @@
   @media (min-width: 1001px) {
     .card > .pic:not(.pending) { cursor: zoom-in; }
   }
-  /* Three narrow columns: the same controls, a little tighter. */
+  /* Three narrow columns: the change form's longer button sits a little
+     tighter so it and Back stay on one line. */
   @media (min-width: 1001px) and (max-width: 1240px) {
-    #row { column-gap: 24px; }
-    .acts { gap: 6px; }
-    .acts .btn { padding: 0 14px; font-size: .9375rem; }
-    .acts .btn.bare { padding: 0 10px 0 8px; gap: 6px; }
+    .form .acts { gap: 6px; }
+    .form .acts .btn { padding: 0 14px; font-size: .9375rem; }
+    .form .acts .btn.bare { padding: 0 10px 0 8px; gap: 6px; }
   }
   @media (max-width: 1000px) {
     header, .brand-logo { height: 24px; }
@@ -306,6 +305,8 @@
     pic.classList.toggle('portrait', img.naturalHeight > img.naturalWidth * 1.05);
   }, true);
   const INSPIRATION = '<p class="cap">Inspiration, not your page</p>';
+  // A drawn picture holds the picture and nothing else: the waiting word goes.
+  const drawn = (pic) => { pic.classList.remove('pending'); pic.querySelector('.wait')?.remove(); };
   const captionOf = (pic) => (pic.nextElementSibling?.classList.contains('cap') ? pic.nextElementSibling : null);
   // Catalog art that never loads just leaves, caption and all; the card
   // stands on its name and its sentence.
@@ -328,7 +329,11 @@
     const url = m.dataset.comp;
     const img = m.querySelector('img.comp');
     const started = Date.now();
-    const pending = () => { m.classList.add('pending'); m.classList.remove('stand-in'); captionOf(m)?.remove(); img.hidden = true; img.removeAttribute('src'); m.style.aspectRatio = ''; };
+    const pending = () => {
+      m.classList.add('pending'); m.classList.remove('stand-in'); captionOf(m)?.remove();
+      img.hidden = true; img.removeAttribute('src'); m.style.aspectRatio = '';
+      m.insertAdjacentHTML('afterbegin', '<span class="wait">Drawing…</span>');
+    };
     const fallback = () => {
       if (m.classList.contains('stand-in')) return false;
       if (m.dataset.inspo) {
@@ -336,7 +341,7 @@
         img.addEventListener('error', () => { if (m.classList.contains('stand-in')) { delete m.dataset.inspo; pending(); } }, { once: true });
         img.src = m.dataset.inspo; img.hidden = false;
         m.classList.add('stand-in');
-        m.classList.remove('pending');
+        drawn(m);
         m.insertAdjacentHTML('afterend', INSPIRATION);
         return false;
       }
@@ -350,7 +355,8 @@
       probe.onload = () => {
         landTracker.last = Date.now();
         captionOf(m)?.remove();
-        m.classList.remove('pending', 'stand-in');
+        m.classList.remove('stand-in');
+        drawn(m);
         img.src = probe.src;
         img.hidden = false;
       };
@@ -372,7 +378,7 @@
   // slot's width and refits on resize.
   const fitSketch = (m) => { const f = m.querySelector('iframe'); if (f) f.style.transform = 'scale(' + (m.clientWidth / (Number(m.dataset.frameW) || 1440)) + ')'; };
   const sketchFit = 'ResizeObserver' in window ? new ResizeObserver((entries) => entries.forEach((en) => fitSketch(en.target))) : null;
-  const revealSketch = (m) => m.classList.remove('pending');
+  const revealSketch = drawn;
   addEventListener('message', (e) => {
     if (!e.data || e.data.impeccableSketch !== 'ready') return;
     document.querySelectorAll('.pic.html iframe').forEach((f) => { if (f.contentWindow === e.source) revealSketch(f.closest('.pic')); });
@@ -448,9 +454,9 @@
     fitBig();
   };
   function enlarge(card) {
-    const drawn = (c) => { const pic = c.querySelector(':scope > .pic'); return pic && !pic.classList.contains('pending'); };
-    if (!wide() || document.body.classList.contains('picked') || !drawn(card)) return;
-    bigCards = [...row.querySelectorAll('.card')].filter(drawn);
+    const pictured = (c) => { const pic = c.querySelector(':scope > .pic'); return pic && !pic.classList.contains('pending'); };
+    if (!wide() || document.body.classList.contains('picked') || !pictured(card)) return;
+    bigCards = [...row.querySelectorAll('.card')].filter(pictured);
     $('stage').replaceChildren(...bigCards.map(bigItem));
     $('bigprev').style.visibility = $('bignext').style.visibility = bigCards.length > 1 ? '' : 'hidden';
     big.showModal();

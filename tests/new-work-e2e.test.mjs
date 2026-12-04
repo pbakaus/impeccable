@@ -480,11 +480,13 @@ describe('new-work-e2e: serve-question decision page', () => {
       assert.equal(await page.$$eval(`${wax} > .pic > *`, (els) => els.filter((el) => el.checkVisibility()).map((el) => el.tagName).join()), 'IMG', 'the picture holds the image and nothing over it');
       assert.equal(await page.locator('.card[data-id="canon"] > .pic').count(), 0, 'no picture, none drawn');
       assert.ok(!(await page.locator('.card[data-id="canon"] .larger').count()), 'and nothing to enlarge');
-      await page.click('.card[data-id="canon"] button.choose');
+      // Not drawn is not refused: an older page, or an agent's own client,
+      // can still answer with a declined option's id.
+      await page.evaluate(() => fetch('/answer' + keyQ, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ optionId: 'challenger-deepsea', steer: '' }) }));
       const collected = await waitLoop(cwd, key);
       assert.equal(collected.code, 0, collected.out);
-      assert.equal(answerOf(collected.out).optionId, 'canon');
-      assert.match(collected.out, /CANON CHOSEN:/);
+      assert.equal(answerOf(collected.out).optionId, 'challenger-deepsea');
+      assert.match(collected.out, /CHOSEN CARD:/, 'and it is collected as the card it is');
     } finally {
       await context.close();
       await stopDaemon(cwd, key);
