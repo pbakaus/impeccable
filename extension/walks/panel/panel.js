@@ -172,7 +172,7 @@ function face(person, size, mood = 'neutral', cls = '') {
   const cy = (Math.floor(i / 3) + (loose ? 0.45 : 0.4)) / 2;
   const picture = person?.face ? `--face:url("${person.face.replace(/["\\]/g, '')}");--face-cx:${cx.toFixed(4)};--face-cy:${cy.toFixed(4)};--face-zoom:${(loose ? 3 : 2 / 0.55).toFixed(3)};` : '';
   // `data-face`: a persona still waiting for its photo, one of the person's own or a default (`waitForFaces`), which swaps it in here.
-  return el('span', { class: `face ${cls}`.trim(), 'aria-hidden': true, 'data-mood': mood, 'data-face': person?.slug && !person.face ? person.slug : undefined, style: `width:${size}px;height:${size}px;${picture}` },
+  return el('span', { class: `face ${cls}`.trim(), 'aria-hidden': true, 'data-mood': mood, 'data-face': waitsForFace(person) ? person.slug : undefined, style: `width:${size}px;height:${size}px;${picture}` },
     person?.face ? null : el('span', { class: 'face-letter', text: (person?.name?.trim()[0] ?? '').toUpperCase() }));
 }
 
@@ -543,14 +543,19 @@ async function loadPersonas() {
  * one only, and each face that has come is swapped in where its letter
  * is, nothing else redrawn. The waits running out leave the letter, and say nothing.
  */
+/**
+ * A persona whose face the waits ask for again: the person's own, or a default (`default:` slugs). The re-ask is the
+ * list with no address, which holds exactly those two kinds; an app's persona may share a slug with another app's.
+ */
+function waitsForFace(person) { return Boolean(person?.slug && !person.face && (person.mine || person.slug.startsWith('default:'))); }
 const FACE_WAITS = [3000, 6000, 12000, 20000];
 /** The waits under way (its timer, kept while its ask is out), and which run it is: a fresh start ends the one before. */
 let faceWait = null;
 let faceRun = 0;
 /** Set when the waits ran out, so a list asked for again later does not start them over; a persona made does. */
 let facesWaited = false;
-const ownFaceless = () => [pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].some((each) => each?.slug && !each.face);
-const facelessSlugs = () => [...new Set([pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].filter((each) => each?.slug && !each.face).map((each) => each.slug))];
+const ownFaceless = () => [pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].some(waitsForFace);
+const facelessSlugs = () => [...new Set([pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].filter(waitsForFace).map((each) => each.slug))];
 const facesShow = () => screen() === 'home' || screen() === 'make' || screen() === 'personas';
 function waitForFaces(round = 0, run = (faceRun += 1)) {
   if (run !== faceRun) return;
@@ -560,7 +565,7 @@ function waitForFaces(round = 0, run = (faceRun += 1)) {
   if (round >= FACE_WAITS.length) { facesWaited = true; return; }
   faceWait = setTimeout(async () => {
     if (!ownFaceless() || !facesShow()) { faceWait = null; return; }
-    const answer = await chrome.runtime.sendMessage({ account: 'personas', url: siteOf(hereUrl), faceless: facelessSlugs() }).catch(() => null);
+    const answer = await chrome.runtime.sendMessage({ account: 'personas', faceless: facelessSlugs() }).catch(() => null);
     if (run !== faceRun) return;
     // A list that didn't come leaves the letters as they are: the next wait asks again.
     const listed = answer?.ok ? answer.personas : [];

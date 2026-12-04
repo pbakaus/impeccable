@@ -686,7 +686,8 @@ test('the side panel asks again for the defaults’ faces the server hadn’t dr
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const photo = 'data:image/jpeg;base64,/9j/BBBB';
   const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
-  const personas = [{ name: 'Maya', role: '', slug: 'default:maya', default: true }, { name: 'Daniel', role: '', slug: 'default:daniel', default: true }];
+  // Mira is an app's persona: slugs repeat across apps, so hers is never asked for again (nor painted from another list).
+  const personas = [{ name: 'Maya', role: '', slug: 'default:maya', default: true }, { name: 'Daniel', role: '', slug: 'default:daniel', default: true }, { name: 'Mira', role: '', slug: 'mira' }];
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas });
   const asked = () => h.sent.filter((m) => m.account === 'personas');
   const painted = (slug) => h.app.querySelectorAll('span.face').some((node) => node.attributes['data-face'] === slug && String(node.attributes.style).includes(photo));
@@ -694,7 +695,7 @@ test('the side panel asks again for the defaults’ faces the server hadn’t dr
   personas[0] = { ...personas[0], face: photo };
   personas[1] = { ...personas[1], face: photo };
   await wait(3000);
-  assert.deepEqual([asked().length - loaded, asked().at(-1).faceless, painted('default:maya'), painted('default:daniel')], [1, ['default:maya', 'default:daniel'], true, true]);
+  assert.deepEqual([asked().length - loaded, asked().at(-1).faceless, 'url' in asked().at(-1), painted('default:maya'), painted('default:daniel')], [1, ['default:maya', 'default:daniel'], false, true, true], 'asked once, with no address, for the defaults alone');
   for (const ms of [6000, 12000, 20000, 60_000]) await wait(ms);
   assert.equal(asked().length - loaded, 1, 'every face in: no more asks');
 });
