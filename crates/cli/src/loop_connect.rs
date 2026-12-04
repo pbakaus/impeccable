@@ -134,7 +134,7 @@ fn mcp_command(io: &Io) -> Result<String> {
 /// runs an engine older than the one that connected. The connecting engine is first copied into
 /// the engine's own folder (`bin/mcp-engine`), so agents keep working when wherever it ran from
 /// goes away (an npx cache cleared, a cargo build rebuilt).
-fn write_launcher(io: &Io) -> Result<()> {
+pub(crate) fn write_launcher(io: &Io) -> Result<()> {
     if !cfg!(unix) {
         return Ok(());
     }
@@ -1985,6 +1985,19 @@ fn lock_at(path: &Path) -> Result<fs::File> {
         }
     }
     Ok(file)
+}
+
+/// Codex on this machine, as connect would configure it: its CLI and its config folder.
+/// Through [`agent`], so the test guard covers every caller.
+pub(crate) fn codex(io: &Io) -> Option<(PathBuf, PathBuf)> {
+    let home = home(io).ok()?;
+    agent(io, &home, "codex").map(|a| (a.executable, a.root))
+}
+
+/// The stable launcher `write_launcher` keeps (`<impeccable home>/bin/mcp`), which runs the
+/// newest verified engine with whatever arguments it is given.
+pub(crate) fn launcher_path(io: &Io) -> Option<PathBuf> {
+    impeccable_account::config::impeccable_home(&io.env).map(|h| h.join("bin").join("mcp"))
 }
 
 fn read_json(path: &Path) -> Option<Value> {

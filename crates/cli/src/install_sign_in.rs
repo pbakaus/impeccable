@@ -209,6 +209,8 @@ pub(crate) fn add_mcp(io: &mut Io) {
     let before = io.env.insert(ACCOUNT_VAR.into(), service);
     if crate::loop_connect::known_account(io) {
         connect_mcp_and_say(io);
+        // How we build reaches Codex at each session start (REN-3028).
+        crate::codex_session::install(io);
     }
     match before {
         Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),
