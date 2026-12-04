@@ -5,10 +5,10 @@ The bar for what you ship when you build with AI agents. Inside your agent, Impe
 From your project root:
 
 ```bash
-npx impeccable login
+npx impeccable install
 ```
 
-It installs the skills for your coding tools if they aren't there yet. `npx impeccable install` still works too.
+It installs the skills for your coding tools. No account needed.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 

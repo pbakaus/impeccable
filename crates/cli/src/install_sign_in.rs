@@ -10,12 +10,12 @@
 use impeccable_common::Io;
 use std::io::Write;
 
-const HINT: &str = "Optional: npx impeccable login signs you in, so How we build can set how your agents work. Signing in is free and creates the account if you're new. Loop, a critique on every pull request and Taste are Pro.\n";
+const HINT: &str = "Impeccable Pro and Team add Loop, a critique on every pull request, Taste and How we build: npx impeccable login. Without Pro, signing in starts a trial, which asks for a card.\n";
 
 const OFFER: &str =
-    "\nSign in so How we build can set how your agents work, and see this repository on your
-Home. No account yet? Signing in creates one, free. Loop, a critique on every pull request
-and Taste are Pro.
+    "\nImpeccable Pro and Team add Loop, a critique on every pull request, Taste and How we
+build, with this repository on your Home. Sign in to use them. Without Pro, signing in
+starts a trial, which asks for a card.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -138,12 +138,13 @@ fn offer_sign_in(
         Some(mut steps) => {
             io.err("\n");
             steps.details(io, &OFFER.trim().lines().map(str::to_string).collect::<Vec<_>>());
-            let options = [("Sign in", Some("opens your browser")), ("Not now", Some("later: npx impeccable login"))];
-            steps.choose(io, "Sign in now?", &options, 0).unwrap_or(1) == 0
+            // Signing in is for Pro and Team (REN-3034), so Enter keeps the free skill as it is.
+            let options = [("Sign in", Some("Pro and Team; opens your browser")), ("Not now", Some("later: npx impeccable login"))];
+            steps.choose(io, "Sign in now?", &options, 1).unwrap_or(1) == 0
         }
         None => {
             io.err(OFFER);
-            ask(io, "Sign in now?")
+            ask_no(io, "Sign in now?")
         }
     };
     if !yes {
@@ -247,6 +248,14 @@ fn ask(io: &mut Io, question: &str) -> bool {
     answer(io, question) == Some(true)
 }
 
+/// A question whose Enter means no: `[y/N]`, yes only when typed.
+fn ask_no(io: &mut Io, question: &str) -> bool {
+    io.err(&format!("{question} [y/N] "));
+    let _ = io.stderr.flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok_and(|_| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
 /// The `[Y/n]` answer: `Some(true)` for Enter or yes, `Some(false)` for no, `None` for
 /// anything else or no input at all.
 fn answer(io: &mut Io, question: &str) -> Option<bool> {
@@ -271,6 +280,17 @@ fn answer(io: &mut Io, question: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches (REN-3034, Paul): signing in read as free, or as unlocking Pro features. There is no
+    // free account: signing in is for Pro and Team, and without Pro it starts a card trial.
+    #[test]
+    fn the_sign_in_offer_is_for_pro_and_team_and_never_free() {
+        for text in [HINT, OFFER] {
+            let flat = text.replace('\n', " ");
+            assert!(flat.contains("Pro and Team") && flat.contains("asks for a card"), "{text}");
+            assert!(!flat.to_lowercase().contains("free"), "{text}");
+        }
+    }
 
     // Catches the question reaching an install nobody is at, or one that already
     // decided, and an answer that is not recorded or that install would ask again.

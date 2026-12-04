@@ -78,7 +78,7 @@ Commands:
   update                           Update skills to the latest version
   check                            Check if skill updates are available
   telemetry off|on|status          Turn the roll API's anonymous usage data off or on, or show it
-  login                            Set up: installs the skills if needed, then signs in
+  login                            Pro and Team: installs the skills if needed, then signs in
   logout                           Sign out on this machine
   taste                            Pro: read your taste for the kind of work (--focus web|slides|motion)
   context                          Read project context and task-focused taste
@@ -87,7 +87,7 @@ Commands:
   walkthrough <recording>          Pro: turn a screen recording into a Loop walkthrough (MP4, poster, chapters)
   loop <command>                   Pro: install Loop, the Mac app where your agents' questions reach you, and connect your agents (install, connect, status, update, disconnect)
   world <id> [--print]             Seed this project's DESIGN.md from a world in the Impeccable catalog (the full catalog is Pro)
-  health on|off|forget|status      Save each full scan's counts to your account, or stop and delete them
+  health on|off|forget|status      Pro and Team: save each full scan's counts to your account, or stop and delete them
   foundations [path]               Check which product foundations this project has in place (the full set is Pro)
   journeys <saved-journey-or-goal> Pro: one of your app's personas takes a journey through it and reports what they hit
 

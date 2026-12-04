@@ -989,7 +989,7 @@ fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
         ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
     ]);
     let help = || String::from_utf8(impeccable(&env, &["--help"]).output().unwrap().stdout).unwrap();
-    let pro = ["  taste ", "  walkthrough ", "  loop ", "  world ", "  foundations ", "  journeys "];
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  foundations ", "  journeys "];
     let closed = help();
     assert!(closed.contains("  detect "), "{closed}");
     assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro"), "{closed}");

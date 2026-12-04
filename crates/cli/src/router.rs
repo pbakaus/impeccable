@@ -978,10 +978,11 @@ mod receipt_tests {
     }
 }
 
-/// The commands `--help` lists only once sign-in is open: each is Pro, and says so there.
+/// The commands `--help` lists only once sign-in is open: each is Pro (or Pro and Team), and says so
+/// there. `login` is one of them: there is no free account (REN-3034).
 /// Before launch nothing may reveal Pro, and an unlabelled Pro row would read as Free, so they
 /// stay out of the list (the verbs still run when typed).
-const PRO_ROWS: &[&str] = &["taste", "walkthrough", "loop", "world", "foundations", "journeys"];
+const PRO_ROWS: &[&str] = &["login", "taste", "walkthrough", "loop", "world", "health", "foundations", "journeys"];
 
 /// `impeccable --help`: the whole list once sign-in is open (the boot cache only, no network;
 /// missing or stale is closed), else without the Pro rows.
