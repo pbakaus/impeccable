@@ -122,17 +122,25 @@ pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
 
 /// Whether the user has answered the usage question: an opt-out (`off`, from
 /// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
-/// user config, which the person's answer writes (or an older `context` notice did).
+/// user config, which `telemetry on|off` writes (or an older `context` notice did).
 pub fn choice_recorded(env: &Env, off: bool) -> bool {
     off || config_choice(&user_config_path(env)).is_some()
 }
 
-/// Whether `context` stops to have the agent ask the person the usage question
-/// (`usage_question::first_use_ask`): nobody has answered it and no opt-out applies
-/// (`off`). Never in CI (`1`, `true`, `yes` or `on`, as install reads it). It
-/// records nothing, so it asks again until an answer is saved.
+/// Whether World Builder stops to have the agent ask the person the usage question
+/// (`usage_question::world_builder_ask`): nobody has answered it and no opt-out
+/// applies (`off`). Never in CI (`1`, `true`, `yes` or `on`). It records nothing, so
+/// it asks again until an answer is saved.
 pub fn must_ask(env: &Env, off: bool) -> bool {
     !crate::util::truthy_env(env, "CI") && !choice_recorded(env, off)
+}
+
+/// Whether a request may go to the roll API (`/roll`, `/chosen`): telemetry is not
+/// off, and the person has answered the usage question (or this is CI). The update
+/// check does not read this: it runs for someone not yet asked.
+pub fn may_send(env: &Env, cwd: &str) -> bool {
+    let off = telemetry_disabled(env, cwd);
+    !off && !must_ask(env, off)
 }
 
 /// What `record_choice` did with the user config.
@@ -706,9 +714,10 @@ impl ChoicePing {
 }
 
 /// POSTs the ping to `/api/chosen` within `timeout`. Never fails the
-/// caller: any error is a false.
+/// caller: any error is a false. Nothing is sent when telemetry is off or
+/// the person has not answered the usage question (`may_send`).
 pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> bool {
-    if timeout.is_zero() {
+    if timeout.is_zero() || !may_send(env, cwd) {
         return false;
     }
     let url = format!("{}/chosen", api_base(env));
@@ -1314,11 +1323,11 @@ mod tests {
         assert_eq!(opt_out_reason(&base(&[]), &cwd).as_deref(), Some("\"telemetry\": false in .impeccable/config.json"));
     }
 
-    // Catches the first-use ask recording an answer the person never gave, or
-    // showing in CI or over an opt-out.
+    // Catches the usage question recording an answer the person never gave, or
+    // showing in CI or over an opt-out, and a roll request allowed before an answer.
     #[test]
-    fn the_first_use_ask_holds_until_an_answer_is_saved_and_writes_nothing() {
-        let cwd = temp_dir("first-use-ask");
+    fn the_ask_holds_until_an_answer_is_saved_and_writes_nothing() {
+        let cwd = temp_dir("usage-ask");
         let home = format!("{}/home", cwd);
         let e = |pairs: &[(&str, &str)]| {
             let mut e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
@@ -1329,6 +1338,9 @@ mod tests {
         let config = format!("{}/.impeccable/config.json", home);
         assert!(asks(&e(&[])));
         assert!(asks(&e(&[])), "asked again: nothing was recorded");
+        assert!(!may_send(&e(&[]), &cwd), "unanswered sends nothing");
+        assert!(may_send(&e(&[("CI", "1")]), &cwd), "CI rolls unasked, as before");
+        assert!(!may_send(&e(&[("DO_NOT_TRACK", "1")]), &cwd));
         assert!(!std::path::Path::new(&format!("{}/.impeccable", home)).exists());
         assert!(!asks(&e(&[("CI", "1")])));
         assert!(asks(&e(&[("CI", "0")])));
@@ -1342,6 +1354,7 @@ mod tests {
         for answer in ["true", "false"] {
             std::fs::write(&config, format!("{{\"telemetry\": {answer}}}")).unwrap();
             assert!(!asks(&e(&[])), "{answer}");
+            assert_eq!(may_send(&e(&[]), &cwd), answer == "true", "{answer}");
         }
         // A project opt-out counts too.
         std::fs::remove_file(&config).unwrap();

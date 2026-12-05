@@ -1,11 +1,9 @@
 //! The usage-data question, every word of it: the notice, the question and its three
 //! answers, the list "Show me" shows, and what a person hears after answering. The
-//! terminal picker, the plain `[Y/n/s]` prompt, the agent block (install's, link's and
-//! update's ending, `context`'s first-use stop, and `impeccable telemetry ask`) are all
-//! built from here, so a wording change is made once.
+//! agent block (World Builder's stop in `concept-seed`, and `impeccable telemetry ask`)
+//! is built from here, so a wording change is made once.
 
-/// What an install or update at a terminal prints, once, above its question, and what
-/// an agent reads out before asking. One paragraph, so the terminal wraps it to the window.
+/// What an agent reads out before asking.
 pub const NOTICE: &str = "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n";
 
 pub const QUESTION: &str = "Help improve Impeccable?";
@@ -39,24 +37,31 @@ fn written((label, hint): Choice) -> String {
 /// The question an agent asks the person for Impeccable, word for word, and how it
 /// saves their answer. `impeccable telemetry ask` prints it.
 pub fn agent_block() -> String {
+    agent_block_saving_with("npx impeccable telemetry")
+}
+
+/// `agent_block`, saving the answer with `telemetry_cmd on|off`: World Builder names
+/// the launcher that ran it, which needs no npm and no network.
+pub fn agent_block_saving_with(telemetry_cmd: &str) -> String {
     let options: String = CHOICES.iter().map(|c| format!("  - {}\n", written(*c))).collect();
     let again = format!("{} / {}", written(YES), NO.0);
     format!(
-        "If you're an AI agent, ask them this, word for word, and wait for their answer:\n\n{NOTICE}\n{QUESTION}\n{options}\nIf they pick \"{}\", show this, then ask again with {again}:\n\n{SHARE_LIST}\nSave their answer: npx impeccable telemetry on (yes) or npx impeccable telemetry off (no). Then say \"{THANKS}\" for yes, or \"{NO_AGENT}\" for no.\n",
+        "If you're an AI agent, ask them this, word for word, and wait for their answer:\n\n{NOTICE}\n{QUESTION}\n{options}\nIf they pick \"{}\", show this, then ask again with {again}:\n\n{SHARE_LIST}\nSave their answer: {telemetry_cmd} on (yes) or {telemetry_cmd} off (no). Then say \"{THANKS}\" for yes, or \"{NO_AGENT}\" for no.\n",
         SHOW.0
     )
 }
 
-/// The exit code of a command that stopped so the agent asks the person the usage
-/// question: install's, link's and update's endings, and `context` on first use.
+/// `concept-seed`'s exit code when it stopped so the agent asks the person the usage
+/// question. Its other failures exit 1.
 pub const EXIT_ASK_PERSON: i32 = 2;
 
-/// `context`'s first-use stop, for a person nobody has asked yet: the usage question,
-/// then a rerun of `context_cmd` (the same command, arguments kept) once the answer is saved. Nothing else runs until then.
-pub fn first_use_ask(context_cmd: &str) -> String {
+/// World Builder's stop, for a person nobody has asked yet: the usage question, then
+/// a rerun of `seed_cmd` (the same roll, arguments kept) once the answer is saved
+/// with `telemetry_cmd on|off`. Nothing is rolled or sent until then.
+pub fn world_builder_ask(seed_cmd: &str, telemetry_cmd: &str) -> String {
     format!(
-        "Almost done: Impeccable needs the person's answer to one question before it can start.\n\n{}\nOnce their answer is saved, run `{context_cmd}` again and carry on with what they asked.\n",
-        agent_block()
+        "USAGE_QUESTION_FIRST: the dice stay in the cup until the person has answered one question. Nothing was rolled and nothing was sent.\n\n{}\nOnce their answer is saved, re-run this exact command and follow what it prints: `{seed_cmd}`. Either answer lets it run. Do not answer for them, skip the question, or go on without the roll.\n",
+        agent_block_saving_with(telemetry_cmd)
     )
 }
 

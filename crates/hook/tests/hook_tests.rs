@@ -3912,8 +3912,6 @@ fn context_command_repairs_with_consent_and_keeps_manual_fallback_without_it() {
         if let Some(consent) = consent {
             t.write(".impeccable/config.local.json", &json!({"hook":{"consent":consent}}).to_string());
         }
-        // The usage question is answered, so context runs rather than stopping to ask.
-        t.write(".test-home/.impeccable/config.json", r#"{"telemetry": true}"#);
         let r = rt(&cwd);
         let mut env = r.env.clone();
         env.insert("IMPECCABLE_PROVIDER_ID".into(), "claude-code".into());
@@ -4038,7 +4036,6 @@ fn context_repairs_consented_manifest_at_the_enclosing_repository_root() {
     std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
     t.write(".impeccable/config.local.json", r#"{"hook":{"consent":"accepted"},"updateCheck":false}"#);
     t.write("app/PRODUCT.md", "# Product\n\n## Platform\nweb\n");
-    t.write(".test-home/.impeccable/config.json", r#"{"telemetry": true}"#);
     let mut env = rt(&cwd).env.clone();
     env.insert("IMPECCABLE_PROVIDER_ID".into(), "claude-code".into());
     let (mut io, cap) = Io::captured("", PathBuf::from(&cwd), env);

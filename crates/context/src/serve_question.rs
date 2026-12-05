@@ -1892,7 +1892,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             // The round is claimed (pending) before the answer is written, so
             // the agent's `--kind` rerun, which only runs once it has the
             // answer, waits for this send and sends itself only if it fails.
-            let picker_ping = if crate::telemetry::telemetry_disabled(&env, &st.cwd) {
+            let picker_ping = if !crate::telemetry::may_send(&env, &st.cwd) {
                 None
             } else {
                 st.detached_key
@@ -4124,6 +4124,10 @@ mod tests {
         };
         let (base, seen) = chosen_api();
 
+        // The person said yes to the usage question, which is how a roll reaches the API at all.
+        std::fs::create_dir_all(dir.join("home/.impeccable")).unwrap();
+        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
+
         deal(0);
         assert_eq!(answer_on_page(&dir, &payload, "challenger-teletext", &[("IMPECCABLE_API_URL", &base), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), 0);
         let got = seen.lock().unwrap().clone();
@@ -4174,6 +4178,15 @@ mod tests {
         answer_on_page(&dir, &payload, "assigned", &[("IMPECCABLE_API_URL", &base), ("DO_NOT_TRACK", "1")]);
         assert_eq!(seen.lock().unwrap().len(), sent_before);
         assert_eq!(ledger.round("seed-1", Some(1)).unwrap().recorded, None);
+
+        // So is a person nobody has asked (the hand was dealt in CI, or the answer was
+        // removed since): no ping and no mark.
+        std::fs::remove_file(dir.join("home/.impeccable/config.json")).unwrap();
+        deal(6);
+        answer_on_page(&dir, &payload, "assigned", &[("IMPECCABLE_API_URL", &base)]);
+        assert_eq!(seen.lock().unwrap().len(), sent_before);
+        assert_eq!(ledger.round("seed-1", Some(6)).unwrap().recorded, None);
+        std::fs::write(dir.join("home/.impeccable/config.json"), r#"{"telemetry": true}"#).unwrap();
 
         // A re-roll on the page is the hand rejected, sent once for that round.
         deal(3);
