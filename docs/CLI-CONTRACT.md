@@ -2602,7 +2602,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     the Loop line from the page's set.
   - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
     `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
-    `clientInfo.name` contains `claude` or `codex`, and answers any other client's call to one with the tool error
+    `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
+    and answers any other client's call to one with the tool error
     `Loop doesn't support <harness> yet.` without reaching the service.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
     impeccable loop update` after `connected.` and in status (`update` in `--json`).

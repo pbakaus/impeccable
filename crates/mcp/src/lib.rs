@@ -320,7 +320,8 @@ pub fn serve_limited(
                     if method == "initialize" {
                         agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
                         underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
-                        loop_client = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(str::to_string);
+                        // No name fails closed: an unnamed client is no client Loop supports.
+                        loop_client = Some(request.pointer("/params/clientInfo/name").and_then(Value::as_str).unwrap_or("").to_string());
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
@@ -567,12 +568,15 @@ fn loop_name(name: &str) -> String {
     name.to_string()
 }
 
-/// Whether Loop works end to end in this client (REN-3045, Paul's full or nothing): Claude Code and Codex, by the
-/// `clientInfo.name` they give (`claude-code`, `codex-mcp-client`, and their desktop apps). Every other client keeps
+/// The `clientInfo.name`s of the harnesses Loop works in end to end (REN-3045, Paul's full or nothing): Claude Code
+/// and Codex, the CLI's `FULL_LIFECYCLE`. Exact names, so a client that only shares a word with them (Claude's chat
+/// app, `claude-ai`) is not taken for one; the walk in crates/cli/tests/account.rs ties the two lists together.
+pub const LOOP_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client"];
+
+/// Whether Loop works end to end in this client. Every other client, one that gives no name included, keeps
 /// Impeccable's other tools and gets none of Loop's.
 fn loop_supported(client: &str) -> bool {
-    let client = client.to_ascii_lowercase();
-    client.contains("claude") || client.contains("codex")
+    LOOP_CLIENTS.contains(&client.trim())
 }
 
 /// A tool only Loop uses: Loop's own (`loop.*`, `needs_you.*`, either spelling) and the inbox its answers wake

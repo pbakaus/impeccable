@@ -119,9 +119,9 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // A name the service would refuse as a label is cut to what it accepts, and dropped when nothing is left (then no
-    // client Loop supports is named, so the call is refused before it would carry a `from`).
-    for (name, from) in [("Claude\u{200B} Code\n✨", Some("Claude Code")), ("\u{2800}\u{200B}", None), (&format!("codex{}é{}", "a".repeat(33), "bcd"), Some(&*format!("codex{}bc", "a".repeat(33))))] {
+    // Only Claude Code and Codex reach Loop (REN-3045), so a client with any other name, however it would be cut to a
+    // label, is refused before its call could carry a `from`.
+    for (name, from) in [("Claude\u{200B} Code\n✨", None), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), None)] {
         let lines = [
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": name } } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
@@ -215,7 +215,7 @@ fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() 
 #[test]
 fn only_claude_code_and_codex_are_listed_loops_tools() {
     for (client, loop_listed) in [
-        ("claude-code", true), ("codex-mcp-client", true), ("Codex Desktop", true),
+        ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
         ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);

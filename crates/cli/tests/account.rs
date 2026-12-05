@@ -1347,6 +1347,12 @@ exit 0
             }
         }
     }
+    // The proxy's client allow list is exactly the clients of the harnesses the catalog says Loop is offered in.
+    let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true).map(|h| client_of(h["id"].as_str().unwrap())).collect();
+    offered_clients.sort();
+    let mut allowed: Vec<String> = impeccable_mcp::LOOP_CLIENTS.iter().map(|c| c.to_string()).collect();
+    allowed.sort();
+    if offered_clients != allowed { wrong.push(format!("proxy allows {allowed:?}, catalog offers {offered_clients:?}")); }
     println!("{}", table.join("\n"));
     assert!(wrong.is_empty(), "{wrong:#?}\n{}", table.join("\n"));
 }
