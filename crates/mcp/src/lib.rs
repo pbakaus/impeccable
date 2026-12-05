@@ -119,7 +119,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 0;
     }
     let browser = can_open_browser(&io.env);
-    let upstream: Arc<dyn Upstream> = Arc::new(service(io.env.clone(), browser, Box::new(open_browser)));
+    let upstream: Arc<dyn Upstream> = Arc::new(service_in(io.env.clone(), Some(io.cwd.clone()), browser, Box::new(open_browser)));
     let socket = browser::socket_path(&io.env);
     let here = (io.env.clone(), io.cwd.clone());
     let input = std::io::BufReader::new(std::io::stdin());
@@ -822,13 +822,33 @@ fn failed(id: &Value, f: Failure) -> Value {
 /// The real account service, under the CLI's stored sign-in. `browser`: whether one can open here; `open` opens one
 /// on the authorization URL and says whether it did (tests hand in the fake service's).
 pub fn service(env: HashMap<String, String>, browser: bool, open: Box<dyn FnMut(&str) -> bool + Send>) -> impl Upstream {
-    Service { env, browser, open: Mutex::new(open), unopened: Mutex::new(None), inbox: std::sync::OnceLock::new() }
+    service_in(env, None, browser, open)
+}
+
+/// [`service`], anchored to `cwd` so every proxied `/mcp` request sends `Impeccable-Project` when the folder resolves
+/// to a repository key, and omits it otherwise (REN-3029).
+pub fn service_in(
+    env: HashMap<String, String>,
+    cwd: Option<PathBuf>,
+    browser: bool,
+    open: Box<dyn FnMut(&str) -> bool + Send>,
+) -> impl Upstream {
+    Service {
+        env,
+        cwd,
+        browser,
+        open: Mutex::new(open),
+        unopened: Mutex::new(None),
+        inbox: std::sync::OnceLock::new(),
+        project: std::sync::OnceLock::new(),
+    }
 }
 
 /// Shared by every call in flight. Its locks are held only to read or swap a field, never across a wait, so a sign-in
 /// waiting on the person holds up no other call.
 struct Service {
     env: HashMap<String, String>,
+    cwd: Option<PathBuf>,
     browser: bool,
     open: Mutex<Box<dyn FnMut(&str) -> bool + Send>>,
     /// A sign-in whose browser did not open, still waiting out its own deadline on its worker (which holds the
@@ -836,6 +856,8 @@ struct Service {
     unopened: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
     /// This session's claim on its inbox, once started: its instance goes with every call while held.
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
+    /// This folder's `Impeccable-Project` key (`health::repo_key`), cached once resolved.
+    project: std::sync::OnceLock<String>,
 }
 
 impl Service {
@@ -843,6 +865,17 @@ impl Service {
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
         let dir = Account::from_env(&self.env).ok()?.dir();
         Some(dir.join(format!("mcp-{}.json", kind.replace('/', "-"))))
+    }
+
+    /// The `Impeccable-Project` key for this session's folder, cached once resolved.
+    fn project_key(&self) -> Option<&str> {
+        if let Some(key) = self.project.get() {
+            return Some(key.as_str());
+        }
+        let cwd = self.cwd.as_deref()?;
+        let (key, _) = impeccable_account::health::repo_key(&cwd.display().to_string(), &self.env)?;
+        let _ = self.project.set(key);
+        self.project.get().map(String::as_str)
     }
 }
 
@@ -869,7 +902,14 @@ impl Upstream for Service {
             Err(e) => return Err(Failure::Other(e.to_string())),
         };
         let instance = self.inbox.get().and_then(|c| c.instance());
-        let headers: Vec<(&str, &str)> = instance.as_deref().map(|i| ("Impeccable-Instance", i)).into_iter().collect();
+        let project = self.project_key();
+        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+        if let Some(i) = instance.as_deref() {
+            headers.push(("Impeccable-Instance", i));
+        }
+        if let Some(p) = project {
+            headers.push((impeccable_account::setup_status::PROJECT_HEADER, p));
+        }
         match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
             Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),

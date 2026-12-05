@@ -769,7 +769,11 @@ pub(crate) fn critique_repo_at(
     root: &str,
     env: &std::collections::HashMap<String, String>,
 ) -> Option<CritiqueRepo> {
-    let short = critique_git_deadline();
+    let short = env
+        .get("IMPECCABLE_TEST_GIT_DEADLINE_MS")
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_else(critique_git_deadline);
     // One question answers the top, HEAD's commit and the branch. It fails
     // only before the first commit, which then asks for the top alone; a git
     // that ran out of time ends the lookup, as it always has.
@@ -1396,6 +1400,43 @@ mod tests {
             let key = (0..5).find_map(|_| critique_repo(&dir.to_string_lossy(), &std::collections::HashMap::new())).map(|(key, _)| key);
             assert_eq!(key.as_deref(), Some("589c2f960e539d4adf1f5100f4b185bf4e5f972a8f9ee47b948ad732d788f7e6"), "{raw}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_key_matches_with_and_without_dot_git_suffix() {
+        // Catches (REN-3029): a clone with `.git` and one without hashing to different
+        // `Impeccable-Project` keys so the service can't match the repository's workspace.
+        assert_eq!(
+            normalize_remote("https://github.com/acme/crewline.git").as_deref(),
+            Some("https://github.com/acme/crewline")
+        );
+        assert_eq!(
+            normalize_remote("https://github.com/acme/crewline.git"),
+            normalize_remote("https://github.com/acme/crewline")
+        );
+        let dir = std::env::temp_dir().join(format!("impeccable-health-dotgit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").args(["-c", "core.fsmonitor=false", "-C"]).arg(&dir).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        let env = std::collections::HashMap::from([(
+            "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
+            "15000".to_string(),
+        )]);
+        let key_for = |raw: &str| {
+            git(&["config", "remote.origin.url", raw]);
+            (0..5)
+                .find_map(|_| repo_key(&dir.to_string_lossy(), &env))
+                .map(|(key, _)| key)
+                .expect("repo_key")
+        };
+        let with_git = key_for("https://github.com/acme/crewline.git");
+        let without_git = key_for("https://github.com/acme/crewline");
+        assert_eq!(with_git, without_git);
+        assert_eq!(with_git.len(), 64);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
