@@ -2599,7 +2599,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
     No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
-    the Loop line from the page's set.
+    the Loop line from the page's set. That includes `~/.claude/CLAUDE.md` while opencode is installed with no
+    AGENTS.md of its own (it falls back to that file): connect and refresh keep Claude Code's Loop line out of it
+    (Claude Code learns Loop from the MCP server's instructions), and status doesn't require it there.
   - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
     `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
     `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),

@@ -2191,6 +2191,26 @@ fn loop_is_full_or_nothing_claude_code_and_codex_only() {
 }
 
 #[test]
+fn claude_codes_loop_line_stays_out_of_the_claude_md_opencode_falls_back_to() {
+    // Catches (Greptile on #1882, REN-3045): opencode with no AGENTS.md of its own reads ~/.claude/CLAUDE.md, so
+    // Claude Code's Loop line there told opencode to call loop.post, which the proxy refuses it. Claude Code connects
+    // without the line (the MCP server's instructions name Loop) and still reads as connected.
+    let mut b = Box::new("opencode-fallback");
+    b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
+    b.install_loop_version("0.2.4");
+    fs::create_dir_all(b.home().join(".config/opencode")).unwrap();
+    let out = b.run(&["loop", "connect", "--agent", "claude", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!read(&b.home().join(".claude/CLAUDE.md")).contains(INSTRUCTION), "{}", read(&b.home().join(".claude/CLAUDE.md")));
+    assert!(b.claude_hooks_present());
+    assert!(text(&b.run(&["loop", "status"])).contains("Claude Code: connected."));
+    // Once opencode has its own AGENTS.md, CLAUDE.md is Claude Code's alone and gets the line.
+    fs::write(b.home().join(".config/opencode/AGENTS.md"), "Mine.\n").unwrap();
+    assert!(b.run(&["loop", "connect", "--agent", "claude", "--no-taste"]).status.success());
+    assert!(read(&b.home().join(".claude/CLAUDE.md")).contains(INSTRUCTION));
+}
+
+#[test]
 fn an_old_loop_is_asked_to_update_for_codex() {
     // Catches (REN-3045): a supported harness connected to a Loop too old to wake it, with nothing saying so. Codex
     // waits for the answer through its Stop hold, which Loop 0.1.4 brought.

@@ -123,7 +123,7 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         let hook = source(io, harness, &root) == Source::Hook;
         let mut on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
         // No Loop line where Loop isn't offered, whatever the page holds (REN-3045).
-        if !loop_offered_in(agent) {
+        if !loop_offered_in(agent) || rule_read_by_unoffered(io, harness, &root) {
             on.retain(|id| *id != "loop");
         }
         match agent_block::write_switches(&file, &on) {
@@ -172,6 +172,19 @@ pub(crate) fn claude_root(io: &Io) -> Option<PathBuf> {
         Some(dir) => Some(io.cwd.join(dir)),
         None => io.home().map(|h| h.join(".claude")),
     }
+}
+
+/// Whether a harness Loop isn't offered for also reads `harness`'s rule file at `root`: opencode with no global
+/// AGENTS.md of its own falls back to `~/.claude/CLAUDE.md` (Greptile on #1882). Loop's line stays out of such a file,
+/// full or nothing (REN-3045); Claude Code still learns Loop from the MCP server's own instructions.
+pub(crate) fn rule_read_by_unoffered(io: &Io, harness: &str, root: &std::path::Path) -> bool {
+    if harness != "claude" || crate::loop_connect::offered("opencode") {
+        return false;
+    }
+    let Some(home) = io.home() else { return false };
+    let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config")).join("opencode");
+    opencode.is_dir() && !opencode.join("AGENTS.md").exists() && same_dir(root, &home.join(".claude"))
 }
 
 fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {

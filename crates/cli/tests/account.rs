@@ -1347,6 +1347,9 @@ exit 0
             }
         }
     }
+    // opencode here has no AGENTS.md of its own, so it reads ~/.claude/CLAUDE.md: no Loop line there either.
+    let claude_md = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap_or_default();
+    if claude_md.contains("Ask the person through Loop") { wrong.push("CLAUDE.md, which opencode reads, has the Loop line".into()); }
     // The proxy's client allow list is exactly the clients of the harnesses the catalog says Loop is offered in.
     let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true).map(|h| client_of(h["id"].as_str().unwrap())).collect();
     offered_clients.sort();

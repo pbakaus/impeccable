@@ -812,7 +812,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             "agent": harness, "label": label, "detected": true, "supported": true,
             "update": update_step(d, loop_version.as_ref()),
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block,
+            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block && !crate::switch_sync::rule_read_by_unoffered(io, harness, &agent.root),
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -1197,7 +1197,9 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
         let wrote = if crate::switch_sync::source(io, agent.harness, &agent.root) == crate::switch_sync::Source::Hook {
             agent_block::write_switches(&file, &[]).map(|_| ())
         } else {
-            agent_block::set(&file, "loop", true).map(|_| ())
+            // Not where a harness Loop isn't offered for reads it too (opencode's fallback to CLAUDE.md).
+            let on = !crate::switch_sync::rule_read_by_unoffered(io, agent.harness, &agent.root);
+            agent_block::set(&file, "loop", on).map(|_| ())
         };
         if let Err(e) = wrote {
             return Err(rollback(format!("couldn't add the Loop line to its rule file: {e}")));
