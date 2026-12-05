@@ -370,6 +370,87 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
 }
 
 #[test]
+fn mcp_sends_the_project_header_on_every_proxied_request() {
+    // Catches (REN-3029): `impeccable mcp` omitting `Impeccable-Project` when proxying `/mcp`
+    // requests from a repository, or sending a different key than `GET /cli/v1/setup`, or
+    // sending the header from a folder without a repository.
+    use std::io::Write;
+    let fake = Fake::start();
+    let mut env = env_with_path(&fake.env("cli-mcp-project"));
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let repo = home.join("crewline");
+    let plain = home.join("plain");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git").args(["-c", "core.fsmonitor=false"]).args(args).current_dir(&repo).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/crewline.git"]);
+
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
+    fake.route(
+        "POST",
+        "/mcp",
+        200,
+        vec![("content-type", "application/json".into())],
+        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#,
+    );
+    let _ = login_output(&env, &repo);
+    let status = impeccable(&env, &["status"]).current_dir(&repo).output().unwrap();
+    assert!(status.status.success());
+    let setup_key = fake
+        .record
+        .lock()
+        .unwrap()
+        .setup_projects
+        .iter()
+        .flatten()
+        .next()
+        .cloned()
+        .expect("setup project header");
+
+    let run_mcp = |dir: &std::path::Path, lines: &[&str]| {
+        let mut child = impeccable(&env, &["mcp"])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for line in lines {
+                writeln!(stdin, "{line}").unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    run_mcp(
+        &repo,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"claude-code"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"loop.post","arguments":{"title":"t"}}}"#,
+        ],
+    );
+    let seen = fake.record.lock().unwrap().mcp_projects.clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|h| h.as_deref() == Some(setup_key.as_str())), "expected {setup_key}, got {seen:?}");
+
+    // Outside any repository, `impeccable mcp` omits `Impeccable-Project`.
+    fake.record.lock().unwrap().mcp_projects.clear();
+    run_mcp(
+        &plain,
+        &[r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"loop.post","arguments":{"title":"t"}}}"#],
+    );
+    assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![None]);
+}
+
+#[test]
 fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     // Catches (REN-2056): the page's personal switches never reaching the agent's rule
     // file, or a local file edit being sent back to the page.

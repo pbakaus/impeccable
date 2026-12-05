@@ -3,7 +3,7 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, Upstream, NO_BROWSER};
+use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
@@ -224,4 +224,80 @@ fn claude_and_codex_keep_dotted_names_and_take_either_form() {
         assert_eq!(seen[1]["name"], "loop.post");
         assert_eq!(seen[2]["name"], "needs_you.post");
     }
+}
+
+// Catches (REN-3029): `impeccable mcp` omitting `Impeccable-Project` on proxied `/mcp` requests,
+// causing `loop.post` in a Team repo to error with "Name the workspace", or sending a different
+// key for `.git` vs non-`.git` remotes, or sending a header outside a repository.
+#[test]
+fn sends_project_header_from_working_folder_and_omits_without_repo() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-project-header");
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let repo = home.join("crewline");
+    let plain = home.join("plain");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(["-c", "core.fsmonitor=false", "-C"])
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/crewline.git"]);
+
+    fake.route(
+        "POST",
+        "/mcp",
+        200,
+        vec![("content-type", "application/json".into())],
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [] } }).to_string(),
+    );
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+
+    // Warm git and read the canonical repo key for comparison.
+    let expected = (0..5)
+        .find_map(|_| impeccable_account::health::repo_key(&repo.display().to_string(), &env))
+        .map(|(k, _)| k)
+        .expect("repo_key");
+    assert_eq!(expected.len(), 64);
+
+    let session_input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "claude-code" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } }),
+    ]
+    .iter()
+    .map(|l| format!("{l}\n"))
+    .collect::<String>();
+
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(repo.clone()), false, Box::new(|_: &str| false)));
+    serve(session_input.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    let seen = fake.record.lock().unwrap().mcp_projects.clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|h| h.as_deref() == Some(expected.as_str())), "{seen:?}");
+
+    // Switching the remote to omit `.git` yields the exact same `Impeccable-Project` key.
+    git(&["config", "remote.origin.url", "https://github.com/acme/crewline"]);
+    fake.record.lock().unwrap().mcp_projects.clear();
+    let one_call = format!(
+        "{}\n",
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } })
+    );
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(repo.clone()), false, Box::new(|_: &str| false)));
+    serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![Some(expected)]);
+
+    // Outside any git repository, the header is omitted.
+    fake.record.lock().unwrap().mcp_projects.clear();
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(plain), false, Box::new(|_: &str| false)));
+    serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![None]);
 }
