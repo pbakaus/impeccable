@@ -1433,7 +1433,7 @@ async function signIn(control) {
   const answer = await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
   pre.signingIn = false;
   signInFailed = answer?.ok !== true;
-  if (!signInFailed) account = answer.available === true ? answer : null;
+  if (!signInFailed) take(answer);
   if (account?.signedIn === true) void loadPersonas();
   // History that couldn't be read for want of a sign-in is asked again too.
   if (account?.signedIn === true && pre.history === null) void loadHistory();
@@ -1606,6 +1606,21 @@ async function look() {
   hereUrl = tab?.url ?? '';
 }
 
+/**
+ * The worker's word on the account. One that decides nothing (no answer, or the server not heard in time: `undecided`)
+ * keeps what the panel had, Scan alone at first, and is asked again, later each time, until one does: a cold server
+ * after a reload still gets its Sign in with Pro.
+ */
+let againMs = 0;
+let againTimer = null;
+function take(answer) {
+  if (answer?.ok === true && answer.undecided !== true) { account = answer.available === true ? answer : null; againMs = 0; return; }
+  if (account === undefined) account = null;
+  if (againTimer) return;
+  againMs = Math.min(againMs * 2 || 2000, 30_000);
+  againTimer = setTimeout(() => { againTimer = null; void knowAccount(); }, againMs);
+}
+
 /** `taken`: whether to take this answer; every answer, but for Get Pro's rechecks. */
 async function knowAccount(taken = () => true) {
   const answer = await chrome.runtime.sendMessage({ account: 'status' }).catch(() => null);
@@ -1613,7 +1628,7 @@ async function knowAccount(taken = () => true) {
   // Pro come just now (Get Pro paid for) counts as just signed in: no personas were asked for without it.
   const was = account?.signedIn === true && account.pro !== false;
   const before = screen();
-  account = answer?.ok === true && answer.available === true ? answer : null;
+  take(answer);
   if (account?.signedIn === true && account.pro !== false && (!was || pre.personas === null)) void loadPersonas();
   // Drawn again only when the screen changes: a redraw would take the task box from under the person's typing.
   if (screen() !== before) render();
@@ -1689,10 +1704,11 @@ async function start() {
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
+    // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
     // A page that loaded again (a reload keeps its address) took the views' overlay with it, and its thumbnails are of
     // the page before: the Views lens draws it again once it has loaded.
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (!change.status && change.url.split('#')[0] === hereUrl.split('#')[0]) { hereUrl = change.url; return; } if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((screen() === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
