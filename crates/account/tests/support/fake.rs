@@ -100,6 +100,8 @@ pub struct Record {
     pub setups: Vec<serde_json::Value>,
     /// The `Impeccable-Project` header of each setup read (`GET /cli/v1/setup`).
     pub setup_projects: Vec<Option<String>>,
+    /// The `Impeccable-Project` header of each MCP call (`POST /mcp`).
+    pub mcp_projects: Vec<Option<String>>,
     pub designs: Vec<serde_json::Value>,
     /// The query of each browser landing on Your setup.
     pub setup_landings: Vec<String>,
@@ -355,6 +357,9 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
     };
     if method == "GET" && path == "/cli/v1/setup" {
         record.lock().unwrap().setup_projects.push(headers.get("impeccable-project").cloned());
+    }
+    if method == "POST" && path == "/mcp" {
+        record.lock().unwrap().mcp_projects.push(headers.get("impeccable-project").cloned());
     }
     let (status, extra, out): (u16, Vec<(String, String)>, Vec<u8>) = if let Some(c) = custom {
         let authorized = bearer
