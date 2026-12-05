@@ -10,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 
 struct Box {
     root: PathBuf,
@@ -29,6 +29,8 @@ impl Box {
         fs::create_dir_all(root.join("bin")).unwrap();
         let mut env = HashMap::new();
         env.insert("HOME".into(), root.join("home").display().to_string());
+        // The binary refuses any agent configuration under the real home (its test guard).
+        env.insert("IMPECCABLE_TEST_REAL_HOME".into(), std::env::var("HOME").unwrap_or_default());
         env.insert(
             "IMPECCABLE_HOME".into(),
             root.join("home/.impeccable").display().to_string(),
@@ -39,6 +41,8 @@ impl Box {
             "PATH".into(),
             format!("{}:/usr/bin:/bin", root.join("bin").display()),
         );
+        // This Mac's own Antigravity app stays out of every test that doesn't ask for it.
+        env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), root.join("no-antigravity").display().to_string());
         // Fakes in the image of the real CLIs: Claude 2.1.x prints text on `get` and takes no
         // --scope there; Codex answers `get --json` with its transport object.
         // Fakes in the image of the real CLIs, writing the same files: Claude keeps user
@@ -179,6 +183,17 @@ fn connect_refuses_plainly_without_loop() {
         !b.home().join(".claude/settings.json").exists(),
         "nothing written"
     );
+}
+
+#[test]
+fn the_binary_refuses_agent_configuration_under_the_real_home() {
+    // Catches (4 Dec): a test whose agent configuration resolves under the person's own home.
+    let mut b = Box::new("guard");
+    b.env.insert("IMPECCABLE_TEST_REAL_HOME".into(), b.home().display().to_string());
+    let out = b.run(&["loop", "connect", "--mcp-only"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("test guard"), "{}", text(&out));
+    assert!(!b.home().join(".claude.json").exists(), "nothing written");
 }
 
 #[test]
@@ -549,7 +564,7 @@ fn an_earlier_web_entry_becomes_the_local_server_and_another_server_stays() {
     let b = Box::new("replace-web");
     b.install_loop();
     fs::write(b.home().join(".codex/config.toml"), "[mcp_servers.impeccable]\nurl = \"https://api.impeccable.style/mcp\"\n").unwrap();
-    fs::write(b.home().join(".claude.json"), r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.staging.impeccable.style/mcp"}}}"#).unwrap();
+    fs::write(b.home().join(".claude.json"), r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#).unwrap();
     let out = b.run(&["loop", "connect"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -573,11 +588,11 @@ fn loops_staging_server_is_the_one_every_entry_names() {
     let b = Box::new("loop-staging");
     b.install_loop_version("0.2.2");
     let info = b.home().join("Applications/Impeccable Loop.app/Contents/Info.plist");
-    let plist = fs::read_to_string(&info).unwrap().replace("</dict>", "<key>ImpeccableServer</key><string>https://api.staging.impeccable.style</string></dict>");
+    let plist = fs::read_to_string(&info).unwrap().replace("</dict>", "<key>ImpeccableServer</key><string>https://api.impeccable-staging.style</string></dict>");
     fs::write(&info, plist).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "claude", "--json"]);
     assert!(out.status.success(), "{}", text(&out));
-    let staging = "https://api.staging.impeccable.style";
+    let staging = "https://api.impeccable-staging.style";
     assert_eq!(claude_entry(&b.home().join(".claude.json"))["env"]["IMPECCABLE_ACCOUNT_URL"], staging);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable login`."));
@@ -1057,7 +1072,7 @@ fn status_and_json_connect_tell_loop_what_each_agent_needs() {
     assert_eq!(before["loop"]["installed"], true);
     assert_eq!(before["loop"]["version"], "0.1.1");
     for a in before["agents"].as_array().unwrap() {
-        if a["agent"] == "cursor" || a["agent"] == "copilot" || a["agent"] == "opencode" {
+        if a["agent"] == "cursor" || a["agent"] == "copilot" || a["agent"] == "opencode" || a["agent"] == "antigravity" {
             assert_eq!(
                 a["detected"], false,
                 "the fixture installs only Claude and Codex"
@@ -1981,6 +1996,14 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
             let quoted = format!("'{}'", helper.display().to_string().replace('\'', "'\\''"));
             assert_eq!(command, format!("/usr/bin/xattr -p com.apple.quarantine {quoted} 2>/dev/null | /usr/bin/grep -Eq '^[0-9a-fA-F]{{2}}[0-389abAB][0-9a-fA-F];' || exec {quoted} opencode"));
             assert!(plugin.contains("spawn(\"/bin/sh\", [\"-c\", COMMAND + \" \" + kind]"));
+            // REN-2504: Loop's tools are loop.*, and needs_you.* stays callable until REN-2759: both register.
+            let start = plugin.find("/^impeccable_").unwrap() + 1;
+            let pattern = &plugin[start..start + plugin[start..].find("$/").unwrap() + 1];
+            let registers = regex::Regex::new(pattern).unwrap();
+            for tool in ["impeccable_loop_post", "impeccable_loop_answer", "impeccable_needs_you_post", "impeccable_needs_you_withdraw"] {
+                assert!(registers.is_match(tool), "{tool}");
+            }
+            assert!(!registers.is_match("impeccable_taste_get") && !registers.is_match("impeccable_loopy_post"));
         } else { assert!(!root.join("plugin").exists()); }
         let record: serde_json::Value = serde_json::from_slice(&fs::read(b.support().join("opencode-install.json")).unwrap()).unwrap();
         assert_eq!(record, serde_json::json!({"enabled":true,"harness":"opencode","executable":b.root.join("bin/opencode").display().to_string()}));
@@ -2038,7 +2061,7 @@ fn a_connected_codex_moves_to_another_account_and_keeps_its_approval() {
     // engine's journal no longer matched and every later connect refused.
     let mut b = Box::new("codex-move");
     b.install_loop();
-    b.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.staging.impeccable.style".into());
+    b.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.impeccable-staging.style".into());
     let out = b.run(&["loop", "connect", "--agent", "codex"]);
     assert!(out.status.success(), "{}", text(&out));
     b.env.remove("IMPECCABLE_ACCOUNT_URL");
@@ -2080,6 +2103,79 @@ fn disconnect_puts_back_the_entry_a_journal_owned_server_replaced() {
 }
 
 #[test]
+fn antigravity_connects_through_the_local_server_and_a_named_hook() {
+    // Catches (REN-2509): Antigravity had no Loop connection at all.
+    // 0.2.3 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
+    for (name, app_only, loop_version) in [("agy", false, "0.2.3"), ("agy-app-only", true, "26.1204.2143")] {
+        let mut b = Box::new(name);
+        b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+        b.install_loop_version(loop_version);
+        let executable = if app_only {
+            let server = b.home().join("Applications/Antigravity.app/Contents/Resources/bin/language_server");
+            fs::create_dir_all(server.parent().unwrap()).unwrap();
+            script(&server, "#!/bin/sh\nexit 99\n");
+            server
+        } else {
+            script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+            b.root.join("bin/agy")
+        };
+        let root = b.home().join(".gemini");
+        fs::create_dir_all(root.join("config")).unwrap();
+        let detector = serde_json::json!({"impeccable": {"Stop": [{"type": "command", "command": "detector", "timeout": 30}]}});
+        fs::write(root.join("config/hooks.json"), detector.to_string()).unwrap();
+        let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste", "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+
+        let read_json = |p: &Path| -> serde_json::Value { serde_json::from_slice(&fs::read(p).unwrap()).unwrap() };
+        assert_eq!(
+            read_json(&root.join("config/mcp_config.json"))["mcpServers"]["impeccable"],
+            serde_json::json!({"command": b.launcher(), "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": ACCOUNT}, "disabled": false})
+        );
+        let hooks = read_json(&root.join("config/hooks.json"));
+        assert_eq!(hooks["impeccable"], detector["impeccable"], "the detector's own named hook stays");
+        let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+        let loop_hooks = &hooks["impeccable-loop"];
+        let post = &loop_hooks["PostToolUse"][0];
+        assert_eq!(post["matcher"], "call_mcp_tool|mcp_.*");
+        let register = post["hooks"][0]["command"].as_str().unwrap();
+        assert!(register.ends_with(&format!("exec '{}' antigravity register", helper.display())), "{register}");
+        assert_eq!(loop_hooks["Stop"][0]["timeout"], 3600);
+        assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
+        assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
+        assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+        let record_file = b.support().join("antigravity-install.json");
+        let record = read_json(&record_file);
+        assert_eq!(record["enabled"], true);
+        assert_eq!(record["harness"], "antigravity");
+        assert_eq!(record["executable"], executable.display().to_string());
+        assert_eq!(fs::metadata(&record_file).unwrap().permissions().mode() & 0o777, 0o600);
+        let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
+        let row = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "antigravity").unwrap().clone();
+        assert_eq!((row["mcp"].clone(), row["hooks"].clone(), row["connected"].clone()), ("registered".into(), true.into(), true.into()), "{row}");
+
+        assert!(b.run(&["loop", "disconnect"]).status.success());
+        assert_eq!(read_json(&root.join("config/hooks.json")), detector);
+        assert!(!root.join("config/mcp_config.json").exists(), "the file connect created goes with it");
+        assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+    }
+}
+
+#[test]
+fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
+    // Catches: hooks naming an agent an older Loop's helper doesn't know.
+    let mut b = Box::new("agy-old-loop");
+    b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    // The last Loop before the helper knew Antigravity.
+    b.install_loop_version("0.2.2");
+    script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+    let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(b.home().join(".gemini/config/mcp_config.json").exists());
+    let hooks = fs::read_to_string(b.home().join(".gemini/config/hooks.json")).unwrap_or_default();
+    assert!(!hooks.contains("loop-hook"), "{hooks}");
+}
+
+#[test]
 fn codex_installed_but_never_run_still_connects() {
     // Catches: connect passing a CODEX_HOME that doesn't exist yet, which Codex refuses.
     let b = Box::new("codex-fresh");
@@ -2105,7 +2201,7 @@ exit 0
 
 /// Seed the daily answer to "does the service offer sign-in?" for both of Loop's accounts.
 fn sign_in_offered(home: &Path, offered: bool) {
-    for issuer in ["https://api.impeccable.style", "https://api.staging.impeccable.style"] {
+    for issuer in ["https://api.impeccable.style", "https://api.impeccable-staging.style"] {
         let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();

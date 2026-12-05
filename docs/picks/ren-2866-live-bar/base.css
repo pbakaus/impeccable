@@ -1,0 +1,54 @@
+/* REN-2866 Live bar picks: what all three directions share. Tokens are pristine brand.css (light :81, dark :822/:995)
+   and design-system/tokens.css (rules); the fixture is the Fernbook hero the pill's tests and shots use.
+   ?theme=dark or ?theme=light overrides prefers-color-scheme, as data-theme does in the app. */
+:root {
+  --paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --field: oklch(100% 0 0); --inset: oklch(95% 0 0);
+  --raised-surface: oklch(100% 0 0); --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0);
+  --rule: oklch(13% 0 0 / .08); --rule-strong: oklch(13% 0 0 / .14); --edge: oklch(82% 0 0); --control: oklch(56% 0 0);
+  --hover: oklch(94% 0 0); --pressed: oklch(89% 0 0); --action: oklch(20% 0 0); --on-action: oklch(100% 0 0);
+  --focus: oklch(57% 0 0); --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0); --danger-mark: oklch(62% .2 27);
+  --instrument: oklch(20% 0 0); --instrument-raised: oklch(26.5% 0 0); --on-instrument: oklch(95% 0 0);
+  --on-instrument-muted: oklch(70% 0 0); --instrument-rule: oklch(100% 0 0 / .1);
+  --shade: oklch(13% 0 0 / .14); --cap-light: oklch(100% 0 0 / .85);
+  --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade);
+  --inset-shadow: inset 0 1px 3px var(--shade);
+  --raised: 0 1px 3px var(--shade), 0 5px 12px var(--shade);
+  --overlay: 0 3px 8px var(--shade), 0 18px 48px var(--shade);
+  --sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --site-bg: #f6f5ef; --site-ink: #1d2a22; --site-quiet: #55605a;
+}
+/* base.js sets data-theme from ?theme=, else from prefers-color-scheme (and follows it as it changes). */
+:root[data-theme="dark"] {
+  --paper: oklch(17% 0 0); --float: oklch(26.5% 0 0); --field: oklch(20% 0 0); --inset: oklch(13% 0 0);
+  --raised-surface: oklch(32% 0 0); --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0);
+  --rule: oklch(100% 0 0 / .08); --rule-strong: oklch(100% 0 0 / .14); --edge: oklch(38% 0 0); --control: oklch(66% 0 0);
+  --hover: oklch(30% 0 0); --pressed: oklch(35% 0 0); --action: oklch(95% 0 0); --on-action: oklch(13% 0 0);
+  --focus: oklch(64% 0 0); --instrument: oklch(13% 0 0); --instrument-raised: oklch(23% 0 0);
+  --shade: oklch(0% 0 0 / .48); --cap-light: oklch(100% 0 0 / .12);
+  --site-bg: #141815; --site-ink: #e6e9e4; --site-quiet: #9aa59d;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: var(--site-bg); color: var(--site-ink); }
+nav { display: flex; justify-content: space-between; padding: 20px 48px; font-weight: 600; }
+nav span { font-weight: 400; color: var(--site-quiet); margin-left: 24px; }
+.hero { max-width: 640px; margin: 48px auto 0; padding: 40px; background: #0b3a26; color: #f3efe2; border-radius: 20px; }
+.hero h1 { margin: 0 0 12px; font-size: 44px; line-height: 1.1; }
+.hero p { margin: 0 0 24px; color: #c9d6cc; }
+.hero a { display: inline-block; background: #e08a4f; color: #1b0f05; padding: 10px 18px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+.after { max-width: 720px; margin: 40px auto; color: var(--site-quiet); padding: 0 20px; }
+[data-state="3"] .hero { background: #12261c; }
+[data-state="3"] .hero h1 { font-size: 56px; color: #f1c27d; }
+
+/* Live's own layer: fixed, so nothing on the page moves. */
+.live { position: fixed; inset: 0; pointer-events: none; font: 400 13px/20px var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+.live svg { width: 16px; height: 16px; flex: none; display: block; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
+.tag { position: fixed; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float); color: var(--text); box-shadow: var(--raised);
+  font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.anchor { position: fixed; pointer-events: auto; }
+.k { appearance: none; border: 0; background: transparent; color: inherit; font: 500 13px/20px var(--sans); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 4px; }
+.k:focus-visible { outline: 1.5px solid var(--focus); outline-offset: 2px; }
+.gold-key { background: var(--gold); color: var(--on-gold); font-weight: 600; }
+.mark { width: 8px; height: 8px; background: var(--danger-mark); flex: none; }

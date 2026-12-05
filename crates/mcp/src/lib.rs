@@ -14,7 +14,9 @@
 //! URL is ever written to either.
 pub mod asset;
 pub mod browser;
+pub mod claims;
 pub mod host_setup;
+pub mod lease;
 pub mod page_agent;
 pub mod presence;
 
@@ -37,7 +39,7 @@ pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
 /// the agent is then told its tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";
 fn sign_in_tool() -> Value {
-    json!({ "name": SIGN_IN_TOOL, "description": "Sign in to Impeccable to use its tools (Needs you, taste, journeys, personas). Opens the person's browser once.",
+    json!({ "name": SIGN_IN_TOOL, "description": "Sign in to Impeccable to use its tools (Loop, taste, journeys, personas). Opens the person's browser once.",
         "inputSchema": { "type": "object", "properties": {} } })
 }
 /// How long a held call waits for the person's approval.
@@ -79,6 +81,11 @@ pub trait Upstream: Send + Sync {
     }
     /// Keep a result the service gave for `kind` to the sign-in `by`; dropped when that sign-in is no longer current.
     fn keep(&self, _kind: &str, _result: &Value, _by: Option<u64>) {}
+    /// This session's claim on its Loop inbox (REN-2503), started at `initialize` from where the agent runs. Every
+    /// call to the service carries its instance while the claim is held.
+    fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        None
+    }
 }
 
 /// How long the session waits. `start`: on the service for `initialize` and `tools/list`, before answering from what
@@ -197,6 +204,10 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
+    // `renamed` maps each name it was given back to the service's.
+    let mut underscores = false;
+    let mut renamed: HashMap<String, String> = HashMap::new();
     let mut presence: Option<presence::Presence> = None;
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
     // thread, which owns the connection, so a site approval's wait holds up nothing else.
@@ -214,6 +225,8 @@ pub fn serve_limited(
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
     let mut flying: HashMap<String, InFlight> = HashMap::new();
     let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
+    let mut inbox: Option<Arc<claims::Claims>> = None;
+    let mut inbox_asked = false;
     std::thread::scope(|scope| {
         let reader = tx.clone();
         scope.spawn(move || {
@@ -243,15 +256,21 @@ pub fn serve_limited(
                         f.until = Instant::now() + f.allowance + limits.hold;
                     }
                 }
-                Ok(Msg::Done(key, reply)) => {
-                    if flying.remove(&key).is_some() {
-                        frame(out, &reply);
+                Ok(Msg::Done(key, mut reply)) => {
+                    if let Some(f) = flying.remove(&key) {
+                        let handed = inbox.as_deref().map(|c| told(c, &f.request, &mut reply)).unwrap_or_default();
+                        // Received means handed over: the receipt follows the written reply, never precedes it.
+                        if sent(out, &reply) {
+                            if let Some(c) = &inbox {
+                                c.received(handed);
+                            }
+                        }
                     }
                     if browsing.remove(&key) && browsing.is_empty() {
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                         }
                     }
                 }
@@ -267,7 +286,7 @@ pub fn serve_limited(
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                                frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                                frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                             }
                         }
                     }
@@ -282,16 +301,34 @@ pub fn serve_limited(
                         continue;
                     };
                     let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                    // A call reaches the service, and everything below, under the service's own (dotted) name.
+                    if method == "tools/call" {
+                        dotted(&mut request, &renamed);
+                    }
                     if method == "initialize" {
                         agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
+                        underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
+                        if !std::mem::replace(&mut inbox_asked, true) {
+                            inbox = upstream.claims(here);
+                        }
                     }
                     // The name the session gives itself, before a missing one is filled with the harness's.
-                    if let (Some(p), Some(from)) = (presence.as_mut(), named_by(&request)) {
-                        p.named(&from);
+                    if let Some(from) = named_by(&request) {
+                        if let Some(p) = presence.as_mut() {
+                            p.named(&from);
+                        }
+                        if let Some(c) = &inbox {
+                            c.named(&from);
+                        }
                     }
+                    let ticket = inbox.as_ref().filter(|_| is_loop_call(&request)).map(|c| c.called());
+                    // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
+                    // deliveries are receipted only under it: both wait (on their own thread) for a claim in flight.
+                    let waits = matches!(request.pointer("/params/name").and_then(Value::as_str), Some(n) if matches!(loop_name(n).as_str(), "loop.post" | "loop.answer"));
+                    let settle = inbox.clone().zip(ticket).filter(|_| waits);
                     asked_as(&mut request, agent.as_deref());
                     if listed_with.is_some_and(|was| was != relay_there()) {
                         frame(out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -335,7 +372,7 @@ pub fn serve_limited(
                         "tools/list" => {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)));
+                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -346,6 +383,9 @@ pub fn serve_limited(
                             // Detached: a call stuck on the service is answered at its deadline, and never holds the
                             // session open past it.
                             std::thread::spawn(move || {
+                                if let Some((c, ticket)) = settle {
+                                    c.settle(ticket, Duration::from_secs(5));
+                                }
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else {
@@ -362,6 +402,33 @@ pub fn serve_limited(
         drop(browser_calls.take());
         drop(rx);
     });
+    // The session ended: its inbox is released, with a moment for the server to confirm.
+    if let Some(c) = inbox {
+        c.stop();
+    }
+}
+
+/// A call to a Loop tool, by either name (`loop.*`, or `needs_you.*` until REN-2759).
+fn is_loop_call(request: &Value) -> bool {
+    request.get("method").and_then(Value::as_str) == Some("tools/call")
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool)
+}
+
+/// A Needs-you reply as the agent reads it: with the claim's one line, if it has one to say. Returns the deliveries a
+/// `needs_you.answer` hands the agent.
+fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<String> {
+    if !is_loop_call(request) {
+        return Vec::new();
+    }
+    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+        if let Some(note) = inbox.take_note() {
+            content.push(json!({ "type": "text", "text": note }));
+        }
+    }
+    match reply.get("result") {
+        Some(result) if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
+        _ => Vec::new(),
+    }
 }
 
 /// The reply to `initialize`. Who we are is ours; what the service tells the model (its instructions) is passed on
@@ -423,9 +490,9 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
             Err(_) => None,
         };
         if let Some(result) = kept {
-            if got.is_ok() {
-                upstream.keep(kind, &result, by);
-            }
+            // The sign-in list too: a late "sign in first" is what the next list must offer, not an older list
+            // (REN-2878). `keep` holds it only for the sign-in that fetched it, while that sign-in is current.
+            upstream.keep(kind, &result, by);
             if flag.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Some(tx) = changed {
                     let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
@@ -468,12 +535,69 @@ fn agent_label(name: &str) -> String {
     kept.trim().to_string()
 }
 
-/// Every agent on this machine shares the CLI's one sign-in, so a Needs-you call that doesn't name its session is
+/// Every agent on this machine shares the CLI's one sign-in, so a Loop call that doesn't name its session is
 /// named for the agent that made it (its `clientInfo.name`): Claude Code and Codex keep their own questions.
-/// The `from` a Needs-you call names itself with, if any.
+/// A Loop tool, by its name: `loop.*`, or `needs_you.*`, its old name, callable until REN-2759; either with an
+/// underscore for the dot (`loop_post`), as clients that drop dotted tools call them.
+fn is_loop_tool(name: &str) -> bool {
+    ["loop.", "loop_", "needs_you.", "needs_you_"].iter().any(|p| name.starts_with(p))
+}
+
+/// A Loop tool's name in the one form this proxy matches on: `loop.post` for `loop_post`, `needs_you.post` and
+/// `needs_you_post` alike. Any other name comes back as it is.
+fn loop_name(name: &str) -> String {
+    for prefix in ["loop.", "loop_", "needs_you.", "needs_you_"] {
+        if let Some(verb) = name.strip_prefix(prefix) {
+            return format!("loop.{verb}");
+        }
+    }
+    name.to_string()
+}
+
+/// Whether a client drops the schema of a tool whose name holds a dot: Antigravity (`antigravity-client`, and `agy`).
+/// Claude Code and Codex read dotted names, and their Loop line says `loop.post`, so they keep them.
+fn wants_underscores(client: &str) -> bool {
+    let client = client.trim().to_ascii_lowercase();
+    client.contains("antigravity") || client == "agy" || client.starts_with("agy-") || client.starts_with("agy ")
+}
+
+/// A tool list as a client that drops dotted tools needs it: every `a.b` as `a_b`, unless that name is taken, with
+/// each rename kept so the call comes back under the service's name. Other clients get the list unchanged.
+fn named_for(mut reply: Value, underscores: bool, renamed: &mut HashMap<String, String>) -> Value {
+    if !underscores {
+        return reply;
+    }
+    if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+        let taken: std::collections::HashSet<String> = list.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        for tool in list.iter_mut() {
+            let Some(name) = tool["name"].as_str().filter(|n| n.contains('.')).map(str::to_string) else { continue };
+            let flat = name.replace('.', "_");
+            if !taken.contains(&flat) {
+                tool["name"] = json!(flat);
+                renamed.insert(flat, name);
+            }
+        }
+    }
+    reply
+}
+
+/// A call under the name the service knows: a name this session listed with underscores goes back to its own, and a
+/// Loop tool called as `loop_post` (or `needs_you_post`) becomes `loop.post`, from any client.
+fn dotted(request: &mut Value, renamed: &HashMap<String, String>) {
+    let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else { return };
+    let service = match renamed.get(name) {
+        Some(original) => original.clone(),
+        None if name.starts_with("loop_") => format!("loop.{}", &name["loop_".len()..]),
+        None if name.starts_with("needs_you_") => format!("needs_you.{}", &name["needs_you_".len()..]),
+        None => return,
+    };
+    request["params"]["name"] = json!(service);
+}
+
+/// The `from` a Loop call names itself with, if any.
 fn named_by(request: &Value) -> Option<String> {
     if request.get("method").and_then(Value::as_str) != Some("tools/call")
-        || !request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."))
+        || !request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool)
     {
         return None;
     }
@@ -485,9 +609,9 @@ fn asked_as(request: &mut Value, agent: Option<&str>) {
     if request.get("method").and_then(Value::as_str) != Some("tools/call") {
         return;
     }
-    let needs_you = request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.starts_with("needs_you."));
+    let loop_tool = request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_tool);
     let Some(args) = request.pointer_mut("/params/arguments").and_then(Value::as_object_mut) else { return };
-    if needs_you && !args.contains_key("from") {
+    if loop_tool && !args.contains_key("from") {
         args.insert("from".into(), json!(agent));
     }
 }
@@ -565,8 +689,12 @@ fn browsed(request: &Value, socket: &std::path::Path, agent: &str, link: &mut Op
 }
 
 fn frame(out: &mut dyn Write, v: &Value) {
-    let _ = writeln!(out, "{v}");
-    let _ = out.flush();
+    sent(out, v);
+}
+
+/// Write one frame; whether it reached the agent's pipe.
+fn sent(out: &mut dyn Write, v: &Value) -> bool {
+    writeln!(out, "{v}").is_ok() && out.flush().is_ok()
 }
 
 /// The reply to one request on its own thread (`initialize`, `tools/list`, `ping` and notifications are the
@@ -641,7 +769,7 @@ fn failed(id: &Value, f: Failure) -> Value {
 /// The real account service, under the CLI's stored sign-in. `browser`: whether one can open here; `open` opens one
 /// on the authorization URL and says whether it did (tests hand in the fake service's).
 pub fn service(env: HashMap<String, String>, browser: bool, open: Box<dyn FnMut(&str) -> bool + Send>) -> impl Upstream {
-    Service { env, browser, open: Mutex::new(open), unopened: Mutex::new(None) }
+    Service { env, browser, open: Mutex::new(open), unopened: Mutex::new(None), inbox: std::sync::OnceLock::new() }
 }
 
 /// Shared by every call in flight. Its locks are held only to read or swap a field, never across a wait, so a sign-in
@@ -653,6 +781,8 @@ struct Service {
     /// A sign-in whose browser did not open, still waiting out its own deadline on its worker (which holds the
     /// machine's sign-in lock): until it ends, every call answers without starting another.
     unopened: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
+    /// This session's claim on its inbox, once started: its instance goes with every call while held.
+    inbox: std::sync::OnceLock<Arc<claims::Claims>>,
 }
 
 impl Service {
@@ -685,7 +815,9 @@ impl Upstream for Service {
             Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
             Err(e) => return Err(Failure::Other(e.to_string())),
         };
-        match session.call(|client, token| client.post_json(&url, token, request.clone())) {
+        let instance = self.inbox.get().and_then(|c| c.instance());
+        let headers: Vec<(&str, &str)> = instance.as_deref().map(|i| ("Impeccable-Instance", i)).into_iter().collect();
+        match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
             Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
             // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
@@ -703,6 +835,14 @@ impl Upstream for Service {
 
     fn browser(&self) -> bool {
         self.browser
+    }
+
+    fn claims(&self, here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        let (env, cwd) = here.map(|(e, c)| (e.clone(), c.to_path_buf()))?;
+        let door = Arc::new(ClaimsDoor { env: self.env.clone() });
+        let started = Arc::new(claims::Claims::start(door, move || claims::find(&env, &cwd))?);
+        self.inbox.set(started.clone()).ok()?;
+        Some(started)
     }
 
     fn signed_in_as(&self) -> Option<u64> {
@@ -771,6 +911,46 @@ impl Upstream for Service {
             Ok(true) => Ok(()),
             _ => Err(NOT_APPROVED.into()),
         }
+    }
+}
+
+/// The claims door on the account service, under the CLI's stored sign-in. It never opens a browser or a Keychain
+/// dialog: without a sign-in the claim simply isn't taken.
+struct ClaimsDoor {
+    env: HashMap<String, String>,
+}
+
+impl claims::Door for ClaimsDoor {
+    fn post(&self, body: &Value, deadline: Duration) -> Result<Value, lease::Answer> {
+        let account = Account::from_env(&self.env).map_err(|_| lease::Answer::Failed)?;
+        let url = format!("{}/cli/v1/needs-you/claims", account.issuer);
+        let mut session = Session::load_quietly(&account).map_err(|_| lease::Answer::Failed)?;
+        session.client = impeccable_account::http::Client::with_deadline(&account, deadline);
+        match session.call(|client, token| client.post_json(&url, token, body.clone())) {
+            Ok(v) => Ok(v),
+            Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
+            // No workspace to claim in, or a field the server won't take: the same body won't do better.
+            Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
+            Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
+            Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
+            Err(_) => Err(lease::Answer::Failed),
+        }
+    }
+
+    fn issuer(&self) -> Option<String> {
+        Account::from_env(&self.env).ok().map(|a| a.issuer)
+    }
+
+    /// `impeccable_needs_you_claims: true` in the signed-in issuer's OAuth metadata. Without a sign-in, or without an
+    /// answer, it is read again later (None); another issuer, or the field missing or false, is off.
+    fn switch(&self) -> Option<bool> {
+        let account = Account::from_env(&self.env).ok()?;
+        if !impeccable_account::store::Store::new(&account).state().is_some_and(|s| s.signed_in) {
+            return None;
+        }
+        let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
+        let doc = impeccable_account::http::Client::with_deadline(&account, Duration::from_secs(5)).get_json(&url, None).ok()?;
+        Some(doc["issuer"].as_str() == Some(account.issuer.as_str()) && doc["impeccable_needs_you_claims"] == json!(true))
     }
 }
 

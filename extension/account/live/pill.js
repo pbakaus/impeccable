@@ -1,16 +1,27 @@
-// Live (REN-2536): the picker and the pill, as Paul picked them (docs/picks/REN-2536-live-controls in pristine). The
-// person points at an element of their own page and clicks it; one dark pill under it asks what to change, says it is
-// working while a gold light travels the element's outline, flips the variants that pass the check, and copies the one
-// kept for their coding agent. Everything Live draws sits in one fixed root (`.impeccable-live`, its own shadow tree),
-// so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
-// A classic script for the content world, loaded after sanitize, edits, capture, render and checks; adds `pill`.
+// Live (REN-2536, REN-2866): the picker and the bar, as Paul picked it (docs/picks/ren-2866-live-bar/b-field-palette.html,
+// "Field and palette", Loop 01a238e9). The person points at an element of their own page and clicks it; a card under it
+// holds a field and the actions as one recessed palette of icon-over-label keys; while it works a light travels the
+// element's outline; then a pill holds the numbered versions, Compare, the gold Keep and a way out; Keep copies the
+// version for their coding agent. The look is the app's and Loop's (pristine brand.css, design-system/DESIGN.md), light
+// or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
+// its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
+// A classic script for the content world, loaded after sanitize, edits, capture and render; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
-  const ACTIONS = ['polish', 'bolder', 'quieter', 'distill', 'colorize', 'layout', 'delight', 'typeset', 'overdrive'];
-  /** The check's reasons (checks.js `verdict`) as the redraw's words. */
-  const REASONS = [[/box inside another box/, 'nested-box'], [/border or container/, 'border']];
+  /** The actions Live draws, in the skill bar's order, with its icons (crates/live/src/vocabulary.rs). */
+  const ACTIONS = [
+    ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
+    ['quieter', 'Quieter', '<rect x="6" y="5" width="4" height="14" rx="0.5"/><rect x="14" y="12" width="4" height="7" rx="0.5"/>'],
+    ['distill', 'Distill', '<path d="M4 5h16l-6 8v7l-4-2v-5z"/>'],
+    ['polish', 'Polish', '<path d="M15 3l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/><path d="M7 13l.6 1.8 1.8.6-1.8.6-.6 1.8-.6-1.8-1.8-.6 1.8-.6z"/>'],
+    ['typeset', 'Typeset', '<path d="M5 6h14"/><path d="M5 12h9"/><path d="M5 18h5"/>'],
+    ['colorize', 'Colorize', '<circle cx="9" cy="10" r="5"/><circle cx="15" cy="10" r="5"/><circle cx="12" cy="15" r="5"/>'],
+    ['layout', 'Layout', '<rect x="3" y="4" width="8" height="16" rx="0.5"/><rect x="13" y="4" width="8" height="7" rx="0.5"/><rect x="13" y="13" width="8" height="7" rx="0.5"/>'],
+    ['delight', 'Delight', '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>'],
+    ['overdrive', 'Overdrive', '<path d="M13 3L5 13h5l-1 8 9-12h-6z"/>'],
+  ];
   const LINES = {
     'not-pro': 'Live needs Impeccable Pro.',
     scope: 'Sign in again to use Live.',
@@ -21,102 +32,121 @@
     insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
+  // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes).
+  const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   const ICON = {
-    send: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.75 7.25L8 3l4.25 4.25"/></svg>',
-    check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>',
-    cmp: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M8 1.5v13"/></svg>',
-    grip: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg>',
+    go: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
+    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+    x: svg('<path d="M7 7l10 10M17 7 7 17"/>'),
+    cmp: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 3v18"/>'),
+    grip: svg('<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>'),
   };
 
+  // Tokens from pristine brand.css (light :81, dark :822 and :995) and design-system/tokens.css (rules). The page can't
+  // load the brand faces into this root, so Albert Sans and JetBrains Mono fall to their own stated stacks.
+  const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --raised-surface: oklch(100% 0 0); --field: oklch(100% 0 0);
+      --inset: oklch(95% 0 0); --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0);
+      --rule-strong: oklch(13% 0 0 / .14); --control: oklch(56% 0 0); --hover: oklch(94% 0 0); --action: oklch(20% 0 0);
+      --action-hover: oklch(30% 0 0); --on-action: oklch(100% 0 0); --focus: oklch(57% 0 0); --pick: oklch(85% .055 188);
+      --pick-text: oklch(23% .025 188); --shade: oklch(13% 0 0 / .14); --cap-light: oklch(100% 0 0 / .85);`;
+  const DARK = `--paper: oklch(17% 0 0); --float: oklch(26.5% 0 0); --raised-surface: oklch(32% 0 0); --field: oklch(20% 0 0);
+      --inset: oklch(13% 0 0); --text: oklch(95% 0 0); --text-2: oklch(82% 0 0); --muted: oklch(73% 0 0);
+      --rule-strong: oklch(100% 0 0 / .14); --control: oklch(66% 0 0); --hover: oklch(30% 0 0); --action: oklch(95% 0 0);
+      --action-hover: oklch(88% 0 0); --on-action: oklch(13% 0 0); --focus: oklch(64% 0 0); --pick: oklch(38% .055 188);
+      --pick-text: oklch(97% .01 188); --shade: oklch(0% 0 0 / .48); --cap-light: oklch(100% 0 0 / .12);`;
   const CSS = `
     :host { all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important;
       pointer-events: none !important; contain: strict !important; display: block !important; }
     * { box-sizing: border-box; }
-    .ui { --bg: oklch(20% 0 0); --raised: oklch(28% 0 0); --well: oklch(14% 0 0); --text: oklch(95% 0 0);
-      --muted: oklch(72% 0 0); --line: oklch(36% 0 0); --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0);
-      --shadow: 0 3px 8px rgb(0 0 0 / .16), 0 18px 48px rgb(0 0 0 / .22);
-      font: 400 13.5px/1.3 "Albert Sans", "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-      color: var(--text); -webkit-font-smoothing: antialiased; letter-spacing: .005em; }
-    .ui ::selection { background: oklch(84% .19 80.46 / .35); }
-    svg { width: 16px; height: 16px; flex: none; }
+    .ui { ${LIGHT}
+      --gold: oklch(84% .19 80.46); --on-gold: oklch(13% 0 0);
+      --overlay: 0 3px 8px var(--shade), 0 18px 48px var(--shade); --raised: 0 1px 3px var(--shade), 0 5px 12px var(--shade);
+      --cap: inset 0 1px 0 var(--cap-light), 0 1px 2px var(--shade); --well: inset 0 1px 3px var(--shade);
+      --sans: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font: 400 13px/20px var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+    @media (prefers-color-scheme: dark) { .ui { ${DARK} } }
+    .ui ::selection { background: var(--pick); color: var(--pick-text); }
+    svg { width: 16px; height: 16px; flex: none; display: block; }
     [hidden] { display: none !important; }
-    .ring { position: fixed; border: 2px solid var(--gold); border-radius: 12px; transition: opacity .2s;
-      box-shadow: 0 0 0 1px rgb(0 0 0 / .22), inset 0 0 0 1px rgb(0 0 0 / .22); }
-    .ring.hover { opacity: .8; }
+    /* A picked picture is an ink ring with a paper halo, so it shows on any page. */
+    .ring { position: fixed; border: 2px solid var(--text); border-radius: 4px; box-shadow: 0 0 0 1px var(--paper), inset 0 0 0 1px var(--paper); }
+    .ring.rm { border-style: dashed; }
     .run { position: fixed; overflow: visible; }
-    .run rect { fill: none; stroke: var(--gold); }
-    .run .b { stroke-width: 2; opacity: .5; }
-    .run .l { stroke-width: 3; stroke-linecap: round; stroke-dasharray: 14 86; animation: run 2.4s linear infinite; }
+    .run rect { fill: none; }
+    .run .b { stroke: var(--paper); stroke-width: 4; opacity: .7; }
+    .run .l { stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 18 82; animation: run 2.4s linear infinite; }
     @keyframes run { to { stroke-dashoffset: -100; } }
-    .tag { position: fixed; background: var(--bg); color: var(--text); font-size: 12.5px; font-weight: 500;
-      padding: 4px 9px; border-radius: 7px; box-shadow: 0 1px 2px rgb(0 0 0 / .2); white-space: nowrap;
+    /* Legends: mono caps printed on a small float. */
+    .tag, .cmp-l { position: fixed; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float); color: var(--text);
+      box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
       max-width: 40ch; overflow: hidden; text-overflow: ellipsis; }
-    .pa { position: fixed; pointer-events: auto; width: max-content; }
-    .pill { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; background: var(--bg);
-      border-radius: 12px; padding: 5px; box-shadow: var(--shadow); white-space: nowrap; max-width: calc(100vw - 32px); }
-    @media (max-width: 480px) {
-      .pill .label { display: none; }
-      .pill { gap: 2px; }
-      .seg button { padding: 5px 6px; min-width: 24px; }
-      .pill .ib { padding: 6px 7px; }
-      .pill .ib.keep { padding: 6px 12px; }
-      .sep { margin: 5px 1px; }
-    }
-    .txt { padding: 0 10px; }
-    .pill .gold { display: inline-flex; padding-left: 8px; color: var(--gold); }
-    .ask { width: min(700px, calc(100vw - 32px)); background: var(--bg); border-radius: 14px; padding: 8px; box-shadow: var(--shadow); }
-    .row { display: flex; gap: 6px; align-items: center; }
-    .line { padding: 4px 4px 8px; color: var(--text); }
-    .acts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px; padding: 6px 0 0; }
-    .acts .ib { color: oklch(86% 0 0); }
-    .inp { flex: 1; min-width: 0; background: var(--well); border: 1px solid var(--line); border-radius: 8px; color: var(--text);
-      font: inherit; font-size: 14px; padding: 9px 12px; outline: none; caret-color: var(--gold); }
-    .inp::placeholder { color: var(--muted); }
-    .inp:focus { border-color: var(--gold); }
-    .ib { appearance: none; border: 0; background: transparent; color: var(--text); font: inherit; padding: 6px 10px;
-      border-radius: 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; line-height: 1.3; }
-    .ib:hover { background: var(--raised); }
-    .ib:focus-visible, .seg button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
-    .ib.q { color: var(--muted); }
-    .ib.q:hover { color: var(--text); }
-    .ib.keep { background: var(--gold); color: var(--on-gold); font-weight: 600; padding: 6px 14px; }
-    .ib.keep:hover { background: oklch(89% .16 84); }
-    .ib.keep[disabled] { opacity: .4; cursor: default; }
-    .row .keep { padding: 8px 10px; }
-    .ib[aria-pressed="true"] { background: var(--raised); }
-    .seg { display: inline-flex; background: var(--well); border-radius: 8px; padding: 2px; gap: 2px; box-shadow: inset 0 1px 2px rgb(0 0 0 / .5); }
-    .seg button { appearance: none; border: 0; background: transparent; color: var(--muted); font: inherit; padding: 5px 10px;
-      min-width: 30px; border-radius: 6px; cursor: pointer; position: relative; font-variant-numeric: tabular-nums; }
-    .seg button:hover { color: var(--text); }
-    .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text);
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .07), 0 1px 2px rgb(0 0 0 / .45); }
-    .seg button[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; width: 12px; margin-left: -6px; bottom: 2px;
-      height: 2px; border-radius: 2px; background: var(--gold); }
-    .seg button.in { animation: arrive .5s cubic-bezier(.16, 1, .3, 1); }
-    @keyframes arrive { from { opacity: 0; transform: translateX(-6px); } }
-    .sep { width: 1px; align-self: stretch; background: var(--line); margin: 5px 4px; flex: none; }
-    .was { position: fixed; background-repeat: no-repeat; }
+    .pa { position: fixed; pointer-events: auto; width: max-content; max-width: calc(100vw - 16px); }
+    /* The card (asking) and the pill (working, versions, kept): one float, its radius concentric with what it holds. */
+    .card { background: var(--float); border: 1px solid var(--rule-strong); border-radius: 14px; box-shadow: var(--overlay); padding: 6px;
+      width: min(600px, calc(100vw - 16px)); }
+    /* One row where it fits; in a narrow window it wraps, so Keep and Discard never leave the screen. 23px is half a
+       row, so a single row is still a pill. */
+    .pill { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; background: var(--float);
+      border: 1px solid var(--rule-strong); border-radius: 23px; box-shadow: var(--overlay); padding: 6px; white-space: nowrap; }
+    .line { padding: 4px 6px 8px; color: var(--text); white-space: normal; }
+    .top { display: flex; gap: 8px; align-items: center; }
+    .inp { flex: 1; min-width: 0; height: 40px; padding: 0 12px; margin: 0; background: var(--field); color: var(--text);
+      border: 1px solid var(--control); border-radius: 8px; box-shadow: var(--well); font: 400 14px/20px var(--sans); outline: none;
+      caret-color: var(--text); }
+    .inp::placeholder { color: var(--muted); opacity: 1; }
+    .inp:focus { border-color: var(--text); }
+    .k { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 500 13px/20px var(--sans); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0; }
+    .k:focus-visible { outline: 1.5px solid var(--focus); outline-offset: 2px; }
+    .go { width: 40px; height: 40px; flex: none; border-radius: 8px; background: var(--action); color: var(--on-action); box-shadow: var(--cap); }
+    .go:hover { background: var(--action-hover); }
+    .palette { display: grid; grid-template-columns: repeat(9, 1fr); gap: 2px; margin-top: 6px; padding: 3px; border-radius: 8px;
+      background: var(--inset); box-shadow: var(--well); }
+    .tile { flex-direction: column; gap: 4px; height: 52px; border-radius: 5px; font: 500 11px/12px var(--sans); }
+    .tile svg { width: 18px; height: 18px; }
+    .tile:hover, .tile:focus-visible { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+    .strip { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); }
+    .strip .k { height: 28px; min-width: 32px; padding: 0 12px; border-radius: 999px; font: 500 11px/16px var(--mono); letter-spacing: .04em;
+      text-transform: uppercase; font-variant-numeric: tabular-nums; }
+    .strip .k:hover { color: var(--text); }
+    .strip .k[aria-pressed="true"] { background: var(--raised-surface); color: var(--text); box-shadow: var(--cap); }
+    .key { height: 34px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--raised-surface); color: var(--text);
+      border: 1px solid var(--rule-strong); box-shadow: var(--cap); }
+    .key[aria-pressed="true"] { background: var(--inset); box-shadow: var(--well); }
+    /* The one gold key: the action we want taken here. Gold never wears an outline. */
+    .keep { height: 34px; padding: 0 16px 0 12px; border-radius: 999px; background: var(--gold); color: var(--on-gold); font-weight: 600; }
+    .keep:hover { filter: brightness(1.05); }
+    .keep[disabled] { background: var(--inset); color: var(--muted); cursor: default; filter: none; }
+    .quiet { height: 34px; min-width: 34px; border-radius: 999px; color: var(--muted); }
+    .quiet:hover { background: var(--hover); color: var(--text); }
+    .quiet.word { padding: 0 14px; color: var(--text-2); }
+    .txt { padding: 0 6px 0 10px; color: var(--text); }
+    .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
+    .was { position: fixed; background-repeat: no-repeat; background-color: var(--paper); }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
-    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--bg);
-      box-shadow: 0 0 0 1px rgb(255 255 255 / .75); }
+    .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
+      box-shadow: 0 0 0 1px var(--paper); }
     .cmp-h::after { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 28px; }
-    .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 38px; height: 38px; border-radius: 50%;
-      background: var(--bg); color: var(--text); display: grid; place-items: center; box-shadow: var(--shadow); z-index: 1; }
-    .grip svg { width: 18px; height: 18px; }
-    .cmp-l { position: fixed; background: var(--bg); color: var(--text); font-size: 12px; font-weight: 500; padding: 5px 9px; border-radius: 6px; }
-    @media (prefers-reduced-motion: reduce) {
-      .run .l { animation: none; stroke-dasharray: none; opacity: .85; }
-      .seg button.in { animation: none; }
-      * { transition: none !important; }
-    }`;
+    .grip { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); width: 32px; height: 32px; border-radius: 50%;
+      background: var(--float); color: var(--text); display: grid; place-items: center; box-shadow: var(--overlay); z-index: 1; }
+    @media (max-width: 480px) {
+      .palette { grid-template-columns: repeat(5, 1fr); }
+      .pill .label { display: none; }
+      .pill .strip { flex: 1 0 100%; }
+      .pill .strip .k { flex: 1 1 auto; }
+      .key { padding: 0 10px; }
+    }
+    @media (pointer: coarse) { .k, .go { min-width: 44px; min-height: 44px; } .inp { height: 44px; } }
+    @media (prefers-reduced-motion: reduce) { .run .l { animation: none; stroke-dasharray: none; opacity: .85; } }`;
 
   let host = null, $ = null, port = null, loop = 0;
   /**
-   * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels),
-   * ready (the versions), and kept (the line after Keep, while the next pick may start).
+   * mode: picking (hover outlines, a click picks), asking (the field and the actions), working (the light travels), ready
+   * (the versions), and kept (the line after Keep, while the next pick may start).
    */
-  const S = { mode: 'off', hover: null, el: null, pick: null, counts: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, pending: 0, line: '', snap: null, fresh: 0, draw: 0 };
+  const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
+    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0 };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -139,7 +169,7 @@
       port.onMessage.addListener(heard);
       port.onDisconnect.addListener(() => {
         port = null;
-        if (S.mode === 'working' || S.streaming) { S.streaming = false; S.pending = 0; fail('failed'); }
+        if (S.mode === 'working' || S.streaming) { S.streaming = false; fail('failed'); }
       });
     }
     port.postMessage(message);
@@ -150,59 +180,51 @@
     if ('snap' in message) { snapped?.(message.snap); return; }
     // Events of a draw since stopped or replaced are not this one's.
     if (message.draw !== S.draw) return;
-    if (message.redraw !== undefined) {
-      // A redraw ends once, at its terminal event, whether a variant came before it or not.
-      if (message.variant) check(message.variant, true);
-      else if (message.failed || message.done) { S.pending = Math.max(0, S.pending - 1); settle(); }
-      return;
-    }
-    if (message.variant) check(message.variant, false);
+    if (message.variant) check(message.variant);
     else if (message.failed) { S.streaming = false; if (S.versions.length) settle(); else fail(message.failed); }
     else if (message.done) { S.streaming = false; settle(); }
   }
 
-  /* ------------------------------ drawing and checks ------------------------------ */
+  /* ------------------------------ drawing versions ------------------------------ */
 
-  /** Shows the version on view again, or the element itself: after a check drew another one out of sight. */
+  /** Where an insert's versions go against the pick, in Loop's insert mode; else they replace it. */
+  const inserting = () => (LP?.mode === 'insert' ? LP.place ?? 'after' : undefined);
+
+  /** Shows the version on view again, or the element itself: after trying another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
+    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     else L.render.restore();
   }
 
-  /** Draws a variant, counts its boxes against the original's and shows what was on view again, all in one task: nothing paints between. */
-  function check(raw, redrawn) {
+  /** Renders a variant and shows what was on view again, all in one task: nothing paints between. */
+  function check(raw) {
     if (S.mode !== 'working' && S.mode !== 'ready') return;
-    const v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-    let reasons = [];
+    let v;
     try {
-      const wrapper = L.render.show(S.el, v, `live-${v.index}`, S.pick.urls);
-      reasons = L.checks.verdict(S.action, S.counts, L.checks.count(wrapper));
+      v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
+      L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     } catch {
-      reasons = null;
+      v = null;
     }
     showCurrent();
-    if (reasons?.length === 0) {
+    if (v) {
       S.versions.push(v);
       S.fresh = S.versions.length;
       if (S.mode === 'working') { S.mode = 'ready'; S.cur = 1; showCurrent(); }
-    } else if (reasons && !redrawn) {
-      S.pending++;
-      const words = [...new Set(reasons.map((r) => REASONS.find(([re]) => re.test(r))?.[1]).filter(Boolean))];
-      send({ redraw: { id: S.draw, variant: v.index, reasons: words, previous: raw.edits ? { edits: raw.edits, css: raw.css } : { html: raw.html, css: raw.css } } });
     }
     settle();
   }
 
-  /** Every draw and redraw over: none that passed is a failed draw; otherwise the light stops. */
+  /** Once the stream ends, a draw with no rendered versions has failed. */
   function settle() {
-    if (!S.streaming && !S.pending && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
+    if (!S.streaming && !S.versions.length && S.mode === 'working') { fail('failed'); return; }
     draw();
   }
 
   function fail(why) {
     if (port) send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0;
+    S.draw++; S.streaming = false;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
@@ -216,22 +238,22 @@
     const pill = $.pa.getBoundingClientRect();
     const covers = pill.bottom > r.top && pill.top < r.bottom && pill.right > r.left && pill.left < r.right;
     if (covers) host.style.setProperty('visibility', 'hidden', 'important');
-    $.tag.style.visibility = 'hidden';
+    $.tag.style.visibility = $.run.style.visibility = 'hidden';
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     const url = await new Promise((done) => { snapped = done; send({ snap: true }); setTimeout(() => done(null), 1500); });
     snapped = null;
     host.style.removeProperty('visibility');
-    $.tag.style.visibility = '';
+    $.tag.style.visibility = $.run.style.visibility = '';
     if (!url || S.el !== el) return null;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
     return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top };
   }
 
-  async function go(action) {
-    const ask = $.pa.querySelector('.inp')?.value.trim() ?? '';
+  async function go(action, said) {
+    const ask = said ?? $.pa.querySelector('.inp')?.value.trim() ?? '';
     if (!action && !ask) return;
-    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false; S.pending = 0;
+    S.action = action; S.ask = ask; S.line = ''; S.versions = []; S.cur = 0; S.cmp = false;
     S.streaming = true;
     set('working');
     const draw = ++S.draw;
@@ -242,21 +264,40 @@
   }
 
   function stop() {
-    send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0;
+    // Instant's request stops whoever owns the tab; the designer's draw is Loop's to cancel.
+    if (LP) dropDraw();
+    if (port || !LP) send({ stop: true });
+    S.draw++; S.streaming = false;
     L.render.restore();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
 
   /* ------------------------------ the person's moves ------------------------------ */
 
-  function pick(el) {
+  /** Where an insert goes against `el`, from the click (loop-mac, REN-2916): its top quarter before, its bottom quarter
+   * after, else inside where it can hold children, else after. */
+  const HOLDS_NONE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|iframe|video|audio|canvas|svg|select|textarea|button|object|picture)$/;
+  function placeOf(el, at) {
+    const r = el.getBoundingClientRect();
+    if (at && r.height > 0) {
+      if (at.y < r.top + r.height / 4) return 'before';
+      if (at.y > r.bottom - r.height / 4) return 'after';
+    }
+    const textOnly = el.children.length === 0 && el.textContent.trim() !== '';
+    return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
+  }
+
+  function pick(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
+    selGen++;
+    if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
-    S.counts = L.checks.count(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
+    // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
+    // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
+    if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
     $.pa.querySelector('.inp')?.focus({ preventScroll: true });
   }
 
@@ -301,10 +342,10 @@
   // relay to the CLI) once the CLI side exists. Until then it is copied for them to paste. It never goes to our server.
   async function keep() {
     const v = S.versions[S.cur - 1];
-    if (!v) return;
+    if (!v || LP) return;
     // Nothing more is drawn once one is kept: the server stops paying for the rest.
     send({ stop: true });
-    S.draw++; S.streaming = false; S.pending = 0; S.line = ''; S.cmp = false;
+    S.draw++; S.streaming = false; S.line = ''; S.cmp = false;
     // Written while the press still counts as the person's: the clipboard takes nothing later.
     const copied = copy(instruction(v));
     L.render.restore();
@@ -342,7 +383,7 @@
     if (!e.isTrusted || !picking() || ours(e) || !pickable(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (e.type === 'click') pick(e.target);
+    if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
   function onKey(e) {
     if (!e.isTrusted || S.mode === 'off') return;
@@ -381,37 +422,43 @@
   function draw() {
     if (!host) return;
     const { pa } = $;
-    const busy = S.streaming || S.pending > 0;
+    const busy = S.streaming;
     let h = '';
     if (S.mode === 'asking') {
-      h = `<form class="ask">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="row">
+      // The field and Go, then every action as a key in one recessed palette: a press draws at once with what is typed.
+      h = `<form class="card">${S.line ? `<div class="line" role="status">${esc(S.line)}</div>` : ''}<div class="top">
         <input class="inp" placeholder="Describe a change" aria-label="Describe a change" autocomplete="off" value="${esc(S.ask ?? '')}">
-        <button class="ib keep" aria-label="Go">${ICON.send}</button></div>
-        <div class="acts">${ACTIONS.map((a) => `<button type="button" class="ib" data-go="${a}">${a[0].toUpperCase()}${a.slice(1)}</button>`).join('')}</div></form>`;
+        <button class="k go" data-a="go" aria-label="Go">${ICON.go}</button></div>
+        <div class="palette" role="group" aria-label="Actions">${ACTIONS.map(([a, label, icon]) =>
+          `<button type="button" class="k tile" data-go="${esc(a)}">${svg(icon)}<span>${esc(label)}</span></button>`).join('')}</div></form>`;
     } else if (S.mode === 'working') {
-      h = `<div class="pill"><span class="txt" role="status">${S.action ? `Making it ${esc(S.action)}` : 'Making your change'}</span><span class="sep"></span><button class="ib q" data-a="stop">Stop</button></div>`;
+      h = `<div class="pill"><span class="txt" role="status">${esc(S.action ? `Making it ${S.action}` : 'Making your change')}</span><button type="button" class="k quiet word" data-a="stop">Stop</button></div>`;
     } else if (S.mode === 'ready') {
-      const seg = ['Original', ...S.versions.map((_, i) => String(i + 1))].map((label, i) => `<button type="button" data-v="${i}" aria-pressed="${S.cur === i}"
-        class="${i && i === S.fresh ? 'in' : ''}" aria-label="${i ? `Version ${i}` : 'Original'}">${label}</button>`).join('');
-      h = `<div class="pill" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span><span class="sep"></span>` : ''}<div class="seg" role="group" aria-label="Versions">${seg}</div><span class="sep"></span>
-        ${S.snap ? `<button type="button" class="ib" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button><span class="sep"></span>` : ''}
-        <button type="button" class="ib q" data-a="discard">Discard</button><button type="button" class="ib keep" data-a="keep" ${S.cur ? '' : 'disabled'}>Keep</button></div>`;
+      const strip = ['Original', ...S.versions.map((_, i) => String(i + 1))].map((label, i) => `<button type="button" class="k" data-v="${i}"
+        aria-pressed="${S.cur === i}" aria-label="${esc(i ? `Version ${i}` : 'Original')}">${esc(label)}</button>`).join('');
+      h = `<div class="pill" aria-busy="${busy}">${S.line ? `<span class="txt" role="status">${esc(S.line)}</span>` : ''}
+        <div class="strip" role="group" aria-label="Versions">${strip}</div>
+        ${S.snap ? `<button type="button" class="k key" data-a="cmp" aria-pressed="${S.cmp}" aria-label="Compare">${ICON.cmp}<span class="label">Compare</span></button>` : ''}
+        <button type="button" class="k keep" data-a="keep" ${S.cur ? '' : 'disabled'}>${ICON.check}Keep</button>
+        <button type="button" class="k quiet" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
     } else if (S.mode === 'kept') {
-      h = `<div class="pill" role="status"><span class="gold">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
+      h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     }
-    // Only a new mode or new versions redraw the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}`;
+    // Only a new mode or new versions refresh the pill: typing and focus stay where they are.
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
       pa.innerHTML = h;
-      pa.hidden = !h;
+      pa.hidden = !h || Boolean(LP);
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
     }
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
+    $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
     place();
+    if (LP) report();
   }
 
   const px = (n) => `${Math.round(n)}px`;
@@ -430,38 +477,54 @@
     const r = anchor?.getBoundingClientRect();
     // The light travels the outline while drawing; the outline itself steps aside for it and for Compare.
     ring.hidden = !r || S.cmp || !run.hasAttribute('hidden');
-    ring.classList.toggle('hover', picking());
     tag.hidden = !r || S.cmp;
     if (r) {
-      box(ring, r.left - 6, r.top - 6, r.width + 12, r.height + 12);
+      // The picked ring: 2px of ink just outside the element, with a paper halo so it reads on any page.
+      const w = r.width + 4, h = r.height + 4;
+      box(ring, r.left - 2, r.top - 2, w, h);
       tag.textContent = picking() ? labelOf(anchor) : S.pick?.label ?? '';
-      // Inside the outline's top-left corner, so it covers only the element it names.
-      box(tag, Math.max(r.left, 8), Math.min(Math.max(r.top, 8), r.bottom - tag.offsetHeight));
-      const w = r.width + 12, h = r.height + 12;
-      box(run, r.left - 6, r.top - 6, w, h);
+      box(run, r.left - 2, r.top - 2, w, h);
       run.setAttribute('width', w); run.setAttribute('height', h);
       for (const rect of run.querySelectorAll('rect')) {
-        rect.setAttribute('x', 1.5); rect.setAttribute('y', 1.5); rect.setAttribute('width', Math.max(0, w - 3)); rect.setAttribute('height', Math.max(0, h - 3));
+        rect.setAttribute('x', 1); rect.setAttribute('y', 1); rect.setAttribute('width', Math.max(0, w - 2)); rect.setAttribute('height', Math.max(0, h - 2));
       }
     }
     const p = pinned?.getBoundingClientRect();
     if (p && !pa.hidden) {
-      const pw = pa.offsetWidth, ph = pa.offsetHeight;
-      box(pa, Math.max(16, Math.min(innerWidth - pw - 16, p.left + p.width / 2 - pw / 2)), Math.max(16, Math.min(innerHeight - ph - 16, p.bottom + 16)));
+      // As the skill's bar: 8px under the element, else 8px over it, else held at the bottom of the window.
+      const pw = pa.offsetWidth, ph = pa.offsetHeight, gap = 8;
+      // Whichever side it takes, it stays inside the window: an element scrolled out of view never takes the bar with it.
+      const side = p.bottom + gap + ph <= innerHeight - gap ? p.bottom + gap : p.top - gap - ph >= gap ? p.top - gap - ph : innerHeight - ph - gap;
+      const top = Math.max(gap, Math.min(innerHeight - ph - gap, side));
+      box(pa, Math.max(gap, Math.min(innerWidth - pw - gap, p.left + p.width / 2 - pw / 2)), top);
     }
-    // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill.
+    if (r) {
+      // Just above the outline's top-left corner, so it covers nothing; inside the corner when the window's top or the
+      // bar is in the way.
+      const left = Math.max(r.left - 2, 4), th = tag.offsetHeight, tw = tag.offsetWidth, above = r.top - 6 - th;
+      const bar = pa.hidden ? null : pa.getBoundingClientRect();
+      const blocked = bar && bar.bottom > above && bar.top < above + th && bar.right > left && bar.left < left + tw;
+      box(tag, left, above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
+    }
+    // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill. The picture
+    // stays inside the version's box: a version shorter or narrower than the original never has it hanging past its edge.
+    // A taller version gets the original's side filled to its full height with paper, so none of the version shows
+    // through where the original had nothing.
     const comparing = S.cmp && S.cur > 0 && S.snap && r;
     was.hidden = cmpH.hidden = cmpO.hidden = cmpL.hidden = !comparing;
     if (comparing) {
       const s = S.snap;
       const x = r.left + S.cx * r.width;
-      box(was, r.left + s.dx, r.top + s.dy, s.w, s.h);
-      was.style.backgroundImage = `url("${s.url}")`;
-      was.style.backgroundSize = `${s.vw}px ${s.vh}px`;
-      was.style.backgroundPosition = `${-s.x}px ${-s.y}px`;
-      was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + s.w - x)}px 0 0)`;
+      const ww = Math.max(0, r.width - s.dx), wh = Math.max(0, r.height - s.dy);
+      box(was, r.left + s.dx, r.top + s.dy, ww, wh);
+      // The tab's picture holds the whole page: paper is laid over all of it past the original's own box.
+      const paper = 'linear-gradient(var(--paper), var(--paper))';
+      was.style.backgroundImage = `${paper}, ${paper}, url("${s.url}")`;
+      was.style.backgroundSize = `100% 100%, 100% 100%, ${s.vw}px ${s.vh}px`;
+      was.style.backgroundPosition = `0 ${s.h}px, ${s.w}px 0, ${-s.x}px ${-s.y}px`;
+      was.style.clipPath = `inset(0 ${Math.max(0, r.left + s.dx + ww - x)}px 0 0)`;
       const pillTop = pa.hidden ? Infinity : pa.getBoundingClientRect().top;
-      const bottom = Math.min(r.bottom, innerHeight, pillTop - 8);
+      const bottom = Math.min(r.bottom, innerHeight, pillTop > r.top ? pillTop - 8 : Infinity);
       const top = Math.max(r.top, 0);
       box(cmpH, x, top, 0, Math.max(0, bottom - top));
       box(cmpO, r.left + 12, Math.max(r.top, 0) + 12);
@@ -474,6 +537,241 @@
     loop = requestAnimationFrame(tick);
   }
 
+  /* ------------------------------- Loop (REN-2916) ------------------------------- */
+
+  // Loop's line stands in for the bar only while Loop owns this tab, and only the worker says so (account/live/loop.js).
+  // Until then, and from the moment its lease lapses here (the pill keeps its own clock), none of this runs: the pill
+  // is exactly the pill.
+  let LP = null; // { ownerGen, until, drawId, ids: the designer's versions' ids, by number, last, rev }
+  let selGen = 0;
+  let leaseTimer = 0;
+  const O = () => L.outbound;
+  /** The picked element sits in a password, card or one-time-code field: nothing of it names the secret. */
+  const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) return true; return false; };
+  /**
+   * Every id and class in a secret field the pick touches, read from the page itself (the capture's HTML may be cut
+   * short): the whole field the pick sits in, and every secret field inside the pick. CSS naming them doesn't leave.
+   */
+  const secretNames = () => {
+    const names = new Set();
+    const add = (root) => {
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        if (el.id) names.add(`#${el.id}`);
+        for (const c of el.classList) names.add(`.${c}`);
+      }
+    };
+    let around = null;
+    for (let el = S.el; el; el = el.parentElement) if (O()?.isSecret(el)) around = el;
+    if (around) add(around);
+    for (const el of S.el?.querySelectorAll('*') ?? []) if (O()?.isSecret(el)) add(el);
+    return names;
+  };
+
+  function stateNow() {
+    const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
+    return {
+      selGen, mode: LP?.mode ?? 'pick',
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
+        ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
+      // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
+      viewport: { w: innerWidth, h: innerHeight },
+      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
+      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
+      ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
+    };
+  }
+
+  function report() {
+    const state = stateNow();
+    const key = JSON.stringify(state);
+    if (key === LP.last) return;
+    LP.last = key;
+    LP.rev++;
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, state: { ...state, rev: LP.rev } } }).catch(() => undefined);
+  }
+
+  /** The versions' ids as Loop knows them: the designer's own, or Instant's, named by its draw and number. */
+  const ids = () => (LP?.drewWith === 'instant' ? S.versions.map((_, i) => `instant-${S.draw}-${i + 1}`) : LP?.ids ?? []);
+
+  /** Lets go of the designer's draw: Loop is told, and its versions leave the page. */
+  function dropDraw() {
+    if (!LP) return;
+    if (LP.drawId) chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, cancel: LP.drawId } }).catch(() => undefined);
+    LP.drawId = null;
+    LP.ids = [];
+  }
+
+  function own(ownerGen, ms) {
+    // The same ownership again: only its deadline moves.
+    if (LP?.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
+    // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
+    if (S.mode === 'working' || S.mode === 'ready') {
+      stop();
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+    }
+    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
+    clearInterval(leaseTimer);
+    leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
+    if (S.mode === 'off') start();
+    draw();
+  }
+
+  function unown() {
+    if (!LP) return;
+    clearInterval(leaseTimer);
+    const designer = LP.drawId || LP.ids.length;
+    LP = null;
+    if (port && (S.mode === 'working' || S.streaming)) send({ stop: true });
+    // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
+    // comes back where the person can ask again.
+    if (designer || S.mode === 'working' || S.mode === 'ready') {
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
+      L.render.restore();
+      set(S.el ? 'asking' : 'picking');
+      return;
+    }
+    draw();
+  }
+
+  /** A draw by the person's own designer, for the picked element, with Loop's steer: what leaves is serialized first. */
+  function loopDraw(steer) {
+    if (!S.el || !S.pick) return 'stale';
+    dropDraw();
+    LP.drewWith = 'designer';
+    S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
+    L.render.restore();
+    set('working');
+    const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
+    const at = S.draw;
+    const gen = LP.ownerGen;
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: gen, draw: { element, steer } } }).then((r) => {
+      if (!LP || LP.ownerGen !== gen || S.draw !== at) return;
+      if (r?.ok) { LP.drawId = r.drawId; draw(); } else fail('failed');
+    }, () => { if (LP && S.draw === at) fail('failed'); });
+    return 'done';
+  }
+
+  /** The designer's versions, rendered as data through the sanitizer and wrapper, as Instant's are. */
+  function loopVersions({ drawId, variants }) {
+    if (drawId !== LP.drawId || S.mode !== 'working') return;
+    const sorted = [...variants].sort((a, b) => a.n - b.n);
+    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
+    LP.ids = sorted.map((v) => v.id);
+    S.streaming = false;
+    S.mode = 'ready'; S.cur = 1;
+    showCurrent();
+    draw();
+  }
+
+  /** The destination's answer to a removal: refused, the element stays as it was; else it collapses, and the line says where it went. */
+  function removed(outcome, atGen) {
+    // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
+    if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
+    LP.removing = false;
+    if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
+    draw();
+  }
+
+  /** A command from Loop's line, run only for the selection it was sent for. */
+  function loopCmd(cmd, atGen) {
+    if (atGen !== selGen) return { outcome: 'stale' };
+    if (cmd.kind === 'mode') {
+      // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
+      if (S.mode === 'working' || S.mode === 'ready') stop();
+      selGen++;
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false;
+      S.el = null; S.pick = null; S.line = '';
+      set('picking');
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'engine') { LP.engine = cmd.engine; draw(); return { outcome: 'done' }; }
+    if (cmd.kind === 'place') {
+      if (LP.mode !== 'insert' || !S.el) return { outcome: 'stale' };
+      LP.place = cmd.place;
+      if (S.cur) showCurrent();
+      draw();
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'remove') {
+      if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
+      // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
+      const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+      LP.removing = selGen;
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+    }
+    if (cmd.kind === 'steer' && LP.engine === 'instant') {
+      if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
+      LP.drewWith = 'instant';
+      void go(null, String(cmd.text).trim());
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'steer') return { outcome: loopDraw(cmd.text) };
+    if (cmd.kind === 'letGo') {
+      dropDraw();
+      if (port) send({ stop: true });
+      S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
+      L.render.restore();
+      set('picking');
+      return { outcome: 'done' };
+    }
+    const original = cmd.variantId === 'original' || cmd.variantId === '';
+    const at = original ? 0 : ids().indexOf(cmd.variantId) + 1;
+    if (!original && at === 0) return { outcome: 'stale' };
+    if (cmd.kind === 'version') {
+      S.cur = at;
+      if (at) showCurrent(); else L.render.restore();
+      draw();
+      return { outcome: 'done' };
+    }
+    if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
+      // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
+      if (!at || S.mode !== 'ready') return { outcome: 'stale' };
+      S.cur = at; showCurrent();
+      const v = S.versions[at - 1];
+      const out = O().element(v.html, v.css, { secret: inSecret(), hidden: secretNames() });
+      S.line = 'Sent to your agent';
+      draw();
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+    }
+    if (cmd.kind === 'keep') {
+      // Only the draw the worker approved: a newer draw since is another Keep.
+      if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
+      S.cur = at; showCurrent();
+      // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
+      S.line = 'Sent to your agent';
+      draw();
+      return { outcome: 'done', drawId: LP.drawId };
+    }
+    return { outcome: 'refused' };
+  }
+
+  // Only the worker reaches this listener (a page can't send to an extension's content world).
+  globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
+    const m = message?.liveLoop;
+    if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
+    // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
+    if (m.report) { reply({ state: stateNow() }); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
+    // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
+    if (LP && Date.now() > LP.until) unown();
+    if (m.own === false) { if (LP?.ownerGen === m.ownerGen) unown(); reply({ ok: true }); return false; }
+    if (!LP || m.ownerGen !== LP.ownerGen) { reply({ ok: false, outcome: 'refused' }); return false; }
+    if (m.renew) { LP.until = Date.now() + m.until; reply({ ok: true }); return false; }
+    if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
+    else if (m.versions) { loopVersions(m.versions); reply({}); }
+    else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
+    else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
+    else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
+    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your agent didn’t take it' : 'Sent to your agent'; draw(); reply({}); }
+    else reply({});
+    return false;
+  });
+
   /* ------------------------------- mount and close ------------------------------- */
 
   function mount() {
@@ -484,7 +782,7 @@
     root.innerHTML = `<style>${CSS}</style><div class="ui">
       <div class="was" hidden></div>
       <div class="ring" hidden></div>
-      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="12"/><rect class="l" rx="12" pathLength="100"/></svg>
+      <svg class="run" hidden aria-hidden="true"><rect class="b" rx="4"/><rect class="l" rx="4" pathLength="100"/></svg>
       <div class="cmp-h" hidden><span class="grip">${ICON.grip}</span></div>
       <span class="cmp-l o" hidden>Original</span><span class="cmp-l v" hidden></span>
       <div class="tag" hidden></div>
@@ -521,7 +819,14 @@
   }
 
   function close() {
-    if (S.streaming || S.pending) send({ stop: true });
+    if (LP) {
+      // Loop's ownership ends with the pill: the worker hears it, and the designer's draw is cancelled.
+      dropDraw();
+      chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, closed: true } }).catch(() => undefined);
+      clearInterval(leaseTimer);
+      LP = null;
+    }
+    if (S.streaming) send({ stop: true });
     L.render.restore();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
@@ -531,7 +836,7 @@
     host = null;
     port?.disconnect();
     port = null;
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, pending: 0, line: '', snap: null, draw: S.draw + 1 });
+    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1 });
   }
 
   function start() {

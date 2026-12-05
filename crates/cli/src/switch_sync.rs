@@ -1,14 +1,9 @@
-//! The switch sync (REN-2056): personal switches set on the repo settings page reach
-//! this machine's user-level rule files, and a switch changed here (`loop connect`)
-//! reaches the page. It runs detached from `context`, never on its path, at most once
-//! a minute. Three-way: the set last synced is the base; a set the page changed wins
-//! and is written, else a set changed in a file is sent; a person the page has no set
-//! for is seeded from the files.
+//! Personal switches flow from the How we build page to agents, never back.
 use crate::agent_block;
 use impeccable_account::config::Account;
 use impeccable_common::Io;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const VERB: &str = "switches-refresh";
 const EVERY_SECS: u64 = 60;
@@ -38,53 +33,6 @@ pub fn schedule(io: &Io) {
         crate::setup_report::spawn_refresh(io, VERB);
     }
 }
-
-/// Every agent's user-level rule file on this machine (`agent_block::user_rule_files`).
-pub(crate) fn rule_files(io: &Io) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = agent_block::user_rule_files(io).into_iter().map(|(_, file)| file).collect();
-    files.extend(agent_block::cursor_personal_file(io));
-    files
-}
-
-/// What the worker does, decided from the page's set, the base and each file's set.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// The page has no set yet: send the files' (when any is on).
-    Seed(Vec<String>),
-    /// The page changed: write its set into every file.
-    Write(Vec<String>),
-    /// A file changed: send its set.
-    Push(Vec<String>),
-    Nothing,
-}
-
-fn sorted(mut v: Vec<String>) -> Vec<String> {
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// `files` holds each file's set, or `None` for a file with no block yet (an agent
-/// installed since the last sync, or a block never written): such a file is never read
-/// as an edit, only brought up to the page's set.
-pub(crate) fn decide(page: Option<&[String]>, base: Option<&[String]>, files: &[Option<Vec<String>>]) -> Step {
-    let base = base.map(|b| sorted(b.to_vec()));
-    let written: Vec<Vec<String>> = files.iter().flatten().map(|f| sorted(f.clone())).collect();
-    let Some(page) = page.map(|p| sorted(p.to_vec())) else {
-        let union = sorted(written.into_iter().flatten().collect());
-        return if union.is_empty() { Step::Nothing } else { Step::Seed(union) };
-    };
-    let behind = !page.is_empty() && files.iter().any(Option::is_none);
-    if base.as_ref() != Some(&page) {
-        return if written.iter().all(|f| *f == page) && !behind { Step::Nothing } else { Step::Write(page) };
-    }
-    match written.into_iter().find(|f| *f != page) {
-        Some(changed) => Step::Push(changed),
-        None if behind => Step::Write(page),
-        None => Step::Nothing,
-    }
-}
-
 
 /// One worker at a time: a lock file in the Impeccable home, stale after two minutes.
 /// `None` when another worker holds it.
@@ -149,177 +97,205 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         }
     };
     // User-level files hold only the person's own set: read with no repository, the team
-    // set is all on, so `me` is their own choices. A team's switches reach agents through
-    // the repository's own AGENTS.md block instead (REN-2056), so refreshes from different
-    // repositories never rewrite these files back and forth.
+    // set is all on, so `me` is their own choices. SessionStart supplies repository
+    // guidance where supported; other agents keep this personal fallback.
     let Some(mut link) = impeccable_account::switches::Link::open(io) else { return "skipped: not signed in" };
     let Some(remote) = link.fetch() else { return "skipped: Impeccable didn't answer" };
-    let cache = read_cache(&account);
-    let base: Option<Vec<String>> = cache
-        .as_ref()
-        .and_then(|c| c["base"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()));
-    let files = rule_files(io);
-    // The files a sync has seen with a block before: in one of them, no block now means
-    // every switch was turned off (loop disconnect, or by hand), not an agent new here.
-    let known: Vec<String> = cache
-        .as_ref()
-        .and_then(|c| c["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
-        .unwrap_or_default();
-    let mut sets = Vec::new();
-    for f in &files {
-        // Only a missing file reads as no switches; one that can't be read stops here.
-        // Cursor's rule is per repository while the set is per person, so an old copy in a
-        // repository last visited long ago must never read as an edit: it is only ever
-        // brought up to the page.
-        if f.ends_with(".cursor/rules/impeccable.mdc") {
-            sets.push(None);
-            continue;
-        }
-        match agent_block::block_in(f) {
-            Ok(Some(ids)) => sets.push(Some(ids.into_iter().map(str::to_string).collect::<Vec<_>>())),
-            Ok(None) if known.contains(&f.display().to_string()) => sets.push(Some(vec![])),
-            Ok(None) => sets.push(None),
-            Err(_) => return "skipped: a rule file can't be read",
+    let page = remote.me.unwrap_or_default();
+    let catalog: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
+    let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
+    let mut changed = false;
+    // An agent connected to Loop on this machine keeps the Loop line whatever the page holds, so a
+    // `loop connect` is never undone in silence by the next refresh (impeccable-lead, REN-2877).
+    // Held through the writes below, so a `loop connect` finishing meanwhile can't be undone by
+    // a connection list read before it.
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return "skipped: loop connect is running" };
+    let loop_agents = loop_connected_agents(io);
+    for (agent, file) in agent_block::user_rule_files(io) {
+        if !link.still_current() { return "skipped: not signed in"; }
+        let harness = rule_file_harness(agent);
+        let root = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let hook = source(io, harness, &root) == Source::Hook;
+        let on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
+        match agent_block::write_switches(&file, &on) {
+            Ok(wrote) => changed |= wrote,
+            Err(_) => return "skipped: a rule file couldn't be written",
         }
     }
-    let catalog: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
-    // Every file gets the set the page now holds, so two files never disagree and push
-    // the page back and forth.
-    let write_all = |on: &[String], link: &impeccable_account::switches::Link| -> bool {
-        if !link.still_current() {
-            return false;
-        }
-        let refs: Vec<&str> = on.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
-        // Cursor's rule is projected on its own below: a repository that can't take it
-        // never holds back the shared base.
-        files
-            .iter()
-            .filter(|f| !f.ends_with(".cursor/rules/impeccable.mdc"))
-            .all(|f| agent_block::write_switches(f, &refs).is_ok())
-    };
-    // What this refresh sent and the service took, if anything: Cursor's rule follows it.
-    let mut pushed: Option<Vec<String>> = None;
-    // The page's set for this person (the service already falls back to the team's,
-    // switch by switch). Until they've set their own, a block this machine already holds
-    // (from `loop connect` or `install`) is sent as their first set instead of overwritten.
-    let holds_block = sets.iter().any(|s| s.as_ref().is_some_and(|v| !v.is_empty()));
-    // Only a block no sync has written yet (no base saved) is migrated; one this sync wrote
-    // from the team's set keeps following the page.
-    let migrate = !remote.me_set && holds_block && base.is_none();
-    let page: Option<Vec<String>> = if migrate { None } else { remote.me.clone() };
-    let mut said = "unchanged";
-    let synced: Option<Vec<String>> = match decide(page.as_deref(), base.as_deref(), &sets) {
-        Step::Seed(on) | Step::Push(on) => {
-            let first = !remote.me_set;
-            let refs: Vec<&str> = on.iter().map(String::as_str).collect();
-            let sent = link.push(&catalog, &refs, first);
-            if sent.is_some() {
-                pushed = Some(on.clone());
-                said = "synced";
-            }
-            match sent {
-                Some(_) if write_all(&on, &link) => Some(on),
-                Some(_) => {
-                    said = "skipped: a rule file couldn't be written";
-                    Some(on)
-                }
-                // Not sent: the base stays, so the next refresh still sees the change.
-                None => {
-                    said = "skipped: Impeccable didn't take the change";
-                    base.clone()
-                }
-            }
-        }
-        Step::Write(on) => {
-            if write_all(&on, &link) {
-                said = "synced";
-                Some(on)
-            } else {
-                said = "skipped: a rule file couldn't be written";
-                base.clone()
-            }
-        }
-        Step::Nothing => {
-            // Aliases can leave the IDs unchanged while the catalog wording is old.
-            // Refresh each existing block from its own set; no switch change is sent.
-            if !link.still_current() { return "skipped: not signed in"; }
-            for (file, set) in files.iter().zip(&sets) {
-                if set.is_none() || file.ends_with(".cursor/rules/impeccable.mdc") { continue; }
-                match agent_block::canonicalize(file) {
-                    Ok(true) => said = "synced",
-                    Ok(false) => {},
-                    Err(_) => return "skipped: a rule file couldn't be written",
-                }
-            }
-            page.clone().or(base.clone())
-        },
-    };
-    // Cursor's rule in this repository ends at the set this refresh settled on (what it
-    // just sent, or the page's), whatever the step; a repository that can't take it is
-    // skipped without touching the shared state.
-    // The retry base is never Cursor's target: a set just sent, else the page's.
-    let settled = pushed.or_else(|| page.clone());
-    if let (Some(set), Some(cursor)) = (settled, agent_block::cursor_personal_file(io)) {
+    if let Some(cursor) = agent_block::cursor_personal_file(io) {
         if link.still_current() {
-            let refs: Vec<&str> = set.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
             let _ = agent_block::write_cursor(&cursor, &refs);
         }
     }
-    let mut next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
-    if let Some(set) = synced {
-        next["base"] = json!(sorted(set));
+    let next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
+    let _ = impeccable_account::store::write_private(&cache_path(&account), next.to_string().as_bytes());
+    if changed { "synced" } else { "unchanged" }
+}
+
+/// How a harness receives its How we build lines: exactly one of these, never both
+/// (Paul, #1862: "only do one").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// Our SessionStart hook prints them at the start of each session; its rule file holds no block.
+    Hook,
+    /// The block in its user-level rule file; the hook prints nothing.
+    Block,
+}
+
+/// The one decision both writers read: the refresh and `loop connect` (the block), and the
+/// session hook (`agent_lines::for_session`). `root` is the harness's config folder
+/// (`~/.claude` or `$CLAUDE_CONFIG_DIR` for Claude Code).
+///
+/// Only Claude Code has a SessionStart hook of ours today, so every other harness is `Block`.
+/// Claude Code is `Hook` only while its user-level hook is in place and will run: a hook in one
+/// project is not enough, since the block can only go user-wide. Not while hooks are switched
+/// off, and not while opencode reads `~/.claude/CLAUDE.md` as its fallback (it does when its own
+/// global AGENTS.md is missing), since dropping the block there would leave opencode with none.
+pub(crate) fn source(io: &Io, harness: &str, root: &std::path::Path) -> Source {
+    if harness == "claude" && claude_user_hook_runs(io, root) { Source::Hook } else { Source::Block }
+}
+
+/// Claude Code's config folder for this process: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub(crate) fn claude_root(io: &Io) -> Option<PathBuf> {
+    match io.env.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(io.cwd.join(dir)),
+        None => io.home().map(|h| h.join(".claude")),
     }
-    // Remember every file that holds a block now, and keep the ones known before while
-    // their agent's folder still exists (another CLAUDE_CONFIG_DIR profile included): an
-    // agent removed and installed again later starts fresh, with the saved set.
-    // opencode is reached only through a file the person made, so its path goes with
-    // the file; every other agent's goes with its folder.
-    let mut seen: Vec<String> = known
-        .into_iter()
-        .filter(|k| {
-            let path = Path::new(k);
-            if path.parent().is_some_and(|p| p.ends_with("opencode")) {
-                path.is_file()
-            } else {
-                path.parent().is_some_and(Path::is_dir)
-            }
-        })
-        .collect();
-    for f in &files {
-        let key = f.display().to_string();
-        if !seen.contains(&key) && agent_block::block_in(f).is_ok_and(|b| b.is_some()) {
-            seen.push(key);
+}
+
+fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {
+    use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
+    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
+    if let Some(home) = io.home() {
+        let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config")).join("opencode");
+        let falls_back = opencode.is_dir() && !opencode.join("AGENTS.md").exists();
+        if falls_back && same_dir(root, &home.join(".claude")) { return false; }
+    }
+    let settings = root.join("settings.json");
+    let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
+    manifest_is_wired(&settings.to_string_lossy(), &(target.manifest)()) && user_launcher_exists(&settings)
+}
+
+/// A command's first quoted word, unquoted: `'…'` with the shell's `'\''` for an apostrophe
+/// inside (how `hooks on` quotes a path like /Users/O'Brien), or `"…"` (Windows' Git Bash form).
+fn first_quoted(command: &str) -> Option<String> {
+    let start = command.find(['\'', '"'])?;
+    let quote = command[start..].chars().next()?;
+    let mut rest = &command[start + 1..];
+    let mut out = String::new();
+    loop {
+        let end = rest.find(quote)?;
+        out.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        match rest.strip_prefix("\\''") {
+            Some(more) if quote == '\'' => { out.push('\''); rest = more; }
+            _ => return Some(out),
         }
     }
-    next["files"] = json!(seen);
-    let _ = impeccable_account::store::write_private(&cache_path(&account), next.to_string().as_bytes());
-    said
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(a) == canon(b)
+}
+
+/// The user-level hook is guarded on its launcher (`[ ! -f <launcher> ] || <launcher> hook`), so
+/// it runs only while that file is there. A project-relative command (`${CLAUDE_PROJECT_DIR}`)
+/// runs only in projects that have the skill, which is not every session.
+fn user_launcher_exists(settings: &std::path::Path) -> bool {
+    let Some(v) = std::fs::read_to_string(settings).ok().and_then(|s| impeccable_context::hook_markers::parse_manifest_jsonc(&s)).map(|(v, _)| v) else { return false };
+    let commands = v["hooks"]["SessionStart"].as_array().into_iter().flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .filter_map(|h| h["command"].as_str());
+    for command in commands {
+        if command.contains("CLAUDE_PROJECT_DIR") { continue; }
+        if first_quoted(command).is_some_and(|p| std::path::Path::new(&p).is_file()) { return true; }
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn v(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|s| s.to_string()).collect()
-    }
-
+    // Catches (#1862 review): a home with an apostrophe (/Users/O'Brien) read as /Users/O, so a
+    // working user-level hook counted as missing.
     #[test]
-    fn the_page_wins_a_file_change_is_sent_and_an_unset_page_is_seeded() {
-        // Catches (REN-2056): a sync that wipes a machine's Loop and taste lines the first
-        // time it runs, or undoes the page's change with a stale file, or the reverse.
-        assert_eq!(decide(None, None, &[Some(v(&["taste", "loop"])), None]), Step::Seed(v(&["loop", "taste"])));
-        assert_eq!(decide(None, None, &[None]), Step::Nothing);
-        let base = v(&["loop"]);
-        assert_eq!(decide(Some(&v(&["loop", "a11y"])), Some(&base), &[Some(v(&["loop"]))]), Step::Write(v(&["a11y", "loop"])));
-        assert_eq!(decide(Some(&base), Some(&base), &[Some(v(&["loop", "taste"]))]), Step::Push(v(&["loop", "taste"])));
-        assert_eq!(decide(Some(&base), Some(&base), &[Some(v(&["loop"])), Some(v(&["loop"]))]), Step::Nothing);
-        // A first sync on a machine whose files already match the page writes nothing.
-        assert_eq!(decide(Some(&base), None, &[Some(v(&["loop"]))]), Step::Nothing);
-        // Both changed: the page wins.
-        assert_eq!(decide(Some(&v(&["wide"])), Some(&base), &[Some(v(&["taste"]))]), Step::Write(v(&["wide"])));
-        // A file with no block yet is brought up to the page, never sent.
-        assert_eq!(decide(Some(&base), Some(&base), &[Some(v(&["loop"])), None]), Step::Write(v(&["loop"])));
-        assert_eq!(decide(Some(&v(&[])), Some(&v(&[])), &[None]), Step::Nothing);
+    fn the_launcher_path_survives_an_apostrophe() {
+        assert_eq!(super::first_quoted("[ ! -f '/Users/O'\\''Brien/l' ] || '/Users/O'\\''Brien/l' hook").as_deref(), Some("/Users/O'Brien/l"));
+        assert_eq!(super::first_quoted("[ ! -f \"C:/Users/a/l\" ] || \"C:/Users/a/l\" hook").as_deref(), Some("C:/Users/a/l"));
     }
+
+    // Catches (REN-2509, Greptile) Antigravity's Loop line dropped from ~/.gemini/GEMINI.md by the next refresh,
+    // which read that file as Gemini CLI's alone; and (REN-3045) the line kept there for Gemini CLI, which has no Loop.
+    #[test]
+    fn gemini_md_keeps_the_loop_line_while_antigravity_is_connected() {
+        let connected = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(super::keeps_loop_line("Gemini CLI", &connected(&["antigravity"])));
+        assert!(!super::keeps_loop_line("Gemini CLI", &connected(&["gemini"])));
+        assert!(!super::keeps_loop_line("Gemini CLI", &connected(&["claude", "codex"])));
+        assert!(super::keeps_loop_line("Claude Code", &connected(&["claude"])));
+        assert!(!super::keeps_loop_line("Claude Code", &connected(&["antigravity"])));
+    }
+
+    // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
+    // page's set lacks Loop.
+    #[test]
+    fn a_loop_connected_agent_keeps_the_loop_line_whatever_the_page_holds() {
+        assert_eq!(super::file_set(&["use"], false, true), vec!["use", "loop"]);
+        // Where the hook is the one source, it carries the Loop line instead (Paul, #1862: only do one).
+        assert!(super::file_set(&["use"], true, true).is_empty());
+        assert_eq!(super::file_set(&["use", "loop"], false, true), vec!["use", "loop"]);
+        assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
+        assert!(super::file_set(&["use"], true, false).is_empty());
+    }
+}
+
+/// The harness whose rule file `agent_block::user_rule_files` names `agent`.
+fn rule_file_harness(agent: &str) -> &'static str {
+    match agent {
+        "Claude Code" => "claude",
+        "Codex" => "codex",
+        "GitHub Copilot" => "copilot",
+        "opencode" => "opencode",
+        "Gemini CLI" => "gemini",
+        _ => "",
+    }
+}
+
+/// Whether the rule file listed as `agent` keeps the Loop line because a harness reading it is connected to Loop.
+/// `~/.gemini/GEMINI.md` is Gemini CLI's and Antigravity's both, and only Antigravity connects to Loop: Gemini CLI
+/// gets neither Loop's tools nor its line (REN-3045), so that file keeps the line exactly while Antigravity is
+/// connected (REN-2509).
+fn keeps_loop_line(agent: &str, connected: &[String]) -> bool {
+    let readers: &[&str] = match agent {
+        "Gemini CLI" => &["antigravity"],
+        _ => &[rule_file_harness(agent)],
+    };
+    connected.iter().any(|c| readers.contains(&c.as_str()))
+}
+
+/// What an agent's user-level block holds: nothing where its SessionStart hook tells it instead
+/// (the hook then carries the Loop line too); otherwise the page's set, plus the Loop line whenever
+/// that agent is connected to Loop on this machine.
+pub(crate) fn file_set<'a>(page: &[&'a str], hook: bool, loop_connected: bool) -> Vec<&'a str> {
+    if hook {
+        return Vec::new();
+    }
+    let mut on: Vec<&str> = page.to_vec();
+    if loop_connected && !on.contains(&"loop") {
+        on.push("loop");
+    }
+    on
+}
+
+/// The agents (by harness id) whose Loop connection on this machine is complete (`loop status`'s own test).
+fn loop_connected_agents(io: &Io) -> Vec<String> {
+    let Ok(v) = crate::loop_connect::status(io) else { return Vec::new() };
+    v["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["connected"] == true && a["mcp"] == "registered")
+        .filter_map(|a| a["agent"].as_str().map(str::to_string))
+        .collect()
 }

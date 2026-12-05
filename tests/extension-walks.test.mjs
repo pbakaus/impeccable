@@ -74,7 +74,7 @@ describe('walk hand-off', () => {
   const LOCAL = 'http://api.localhost:8794';
   for (const [label, page, socket, server, unpacked] of [
     ['production', PAGE, block().socket, undefined, true],
-    ['staging', 'https://app.staging.impeccable.style/app/acme/outings/o1', 'wss://staging.impeccable.reviews/api/outings/o1/socket', undefined, true],
+    ['staging', 'https://app.impeccable-staging.style/app/acme/outings/o1', 'wss://impeccable-staging.style/api/outings/o1/socket', undefined, true],
     ['this machine', 'http://app.localhost:8794/app/acme/outings/o1', 'ws://localhost:8794/api/outings/o1/socket', LOCAL, true],
     ['this machine without the app host', 'http://localhost:8794/app/acme/outings/o1', 'ws://localhost:8794/api/outings/o1/socket', LOCAL, true],
     ['this machine on another port than the chosen server', 'http://localhost:9000/app/acme/outings/o1', 'ws://localhost:9000/api/outings/o1/socket', LOCAL, false],
@@ -110,10 +110,10 @@ describe('walk result link', () => {
   for (const [label, link, socket, shown] of [
     ['the app host, production', 'https://app.impeccable.style/app/acme/runs/r1/personas/ines', block().socket, true],
     ['the public host, production', 'https://impeccable.reviews/app/acme/runs/r1/personas/ines', block().socket, true],
-    ['the app host, staging', 'https://app.staging.impeccable.style/app/acme/runs/r1', 'wss://staging.impeccable.reviews/api/outings/o1/socket', true],
+    ['the app host, staging', 'https://app.impeccable-staging.style/app/acme/runs/r1', 'wss://impeccable-staging.style/api/outings/o1/socket', true],
     ['the app host on this machine, same port', 'http://app.localhost:8794/app/acme/runs/r1', 'ws://localhost:8794/api/outings/o1/socket', true],
     ['the app host on this machine, another port', 'http://app.localhost:9000/app/acme/runs/r1', 'ws://localhost:8794/api/outings/o1/socket', false],
-    ['staging, for a production walk', 'https://app.staging.impeccable.style/app/acme/runs/r1', block().socket, false],
+    ['staging, for a production walk', 'https://app.impeccable-staging.style/app/acme/runs/r1', block().socket, false],
     ['another site', 'https://example.com/app/acme/runs/r1', block().socket, false],
     ['plain http on our host', 'http://app.impeccable.style/app/acme/runs/r1', block().socket, false],
   ]) {
@@ -248,9 +248,9 @@ describe('walk guard', () => {
     ['file:///etc/hosts', []],
     // Our own app, API and sign-in pages, even when allowed or on this machine.
     ['https://impeccable.reviews/app', ['https://impeccable.reviews']],
-    ['https://staging.impeccable.reviews/', ['https://staging.impeccable.reviews']],
+    ['https://impeccable-staging.style/', ['https://impeccable-staging.style']],
     ['https://app.impeccable.style/app/acme', ['https://app.impeccable.style']],
-    ['https://api.staging.impeccable.style/mcp', ['https://api.staging.impeccable.style']],
+    ['https://api.impeccable-staging.style/mcp', ['https://api.impeccable-staging.style']],
     ['http://app.localhost:8794/app', []],
     ['http://api.localhost:8794/', []],
     ['http://localhost:8794/app/oauth/authorize?client_id=x', []],

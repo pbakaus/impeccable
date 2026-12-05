@@ -14,6 +14,7 @@ import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, checkIns } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
+import { serveLoop } from './live/loop.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
 /** A development build (shared/build.js): only such a build may sign in to another server. */
@@ -44,7 +45,9 @@ const session = createSession({
 });
 
 const agent = checkIns({ session, chrome, issuer: () => issuer });
-serveLive({ session, chosen, panel: PANEL });
+const live = serveLive({ session, chosen, panel: PANEL });
+// Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound; else nothing changes.
+const loop = serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', start: live.start });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
@@ -78,14 +81,14 @@ async function account() {
   const me = await session.me();
   // `live`: `ready`, or `scope` when a sign-in would add Live's scope; left out when Live is not there.
   const live = me?.pro ? await liveState(session, me).catch(() => null) : null;
-  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(live ? { live } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
+  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...(live ? { live } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
 
 /** The website paired with the account server `at`: a fixed pair, as walks/handoff.js holds it too. */
 function siteOf(at) {
   const url = new URL(at);
   if (url.hostname === 'api.localhost') return `http://localhost${url.port ? `:${url.port}` : ''}`;
-  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.staging.impeccable.style': 'https://staging.impeccable.reviews' }[url.hostname] ?? null;
+  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.impeccable-staging.style': 'https://impeccable-staging.style' }[url.hostname] ?? null;
 }
 /** The socket's origin for a walk the account server `at` starts: its website's, over a socket. */
 const socketOf = (at) => siteOf(at)?.replace(/^http/, 'ws') ?? null;
@@ -226,7 +229,7 @@ async function create({ description, device, disability }) {
  */
 async function personas({ url, app, faceless }) {
   // `url`: the side panel's tab, by its origin alone (the server matches an app by host); `app`: one app's, from Make a persona.
-  // `faceless`: the panel waiting for its own personas' faces, by slug: only theirs are fetched.
+  // `faceless`: the panel waiting for faces (its own personas', or defaults not drawn yet), by slug: only theirs are fetched.
   let origin = null;
   try { origin = /^https?:\/\//.test(url) ? new URL(url).origin : null; } catch { /* no address */ }
   const only = Array.isArray(faceless) ? { faceless: faceless.filter((slug) => typeof slug === 'string').slice(0, 10) } : {};
@@ -247,7 +250,10 @@ const ANSWERS = {
   status,
   // `connected`: the side panel says "You're connected" once, even when the sign-in started in the popup, which the sign-in window closes.
   async 'sign-in'() {
-    const done = await session.signIn();
+    // Any channel to Loop was proved for the account before: it goes, and none opens until this one is settled.
+    const resume = loop?.accountChanging();
+    let done;
+    try { done = await session.signIn(); } finally { resume?.(); }
     if (!done.ok) return { ok: false, why: done.why };
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
@@ -260,12 +266,19 @@ const ANSWERS = {
     await chrome.tabs.create({ url: `${site}/app/-/billing/checkout?start=1`, active: true }).catch(() => undefined);
     return { ok: true };
   },
-  async 'sign-out'() { await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null }); return status(); },
+  async 'sign-out'() {
+    const resume = loop?.accountChanging();
+    try {
+      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
+    } finally { resume?.(); }
+    return status();
+  },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     if (server !== issuer) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+    const resume = loop?.accountChanging();
     issuer = server;
-    await chrome.storage.local.set({ accountServer: server });
+    try { await chrome.storage.local.set({ accountServer: server }); } finally { resume?.(); }
     return status().then(checkedIn);
   },
 };

@@ -25,6 +25,7 @@ extern "C" {
     fn scroll_x() -> f64;
     fn scroll_y() -> f64;
     fn hostname() -> String;
+    fn pathname() -> String;
     fn element_from_point(x: f64, y: f64) -> u32;
     fn elements_from_point(x: f64, y: f64) -> Vec<u32>;
     fn css_escape(s: &str) -> String;
@@ -175,6 +176,9 @@ impl Dom for JsDom {
     }
     fn hostname(&self) -> String {
         hostname()
+    }
+    fn pathname(&self) -> String {
+        pathname()
     }
     fn element_from_point(&self, x: f64, y: f64) -> Option<ElId> {
         opt(element_from_point(x, y))

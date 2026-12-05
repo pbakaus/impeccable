@@ -231,6 +231,10 @@ impl Fake {
     /// An env for one test: a fresh IMPECCABLE_HOME, this service, the file backend.
     pub fn env(&self, name: &str) -> HashMap<String, String> {
         let home = temp_home(name);
+        // Someone who installed the skill already, globally: `login` only signs them in.
+        let skill = home.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
         HashMap::from([
             (
                 "IMPECCABLE_HOME".to_string(),
@@ -242,6 +246,8 @@ impl Fake {
                 "file".to_string(),
             ),
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            // The binary refuses any agent configuration under the real home (its test guard).
+            ("IMPECCABLE_TEST_REAL_HOME".to_string(), std::env::var("HOME").unwrap_or_default()),
             // A loaded Windows runner has taken over git's 2 s to answer (REN-2117).
             (
                 "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
@@ -321,6 +327,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         record.lock().unwrap().setup_landings.push(query.to_string());
     }
     if path == "/cli/v1/agents" {
+        assert_eq!(headers.get("user-agent").map(String::as_str), Some(concat!("impeccable/", env!("CARGO_PKG_VERSION"))));
         record.lock().unwrap().agents_reads.push(query.to_string());
     }
     if path == "/cli/v1/taste" {

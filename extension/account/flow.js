@@ -10,7 +10,7 @@ const OFFERED = ['outings:start', 'personas:create', 'live:generate'];
 /** The account server every build signs in to unless told otherwise. */
 export const PRODUCTION = 'https://api.impeccable.style';
 /** The other servers a build loaded unpacked may sign in to: staging, and this machine's stand-in on any port. */
-const STAGING = 'https://api.staging.impeccable.style';
+export const STAGING = 'https://api.impeccable-staging.style';
 const LOCAL = /^http:\/\/api\.localhost(:\d{1,5})?$/;
 
 /** The part of the server this extension's token is for (RFC 8707), and the doors it talks to. */

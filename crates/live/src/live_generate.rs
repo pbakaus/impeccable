@@ -321,7 +321,7 @@ fn run_boot(args: &[String], original_cwd: &std::path::Path, io: &Io, dev_url_hi
         // caller already narrowed the list.
         if !env.contains_key("IMPECCABLE_DEV_URL_CANDIDATES") {
             let mut list = vec![hint.trim_end_matches('/').to_string() + "/"];
-            list.extend(crate::dev_url::candidates(None));
+            list.extend(crate::dev_url::candidates(None, Some(original_cwd)));
             env.insert("IMPECCABLE_DEV_URL_CANDIDATES".into(), list.join(","));
         }
     }
@@ -529,7 +529,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if let Some(h) = &dev_url_hint {
             candidates.push(h.trim_end_matches('/').to_string() + "/");
         }
-        candidates.extend(crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str)));
+        candidates.extend(crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str), Some(&io.cwd)));
         if let Some(u) = crate::dev_url::probe(&candidates, &token) {
             return (Some(u), true);
         }

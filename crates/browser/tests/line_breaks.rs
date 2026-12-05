@@ -82,6 +82,7 @@ fn the_line_break_rules_read_the_rendered_lines() {
             "flag-inline",
             "flag-centered",
             "flag-right",
+            "flag-long-single-word",
             "flag-pretty-elsewhere",
         ],
         &[
@@ -100,6 +101,8 @@ fn the_line_break_rules_read_the_rendered_lines() {
     );
     let paragraph = stragglers.iter().find(|(_, _, sel, _)| sel.contains("flag-paragraph")).unwrap();
     assert!(paragraph.1.starts_with("\"text.\" alone on the last of 4 lines"), "{paragraph:?}");
+    let stylesheet = stragglers.iter().find(|(_, _, sel, _)| sel.contains("flag-long-single-word")).unwrap();
+    assert!(stylesheet.1.starts_with("\"stylesheet.\" alone on the last of 3 lines"), "{stylesheet:?}");
 
     let headings = findings(&engine, &origin, "unbalanced-heading.html");
     assert_cases(

@@ -10,11 +10,12 @@
 use impeccable_common::Io;
 use std::io::Write;
 
-const HINT: &str = "Optional: npx impeccable login keeps your critiques and audits in your Impeccable account. It's free, and creates the account if you're new.\n";
+const HINT: &str = "Impeccable Pro and Team add Loop, a critique on every pull request, Taste and How we build: npx impeccable login. Without Pro, signing in starts a trial, which asks for a card.\n";
 
 const OFFER: &str =
-    "\nSign in to keep your critiques and audits in your Impeccable account and see this
-repository on your Home. No account yet? Signing in creates one.
+    "\nImpeccable Pro and Team add Loop, a critique on every pull request, Taste and How we
+build, with this repository on your Home. Sign in to use them. Without Pro, signing in
+starts a trial, which asks for a card.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -137,12 +138,13 @@ fn offer_sign_in(
         Some(mut steps) => {
             io.err("\n");
             steps.details(io, &OFFER.trim().lines().map(str::to_string).collect::<Vec<_>>());
-            let options = [("Sign in", Some("opens your browser")), ("Not now", Some("later: npx impeccable login"))];
-            steps.choose(io, "Sign in now?", &options, 0).unwrap_or(1) == 0
+            // Signing in is for Pro and Team (REN-3034), so Enter keeps the free skill as it is.
+            let options = [("Sign in", Some("Pro and Team; opens your browser")), ("Not now", Some("later: npx impeccable login"))];
+            steps.choose(io, "Sign in now?", &options, 1).unwrap_or(1) == 0
         }
         None => {
             io.err(OFFER);
-            ask(io, "Sign in now?")
+            ask_no(io, "Sign in now?")
         }
     };
     if !yes {
@@ -162,16 +164,7 @@ fn offer_sign_in(
     };
     crate::setup_report::schedule(io);
 
-    // The MCP server for each coding agent; an entry already there is kept.
-    let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
-    match connected {
-        Ok(text) => io.err(&text),
-        // No agent on this machine: nothing to rerun, the message says so.
-        Err(e) if no_agent_found(&report) => io.err(&format!("{e}\n")),
-        Err(e) => io.err(&format!(
-            "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
-        )),
-    }
+    add_mcp(io);
     crate::router::scan_after_login(io, engines, rule_pack);
 
     let includes_loop = impeccable_account::setup_status::read_for(io, &account)
@@ -179,7 +172,7 @@ fn offer_sign_in(
         .is_some_and(impeccable_account::setup_status::plan_includes_loop);
     let installed = crate::loop_install::installed_app(io).is_some();
     if loop_offered(cfg!(target_os = "macos"), includes_loop, installed) {
-        io.err("\nImpeccable Loop is a Mac app that keeps every question your agents ask in one place.\n");
+        io.err("\nImpeccable Loop, part of Pro, is a Mac app: every question from your agents that needs you arrives in one calm place.\n");
         if offer(io, "Install Loop?", ("Install Loop", "the Mac app, connected to your agents"), "later: impeccable loop install") {
             crate::loop_install::run(&["install".into(), "--connect".into()], io);
         } else if impeccable_common::steps::Steps::new(io).is_none() {
@@ -206,6 +199,42 @@ fn offer(io: &mut Io, question: &str, yes: (&str, &str), later: &str) -> bool {
 }
 
 /// Whether the MCP step found no coding agent at all, rather than failing on one.
+/// After a sign-in (install's or `login`'s): Impeccable's MCP server for each coding agent
+/// found here. An entry already there is kept, so a second run adds nothing, and the
+/// agent's other servers are never touched. A sign-in to a service other than production
+/// or staging (a local rehearsal) adds none and says nothing: agents never point at it.
+pub(crate) fn add_mcp(io: &mut Io) {
+    // The tools serve the account just signed in to, never the one Loop happens to use.
+    let Some(service) = signed_in_service(&io.env) else { return };
+    let before = io.env.insert(ACCOUNT_VAR.into(), service);
+    if crate::loop_connect::known_account(io) {
+        connect_mcp_and_say(io);
+    }
+    match before {
+        Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),
+        None => io.env.remove(ACCOUNT_VAR),
+    };
+}
+
+const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
+
+/// The service a sign-in from this environment goes to: `IMPECCABLE_ACCOUNT_URL`, else production.
+fn signed_in_service(env: &std::collections::HashMap<String, String>) -> Option<String> {
+    impeccable_account::config::Account::from_env(env).ok().map(|a| a.issuer)
+}
+
+fn connect_mcp_and_say(io: &mut Io) {
+    let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
+    match connected {
+        Ok(text) => io.err(&text),
+        // No agent on this machine: nothing to rerun, the message says so.
+        Err(e) if no_agent_found(&report) => io.err(&format!("{e}\n")),
+        Err(e) => io.err(&format!(
+            "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
+        )),
+    }
+}
+
 fn no_agent_found(report: &serde_json::Value) -> bool {
     report["agents"]
         .as_array()
@@ -217,6 +246,19 @@ fn no_agent_found(report: &serde_json::Value) -> bool {
 /// answer it: a yes here signs in or installs an app.
 fn ask(io: &mut Io, question: &str) -> bool {
     answer(io, question) == Some(true)
+}
+
+/// A question whose Enter means no: `[y/N]`, yes only when typed.
+fn ask_no(io: &mut Io, question: &str) -> bool {
+    #[cfg(unix)]
+    // SAFETY: tcflush on stdin's descriptor only discards unread terminal input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    io.err(&format!("{question} [y/N] "));
+    let _ = io.stderr.flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok_and(|_| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 /// The `[Y/n]` answer: `Some(true)` for Enter or yes, `Some(false)` for no, `None` for
@@ -243,6 +285,17 @@ fn answer(io: &mut Io, question: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches (REN-3034, Paul): signing in read as free, or as unlocking Pro features. There is no
+    // free account: signing in is for Pro and Team, and without Pro it starts a card trial.
+    #[test]
+    fn the_sign_in_offer_is_for_pro_and_team_and_never_free() {
+        for text in [HINT, OFFER] {
+            let flat = text.replace('\n', " ");
+            assert!(flat.contains("Pro and Team") && flat.contains("asks for a card"), "{text}");
+            assert!(!flat.to_lowercase().contains("free"), "{text}");
+        }
+    }
 
     // Catches the question reaching an install nobody is at, or one that already
     // decided, and an answer that is not recorded or that install would ask again.
@@ -328,6 +381,19 @@ mod tests {
                 "{flags:?} {terminal} {ci}"
             );
         }
+    }
+
+    // Catches (#1859 review): login signing in to production while the tools it adds
+    // follow the staging service Loop uses.
+    #[test]
+    fn the_tools_serve_the_service_signed_in_to() {
+        let env = |url: Option<&str>| {
+            let mut e: std::collections::HashMap<String, String> = [("HOME".to_string(), "/tmp/h".to_string())].into();
+            if let Some(u) = url { e.insert(ACCOUNT_VAR.into(), u.into()); }
+            e
+        };
+        assert_eq!(signed_in_service(&env(None)).as_deref(), Some(impeccable_account::config::DEFAULT_ACCOUNT_URL));
+        assert_eq!(signed_in_service(&env(Some("https://api.impeccable-staging.style"))).as_deref(), Some("https://api.impeccable-staging.style"));
     }
 
     // Catches the MCP step's rerun hint shown when there is no agent to connect.

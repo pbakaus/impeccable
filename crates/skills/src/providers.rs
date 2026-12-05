@@ -81,6 +81,12 @@ pub const PROVIDER_INPUT_ORDER: &[&str] = &[
 ];
 
 pub const DEFAULT_TARGETS: &[&str] = &[".claude", ".agents"];
+
+/// Every harness the skill installs into, as (provider dir, label, input name): the `PROVIDER_DISPLAY` rows, then
+/// the harnesses that read another provider's dir. For `impeccable harnesses --catalog` (REN-3043).
+pub fn skill_harnesses() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    PROVIDER_DISPLAY.iter().copied().chain(SHARED_DIR_HARNESSES.iter().map(|(input, label, dir)| (*dir, *label, *input)))
+}
 const IGNORED_SKILL_DIR_NAMES: &[&str] = &["codex-primary-runtime"];
 
 /// JS: opencodeGlobalConfigDir(home)
@@ -502,7 +508,7 @@ impl Sys {
                 return if project_providers.is_empty() {
                     None
                 } else {
-                    Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "this project" })
+                    Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "project" })
                 };
             }
             None => {}
@@ -511,7 +517,7 @@ impl Sys {
             return Some(UpdateTarget::Ambiguous { project_providers, user_providers });
         }
         if !project_providers.is_empty() {
-            return Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "this project" });
+            return Some(UpdateTarget::Resolved { root: project_root.to_string(), scope: Some(Scope::Project), agent_scope: Some(Scope::Project), providers: project_providers, scope_label: "project" });
         }
         if !user_providers.is_empty() {
             return Some(UpdateTarget::Resolved { root: home, scope: Some(Scope::User), agent_scope: Some(Scope::User), providers: user_providers, scope_label: "user level" });

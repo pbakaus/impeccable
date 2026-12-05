@@ -95,7 +95,7 @@ pub fn failed(io: &mut Io, what: &str, quiet: bool) {
 
 /// One plain line for an upload that didn't land: what, why in the person's words, and the one step.
 pub fn failed_upload(io: &mut Io, what: &str, error: &crate::http::ApiError, quiet: bool) {
-    if quiet { return; }
+    if quiet || error.not_entitled() { return; }
     use crate::http::ApiError::{Network, Status};
     let (why, step) = match error {
         Network(_) => ("Impeccable couldn't be reached", "Run it again to save it."),

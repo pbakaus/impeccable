@@ -46,10 +46,9 @@ Options:
   --changed[=<ref>]   Scan the UI files git reports as changed under the
                       current directory: modified or staged tracked files
                       and untracked files git does not ignore. With a ref
-                      (--changed=origin/main, or --changed origin/main),
-                      scan files changed since that ref's merge base with
-                      HEAD, including commits on this branch. Takes no
-                      targets
+                      (--changed=origin/main), scan files changed since
+                      that ref's merge base with HEAD, including commits
+                      on this branch. Takes no targets
   --quiet             In text mode, only print the final findings count
   --github            Write GitHub Actions annotations for each
                       finding. Not with --json, --sarif or --list-rules
@@ -89,6 +88,11 @@ Options:
   --kept              Compare each local .html file with its --before
                       inventory: exit 1 when wiring went missing, 2 when
                       a file has no inventory. New items are listed
+  --fix               Show a unified diff of deterministic fixes for reported
+                      findings without modifying files (local paths only)
+  --write             With --fix: apply the fixes to disk in place
+  --rule <id>         With --fix: restrict fixes to one or more rule ids
+                      (repeatable or comma-separated)
   --help              Show this help message
 
 Advisory findings:
@@ -103,6 +107,8 @@ Output streams:
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
   --list-rules writes the catalog to stdout (no scan).
+  --fix writes unified diffs (or JSON with --json) to stdout and the fix
+  summary to stderr.
 
 Exit status:
   0  Scan completed with no primary findings (advisories may still be listed)
@@ -115,6 +121,13 @@ Exit status:
   --kept: 0 wiring kept, 1 a wiring item is missing, 2 a file could not be
   compared (no --before inventory); 2 takes precedence. --before: 0 saved,
   1 a file could not be recorded.
+  --fix: 0 completed, 1 invalid arguments or target could not be read/written.
+
+Fix mode:
+  --fix rewrites only findings detect itself reports, on the same paths and
+  with the same config, scope, and inline ignores. Default rules:
+  codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
+  radial-halo, radial-spotlight-glow.
 
 Project config:
   Respects .impeccable/config.json and .impeccable/config.local.json detector
@@ -156,6 +169,9 @@ Examples:
   impeccable detect --no-config src/
   impeccable detect --before index.html
   impeccable detect --kept index.html
+  impeccable detect --fix src/
+  impeccable detect --fix --write src/
+  impeccable detect --fix --rule codex-grid-background src/
 ";
 
 /// Remove every `--name <value>` / `--name=<value>` from `args`. `None` when
@@ -184,15 +200,14 @@ fn take_value_flag(args: &mut Vec<String>, name: &str) -> Option<Option<String>>
     found
 }
 
-/// `--changed` / `--changed=<ref>` / `--changed <ref>`. `None` when the flag
-/// is absent, `Some(None)` for a bare `--changed`, `Some(Some(ref))` when a
-/// base was given. The flag and its ref are removed so a ref is never a
-/// target. A following argument is a ref only when it does not start with
-/// `--` and resolves to a commit, so `--changed src` still treats `src` as
-/// a target. An empty ref (`--changed=` or `--changed ""`, an unset
-/// `$BASE_REF`) is kept as `Some(Some(""))` so the caller can reject it
-/// instead of quietly scanning only the work tree. The last occurrence wins.
-fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>> {
+/// `--changed` / `--changed=<ref>`. `None` when the flag is absent,
+/// `Some(None)` for a bare `--changed`, `Some(Some(ref))` when a base was
+/// given. Only `--changed=<ref>` takes a ref; a bare `--changed` leaves
+/// any following positional argument as a target. An empty ref
+/// (`--changed=`, an unset `$BASE_REF`) is kept as `Some(Some(""))` so
+/// the caller can reject it instead of quietly scanning only the work
+/// tree. The last occurrence wins.
+fn take_changed_flag(args: &mut Vec<String>) -> Option<Option<String>> {
     let mut found: Option<Option<String>> = None;
     let mut i = 0;
     while i < args.len() {
@@ -206,15 +221,7 @@ fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>
             continue;
         }
         args.remove(i);
-        match args.get(i).map(String::as_str) {
-            Some(v)
-                if v.is_empty()
-                    || (!v.starts_with("--") && crate::changed::resolves_to_commit(cwd, v)) =>
-            {
-                found = Some(Some(args.remove(i)));
-            }
-            _ => found = Some(None),
-        }
+        found = Some(None);
     }
     found
 }
@@ -896,9 +903,7 @@ fn detect_cli(
             std::rc::Rc::new(move |path: &str| should_ignore_detection_file(path, &cwd, &config))
         }),
     };
-    // Stripped before targets are read, so `--changed origin/main` does not
-    // treat the ref as a file argument.
-    let changed_flag = take_changed_flag(&mut args, &cwd);
+    let changed_flag = take_changed_flag(&mut args);
     let changed_mode = changed_flag.is_some();
     let targets: Vec<String> = expand_joined_url_targets(
         args.iter()
@@ -910,6 +915,14 @@ fn detect_cli(
     if help_mode {
         io.out(USAGE);
         return Ok(0);
+    }
+    if has(&args, "--write") {
+        io.err("Error: --write requires --fix\n");
+        return Err(Exit(1));
+    }
+    if args.iter().any(|a| a == "--rule" || a.starts_with("--rule=")) {
+        io.err("Error: --rule requires --fix\n");
+        return Err(Exit(1));
     }
     let before_mode = has(&args, "--before");
     let kept_mode = has(&args, "--kept");

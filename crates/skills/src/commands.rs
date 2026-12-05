@@ -20,7 +20,7 @@ use crate::{Flow, R};
 const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     (
         "install",
-        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --force                Replace an existing installation\n  -h, --help             Show this help message",
+        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --force                Replace an existing installation\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
     ),
     (
         "link",
@@ -28,7 +28,7 @@ const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     ),
     (
         "update",
-        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to update\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --force                Replace installed skill files\n  -h, --help             Show this help message",
+        "Usage: impeccable update [options]\n\nUpdate an existing Impeccable skill installation.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to update\n  --scope=<scope>        Update scope: project or global\n  --project              Update the current project installation\n  --user, --global       Update the user-level installation\n  --no-hooks             Update skills without changing hook manifests\n  --force                Replace installed skill files\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
     ),
     (
         "check",
@@ -67,6 +67,34 @@ fn ctx(io: &Io) -> (Sys, Prompt) {
     let sys = Sys::new(io.env.clone(), io.cwd.to_string_lossy().into_owned());
     let prompt = Prompt::new(io);
     (sys, prompt)
+}
+
+/// `--channel stable|beta` on install and update: refuses anything else before a
+/// write or a fetch, saves a valid choice in the user config (beside `telemetry`,
+/// under its lock), and makes this run follow it whatever `IMPECCABLE_CHANNEL`
+/// says. No flag changes nothing and prints nothing.
+fn apply_channel_flag(sys: &mut Sys, flags: &[String], io: &mut Io) -> R<()> {
+    use impeccable_context::channel::{save, Channel};
+    let named = flags.iter().any(|f| f == "--channel" || f.starts_with("--channel="));
+    if !named {
+        return Ok(());
+    }
+    let value = get_flag_value(flags, "--channel").unwrap_or("");
+    let Some(channel) = Channel::parse(value) else {
+        let shown = if value.is_empty() { "(none)" } else { value };
+        err(io, &format!("Unknown channel: {shown}. Use --channel stable or --channel beta."));
+        return Err(Flow::Exit(1));
+    };
+    if let Err(e) = save(&sys.env, channel) {
+        err(io, &format!("Could not save the release channel: {e}"));
+        return Err(Flow::Exit(1));
+    }
+    sys.env.insert("IMPECCABLE_CHANNEL".into(), channel.as_str().into());
+    out(io, match channel {
+        Channel::Beta => "Following the beta channel: every release, before it reaches stable. Switch back with --channel stable.",
+        Channel::Stable => "Following the stable channel.",
+    });
+    Ok(())
 }
 
 fn has_flag(flags: &[String], name: &str) -> bool {
@@ -306,12 +334,18 @@ fn prompt_for_providers(prompt: &mut Prompt, io: &mut Io, defaults: &[&Detection
             return Ok(unique_providers(defaults));
         }
         let (providers, invalid) = parse_provider_list(&answer);
+        if !providers.is_empty() && invalid.is_empty() {
+            return Ok(providers);
+        }
+        // No terminal and no more answers (an agent's shell, a script, CI): asking again would loop forever.
+        if prompt.stdin_exhausted() {
+            return Err(Flow::Throw(
+                "No harness chosen and no more input to read. Run npx impeccable install -y, or name them with --providers=claude,codex.".into(),
+            ));
+        }
         if !invalid.is_empty() {
             out(io, &format!("Unknown provider(s): {}", invalid.join(", ")));
             continue;
-        }
-        if !providers.is_empty() {
-            return Ok(providers);
         }
         out(io, "Choose at least one provider.");
     }
@@ -679,8 +713,25 @@ fn link(flags: &[String], io: &mut Io) -> R<()> {
 const EXIT_1: &str = "\u{0}exit1";
 
 /// JS: install(flags)
+/// Whether the skills are in place here, in this project or globally, so `login`
+/// installs first (as `install -y` does) only when they're missing. Decided on a
+/// silent copy of `io`: the plan's notes are install's to print, not login's. A
+/// machine with no agent to install into counts as installed: login still signs in.
+pub fn installed(io: &Io) -> bool {
+    let (mut quiet, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    let (sys, mut prompt) = ctx(&quiet);
+    let project_root = sys.find_project_root();
+    match choose_install_plan(&sys, &mut prompt, &mut quiet, &project_root, &[], true) {
+        // A global install counts as well as the project one `-y` would write.
+        Ok(plan) => sys.is_already_installed(&plan.install_root, Some(plan.scope)).is_some()
+            || sys.is_already_installed(&sys.home, Some(Scope::User)).is_some(),
+        Err(_) => true,
+    }
+}
+
 fn install(flags: &[String], io: &mut Io) -> R<()> {
-    let (sys, mut prompt) = ctx(io);
+    let (mut sys, mut prompt) = ctx(io);
+    apply_channel_flag(&mut sys, flags, io)?;
     let force = has_flag(flags, "--force");
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
     let install_hooks = !has_flag(flags, "--no-hooks");
@@ -960,7 +1011,8 @@ fn global_copy_line(project: bool, provider: &str, global: Option<String>, here:
 
 /// JS: update(flags)
 fn update(flags: &[String], io: &mut Io) -> R<()> {
-    let (sys, mut prompt) = ctx(io);
+    let (mut sys, mut prompt) = ctx(io);
+    apply_channel_flag(&mut sys, flags, io)?;
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
     let force = has_flag(flags, "--force");
     let install_hooks = !has_flag(flags, "--no-hooks");
@@ -1031,7 +1083,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             if pick_user {
                 (home.clone(), Some(Scope::User), Some(Scope::User), user_providers, "user level")
             } else {
-                (project_root.clone(), Some(Scope::Project), Some(Scope::Project), project_providers, "this project")
+                (project_root.clone(), Some(Scope::Project), Some(Scope::Project), project_providers, "project")
             }
         }
     };

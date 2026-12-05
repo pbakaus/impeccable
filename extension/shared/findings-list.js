@@ -73,6 +73,18 @@ globalThis.ImpeccableFindingsList = (() => {
       one.append(elementRow({ ...item, rule: rule.type }, handlers));
       elements.append(one);
     }
+    // What the rule is, on impeccable.style, in a tab of its own.
+    const page = globalThis.ImpeccableReport?.pageFor?.(rule.type);
+    if (page) {
+      const learn = el('a', 'fl-learn', 'What this is');
+      learn.dataset.key = `learn:${rule.type}`;
+      learn.setAttribute('href', page);
+      learn.setAttribute('target', '_blank');
+      learn.setAttribute('rel', 'noopener noreferrer');
+      const row = el('li');
+      row.append(learn);
+      elements.append(row);
+    }
     if (handlers.onMute) {
       const mute = el('button', 'fl-mute', 'Turn this rule off');
       mute.setAttribute('type', 'button');

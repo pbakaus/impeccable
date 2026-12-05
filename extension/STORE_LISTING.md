@@ -21,11 +21,11 @@ Chrome's speech recognition, and takes journeys from staging and this machine.
 Impeccable
 
 ## Short description (132 chars max)
-Detect AI slop and design anti-patterns in any web page. Open DevTools and see what needs fixing.
+The bar for what you ship with AI agents. Find the slop, friction and clutter on any page, and see what to fix.
 
 ## Detailed description
 
-Impeccable detects 62 common UI anti-patterns directly in your browser. Open the Impeccable panel in DevTools on any page and overlays highlight issues, from AI-generated design tells to accessibility and quality problems.
+Impeccable is the bar for what you ship when you build with AI agents. This extension checks any page in your browser against 62 rules for slop, friction and clutter. Open the Impeccable panel in DevTools on any page and overlays highlight each issue, from AI-generated design tells to accessibility and quality problems.
 
 WHAT IT DETECTS
 
@@ -75,15 +75,15 @@ FEATURES
 
 JOURNEYS
 
-Journeys are started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
+Journeys are part of Impeccable Pro, started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
 
-The same 62 rules power the Impeccable CLI and the live design mode, built from one open-source rule engine.
+The same 62 rules power the free Impeccable skill and CLI, built from one open-source rule engine.
 
 Open source at https://github.com/pbakaus/impeccable
 
 ## What's new (version notes for 1.4.0)
 
-The detector now runs as WebAssembly in an extension offscreen document. The page is snapshotted and the rules evaluate that snapshot, so a site's Content Security Policy no longer decides whether the detector runs. Same rules as the Impeccable CLI and live mode, built from the same source, now 61 of them. New "offscreen" permission for exactly that; nothing about what the extension can see has changed.
+The detector now runs as WebAssembly in an extension offscreen document. The page is snapshotted and the rules evaluate that snapshot, so a site's Content Security Policy no longer decides whether the detector runs. Same rules as the Impeccable CLI, built from the same source. New "offscreen" permission for exactly that; nothing about what the extension can see has changed.
 
 ## Category
 Developer Tools
@@ -95,7 +95,7 @@ English
 https://impeccable.style/privacy
 
 ## Single purpose description
-Check and test your site's design: find design problems on any page, and watch personas try your site.
+Check and test your site's design: find design problems on any page, and, with Impeccable Pro, watch personas try your site.
 
 ## Permission justifications (Privacy practices tab)
 

@@ -183,7 +183,7 @@ fn project_root(snapshot: &SavedReport) -> Option<&std::path::Path> {
 /// Signed out: at most once a day per project, so a run of critiques costs the
 /// customer's agent one line, not one per report.
 fn signed_out_nudge(account: &Account, root: Option<&std::path::Path>, report: Report) -> Option<String> {
-    daily_nudge(account, root, "sign-in", format!("Keep this {}'s history: npx impeccable login\n", report.noun()))
+    daily_nudge(account, root, "sign-in", format!("With Impeccable Pro, keep this {}'s history: npx impeccable login\n", report.noun()))
 }
 
 fn daily_nudge(account: &Account, root: Option<&std::path::Path>, kind: &str, line: String) -> Option<String> {
@@ -279,8 +279,11 @@ pub(crate) fn send(
     body: Value,
     quiet: bool,
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
+    // Two seconds, which also holds the repo's git questions; a test that lifts
+    // their deadline on a loaded runner lifts this with it, as design.rs does (REN-2190).
+    let budget = crate::health::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
     let left = || {
-        Duration::from_secs(2)
+        budget
             .checked_sub(started.elapsed())
             .filter(|d| !d.is_zero())
     };
@@ -317,7 +320,7 @@ pub(crate) fn send(
         return Err(missing_scope(io));
     }
     let session = if session.existing_access_token().is_none() {
-        match crate::session::renew_for_upload(io, &account, started, "critiques-refresh") {
+        match crate::session::renew_for_upload(io, &account, started, budget, "critiques-refresh") {
             Some(fresh) => fresh,
             // Out of time, the refresh carries on and may still succeed.
             None if left().is_none() => return Err(Stop::Slow),
@@ -457,6 +460,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         }
         Ok(_) => not_saved("the account service gave an answer this version doesn't read; update with npx impeccable update"),
         Err(ApiError::Status { status: 401, .. }) => not_saved(format!("your sign-in expired; {RELOGIN}")),
+        Err(error) if error.not_entitled() => None,
         Err(ApiError::Status { status: 403, .. }) => not_saved(format!("this sign-in can't save critiques; {RELOGIN}")),
         Err(ApiError::Status { status: 409, .. }) => not_saved("it was made before you deleted your critique history"),
         Err(ApiError::Status { status: 429, .. }) => not_saved("you've reached the upload limit (10 a minute, 200 a day); run it again later to save it"),

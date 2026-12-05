@@ -1,12 +1,14 @@
 # Impeccable
 
-The design vocabulary for your coding agent. Steer with `polish` and `bolder`, review with `critique` and `audit`, and catch AI slop before it ships.
+The bar for what you ship when you build with AI agents. Inside your agent, Impeccable removes slop, improves what's there, creates what's new, and checks the result with `critique` and `audit`.
 
 From your project root:
 
 ```bash
 npx impeccable install
 ```
+
+It installs the skills for your coding tools. No account needed.
 
 Reload your coding tool, then run `/impeccable init` in your agent (`$impeccable init` on Codex).
 

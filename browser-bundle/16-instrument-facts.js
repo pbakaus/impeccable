@@ -424,24 +424,79 @@ __impeccableSnapshot.instrumentFacts = function (cap) {
     // fall back to their CSS content box.
     if (c.right - c.left > 160 && c.bottom - c.top > 85) return null;
     try {
+      const svgCs = getComputedStyle(svg);
+      const clipsOverflow = svgCs.overflow !== 'visible' || svgCs.overflowX !== 'visible' || svgCs.overflowY !== 'visible';
+      const effectiveOpacity = (node) => {
+        const selfCs = getComputedStyle(node);
+        if (selfCs.visibility === 'hidden' || selfCs.visibility === 'collapse') return 0;
+        let op = 1;
+        for (let cur = node; cur && cur !== svg.parentElement; cur = cur.parentElement) {
+          const ncs = cur === node ? selfCs : getComputedStyle(cur);
+          if (ncs.display === 'none') return 0;
+          const o = parseFloat(ncs.opacity);
+          if (!Number.isNaN(o)) op *= o;
+          if (op <= 0.02) return 0;
+        }
+        return op;
+      };
+      const paintAlpha = (color, paintOp, effOp) => {
+        const po = parseFloat(paintOp);
+        return colorAlpha(color) * (Number.isNaN(po) ? 1 : po) * effOp;
+      };
+      const shapes = svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon, use, text, image, foreignObject');
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let paintedCount = 0;
+      for (const sh of shapes) {
+        if (sh.closest('defs, clipPath, mask, marker, symbol, pattern')) continue;
+        const shTag = sh.tagName.toLowerCase();
+        if (shTag !== 'foreignobject' && sh.closest('foreignObject')) continue;
+        const effOp = effectiveOpacity(sh);
+        if (effOp <= 0.02) continue;
+        const scs = getComputedStyle(sh);
+        const isEmbeddedContent = shTag === 'image' || shTag === 'foreignobject';
+        const hasFill = isEmbeddedContent || (scs.fill && scs.fill !== 'none' && paintAlpha(scs.fill, scs.fillOpacity, effOp) > 0.04);
+        const sw = !isEmbeddedContent && scs.stroke && scs.stroke !== 'none' ? (parseFloat(scs.strokeWidth) || 0) : 0;
+        const hasStroke = sw > 0 && paintAlpha(scs.stroke, scs.strokeOpacity, effOp) > 0.04;
+        if (!hasFill && !hasStroke) continue;
+        let bb, m;
+        try {
+          bb = sh.getBBox();
+          m = sh.getScreenCTM();
+        } catch (_) { continue; }
+        if (!bb || !m) continue;
+        const hs = hasStroke ? sw / 2 : 0;
+        if (bb.width + hs * 2 <= 0 || bb.height + hs * 2 <= 0) continue;
+        const x0 = bb.x - hs, y0 = bb.y - hs;
+        const x1 = bb.x + bb.width + hs, y1 = bb.y + bb.height + hs;
+        const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
+          .map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
+        let l = Math.min(...pts.map((p) => p[0]));
+        let r = Math.max(...pts.map((p) => p[0]));
+        let t = Math.min(...pts.map((p) => p[1]));
+        let b = Math.max(...pts.map((p) => p[1]));
+        if (clipsOverflow) {
+          // Drop shapes completely outside the clipped SVG viewport (e.g. off-viewBox hover-swap duplicates).
+          if (r <= c.left + 0.25 || l >= c.right - 0.25 || b <= c.top + 0.25 || t >= c.bottom - 0.25) continue;
+          l = Math.max(l, c.left);
+          t = Math.max(t, c.top);
+          r = Math.min(r, c.right);
+          b = Math.min(b, c.bottom);
+        }
+        if (r - l < 0.25 || b - t < 0.25) continue;
+        paintedCount++;
+        if (l < minX) minX = l;
+        if (t < minY) minY = t;
+        if (r > maxX) maxX = r;
+        if (b > maxY) maxY = b;
+      }
+      if (paintedCount > 0) {
+        return { left: Math.max(minX, c.left), top: Math.max(minY, c.top), right: Math.min(maxX, c.right), bottom: Math.min(maxY, c.bottom) };
+      }
+      if (shapes.length > 0) return null;
       const bb = svg.getBBox();
       const m = svg.getScreenCTM();
       if (!m || !bb || bb.width <= 0 || bb.height <= 0) return null;
-      // getBBox() excludes stroke width; expand by half the widest visible
-      // stroke inside the SVG (clamped to the SVG content box below).
-      let halfStroke = 0;
-      const shapes = svg.querySelectorAll('path, circle, ellipse, rect, line, polyline, polygon');
-      for (const sh of shapes) {
-        const scs = getComputedStyle(sh);
-        if (scs.display === 'none' || scs.visibility === 'hidden') continue;
-        if (scs.stroke && scs.stroke !== 'none') {
-          const sw = parseFloat(scs.strokeWidth) || 0;
-          if (sw / 2 > halfStroke) halfStroke = sw / 2;
-        }
-      }
-      const x0 = bb.x - halfStroke, y0 = bb.y - halfStroke;
-      const x1 = bb.x + bb.width + halfStroke, y1 = bb.y + bb.height + halfStroke;
-      const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
+      const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]]
         .map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
       const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
       return { left: Math.max(Math.min(...xs), c.left), top: Math.max(Math.min(...ys), c.top), right: Math.min(Math.max(...xs), c.right), bottom: Math.min(Math.max(...ys), c.bottom) };

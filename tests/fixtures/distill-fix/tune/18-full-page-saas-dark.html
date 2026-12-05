@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Northerly — Full Dark SaaS Page (Tune)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Georgia, serif; background: #090d16; color: #f8fafc; line-height: 1.5; }
+    header { max-width: 1120px; margin: 0 auto; padding: 24px 32px; display: flex; justify-content: space-between; align-items: center; }
+    .brand-logo {
+      font-size: 20px; font-weight: 800; text-decoration: none;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    nav a { color: #cbd5e1; text-decoration: none; margin-left: 24px; font-size: 14px; }
+    .hero {
+      position: relative; max-width: 1120px; margin: 0 auto; padding: 64px 32px;
+      background-color: #090d16;
+      background-image:
+        linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);
+      background-size: 36px 36px;
+    }
+    .hero-spotlight {
+      position: absolute; top: 0; left: 0; width: 960px; height: 480px; pointer-events: none;
+      background-image: radial-gradient(ellipse at 50% 20%, rgba(99, 102, 241, 0.34), transparent 65%);
+    }
+    .hero-eyebrow {
+      display: inline-block; font-size: 12px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.16em; padding: 4px 14px; border-radius: 999px;
+      background: #1e1b4b; color: #c7d2fe; margin-bottom: 16px;
+    }
+    .hero h1 {
+      font-size: 56px; line-height: 1.08; margin: 0 0 18px; max-width: 720px;
+      background: linear-gradient(120deg, #60a5fa, #c084fc);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero p.lead { font-size: 18px; color: #cbd5e1; max-width: 600px; margin: 0 0 28px; }
+    .cta-btn {
+      display: inline-block; padding: 12px 24px; border-radius: 8px; border: none;
+      background: #4f46e5; color: #ffffff; font-size: 15px; font-weight: 600;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.35), 0 0 24px rgba(99, 102, 241, 0.55);
+      transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .cta-btn:focus-visible { box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.6); }
+    .section { max-width: 1120px; margin: 0 auto; padding: 48px 32px; }
+    .kicker { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.14em; color: #94a3b8; margin: 0 0 8px; }
+    .section h2 { font-size: 34px; margin: 0 0 24px; }
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .card-left {
+      background: #111827; border: 1px solid #1f2937; border-left: 4px solid #6366f1;
+      border-radius: 12px; padding: 20px;
+    }
+    .card-top {
+      background: #111827; border: 1px solid #1f2937; border-top: 4px solid #38bdf8;
+      border-radius: 12px; padding: 20px;
+      box-shadow: 0 0 22px rgba(56, 189, 248, 0.4);
+    }
+    .card-clean {
+      background: #111827; border: 1px solid #1f2937; border-left: 4px solid #8b5cf6;
+      border-radius: 12px; padding: 20px;
+    }
+    blockquote {
+      margin: 32px 0 0; padding: 16px 20px; background: #111827;
+      border-left: 4px solid #64748b; border-radius: 8px; color: #e2e8f0;
+    }
+    .incident-alert {
+      margin-top: 20px; padding: 14px 18px; background: #450a0a;
+      border-left: 4px solid #ef4444; border-radius: 8px; color: #fecaca;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/" class="brand-logo">NORTHERLY</a>
+    <nav><a href="#features">Features</a><a href="#security">Security</a></nav>
+  </header>
+  <section class="hero">
+    <div class="hero-spotlight" aria-hidden="true"></div>
+    <span class="hero-eyebrow">Next-Gen Platform</span>
+    <h1>Trace every production latency spike</h1>
+    <p class="lead">Inspect spans, query structured logs, and correlate deploys in one workspace.</p>
+    <button class="cta-btn">Start free trial</button>
+  </section>
+  <section class="section" id="features">
+    <p class="kicker">Features</p>
+    <h2>Built for incident response</h2>
+    <div class="cards">
+      <div class="card-left"><h3>Live Tail</h3><p>Stream filtered logs at 500k lines/sec.</p></div>
+      <div class="card-top"><h3>Trace Diffs</h3><p>Compare p95 latency across commits.</p></div>
+      <div class="card-clean"><h3>Alert Routing</h3><p>Page the service owner automatically.</p></div>
+    </div>
+  </section>
+  <section class="section" id="security">
+    <p class="kicker">Security</p>
+    <h2>Enterprise Security by default</h2>
+    <p>SOC 2 Type II, SAML SSO, and customer-managed encryption keys.</p>
+    <blockquote>Northerly cut our mean time to resolution from 42 minutes to 6 minutes.</blockquote>
+    <div class="incident-alert" role="alert">Scheduled maintenance: eu-west-1 replica rotation at 02:00 UTC.</div>
+  </section>
+</body>
+</html>

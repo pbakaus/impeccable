@@ -156,7 +156,7 @@ pub(crate) fn from_scan(
     for (id, s) in detector(full, &local) {
         items.insert(id.to_string(), s.to_string());
     }
-    for (id, s) in outside(std::path::Path::new(root), env) {
+    for (id, s) in outside(std::path::Path::new(root), env, false) {
         items.insert(id.to_string(), s.to_string());
     }
     for (id, s) in packages(std::path::Path::new(root), env).items {
@@ -176,11 +176,15 @@ fn packages(root: &std::path::Path, env: &std::collections::HashMap<String, Stri
 
 /// The deployed site's items, only for a git work tree's top: a subfolder
 /// can't speak for the site its repository names.
-fn outside(root: &std::path::Path, env: &std::collections::HashMap<String, String>) -> site::Items {
+fn outside(
+    root: &std::path::Path,
+    env: &std::collections::HashMap<String, String>,
+    recheck: bool,
+) -> site::Items {
     if !root.join(".git").exists() {
         return site::Items::new();
     }
-    site::check(root, env)
+    site::check(root, env, recheck)
 }
 
 /// The detector's two classes. A pass means "none found by the scan", and
@@ -257,11 +261,13 @@ pub(crate) fn run(
 ) -> i32 {
     let mut json = false;
     let mut quiet = false;
+    let mut recheck = false;
     let mut path = None;
     for a in args {
         match a.as_str() {
             "--json" | "-json" => json = true,
             "--quiet" | "--github" => quiet = true,
+            "--recheck" => recheck = true,
             "--help" | "-h" => {
                 io.out(USAGE);
                 return 0;
@@ -310,7 +316,7 @@ pub(crate) fn run(
         }
     }
     if !local.empty {
-        for (id, s) in outside(&root, &io.env) {
+        for (id, s) in outside(&root, &io.env, recheck) {
             items.insert(id.to_string(), s.to_string());
         }
     }
@@ -351,7 +357,7 @@ pub(crate) fn run(
     0
 }
 
-const USAGE: &str = "Usage: impeccable foundations [path] [--json]\n\nChecks the product foundations this project's files and its deployed site can show: CI, icons, 404 page, secrets, HTTPS and more.\n";
+const USAGE: &str = "Usage: impeccable foundations [path] [--json] [--recheck]\n\nChecks the product foundations this project's files and its deployed site can show: CI, icons, 404 page, secrets, HTTPS and more. The site's answers are kept for a day; --recheck asks it again.\n";
 
 fn print_roadmap(
     io: &mut Io,

@@ -78,4 +78,44 @@ mod tests {
         assert!(measure_align_json("not json", target).contains("facts did not parse"));
         snapshot_clear();
     }
+
+    /// REN-2053: over the snapshot the extension captures, no secret field's words reach the Measurement the agent
+    /// reads: a password's value attribute, a one-time code's text, an aria-label, id or class on a field marked secret, or a card
+    /// code's text inside a labelled row. Each one the element that's off in turn, and each one an anchor.
+    #[test]
+    fn a_secret_fields_words_never_reach_the_measurement() {
+        let els = [
+            r#""t":"TEXTAREA","p":2,"c":["918273"],"a":[["autocomplete","one-time-code"]]"#,
+            r#""t":"DIV","p":2,"c":["swordfish"],"a":[["data-impeccable-secret-field",""],["aria-label","hunter2-secret"],["id","otp-482913"],["class","code-551177 wide"]]"#,
+            r#""t":"INPUT","p":2,"c":[],"a":[["type","password"],["value","pa55word-value"]]"#,
+            r#""t":"DIV","p":2,"c":["Plans ",7],"a":[]"#,
+        ];
+        let target = r#"{"url":"https://example.test/","viewport":{"w":1280,"h":800},"document":{"w":1280,"h":800}}"#;
+        for off in 0..els.len() {
+            let mut rows: Vec<String> = els
+                .iter()
+                .enumerate()
+                .map(|(k, e)| format!(r#"{{{e},"s":[0,1],"r":[{},{},240,40]}}"#, if k == off { 102 } else { 100 }, k * 60))
+                .collect();
+            rows.push(r#"{"t":"TEXTAREA","p":6,"c":["737"],"a":[["autocomplete","cc-csc"]],"s":[0,2],"r":[400,180,40,20]}"#.into());
+            let snapshot = format!(
+                r#"{{"v": 1, "innerWidth": 1280, "innerHeight": 800,
+                  "styleProps": ["display", "backgroundColor"], "strings": ["block", "rgb(240, 240, 244)", "rgba(0, 0, 0, 0)"],
+                  "documentElement": 1, "body": 2,
+                  "els": [{{"t":"HTML","c":[2],"s":[0,2],"r":[0,0,1280,800]}}, {{"t":"BODY","p":1,"c":[3,4,5,6],"s":[0,2],"r":[0,0,1280,800]}}, {}]}}"#,
+                rows.join(", ")
+            );
+            assert_eq!(snapshot_load(&snapshot), 7, "{snapshot}");
+            let out = measure_align_json("{}", target);
+            snapshot_clear();
+            let m: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert!(!m["findings"].as_array().map(Vec::is_empty).unwrap_or(true), "{off}: {m:#}");
+            for value in ["918273", "swordfish", "hunter2-secret", "pa55word-value", "737", "482913", "551177"] {
+                assert!(!out.contains(value), "{off}: {value} leaked: {out}");
+            }
+            if off == 3 {
+                assert!(out.contains("Plans"), "the row's own words still label it: {out}");
+            }
+        }
+    }
 }

@@ -361,32 +361,30 @@ fn unknown_ref_exits_1() {
     git(&dir, &["add", "other.css"]);
     git(&dir, &["commit", "-qm", "unrelated"]);
     git(&dir, &["checkout", "-q", "main"]);
-    for flags in [vec!["--json", "--changed=other"], vec!["--json", "--changed", "other"]] {
-        let (code, out, err) = run(&dir, &flags);
-        assert_eq!((code, out.as_str()), (1, ""), "{flags:?} {err}");
-        assert!(err.contains("--changed=other"), "{err}");
-        assert!(err.contains("fetch-depth: 0"), "{err}");
-    }
+    let (code, out, err) = run(&dir, &["--json", "--changed=other"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("--changed=other"), "{err}");
+    assert!(err.contains("fetch-depth: 0"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `--changed origin/main` scans; it does not reject the ref as a target.
-/// `--changed src` still does, because `src` is not a commit.
+/// Only `--changed=<ref>` takes a ref; a bare `--changed` leaves any
+/// following positional argument as a target, even when it names a commit.
 #[test]
-fn ref_is_not_treated_as_a_target() {
+fn only_equals_form_takes_a_ref() {
     let dir = branch_repo("notarget");
-    let (_, equals, err) = run(&dir, &["--json", "--changed=main"]);
-    assert!(!err.contains("takes no file"), "{err}");
-    let (code, spaced, err) = run(&dir, &["--json", "--changed", "main"]);
+    let (code, _, err) = run(&dir, &["--json", "--changed=main"]);
     assert_eq!(code, 2, "{err}");
     assert!(!err.contains("takes no file"), "{err}");
-    assert_eq!(equals, spaced);
-    let (code, out, err) = run(&dir, &["--changed", "src"]);
-    assert_eq!((code, out.as_str()), (1, ""));
-    assert_eq!(err, "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
-    let (code, out, err) = run(&dir, &["--changed=main", "src"]);
-    assert_eq!((code, out.as_str()), (1, ""));
-    assert_eq!(err, "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
+    let target_err = "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n";
+    for flags in [
+        vec!["--json", "--changed", "main"],
+        vec!["--changed", "src"],
+        vec!["--changed=main", "src"],
+    ] {
+        let (code, out, err) = run(&dir, &flags);
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "", target_err), "{flags:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -443,12 +441,17 @@ fn an_empty_ref_exits_1_and_scans_nothing() {
     for flags in [
         vec!["--json", "--changed="],
         vec!["--changed="],
-        vec!["--json", "--changed", ""],
         vec!["--github", "--changed="],
     ] {
         let (code, out, err) = run(&dir, &flags);
         assert_eq!((code, out.as_str(), err.as_str()), (1, "", want), "{flags:?}");
     }
+    // A bare `--changed` followed by an empty positional argument treats it as a target.
+    let (code, out, err) = run(&dir, &["--json", "--changed", ""]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (1, "", "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n")
+    );
     // Bare `--changed` keeps its meaning: a clean tree is a clean scan.
     assert_eq!(run(&dir, &["--json", "--changed"]), (0, "[]\n".into(), String::new()));
     let _ = std::fs::remove_dir_all(&dir);
