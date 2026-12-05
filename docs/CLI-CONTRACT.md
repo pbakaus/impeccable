@@ -2587,6 +2587,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
+- **Loop is not offered in Antigravity yet** (REN-3045, REN-2509): its TUI shows "Working…" through Loop's held Stop,
+  and a resume can't reach the open conversation. `loop connect --agent antigravity` and `loop connect --mcp-only
+  --agent antigravity` print `Loop doesn't support Antigravity yet.` (the `--json` form as its `error`), exit 1, and
+  write nothing; connecting every agent, `--mcp-only` alike, leaves Antigravity out; `loop status` lists no row for it,
+  so login's offer never names it; `--agent` usage lines don't name it. `loop disconnect` still undoes an earlier
+  Antigravity connection. `harnesses --catalog` reports its `loop.offered: false` (every other Loop row: `true`). What
+  follows about Antigravity describes the connection kept for when it is offered again.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
   (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed

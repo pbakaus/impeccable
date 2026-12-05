@@ -416,6 +416,8 @@ pub(crate) struct LoopHarness {
     pub context: bool,
     pub presence: bool,
     pub approves_tools: bool,
+    /// Whether Loop is offered there at all (`NOT_OFFERED`): connect writes nothing for a harness it isn't.
+    pub offered: bool,
 }
 
 pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
@@ -452,9 +454,32 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
                 context: has("context"),
                 presence: has("presence"),
                 approves_tools: d.approve_tools,
+                offered: offered(d.harness),
             }
         })
         .collect()
+}
+
+/// Harnesses whose Loop lifecycle doesn't work end to end yet, so Loop isn't offered there at all (Paul's full or
+/// nothing, REN-3045): connect, `--mcp-only`, status and login's offer leave them out, and naming one says so. Their
+/// descriptions stay, so disconnect still undoes an earlier connection. Antigravity (REN-2509): Loop's held Stop
+/// leaves agy's TUI saying "Working…" with the person's typing queued for up to an hour, and a resume through
+/// `agy --conversation` never reaches the open TUI.
+const NOT_OFFERED: &[&str] = &["antigravity"];
+
+/// Whether Loop is offered for `harness` (see `NOT_OFFERED`).
+pub(crate) fn offered(harness: &str) -> bool {
+    !NOT_OFFERED.contains(&harness)
+}
+
+/// The refusal for a harness Loop isn't offered for.
+fn not_offered(harness: &str) -> String {
+    format!("Loop doesn't support {} yet.", label(harness))
+}
+
+/// The agents Loop is offered for, by harness id, as the `--agent` usage names them.
+fn offered_harnesses() -> String {
+    AGENTS.iter().filter(|d| offered(d.harness)).map(|d| d.harness).collect::<Vec<_>>().join(", ")
 }
 
 fn description(harness: &str) -> Option<&'static AgentDescription> {
@@ -544,7 +569,7 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
     connect_only(io, None)
 }
 
-/// `loop connect [--agent claude|codex|cursor|copilot|opencode|antigravity]`: the full text report, sign-in and follow-up
+/// `loop connect [--agent claude|codex|cursor|copilot|opencode]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
     connect_text(io, only).0
@@ -573,7 +598,7 @@ fn connect_report(out: String, only: Option<&str>, connected: usize, failed: usi
         }
         return Err(format!(
             "{out}No coding agent found to connect ({}).",
-            AGENTS.iter().map(|d| d.label).collect::<Vec<_>>().join(", ")
+            AGENTS.iter().filter(|d| offered(d.harness)).map(|d| d.label).collect::<Vec<_>>().join(", ")
         ));
     }
     if failed > 0 {
@@ -582,7 +607,7 @@ fn connect_report(out: String, only: Option<&str>, connected: usize, failed: usi
     Ok(out)
 }
 
-/// `loop connect [--agent claude|codex|cursor|copilot|opencode|antigravity] --json`, for Loop's own Settings and first-run
+/// `loop connect [--agent claude|codex|cursor|copilot|opencode] --json`, for Loop's own Settings and first-run
 /// panel: never asks anything, and always answers one JSON object on stdout. The bool
 /// is whether every agent asked for connected.
 pub(crate) fn connect_json(io: &Io, only: Option<&str>) -> (Value, bool) {
@@ -600,7 +625,10 @@ pub(crate) fn connect_json(io: &Io, only: Option<&str>) -> (Value, bool) {
 fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, Vec<Value>)> {
     if let Some(h) = only {
         if description(h).is_none() {
-            return Err(format!("Unknown agent: {h}. Use {}.", AGENTS.iter().map(|d| d.harness).collect::<Vec<_>>().join(", ")));
+            return Err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
+        }
+        if !offered(h) {
+            return Err(not_offered(h));
         }
     }
     init_target(io)?;
@@ -621,7 +649,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     let (mut connected, mut failed) = (0, 0);
     for d in AGENTS {
         let (harness, label) = (d.harness, d.label);
-        if only.is_some_and(|h| h != harness) {
+        if only.is_some_and(|h| h != harness) || !offered(harness) {
             continue;
         }
         let Some(agent) = agent(io, &home, harness) else {
@@ -683,7 +711,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         .fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
     let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut agents = Vec::new();
-    for d in AGENTS {
+    for d in AGENTS.iter().filter(|d| offered(d.harness)) {
         let (harness, label) = (d.harness, d.label);
         let Some(agent) = agent(io, &home, harness) else {
             agents.push(json!({ "agent": harness, "label": label, "detected": false }));
@@ -925,13 +953,16 @@ fn replaceable(agent: &Agent) -> Result<Option<Option<Value>>> {
     }
 }
 
-/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]`: the MCP server alone, for a
+/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode] [--json]`: the MCP server alone, for a
 /// person without the Loop app (any OS). No hooks, no taste block, no Loop records.
 pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value, bool) {
     let rows = (|| -> Result<(String, usize, usize, Vec<Value>)> {
         if let Some(h) = only {
             if description(h).is_none() {
-                return Err(format!("Unknown agent: {h}. Use {}.", AGENTS.iter().map(|d| d.harness).collect::<Vec<_>>().join(", ")));
+                return Err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
+            }
+            if !offered(h) {
+                return Err(not_offered(h));
             }
         }
         init_target(io)?;
@@ -942,7 +973,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
         let (mut out, mut rows, mut connected, mut failed) = (String::new(), Vec::new(), 0, 0);
         for d in AGENTS {
             let (harness, label) = (d.harness, d.label);
-            if only.is_some_and(|h| h != harness) {
+            if only.is_some_and(|h| h != harness) || !offered(harness) {
                 continue;
             }
             let Some(agent) = agent(io, &home, harness) else {

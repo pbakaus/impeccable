@@ -1132,10 +1132,10 @@ fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none() {
-    // Catches (REN-2509, Greptile on #1700): `loop connect --agent antigravity` writes the Loop line into
-    // ~/.gemini/GEMINI.md, and the next switches refresh, reading that file as Gemini CLI's alone, took it out.
-    // And (REN-3045): without Antigravity connected, the page's set gives that file no Loop line.
+fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
+    // Catches (REN-3045): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity read, while Loop
+    // works in neither: the page's set gives it none, and `loop connect --agent antigravity` refuses and writes none.
+    // (While Antigravity was offered, a refresh kept its line there: `switch_sync::keeps_loop_line`, REN-2509.)
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -1177,12 +1177,10 @@ fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none
     let mut connecting = with_agy.clone();
     connecting.remove("IMPECCABLE_ACCOUNT_URL");
     let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
-    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(read().contains(loop_line), "connect wrote the line: {}", read());
-
-    // The page still says only taste; the refresh keeps Antigravity's Loop line beside it.
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Loop doesn't support Antigravity yet."), "{}", String::from_utf8_lossy(&out.stderr));
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
     let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
+    assert!(!read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }

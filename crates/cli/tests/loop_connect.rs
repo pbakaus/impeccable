@@ -2103,76 +2103,44 @@ fn disconnect_puts_back_the_entry_a_journal_owned_server_replaced() {
 }
 
 #[test]
-fn antigravity_connects_through_the_local_server_and_a_named_hook() {
-    // Catches (REN-2509): Antigravity had no Loop connection at all.
-    // 0.2.3 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
-    for (name, app_only, loop_version) in [("agy", false, "0.2.3"), ("agy-app-only", true, "26.1204.2143")] {
-        let mut b = Box::new(name);
-        b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
-        b.install_loop_version(loop_version);
-        let executable = if app_only {
-            let server = b.home().join("Applications/Antigravity.app/Contents/Resources/bin/language_server");
-            fs::create_dir_all(server.parent().unwrap()).unwrap();
-            script(&server, "#!/bin/sh\nexit 99\n");
-            server
-        } else {
-            script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
-            b.root.join("bin/agy")
-        };
-        let root = b.home().join(".gemini");
-        fs::create_dir_all(root.join("config")).unwrap();
-        let detector = serde_json::json!({"impeccable": {"Stop": [{"type": "command", "command": "detector", "timeout": 30}]}});
-        fs::write(root.join("config/hooks.json"), detector.to_string()).unwrap();
-        let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste", "--json"]);
-        assert!(out.status.success(), "{}", text(&out));
-
-        let read_json = |p: &Path| -> serde_json::Value { serde_json::from_slice(&fs::read(p).unwrap()).unwrap() };
-        assert_eq!(
-            read_json(&root.join("config/mcp_config.json"))["mcpServers"]["impeccable"],
-            serde_json::json!({"command": b.launcher(), "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": ACCOUNT}, "disabled": false})
-        );
-        let hooks = read_json(&root.join("config/hooks.json"));
-        assert_eq!(hooks["impeccable"], detector["impeccable"], "the detector's own named hook stays");
-        let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
-        let loop_hooks = &hooks["impeccable-loop"];
-        let post = &loop_hooks["PostToolUse"][0];
-        assert_eq!(post["matcher"], "call_mcp_tool|mcp_.*");
-        let register = post["hooks"][0]["command"].as_str().unwrap();
-        assert!(register.ends_with(&format!("exec '{}' antigravity register", helper.display())), "{register}");
-        assert_eq!(loop_hooks["Stop"][0]["timeout"], 3600);
-        assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
-        assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
-        assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
-        let record_file = b.support().join("antigravity-install.json");
-        let record = read_json(&record_file);
-        assert_eq!(record["enabled"], true);
-        assert_eq!(record["harness"], "antigravity");
-        assert_eq!(record["executable"], executable.display().to_string());
-        assert_eq!(fs::metadata(&record_file).unwrap().permissions().mode() & 0o777, 0o600);
-        let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
-        let row = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "antigravity").unwrap().clone();
-        assert_eq!((row["mcp"].clone(), row["hooks"].clone(), row["connected"].clone()), ("registered".into(), true.into(), true.into()), "{row}");
-
-        assert!(b.run(&["loop", "disconnect"]).status.success());
-        assert_eq!(read_json(&root.join("config/hooks.json")), detector);
-        assert!(!root.join("config/mcp_config.json").exists(), "the file connect created goes with it");
-        assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
-    }
-}
-
-#[test]
-fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
-    // Catches: hooks naming an agent an older Loop's helper doesn't know.
-    let mut b = Box::new("agy-old-loop");
+fn loop_is_not_offered_in_antigravity_yet() {
+    // Catches (REN-3045, REN-2509): Loop offered half-way in Antigravity, whose TUI shows "Working…" through Loop's
+    // held Stop and can't be resumed from outside; with full or nothing, connect writes none of its server, hooks or
+    // line there, and says so when asked by name.
+    let mut b = Box::new("agy-not-offered");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
-    // The last Loop before the helper knew Antigravity.
-    b.install_loop_version("0.2.2");
+    b.install_loop_version("0.2.4");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
-    let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(b.home().join(".gemini/config/mcp_config.json").exists());
-    let hooks = fs::read_to_string(b.home().join(".gemini/config/hooks.json")).unwrap_or_default();
-    assert!(!hooks.contains("loop-hook"), "{hooks}");
+    let gemini = b.home().join(".gemini");
+    fs::create_dir_all(&gemini).unwrap();
+    let untouched = |why: &str| {
+        for f in ["config/mcp_config.json", "config/hooks.json", "GEMINI.md"] {
+            assert!(!gemini.join(f).exists(), "{why}: {f}");
+        }
+        assert!(!b.support().join("antigravity-install.json").exists(), "{why}");
+    };
+    for args in [
+        &["loop", "connect", "--agent", "antigravity", "--no-taste"][..],
+        &["loop", "connect", "--mcp-only", "--agent", "antigravity"][..],
+    ] {
+        let out = b.run(args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(text(&out).contains("Loop doesn't support Antigravity yet."), "{args:?}: {}", text(&out));
+        untouched(&format!("{args:?}"));
+    }
+    let json = b.run(&["loop", "connect", "--agent", "antigravity", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!((v["ok"].clone(), v["error"].clone()), (false.into(), "Loop doesn't support Antigravity yet.".into()));
+
+    // Connecting every agent leaves Antigravity out, and status lists no row for it, so login offers nothing there.
+    let _ = b.run(&["loop", "connect", "--no-taste"]);
+    let _ = b.run(&["loop", "connect", "--mcp-only"]);
+    untouched("every agent");
+    let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
+    assert!(status["agents"].as_array().unwrap().iter().all(|a| a["agent"] != "antigravity"), "{status}");
+    // The usage names only the agents Loop is offered for.
+    let unknown = b.run(&["loop", "connect", "--agent", "nope"]);
+    assert!(!text(&unknown).contains("antigravity"), "{}", text(&unknown));
 }
 
 #[test]
