@@ -24,6 +24,7 @@
   // A control that submits or resets becomes a plain button: the preview's form is never sent.
   const SUBMITS = new Set(['submit', 'image', 'reset']);
   const LINKS = new Set(['a', 'area']);
+  const RASTER = /^data:image\/(?:png|jpeg|gif|webp|avif)[;,]/i;
   // A position other than these (fixed, or one hidden behind var()) could cover the page or pass for browser UI.
   const PLACES = new Set(['', 'static', 'relative', 'absolute', 'sticky']);
   const pinned = (style) => Boolean(style) && !PLACES.has(style.position.trim().toLowerCase());
@@ -60,8 +61,10 @@
           const name = attr.name.toLowerCase();
           const local = attr.localName.toLowerCase();
           if (name.startsWith('on')) child.removeAttributeNode(attr);
-          // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through.
-          else if (own && (isJsUrl(attr.value) || /^data:/i.test(attr.value.replace(/[\u0000- ]/g, '')))) child.removeAttributeNode(attr);
+          // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through. The one data:
+          // URL that passes is a raster image the element already had on that tag (an inline icon), which can't run.
+          else if (own && (isJsUrl(attr.value) || (/^data:/i.test(attr.value.replace(/[\u0000- ]/g, ''))
+            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${local}=${attr.value}`))))) child.removeAttributeNode(attr);
           // The preview points every link at itself. The source keeps a real link (a, area); any other href (SVG image,
           // use, xlink) is a load, so it passes as a fragment or when the element already had it on that tag.
           else if (local === 'href') {
