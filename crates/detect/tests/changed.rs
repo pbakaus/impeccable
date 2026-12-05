@@ -350,7 +350,7 @@ fn unknown_ref_exits_1() {
     assert!(err.contains("fetch-depth: 0"), "{err}");
     assert!(err.contains("git fetch origin <branch>"), "{err}");
     assert!(!err.contains("not inside a git work tree"), "{err}");
-    // A word that is not a commit stays a target.
+    // A following positional argument is a target regardless of ref resolution.
     let (code, out, err) = run(&dir, &["--changed", "no-such-ref"]);
     assert_eq!((code, out.as_str()), (1, ""));
     assert_eq!(err, "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");

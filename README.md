@@ -90,7 +90,7 @@ npx impeccable detect --list-rules           # every rule with its id and descri
 npx impeccable detect --report-unused-ignores src/  # inline ignores that waive nothing
 ```
 
-`--changed=origin/main` scans the UI files this branch changed (commits, staged edits, unstaged edits, and untracked files) instead of the whole tree. The checkout needs the base branch's history so `git merge-base` can run; a shallow clone exits with an error and scans nothing.
+`--changed=origin/main` scans UI files changed since the merge base with `origin/main`, including branch commits, staged and unstaged edits, and untracked files. Use the equals sign to pass a ref. Bare `--changed` scans only uncommitted changes and takes no positional targets. If Git cannot find a merge base, the command exits with an error and scans nothing.
 
 ```yaml
 - uses: actions/checkout@v4

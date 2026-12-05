@@ -373,7 +373,8 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-changed-clean', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--changed'] },
     { id: 'detect-changed-clean-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--json', '--changed'] },
     { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
-    { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
+    // Even a valid ref is a positional target after bare --changed.
+    { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'main'] },
     { id: 'detect-changed-base-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false, branch: true }), args: ['--no-config', '--json', '--changed=main'] },
     { id: 'detect-changed-base-bad-ref', verb: 'detect', setup: (ws) => stageChangedRepo(ws, { dirty: false }), args: ['--no-config', '--json', '--changed=no-such-ref'] },
     { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },

@@ -2891,12 +2891,14 @@ body { background: #0a0a16; color: #fff; }
         assert_eq!(v["summary"]["filesScanned"].as_u64(), Some(0));
 
         // --changed=main scans and fixes only the branch's committed file.
-        let (code, out, err) = run_cli(&["--fix", "--json", "--changed=main"]);
+        let (code, out, err) = run_cli(&["--fix", "--write", "--json", "--changed=main"]);
         assert_eq!(code, 0, "{err}");
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["summary"]["filesScanned"].as_u64(), Some(1));
         assert_eq!(v["summary"]["filesChanged"].as_u64(), Some(1));
         assert!(v["files"][0]["path"].as_str().unwrap().ends_with("branch.html"));
+        assert_eq!(std::fs::read_to_string(repo_dir.join("base.html")).unwrap(), fixable);
+        assert_ne!(std::fs::read_to_string(repo_dir.join("branch.html")).unwrap(), fixable);
 
         // Empty ref exits 1 with EMPTY_REF.
         let (code, out, err) = run_cli(&["--fix", "--changed="]);

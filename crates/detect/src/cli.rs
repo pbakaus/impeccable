@@ -125,7 +125,8 @@ Exit status:
 
 Fix mode:
   --fix rewrites only findings detect itself reports, on the same paths and
-  with the same config, scope, and inline ignores. Default rules:
+  with the same config, scope, and inline ignores. It accepts --changed
+  and --changed=<ref> to limit fixes to changed files. Default rules:
   codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
   radial-halo, radial-spotlight-glow.
 
