@@ -8,6 +8,8 @@
     // same family, stricter: inert containers and SVG animation that can rewrite attributes
     'template', 'frame', 'frameset', 'applet', 'portal', 'fencedframe', 'noscript',
     'animate', 'set', 'animatemotion', 'animatetransform', 'discard',
+    // obsolete raw-text containers: markup inside them, a script included, is carried along as text (REN-2931)
+    'xmp', 'plaintext', 'listing', 'noembed',
   ]);
   // URL-loading attributes beyond src/srcset; href is rewritten to '#', not removed.
   // `form` would tie a preview control to a real form elsewhere on the page; `is` would run a page's custom element.
@@ -200,62 +202,7 @@
         if (DROP_ATTRS.has(local) || (local === 'href' && !LINKS.has(tag))) attrs.add(`${tag} ${local}=${a.value}`);
       }
     }
-    return { tags, attrs, root: template.content.firstElementChild };
-  }
-
-  /** What `selector` matches in `root`, the root included, as edits.js resolves a target. */
-  function targets(root, selector) {
-    if (!root || typeof selector !== 'string' || !selector.trim()) return [];
-    try { return [...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)]; } catch { return []; }
-  }
-  /** Whether `el` is, or sits inside, an element the preview drops. */
-  function dropped(el, root) {
-    for (let n = el; n; n = n === root ? null : n.parentElement) if (DROP_TAGS.has(n.localName.toLowerCase())) return true;
-    return false;
-  }
-
-  // The edit schema edits.js applies, field by field: anything else (an unknown op, a field it ignores) doesn't leave.
-  const EDIT_FIELDS = Object.freeze({ addClass: ['class'], removeClass: ['class'], wrap: ['tag', 'class'], move: ['before', 'after', 'into'], remove: [], text: ['text'] });
-  const EDIT_TAG = /^[a-z][a-z0-9-]{0,20}$/;
-  const EDIT_CLASS = /^[A-Za-z_][\w-]{0,60}$/;
-
-  /**
-   * The edits as Keep may hand them over: each checked against the element as the edits kept before it left it, so a
-   * class added first can't steer a later text edit into a script, and nothing is moved into one.
-   */
-  function sourceEdits(edits, originalHtml) {
-    const E = globalThis.ImpeccableLive.edits;
-    // One element, changed in place by the edits kept so far, exactly as the preview applies them: no reparse between
-    // edits, which would turn a script inside a raw-text wrapper into text the check can't see.
-    const root = E.start(originalHtml);
-    const kept = [];
-    if (!root) return kept;
-    for (const e of edits.slice(0, 60)) {
-      const fields = e && typeof e.op === 'string' && Object.hasOwn(EDIT_FIELDS, e.op) ? EDIT_FIELDS[e.op] : null;
-      if (!fields || typeof e.target !== 'string') continue;
-      const edit = { op: e.op, target: e.target };
-      for (const f of fields) if (e[f] !== undefined) edit[f] = e[f];
-      if (fields.some((f) => edit[f] !== undefined && typeof edit[f] !== 'string')) continue;
-      if ((e.op === 'addClass' || e.op === 'removeClass') && !EDIT_CLASS.test(edit.class ?? '')) continue;
-      if (e.op === 'wrap') {
-        const tag = String(edit.tag || 'div').toLowerCase();
-        if (!EDIT_TAG.test(tag) || DROP_TAGS.has(tag) || (tag.includes('-') && !own(originalHtml).tags.has(tag))) continue;
-        if (edit.class !== undefined && !EDIT_CLASS.test(edit.class)) continue;
-      }
-      // Text into a script or style would be code, not words; so would elements moved into one.
-      if (e.op === 'text' && targets(root, edit.target).some((t) => dropped(t, root))) continue;
-      if (e.op === 'move') {
-        // One destination only, resolved as edits.js resolves it.
-        if (['before', 'after', 'into'].filter((f) => edit[f] !== undefined).length !== 1) continue;
-        const [sel, where] = E.destination(edit);
-        const anchor = E.all(root, sel)[0];
-        const home = where === 'into' ? anchor : anchor?.parentElement;
-        if (home && dropped(home, root)) continue;
-      }
-      // An edit the preview wouldn't apply doesn't leave either.
-      if (E.step(root, edit)) kept.push(edit);
-    }
-    return kept;
+    return { tags, attrs };
   }
 
   function sourceRules(rules, allow) {
@@ -279,21 +226,15 @@
   }
 
   /**
-   * One version as Keep hands it over: `{ html, css, edits }` as the model wrote them, less what may not run or load.
+   * One version as Keep hands it over: `{ html, css }` as the model wrote them, less what may not run or load. A patch
+   * variant comes as the html its edits make (edits.js), as the preview shows it, so one set of rules covers both.
    * `originalHtml`: the picked element as captured; `allow`: the url()s in its own CSS (`urls`).
    */
-  function source({ html: text, css: style, edits }, originalHtml, allow = new Set()) {
-    const mine = own(originalHtml);
-    const out = {};
-    if (Array.isArray(edits)) {
-      // Edits only set classes, text and wrapper tags: a wrapper that would be dropped from html is dropped here too.
-      out.edits = sourceEdits(edits, originalHtml);
-    } else {
-      const template = document.createElement('template');
-      template.innerHTML = String(text ?? '');
-      cleanTree(template.content, allow, mine);
-      out.html = template.innerHTML;
-    }
+  function source({ html: text, css: style }, originalHtml, allow = new Set()) {
+    const template = document.createElement('template');
+    template.innerHTML = String(text ?? '');
+    cleanTree(template.content, allow, own(originalHtml));
+    const out = { html: template.innerHTML, css: '' };
     if (style) {
       const sheet = new CSSStyleSheet();
       try { sheet.replaceSync(String(style)); out.css = sourceRules(sheet.cssRules, allow).join('\n'); } catch { out.css = ''; }

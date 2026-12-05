@@ -314,15 +314,16 @@
   /** What the person's coding agent needs to make the kept version real in the source. */
   function instruction(v) {
     const { selector, label } = S.pick;
-    // What may run or load leaves here as it left the preview (REN-2931); the real links, forms and images stay.
-    const { html, css, edits } = L.sanitize.source(v.raw, S.pick.html, S.pick.urls);
+    // What may run or load leaves here as it left the preview (REN-2931); the real links, forms and images stay. A patch
+    // variant leaves as the html its edits made, as it was shown.
+    const { html, css } = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
     return [
       `Page: ${location.pathname}`,
       `Element: ${selector} (${label})`,
       ...(S.action ? [`Action: ${S.action}`] : []),
       ...(S.ask ? [`Ask: ${S.ask}`] : []),
       '',
-      ...(edits ? ['Edits:', JSON.stringify(edits, null, 2)] : ['HTML:', html]),
+      'HTML:', html,
       ...(css ? ['', 'CSS:', css] : []),
       '',
       'Apply this design to the source of this element.',
