@@ -2,7 +2,7 @@
 
 **Branches.** There is one branch, `main`. Branch from it and open every pull request against it. Merging to `main` publishes nothing by itself: users install the generated copies (`plugin/` and the harness folders, see below), and those change only in a skill release pull request. The engine and the CLI reach users only through their release tags and `npm publish`.
 
-**Unreleased features sit behind a flag, not on a branch.** Anything that would reveal accounts, sign-in or Pro before launch is off unless the account server says sign-in is open: `impeccable_sign_in_offered` in its `/.well-known/oauth-authorization-server` document. A missing field, no network, or any error counts as off. Skill text cannot read a flag, so a skill line about a gated feature keys on a line the engine prints only when the flag is on (for example `ACCOUNT: not signed in`), never on a check the agent runs itself.
+**Unreleased features sit behind a flag, not on a branch.** Anything that would reveal accounts, sign-in or Pro before launch is off unless the account server says sign-in is open: `impeccable_sign_in_offered` in its `/.well-known/oauth-authorization-server` document. A missing field, no network, or any error counts as off. Skill text cannot read a flag, so a skill line about a gated feature keys on a line the engine prints only when the flag is on (for example `PLAN: pro` or `PLAN: team` from `context`), never on a check the agent runs itself.
 
 ## Project Structure & Module Organization
 

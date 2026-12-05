@@ -3167,8 +3167,8 @@ lines `login` ends with. Free gets no Loop offer.
 
 Every invitation to sign in asks `sign_in_offered` first: install's offer and
 its hint, the once-a-day `Keep this critique's history` line, `loop connect`'s
-`Sign in:` lines (and their `signIn` JSON), and `context`'s `ACCOUNT:` line,
-which is printed only while sign-in is offered. It reads the boolean
+`Sign in:` lines (and their `signIn` JSON), and `context`'s `PLAN:` line
+(below), which is printed only while sign-in is offered. It reads the boolean
 `impeccable_sign_in_offered` from the account service's
 `/.well-known/oauth-authorization-server` (the document `scopes_supported` comes
 from); the service sets it once sign-in is open. A missing field, another
@@ -3185,6 +3185,38 @@ read, so sign-in is not offered. A signed-in machine still reads it.
 `IMPECCABLE_NO_SIGN_IN_OFFER=1` and the build constant `NEVER_OFFER_SIGN_IN`
 only ever close it, without a network read. `login` and `whoami` themselves
 always work.
+
+## `context` names a paid plan (REN-3035)
+
+`context` prints one part, `PLAN: pro` or `PLAN: team`, after its directives and
+before `YOUR_TASTE` and the documents, when all of these hold, read from files
+alone: the kept plan names Pro or Team and has not lapsed, the stored state says
+signed in (a Keychain sign-in in a source build reads as signed out), and sign-in
+is offered (the kept answer above; it is asked last, so a boot with no paid plan
+on file never starts `sign-in-offer-refresh`). Free, signed out, sign-in closed,
+or a missing, lapsed or unreadable copy prints no line at all. The line names no
+price and nothing to buy. Skill text about a paid feature keys on it.
+
+It is a hint for skill text only: nothing paid unlocks from it, and the service
+decides every Pro call.
+
+The kept plan is `<account dir>/plan`, one line `<free|pro|team> <unix seconds
+it lapses>`, mode 0600, replaced atomically. It holds no token, account id or
+email. Every successful `/cli/v1/entitlement` read writes it (`login`, `whoami`,
+`plan-refresh`), for a day, only while the sign-in the answer was about is still
+the current one: without `pro: true` the word is `free`, whatever plan is named;
+with it, a `team` or `enterprise` plan reads as `team` and anything else as
+`pro`. So a downgrade overwrites it on the next read. Sign-out, a sign-in the service ended, and a new sign-in
+remove it.
+
+`context` never waits on the network for it. When the stored state says signed
+in and the copy is missing or lapsed, the router starts the hidden
+`plan-refresh` detached (not under `CI`), once a minute at most across boots
+(`plan.started-<minute>` is the claim, as for the sign-in offer): one entitlement
+read with the stored sign-in, never prompting for the Keychain, silent, exit 0,
+or 1 when the read fails. A failed read writes `free` for an hour while that
+sign-in is still current, so an offline machine starts no read on every boot.
+That boot prints no line; the next one after a successful read does.
 
 ## `login` when already signed in
 

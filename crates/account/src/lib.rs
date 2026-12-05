@@ -17,6 +17,7 @@ pub mod health;
 pub mod http;
 pub mod journeys;
 pub mod oauth;
+pub mod plan_hint;
 pub mod plans;
 pub mod prototypes;
 pub mod receipt;
@@ -145,6 +146,7 @@ pub fn login(
         // once the new sign-in is saved: a failed save leaves the previous
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
+        plan_hint::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
