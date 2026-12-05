@@ -1,4 +1,4 @@
-# /impeccable hooks
+# {{command_prefix}}impeccable hooks
 
 Manage the **design detector hook** for the current project.
 

@@ -527,7 +527,8 @@ export const PROVIDER_PLACEHOLDERS = {
     model: 'the model',
     config_file: 'AGENTS.md',
     ask_instruction: 'Ask the user directly to clarify what you cannot infer.',
-    command_prefix: '/'
+    // Pi registers skills as `/skill:<name>`, with any trailing text passed as the request.
+    command_prefix: '/skill:'
   },
   'omp': {
     model: 'the model',

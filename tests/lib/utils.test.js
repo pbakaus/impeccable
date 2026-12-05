@@ -618,6 +618,13 @@ describe('replacePlaceholders', () => {
     expect(replacePlaceholders('See {{config_file}}.', 'kiro')).toBe('See .kiro/settings.json.');
   });
 
+  test('should use Pi skill command syntax for {{command_prefix}}', () => {
+    expect(replacePlaceholders('Run `{{command_prefix}}impeccable doctor`.', 'pi'))
+      .toBe('Run `/skill:impeccable doctor`.');
+    expect(replacePlaceholders('Run `{{command_prefix}}impeccable doctor`.', 'claude-code'))
+      .toBe('Run `/impeccable doctor`.');
+  });
+
   test('should replace {{ask_instruction}} with provider-specific value', () => {
     const result = replacePlaceholders('{{ask_instruction}}', 'claude-code');
     expect(result).toBe('Ask with the AskUserQuestion tool and wait for the answer before continuing.');
