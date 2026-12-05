@@ -104,7 +104,9 @@ fn detached_posts_require_key_and_loopback_host_origin() {
         assert!(page.contains(r#"const KEY = "seckey""#), "page carries the key");
         assert!(page.contains("/answer' + keyQ"));
         assert!(page.contains("/heartbeat' + keyQ"));
-        assert!(page.contains("/build-path' + keyQ"));
+        // The page draws no build-path switch (REN-3035), so it never posts a
+        // flip; the endpoint keeps its gate for other clients, checked below.
+        assert!(!page.contains("/build-path"));
 
         // The picker is self-contained: system fonts and an outlined SVG
         // wordmark, with no bundled font routes or external stylesheet.
