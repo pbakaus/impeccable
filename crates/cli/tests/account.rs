@@ -1532,6 +1532,15 @@ exit 0
     // opencode here has no AGENTS.md of its own, so it reads ~/.claude/CLAUDE.md: no Loop line there either.
     let claude_md = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap_or_default();
     if claude_md.contains("Ask the person through Loop") { wrong.push("CLAUDE.md, which opencode reads, has the Loop line".into()); }
+    // Claude Code, connected, still hears Loop's line: once, from its session hook (REN-3045).
+    let mut child = impeccable(&env, &["hook"]).current_dir(&home)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), serde_json::json!({
+        "hook_event_name": "SessionStart", "session_id": "walk", "cwd": home, "source": "startup"
+    }).to_string().as_bytes()).unwrap();
+    let session = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    if session.matches("Ask the person through Loop").count() != 1 { wrong.push(format!("Claude Code's session hook: {session:?}")); }
+    table.push(format!("claude session hook | {}", session.trim()));
     // The proxy's client allow list is exactly the clients of the harnesses the catalog says Loop is offered in.
     let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true).map(|h| client_of(h["id"].as_str().unwrap())).collect();
     offered_clients.sort();

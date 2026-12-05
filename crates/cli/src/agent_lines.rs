@@ -22,18 +22,31 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 
 /// The session hook's call. It prints only where the hook is Claude Code's one source of these
 /// lines (`switch_sync::source`); otherwise the block in CLAUDE.md carries them and this stays
-/// silent. It never explains an empty result. The Loop line rides along while Claude Code is
-/// connected to Loop, whatever the page holds, since the block no longer carries it.
+/// silent, except for the Loop line where opencode's fallback keeps it out of the block. It never
+/// explains an empty result. The Loop line rides along while Claude Code is connected to Loop,
+/// whatever the page holds, since the block no longer carries it.
 pub fn for_session(io: &mut Io, harness: &str) {
     use crate::switch_sync::{Source, claude_root, source};
     match harness {
         "claude" => {
             let Some(root) = claude_root(io) else { return };
-            if source(io, "claude", &root) != Source::Hook || run_from_the_project(io) {
+            if source(io, "claude", &root) == Source::Hook {
+                if !run_from_the_project(io) {
+                    let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
+                    print(io, false, false, with_loop);
+                }
                 return;
             }
-            let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-            print(io, false, false, with_loop);
+            // The block carries the lines, but not the Loop line where opencode reads CLAUDE.md as its
+            // fallback (Loop isn't offered there, REN-3045). Claude Code gets that one line from its hook:
+            // once, from the user-level run when there is one, so opencode never sees Loop.
+            let once = !run_from_the_project(io) || !crate::switch_sync::claude_user_hook_wired(io, &root);
+            if once
+                && crate::switch_sync::rule_read_by_unoffered(io, "claude", &root)
+                && crate::loop_connect::loop_enabled_for(io, "claude", &root)
+            {
+                io.out(&format!("{}\n", crate::agent_block::LOOP));
+            }
         }
         // Codex: the hook ran, so say so for the refresh; then print only while no block in Codex's
         // rule file carries the lines, so a session never gets both (REN-3028).
@@ -198,6 +211,10 @@ mod tests {
             ("opencode reads CLAUDE.md", State { user: true, user_launcher: true, project: true, opencode_fallback: true, ..Default::default() }, Source::Block),
             ("Loop connected, hook", State { user: true, user_launcher: true, project: true, loop_on: true, ..Default::default() }, Source::Hook),
             ("Loop connected, block", State { project: true, user_launcher: true, loop_on: true, ..Default::default() }, Source::Block),
+            // Catches (REN-3045, impeccable-lead's #1875 walk): opencode reading CLAUDE.md keeps Loop's line out of the
+            // block, and Claude Code then had it from nowhere. Its hook prints that one line, once.
+            ("Loop connected, opencode reads CLAUDE.md", State { user: true, user_launcher: true, project: true, opencode_fallback: true, loop_on: true, ..Default::default() }, Source::Block),
+            ("Loop connected, opencode reads CLAUDE.md, project hook only", State { project: true, user_launcher: true, opencode_fallback: true, loop_on: true, ..Default::default() }, Source::Block),
         ];
         for (n, (name, st, want)) in states.into_iter().enumerate() {
             let root = std::env::temp_dir().join(format!("one-source-{}-{n}", std::process::id()));
@@ -247,7 +264,11 @@ mod tests {
 
             let got = source(&io, "claude", &claude);
             assert_eq!(got, want, "{name}");
-            let block = file_set(&["a11y"], got == Source::Hook, st.loop_on);
+            // As switches-refresh writes it: no Loop line where a harness Loop isn't offered for reads the file.
+            let mut block = file_set(&["a11y"], got == Source::Hook, st.loop_on);
+            if crate::switch_sync::rule_read_by_unoffered(&io, "claude", &claude) {
+                block.retain(|id| *id != "loop");
+            }
             // Every SessionStart run Claude Code would start here: each wired hook whose launcher is there.
             let mut runs = Vec::new();
             if st.user && st.user_launcher { runs.push(user_skill.clone()); }
@@ -271,9 +292,12 @@ mod tests {
                     assert_eq!(hook_lines, want_lines, "{name}: the hook prints each line once");
                 }
                 Source::Block => {
-                    assert!(hook_lines.is_empty(), "{name}: the hook stays silent: {printed}");
                     assert!(block.contains(&"a11y"), "{name}");
-                    assert_eq!(block.contains(&"loop"), st.loop_on, "{name}");
+                    // Loop's line has exactly one source too: the block, or the hook where opencode reads the block.
+                    let from_hook = st.loop_on && st.opencode_fallback;
+                    assert_eq!(block.contains(&"loop"), st.loop_on && !from_hook, "{name}");
+                    let want_lines = if from_hook { vec![loop_line] } else { vec![] };
+                    assert_eq!(hook_lines, want_lines, "{name}: {printed}");
                 }
             }
             let _ = std::fs::remove_dir_all(&root);
