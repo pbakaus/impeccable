@@ -3108,7 +3108,7 @@ Design health notices are also suppressed for `--json` (including `-json`),
 `--quiet` and `--github`. The saved sync choice is rechecked between requests,
 so `health off` during a foundations upload prevents the health upload.
 
-## `foundations [path] [--json]`
+## `foundations [path] [--json] [--recheck]`
 
 Runs the project-file checks and the detector's full scan of `path` (default:
 the working directory; detect's own output is discarded) and prints the
@@ -3125,6 +3125,8 @@ current-dependencies; scale: infrastructure-as-code), a one-line reason and
 locations, never the value; for `no-giant-files`, up to five files with their
 line counts. A folder with no files prints `Nothing to check yet: ...`.
 `--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
+The deployed site's answers are kept for a day in `foundations-site.json`
+under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. After printing, a
 signed-in CLI uploads the scan exactly as a full `detect` does (design health
 and foundations sync, same opt-outs, `--json` keeps notices off stderr).
