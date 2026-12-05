@@ -417,7 +417,7 @@ b { font-weight: 500; }
 .traits .ic { width: 15px; height: 15px; color: var(--ink); }
 
 /* ---------- signed out: the home of tools, "Before you ship", and each tool's screen (locked 4 December 2026,
-   build/extension-captures/styles/panel-mock.html and slop-screen.html) ---------- */
+   build/extension-captures/styles/panel-mock.html and slop-screen.html; the home centred on 5 December, Paul's call) ---------- */
 .screen-signed-out { --vivid: oklch(87% .2 85);
   --edge: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 /* The panel can be dragged wide and sits tall on big screens: everything under the top row stops at a little past the
@@ -425,16 +425,21 @@ b { font-weight: 500; }
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
+/* Everything on the home sits on the centre line: the headline (the one after the home's top row, not a tool screen's),
+   each group's name between two rules, and every tile's words. */
+.top:not(.out-top) + .out-hd, .out-line { text-align: center; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; color: var(--ink); }
-.out-grp i { flex: 1; height: 1px; background: var(--rule); }
-.out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 132px 188px; gap: 10px; margin-bottom: 22px; }
-/* The feel is as tall as The look's tiles (132 + 10 + 188), so the two groups weigh the same (picked from 270 to 400). */
-.out-feel { flex: none; height: 330px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(198px, 288fr); gap: 10px; }
+.out-grp::before { content: ""; }
+.out-grp::before, .out-grp i { flex: 1; height: 1px; background: var(--rule); }
+/* Each look tile is its picture over its name, so the rows are even and Slop check's picture fits above its name. */
+.out-look { flex: none; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 176px 176px; gap: 10px; margin-bottom: 22px; }
+/* The feel is as tall as The look's tiles (176 + 10 + 176), so the two groups weigh the same. */
+.out-feel { flex: none; height: 362px; display: grid; grid-template-columns: minmax(0, 200fr) minmax(198px, 288fr); gap: 10px; }
 .out-line { margin-top: 12px; }
 
 /* Tiles: white with a thin edge at rest, vivid gold on hover; gold inside a picture turns white on hover so it still shows. */
-.out-tile { position: relative; display: flex; padding: 16px 18px; overflow: hidden; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); color: var(--ink); text-align: left;
+.out-tile { position: relative; display: flex; padding: 16px 18px; overflow: hidden; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); color: var(--ink); text-align: center;
   transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
 .out-tile:is(:hover, :focus-visible) { background: var(--vivid); color: var(--on-gold); box-shadow: 0 1px 1px oklch(13% 0 0 / .06), 0 6px 16px oklch(60% .15 80 / .25); }
 .out-tile:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -447,10 +452,10 @@ b { font-weight: 500; }
 .out-tile .acc { fill: var(--gold); transition: fill .2s var(--ease); }
 .out-tile:is(:hover, :focus-visible) .acc { fill: #fff; }
 .out-nm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.out-tile.wide { grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 12px; }
-.t-slop .pic { flex: none; width: min(200px, 45%); height: 120px; }
-.out-tile.half { flex-direction: column; justify-content: flex-end; }
-.out-tile.half .pic { position: absolute; left: 50%; top: 14px; width: min(170px, calc(100% - 16px)); height: auto; aspect-ratio: 170 / 100; transform: translateX(-50%); }
+.out-tile.wide { grid-column: 1 / -1; }
+.out-tile:is(.wide, .half) { flex-direction: column; justify-content: flex-end; }
+.t-slop .pic { position: absolute; left: 50%; top: 12px; width: auto; height: 100px; aspect-ratio: 160 / 96; transform: translateX(-50%); }
+.out-tile.half .pic { position: absolute; left: 50%; top: 12px; width: min(170px, calc(100% - 16px)); height: auto; aspect-ratio: 170 / 100; transform: translateX(-50%); }
 .out-tile.tall { flex-direction: column; justify-content: flex-start; }
 .t-heat .pic { position: absolute; left: 50%; top: 74px; height: calc(100% - 90px); width: auto; max-width: calc(100% - 24px); aspect-ratio: 150 / 230; transform: translateX(-50%); }
 
@@ -479,15 +484,16 @@ b { font-weight: 500; }
 /* Journeys: a light tile like the rest over a dark foot, the panel's own Sign in with Pro; the dark foot is what says Pro.
    Its picture plays by itself (tiles.js `playJourneys`). */
 .t-journeys { flex-direction: column; padding-bottom: 0; }
-.out-head { display: flex; align-items: center; gap: 8px; }
+.out-head { display: flex; align-items: center; justify-content: center; gap: 8px; }
 /* The PRO chip centres on the capitals of "Journeys": its text box is trimmed to the capitals and the baseline, and the
    right padding gives back the space the letter spacing leaves after the "O". */
 .out-chip { position: relative; top: -.3px; padding: 5.5px calc(7px - .06em) 5.5px 7px; border-radius: 6px; background: var(--lacquer); color: var(--gold);
   font-size: 10.5px; font-weight: 700; line-height: 1; letter-spacing: .06em; text-box: trim-both cap alphabetic; }
 .t-journeys .pic { flex: 1; min-height: 0; width: 100%; margin: 12px 0; }
 .t-journeys .w { fill: #fff; }
-.out-cta { display: grid; grid-template-columns: 18px 1fr 15px; align-items: center; gap: 12px; flex: none; height: 52px; margin: 0 -18px; padding: 0 18px;
-  background: var(--lacquer); color: var(--inst-text); font-size: 14px; font-weight: 500; text-align: left; }
+/* Sign in with Pro: its mark, words and arrow centred together. */
+.out-cta { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; height: 52px; margin: 0 -18px; padding: 0 18px;
+  background: var(--lacquer); color: var(--inst-text); font-size: 14px; font-weight: 500; }
 .out-cta .mark { color: var(--gold); }
 .out-cta .dots i { background: var(--gold); }
 .out-ar { color: var(--gold); transition: transform .2s var(--ease); }
@@ -516,8 +522,7 @@ b { font-weight: 500; }
   #app.screen-signed-out > .top:not(.out-top) { margin-right: 13px; } /* the cog still 45px in */
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
-  .t-slop .pic { width: min(200px, 38%); }
-  .out-cta { gap: 10px; margin: 0 -12px; padding: 0 12px; }
+  .out-cta { margin: 0 -12px; padding: 0 12px; }
 }
 
 /* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */
