@@ -107,6 +107,8 @@ pub struct SpecifiedDecl {
     pub prop: String,
     pub value: String,
     pub shorthand_reset: bool,
+    /// A block-spacing shorthand's side, selected after `var()` resolves.
+    pub logical_pair_side: Option<usize>,
 }
 
 /// JS: css-cascade.mjs#compareStaticPriority(a, b)
@@ -418,11 +420,22 @@ pub fn apply_static_declaration<K: Hash + Eq + Clone>(
     value: &str,
     meta: &DeclMeta,
 ) {
-    // A logical inline border, padding or margin is the physical side it
-    // lands on in a left-to-right page: `border-inline-start` is
-    // `border-left`. Each form says whether its two-side property takes a
-    // start/end pair: `border-inline-width: 0 4px` and `margin-inline: 0 auto`
-    // do, while the `border-inline` shorthand gives both sides one value.
+    apply_static_declaration_with_pair_side(specified, node, prop, value, meta, None);
+}
+
+fn apply_static_declaration_with_pair_side<K: Hash + Eq + Clone>(
+    specified: &mut SpecifiedStore<K>,
+    node: K,
+    prop: &str,
+    value: &str,
+    meta: &DeclMeta,
+    logical_pair_side: Option<usize>,
+) {
+    // Logical spacing uses the physical sides of horizontal, left-to-right
+    // writing: `border-inline-start` is `border-left`, and `padding-block`
+    // reaches the top and bottom. Each form says whether its two-side
+    // property takes a start/end pair: `border-inline-width: 0 4px` and
+    // `margin-inline: 0 auto` do, while `border-inline` gives both sides one value.
     const BORDER: &[(&str, bool)] = &[("", false), ("-width", true), ("-style", true), ("-color", true)];
     const PAIR: &[(&str, bool)] = &[("", true)];
     let lower = js::to_lower_case(prop);
@@ -436,14 +449,30 @@ pub fn apply_static_declaration<K: Hash + Eq + Clone>(
         ("margin-inline-start", &["margin-left"][..], PAIR),
         ("margin-inline-end", &["margin-right"][..], PAIR),
         ("margin-inline", &["margin-left", "margin-right"][..], PAIR),
+        ("padding-block-start", &["padding-top"][..], PAIR),
+        ("padding-block-end", &["padding-bottom"][..], PAIR),
+        ("padding-block", &["padding-top", "padding-bottom"][..], PAIR),
+        ("margin-block-start", &["margin-top"][..], PAIR),
+        ("margin-block-end", &["margin-bottom"][..], PAIR),
+        ("margin-block", &["margin-top", "margin-bottom"][..], PAIR),
     ] {
         if let Some(rest) = lower.strip_prefix(logical) {
             if let Some(&(_, takes_pair)) = forms.iter().find(|(suffix, _)| *suffix == rest) {
                 let parts = split_css_tokens(value);
-                let pair = physical.len() == 2 && takes_pair && parts.len() == 2;
+                // A variable can expand to both values; splitting its tokens
+                // now would copy the first resolved length onto both sides.
+                let block_pair = matches!(logical, "padding-block" | "margin-block");
+                let deferred_pair = block_pair && value.contains("var(");
+                if block_pair && !deferred_pair && !(1..=2).contains(&parts.len()) {
+                    return;
+                }
+                let pair = physical.len() == 2 && takes_pair && parts.len() == 2 && !deferred_pair;
                 for (i, side) in physical.iter().enumerate() {
                     let v = if pair { parts[i].as_str() } else { value };
-                    apply_static_declaration(specified, node.clone(), &format!("{side}{rest}"), v, meta);
+                    apply_static_declaration_with_pair_side(
+                        specified, node.clone(), &format!("{side}{rest}"), v, meta,
+                        deferred_pair.then_some(i),
+                    );
                 }
                 return;
             }
@@ -474,6 +503,7 @@ pub fn apply_static_declaration<K: Hash + Eq + Clone>(
                 prop: expanded_prop.clone(),
                 value: expanded_value,
                 shorthand_reset,
+                logical_pair_side,
             };
             map.insert(expanded_prop, next);
         }
