@@ -944,15 +944,23 @@ mod imp {
             }
             return json!({ "error": "These versions are too large to send together; make them smaller." });
         }
+        let moved_on = || json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run {} designer next.", me()) });
+        {
+            // Proposed before the send: Loop can answer with a keep the moment the versions reach it, and a keep
+            // finds only a proposed draw's versions (review on #1881). A cancel or a lost connection meanwhile
+            // still wins, and nothing missing is ever recreated.
+            let mut st = shared.state.lock().unwrap();
+            if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Answering)) {
+                return moved_on();
+            }
+            st.draws.insert(draw.clone(), Draw::Proposed { asked, versions });
+        }
         let sent = shared.to_loop(binding, &frame_v);
         let mut st = shared.state.lock().unwrap();
-        // Only the same binding, with the draw still being answered, takes the result: a cancel or a lost
-        // connection meanwhile wins, and nothing missing is ever recreated.
-        if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Answering)) {
-            return json!({ "error": format!("Loop moved on from draw {draw} while it was being sent. Run {} designer next.", me()) });
+        if st.binding != binding || !matches!(st.draws.get(&draw), Some(Draw::Proposed { .. })) {
+            return moved_on();
         }
         if sent {
-            st.draws.insert(draw, Draw::Proposed { asked, versions });
             json!({ "ok": true, "said": "Sent three versions to Loop." })
         } else {
             st.draws.remove(&draw);
@@ -1022,5 +1030,49 @@ mod imp {
             io.out(&format!("{}\n", serde_json::to_string(&reply).unwrap_or_default()));
         }
         0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // Catches (review on #1881) a valid keep refused as unknown-version: the versions reached Loop while the
+        // draw still read Answering, so a keep that came straight back found nothing proposed to apply.
+        #[test]
+        fn a_draw_is_proposed_by_the_time_loop_can_read_its_versions() {
+            let (ours, mut loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.binding = 1;
+                st.draws.insert("d1".into(), Draw::Open { tx: "t1".into(), asked: json!({ "element": {} }) });
+            }
+            let reader = {
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    BufReader::new(&mut loops).read_line(&mut line).unwrap();
+                    // Loop holds the frame: a keep it sends now must find the versions.
+                    let proposed = matches!(shared.state.lock().unwrap().draws.get("d1"), Some(Draw::Proposed { .. }));
+                    (serde_json::from_str::<Value>(&line).unwrap(), proposed)
+                })
+            };
+            let versions = json!([{ "variantId": "a" }, { "variantId": "b" }, { "variantId": "c" }]);
+            let said = answer(&shared, &json!({ "drawId": "d1", "versions": versions }));
+            assert_eq!(said["ok"], true, "{said}");
+            let (frame, proposed) = reader.join().unwrap();
+            assert_eq!((frame["t"].clone(), frame["drawId"].clone()), (json!("answer"), json!("d1")));
+            assert!(proposed, "the draw was still being answered when Loop could read the versions");
+
+            // A cancel while the versions are on their way still wins.
+            shared.state.lock().unwrap().draws.insert("d1".into(), Draw::Cancelled);
+            let again = answer(&shared, &json!({ "drawId": "d1", "versions": versions }));
+            assert!(again.get("error").is_some(), "{again}");
+        }
     }
 }
