@@ -206,7 +206,7 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
             io.err("Not signed in. Run npx impeccable login.\n");
             // Not an error: most of Impeccable needs no account (REN-2886, impeccable-lead).
-            io.err("Detection, the skill and Live work without an account.\n");
+            io.err("Detection and the skill work without an account.\n");
             // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
             // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
             if crate::sign_in_offered_at_boot(io) {

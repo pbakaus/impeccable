@@ -137,7 +137,7 @@ fn show_help(io: &mut Io) -> R<()> {
     out(io, "  Link:     npx impeccable link --source=.impeccable");
     out(io, "  Update:   npx impeccable update");
     out(io, "  Docs:     https://impeccable.style/cheatsheet");
-    out(io, "  Next:     with your app running, type /impeccable live in your agent\n");
+    out(io, "  Next:     ask your agent to /impeccable critique a page\n");
     out(io, &format!("  {} Description", pad("Command", 22)));
     out(io, &format!("  {} {}", "-".repeat(22), "-".repeat(52)));
 
@@ -980,8 +980,8 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     report_hook_targets(&sys, io, &hook_targets, if want_hooks { &targets } else { &[] });
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
-        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.", "Next: with your app running, type /impeccable live in your agent."]),
-        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\nNext: with your app running, type /impeccable live in your agent.\n"),
+        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.", "Next: ask your agent to /impeccable critique a page."]),
+        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\nNext: ask your agent to /impeccable critique a page.\n"),
     }
     Ok(())
 }
