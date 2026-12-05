@@ -22,6 +22,10 @@ const HARNESSES: &[(&str, &str)] = &[
     ("gemini", "gemini-cli"),
     ("opencode", "opencode"),
 ];
+/// The harnesses presence can see running, as (executable, harness): for `impeccable harnesses --catalog` (REN-3043).
+pub fn harnesses_seen() -> &'static [(&'static str, &'static str)] {
+    HARNESSES
+}
 /// Programs between a harness and its MCP server (`npx impeccable mcp`, a shell): skipped to find the harness.
 const LAUNCHERS: &[&str] = &["node", "npm", "npx", "sh", "bash", "zsh", "dash", "impeccable", "env", "bun", "bunx"];
 

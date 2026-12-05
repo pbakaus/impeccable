@@ -2717,6 +2717,20 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   --catalog` prints the catalog as one JSON object, `{schema: 1, start, end,
   switches: [{id, label, line}]}`, which the repo settings page mirrors. Any other
   argument prints `Usage: impeccable switches [--catalog]` and exits 2.
+- `impeccable harnesses --catalog` (REN-3043, hidden from `--help`) prints one JSON object,
+  `{schema: 1, engine, harnesses: [...]}`, joining the four places the engine declares
+  harnesses under one id each: the skill's providers (`skill: {dir, default}`, `default`
+  when `install` picks that dir with no `--providers`), the design-hook manifest each
+  provider gets (`designHook: {file, plugin}`: the file the project install writes, or
+  Hermes's plugin name), what `loop connect` writes (`ruleFile`, and `loop: {mcp, wakes:
+  {via, since}, questionHook, context, presence, approvesTools}`, `mcp` being `cli` when the
+  harness's own `mcp add` registers the server and `config` when the engine writes its
+  config, `wakes.via` `hooks` or `plugin`, `since` the first Loop whose helper wakes it),
+  and whether presence recognises it running (`seenRunning`). Each harness also carries
+  its `label` and the other names the tables use for it (`aliases`: `claude-code`, `.claude`).
+  A harness reading another's provider dir (Replit on `.agents`) has no design hook of its
+  own. A capability a harness lacks is `null` or `false`, never left out. Any other
+  argument prints `Usage: impeccable harnesses --catalog` and exits 2.
 - **The Impeccable block** (REN-2056). Each switch that is on adds one fixed,
   compiled-in line, in catalog order (`use`, `taste`, `wide`, `browser`, `system`, `critique`, `loop`, `voice`, `a11y`; all nine together are 1,448 bytes, about 362 tokens at four bytes per token), between
   `<!-- impeccable start -->` and `<!-- impeccable end -->` in the rule file the agent
@@ -3107,7 +3121,7 @@ Design health notices are also suppressed for `--json` (including `-json`),
 `--quiet` and `--github`. The saved sync choice is rechecked between requests,
 so `health off` during a foundations upload prevents the health upload.
 
-## `foundations [path] [--json]`
+## `foundations [path] [--json] [--recheck]`
 
 Runs the project-file checks and the detector's full scan of `path` (default:
 the working directory; detect's own output is discarded) and prints the
@@ -3124,6 +3138,8 @@ current-dependencies; scale: infrastructure-as-code), a one-line reason and
 locations, never the value; for `no-giant-files`, up to five files with their
 line counts. A folder with no files prints `Nothing to check yet: ...`.
 `--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
+The deployed site's answers are kept for a day in `foundations-site.json`
+under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. After printing, a
 signed-in CLI uploads the scan exactly as a full `detect` does (design health
 and foundations sync, same opt-outs, `--json` keeps notices off stderr).
