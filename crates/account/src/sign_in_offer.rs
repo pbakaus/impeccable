@@ -134,7 +134,7 @@ fn spawn_refresh(account: &Account) {
     if crate::store::private_dir(&account.dir()).is_err() {
         return;
     }
-    if !claim(&account.dir(), now() / REFRESH_SPACING) {
+    if !claim(&account.dir(), "sign-in-offered", now() / REFRESH_SPACING) {
         return;
     }
     let mut cmd = std::process::Command::new(me);
@@ -146,16 +146,20 @@ fn spawn_refresh(account: &Account) {
     let _ = cmd.spawn();
 }
 
-/// Creating this minute's marker is the claim, so boots at once start one refresh.
-/// Earlier minutes' markers go; a later minute's stays.
-fn claim(dir: &Path, minute: u64) -> bool {
-    let current = dir.join(format!("sign-in-offered.started-{minute}"));
+/// Boots that find a kept answer stale within this long of a started refresh start no other.
+pub(crate) const REFRESH_SPACING_SECS: u64 = REFRESH_SPACING;
+
+/// Creating this minute's marker is the claim, so boots at once start one refresh of the
+/// file `name`. Earlier minutes' markers go; a later minute's stays.
+pub(crate) fn claim(dir: &Path, name: &str, minute: u64) -> bool {
+    let prefix = format!("{name}.started-");
+    let current = dir.join(format!("{prefix}{minute}"));
     if std::fs::OpenOptions::new().write(true).create_new(true).open(&current).is_err() {
         return false;
     }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let started = name.to_str().and_then(|n| n.strip_prefix("sign-in-offered.started-"));
+        let started = name.to_str().and_then(|n| n.strip_prefix(prefix.as_str()));
         // Only earlier minutes: a boot that read the clock just before a minute turned
         // must not delete the next minute's claim.
         if started.and_then(|m| m.parse::<u64>().ok()).is_some_and(|m| m < minute) {
@@ -174,13 +178,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sign-in-offer-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(claim(&dir, 10));
+        let claim = |minute| claim(&dir, "sign-in-offered", minute);
+        assert!(claim(10));
         // A boot that read the clock in minute 9 claims after minute 10's boot did.
-        assert!(claim(&dir, 9));
-        assert!(!claim(&dir, 10), "minute 10 already has its refresh");
-        assert!(claim(&dir, 11));
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, ["sign-in-offered.started-11"]);
+        assert!(claim(9));
+        assert!(!claim(10), "minute 10 already has its refresh");
+        assert!(claim(11));
+        // Another file's refresh is claimed apart, and leaves this one's marker alone.
+        assert!(super::claim(&dir, "plan", 11));
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["plan.started-11", "sign-in-offered.started-11"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

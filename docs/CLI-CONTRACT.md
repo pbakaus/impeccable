@@ -3204,16 +3204,19 @@ The kept plan is `<account dir>/plan`, one line `<free|pro|team> <unix seconds
 it lapses>`, mode 0600, replaced atomically. It holds no token, account id or
 email. Every successful `/cli/v1/entitlement` read writes it (`login`, `whoami`,
 `plan-refresh`), for a day, only while the sign-in the answer was about is still
-the current one: a paid plan the service names wins (`enterprise` reads as
-`team`), otherwise `pro: true` is `pro`, else `free`. So a downgrade overwrites it
-on the next read. Sign-out, a sign-in the service ended, and a new sign-in
+the current one: without `pro: true` the word is `free`, whatever plan is named;
+with it, a `team` or `enterprise` plan reads as `team` and anything else as
+`pro`. So a downgrade overwrites it on the next read. Sign-out, a sign-in the service ended, and a new sign-in
 remove it.
 
 `context` never waits on the network for it. When the stored state says signed
 in and the copy is missing or lapsed, the router starts the hidden
-`plan-refresh` detached (not under `CI`): one entitlement read with the stored
-sign-in, never prompting for the Keychain, silent, exit 0. That boot prints no
-line; the next one does.
+`plan-refresh` detached (not under `CI`), once a minute at most across boots
+(`plan.started-<minute>` is the claim, as for the sign-in offer): one entitlement
+read with the stored sign-in, never prompting for the Keychain, silent, exit 0,
+or 1 when the read fails. A failed read writes `free` for an hour while that
+sign-in is still current, so an offline machine starts no read on every boot.
+That boot prints no line; the next one after a successful read does.
 
 ## `login` when already signed in
 

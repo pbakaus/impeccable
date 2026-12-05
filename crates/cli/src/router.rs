@@ -133,7 +133,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         crate::setup_report::schedule_taste(io, focus);
         if verb == "context" {
             crate::switch_sync::schedule(io);
-            if impeccable_account::plan_hint::refresh_wanted(io) {
+            if impeccable_account::plan_hint::claim_refresh(io) {
                 crate::setup_report::spawn_refresh(io, "plan-refresh");
             }
         }

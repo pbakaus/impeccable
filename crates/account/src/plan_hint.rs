@@ -18,16 +18,20 @@ const FILE: &str = "plan";
 /// two, and a machine that stays offline stops naming a plan after a day.
 const KEEP: u64 = 86_400;
 
-/// What the line may name. A named paid plan wins, as in `whoami`; otherwise `pro` decides,
-/// so an account the service gives Pro on a free plan (an operator's) reads as Pro, as
-/// `login` says it. Enterprise includes everything Team does, and the skill only tells
-/// Pro from Team.
+/// A failed background read is kept an hour, as the sign-in offer's is, so an offline
+/// machine does not start a read on every boot.
+const KEEP_FAILED: u64 = 3_600;
+
+/// What the line may name. The service's Pro answer decides first: without it nothing is
+/// named, whatever plan it lists. With it, a Team or Enterprise plan reads as `team`
+/// (Enterprise includes everything Team does, and the skill only tells Pro from Team), and
+/// anything else as `pro`, so an account given Pro on a free plan (an operator's) reads as
+/// Pro, as `login` says it.
 fn word(e: &Entitlement) -> &'static str {
     match e.plan.as_deref() {
+        _ if !e.pro => "free",
         Some("team" | "enterprise") => "team",
-        Some("pro") => "pro",
-        _ if e.pro => "pro",
-        _ => "free",
+        _ => "pro",
     }
 }
 
@@ -87,15 +91,27 @@ pub fn refresh_wanted(io: &Io) -> bool {
     })
 }
 
+/// `refresh_wanted`, and this minute's claim on the read: boots at once start one worker.
+pub fn claim_refresh(io: &Io) -> bool {
+    refresh_wanted(io)
+        && Account::from_env(&io.env)
+            .is_ok_and(|account| crate::sign_in_offer::claim(&account.dir(), FILE, now() / crate::sign_in_offer::REFRESH_SPACING_SECS))
+}
+
 /// Hidden verb `plan-refresh`: one silent entitlement read, which keeps its answer.
 /// Never prompts for the Keychain, and waits its turn beside the workers a boot starts with it.
+/// A failed read names no plan for an hour, while that sign-in is still the current one,
+/// so the next boots start no other.
 pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
     let wait = std::time::Duration::from_secs(3);
-    let session = Account::from_env(&io.env).ok().and_then(|a| crate::session::Session::load_for_upload_waiting(&a, wait));
-    if let Some(mut session) = session {
-        let _ = crate::session::entitlement(&mut session);
+    let Ok(account) = Account::from_env(&io.env) else { return 1 };
+    let login = Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login);
+    let read = crate::session::Session::load_for_upload_waiting(&account, wait)
+        .is_some_and(|mut session| crate::session::entitlement(&mut session).is_ok());
+    if !read && login.is_some() && Store::new(&account).state().is_some_and(|s| s.signed_in && Some(s.login) == login) {
+        write(&account, "free", now() + KEEP_FAILED);
     }
-    0
+    i32::from(!read)
 }
 
 #[cfg(test)]
@@ -124,6 +140,8 @@ mod tests {
             (Some("enterprise"), true, "team"),
             (Some("pro"), true, "pro"),
             (Some("free"), false, "free"),
+            (Some("team"), false, "free"),
+            (Some("pro"), false, "free"),
             (Some("free"), true, "pro"),
             (None, true, "pro"),
             (None, false, "free"),
@@ -234,6 +252,19 @@ mod tests {
         let again = crate::login(&env, &mut |url| browser(url), Duration::from_secs(10)).unwrap();
         assert!(again.entitlement.is_err());
         assert!(!account.dir().join(FILE).exists());
+        assert_eq!(at_boot(&io(&env)), None);
+
+        // Catches: an offline machine starting a read on every boot. The first boot claims the
+        // read; a failed read names no plan for an hour, so the next boots start no other.
+        assert!(claim_refresh(&io(&env)));
+        assert!(!claim_refresh(&io(&env)), "this minute's read is already claimed");
+        assert_eq!(run_refresh(&[], &mut io(&env)), 1);
+        let line = std::fs::read_to_string(account.dir().join(FILE)).unwrap();
+        let (kept, until) = line.trim().split_once(' ').unwrap();
+        assert_eq!(kept, "free");
+        let until: u64 = until.parse().unwrap();
+        assert!(until > now() + KEEP_FAILED - 60 && until <= now() + KEEP_FAILED, "{until}");
+        assert!(!refresh_wanted(&io(&env)));
         assert_eq!(at_boot(&io(&env)), None);
         std::fs::remove_dir_all(account.home).unwrap();
     }
