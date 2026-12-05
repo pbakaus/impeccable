@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>measure optical: concentric radius &amp; icon-text ink fixtures</title>
+<!--
+  Fixture for `impeccable measure optical`. Two columns.
+
+  should-flag: 10 planted optical-alignment defects:
+    - F1..F4: non-concentric nested border-radius (`optical.nested-radius`)
+    - F5..F10: icon painted ink vertically off text optical center (`optical.icon-text`)
+  Each planted element carries `data-expect="<check> <direction> <px>"`.
+  Recall must reach >= 95% on the exact element, check, direction, and px.
+
+  should-pass: 12 intentional / safe shapes that must produce 0 findings:
+    - P1..P6: concentric nested radius, deeply inset card, pill & circle inside
+      rounded card, gently stepped craft radius, transparent wrapper, single-corner badge
+    - P7..P12: zero-width vertical <line> Lucide stroke icon, optically compensated
+      icon, multi-line paragraph with first-line icon, SVG with hidden/off-viewBox
+      hover duplicate path, hanging punctuation + round overshoot + deliberate
+      stagger, trailing superscript external-link icon.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #18181b; background: #f8fafc; }
+  .cols { display: grid; grid-template-columns: 560px 560px; gap: 64px; padding: 36px; }
+  h1 { font-size: 20px; margin-bottom: 20px; }
+  h2 { font-size: 13px; font-weight: 600; color: #475569; margin-bottom: 10px; }
+  .card { background: #ffffff; border: 1px solid #cbd5e1; padding: 20px; margin-bottom: 24px; width: 520px; }
+
+  /* F1: equal 16px radii with 8px padding -> expected 8px */
+  .f1-outer { width: 320px; padding: 8px; border-radius: 16px; background: #e2e8f0; }
+  .f1-inner { width: 304px; height: 96px; border-radius: 16px; background: #0f172a; color: #f8fafc; padding: 14px; font-size: 14px; }
+
+  /* F2: segmented track & active tab both 12px with 5px padding -> expected 7px */
+  .f2-track { width: 300px; padding: 5px; border-radius: 12px; background: #1f242d; display: flex; align-items: center; gap: 4px; }
+  .f2-active { width: 142px; height: 36px; border: 0; border-radius: 12px; background: #1d4ed8; color: #ffffff; font-size: 14px; }
+
+  /* F3: inner 18px > outer 14px with 12px padding -> expected 2px */
+  .f3-outer { width: 320px; padding: 12px; border-radius: 14px; background: #e2e8f0; }
+  .f3-inner { width: 296px; height: 76px; border-radius: 18px; background: #ffffff; color: #0f172a; padding: 12px; font-size: 14px; }
+
+  /* F4: severe diagonal bulge (28px outer, 20px pad, 24px inner -> expected 8px) */
+  .f4-outer { width: 360px; padding: 20px; border-radius: 28px; background: #e2e8f0; }
+  .f4-inner { width: 320px; height: 96px; border-radius: 24px; background: #1e293b; color: #f8fafc; padding: 14px; font-size: 14px; }
+
+  /* Icon-text rows */
+  .icon-row { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; }
+  .icon-row--top { display: inline-flex; align-items: flex-start; gap: 8px; padding: 8px 14px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; }
+  .lbl { display: inline-block; font-size: 16px; line-height: 24px; color: #0f172a; font-weight: 500; }
+  .lbl-caps { display: inline-block; font-size: 14px; line-height: 24px; color: #0f172a; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+  .lbl-tall { display: inline-block; font-size: 16px; line-height: 36px; color: #0f172a; font-weight: 500; }
+  .ico { display: block; flex: none; }
+
+  /* Pass nested-radius shapes */
+  .p1-outer { width: 320px; padding: 8px; border-radius: 16px; background: #e2e8f0; }
+  .p1-inner { width: 304px; height: 84px; border-radius: 8px; background: #0f172a; color: #f8fafc; padding: 12px; font-size: 14px; }
+
+  .p2-outer { width: 340px; padding: 24px; border-radius: 8px; background: #e2e8f0; }
+  .p2-inner { width: 292px; height: 76px; border-radius: 8px; background: #ffffff; color: #0f172a; padding: 12px; font-size: 14px; }
+
+  .p3-outer { width: 320px; padding: 12px; border-radius: 16px; background: #e2e8f0; display: flex; align-items: center; gap: 12px; }
+  .p3-pill { padding: 8px 18px; border: 0; border-radius: 9999px; background: #0f172a; color: #ffffff; font-size: 14px; }
+  .p3-avatar { width: 40px; height: 40px; border-radius: 50%; background: #1d4ed8; flex: none; }
+
+  .p4-outer { width: 320px; padding: 8px; border-radius: 12px; background: #e2e8f0; }
+  .p4-inner { width: 304px; height: 76px; border-radius: 8px; background: #0f172a; color: #f8fafc; padding: 12px; font-size: 14px; }
+
+  .p5-outer { width: 320px; padding: 8px; border-radius: 16px; background: transparent; }
+  .p5-inner { width: 304px; height: 76px; border-radius: 16px; background: #0f172a; color: #f8fafc; padding: 12px; font-size: 14px; }
+
+  .p6-outer { width: 320px; height: 112px; padding: 8px; border-radius: 16px; background: #e2e8f0; }
+  .p6-tag { width: 92px; height: 30px; border-radius: 16px; background: #1d4ed8; color: #ffffff; padding: 4px 12px; font-size: 13px; }
+
+  /* Pass multi-line & intentional alignment shapes */
+  .p9-row { display: flex; align-items: flex-start; gap: 10px; width: 360px; }
+  .p9-text { font-size: 15px; line-height: 22px; color: #18181b; }
+  .p11-stack > * + * { margin-top: 10px; }
+  .p11-bar { width: 220px; height: 24px; background: #334155; }
+</style>
+</head>
+<body>
+<div class="cols">
+
+<section data-zone="flag">
+  <h1>should-flag</h1>
+
+  <div class="card" id="f1">
+    <h2>F1: Equal 16px nested border-radius with 8px padding</h2>
+    <div class="f1-outer">
+      <div class="f1-inner" data-expect="nested-radius radius 8">Inner 16px shares radius with 16px outer card.</div>
+    </div>
+  </div>
+
+  <div class="card" id="f2">
+    <h2>F2: Segmented track and active button both 12px (5px inset)</h2>
+    <div class="f2-track">
+      <button class="f2-active" type="button" data-expect="nested-radius radius 7">Monthly</button>
+    </div>
+  </div>
+
+  <div class="card" id="f3">
+    <h2>F3: Inner 18px larger than outer 14px (12px inset)</h2>
+    <div class="f3-outer">
+      <div class="f3-inner" data-expect="nested-radius radius 2">Inner radius exceeds outer radius.</div>
+    </div>
+  </div>
+
+  <div class="card" id="f4">
+    <h2>F4: Severe diagonal bulge (28px outer, 20px pad, 24px inner)</h2>
+    <div class="f4-outer">
+      <div class="f4-inner" data-expect="nested-radius radius 8">Diagonal corner gap balloons visibly.</div>
+    </div>
+  </div>
+
+  <div class="card" id="f5">
+    <h2>F5: Box-aligned SVG with ink 3px too low beside ALL-CAPS text</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="0" width="24" height="24" viewBox="0 0 24 24" data-expect="icon-text up 3">
+        <circle cx="12" cy="15" r="6" fill="#1d4ed8"/>
+      </svg>
+      <span class="lbl-caps">DEPLOY</span>
+    </div>
+  </div>
+
+  <div class="card" id="f6">
+    <h2>F6: Box-aligned SVG with ink 3px too high beside ALL-CAPS text</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="0" width="24" height="24" viewBox="0 0 24 24" data-expect="icon-text down 3">
+        <rect x="6" y="3" width="12" height="12" rx="2" fill="#1d4ed8"/>
+      </svg>
+      <span class="lbl-caps">SETTINGS</span>
+    </div>
+  </div>
+
+  <div class="card" id="f7">
+    <h2>F7: Inline SVG riding high on baseline beside text (3.5px high)</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="-3.5" width="16" height="16" viewBox="0 0 16 16" data-expect="icon-text down 3.5">
+        <rect x="2" y="2" width="12" height="12" rx="2" fill="#0f766e"/>
+      </svg>
+      <span class="lbl">Documentation</span>
+    </div>
+  </div>
+
+  <div class="card" id="f8">
+    <h2>F8: Top-aligned icon in tall line-height flex row (4px high)</h2>
+    <div class="icon-row--top">
+      <svg class="ico align-cap" data-ink-shift="-4" width="16" height="16" viewBox="0 0 16 16" data-expect="icon-text down 4">
+        <circle cx="8" cy="8" r="6" fill="#7c3aed"/>
+      </svg>
+      <span class="lbl-tall">Analytics</span>
+    </div>
+  </div>
+
+  <div class="card" id="f9">
+    <h2>F9: ALL-CAPS button icon shifted 2.5px below cap-height middle</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="2.5" width="16" height="16" viewBox="0 0 16 16" data-expect="icon-text up 2.5">
+        <polygon points="8,2 14,14 2,14" fill="#b45309"/>
+      </svg>
+      <span class="lbl-caps">LAUNCH</span>
+    </div>
+  </div>
+
+  <div class="card" id="f10">
+    <h2>F10: Raster PNG icon with bottom-heavy opaque ink (3px too low)</h2>
+    <div class="icon-row">
+      <img class="ico align-cap" id="f10-img" data-ink-shift="0" width="24" height="24" alt="" data-expect="icon-text up 3">
+      <span class="lbl-caps">DOWNLOAD</span>
+    </div>
+  </div>
+</section>
+
+<section data-zone="pass">
+  <h1>should-pass</h1>
+
+  <div class="card" id="p1">
+    <h2>P1: Properly concentric nested radius (16 - 8 = 8px)</h2>
+    <div class="p1-outer">
+      <div class="p1-inner">Concentric inner radius matches outer minus padding.</div>
+    </div>
+  </div>
+
+  <div class="card" id="p2">
+    <h2>P2: Deeply inset inner card beyond outer arc (8px outer, 24px pad)</h2>
+    <div class="p2-outer">
+      <div class="p2-inner">Deeply inset beyond outer arc.</div>
+    </div>
+  </div>
+
+  <div class="card" id="p3">
+    <h2>P3: Pill button and circular avatar inside rounded card</h2>
+    <div class="p3-outer">
+      <button class="p3-pill" type="button">Get started</button>
+      <div class="p3-avatar"></div>
+    </div>
+  </div>
+
+  <div class="card" id="p4">
+    <h2>P4: Gently stepped craft radius (12px outer, 8px pad, 8px inner)</h2>
+    <div class="p4-outer">
+      <div class="p4-inner">Gently stepped radius within optical tolerance.</div>
+    </div>
+  </div>
+
+  <div class="card" id="p5">
+    <h2>P5: Unpainted transparent rounded wrapper</h2>
+    <div class="p5-outer">
+      <div class="p5-inner">Outer wrapper paints no fill, border, or shadow.</div>
+    </div>
+  </div>
+
+  <div class="card" id="p6">
+    <h2>P6: Single-corner floating tag inside large card</h2>
+    <div class="p6-outer">
+      <div class="p6-tag">Updated</div>
+    </div>
+  </div>
+
+  <div class="card" id="p7">
+    <h2>P7: Zero-width vertical &lt;line&gt; Lucide icon centered beside text</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="0" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#0f172a" stroke-width="2" stroke-linecap="round">
+        <line x1="10" y1="3" x2="10" y2="17"/>
+        <polyline points="5,12 10,17 15,12"/>
+      </svg>
+      <span class="lbl-caps">EXPORT</span>
+    </div>
+  </div>
+
+  <div class="card" id="p8">
+    <h2>P8: Optically compensated icon (viewBox offset cancelled by translateY)</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="-3" width="24" height="24" viewBox="0 0 24 24">
+        <circle cx="12" cy="15" r="6" fill="#0f766e"/>
+      </svg>
+      <span class="lbl-caps">COMPENSATED</span>
+    </div>
+  </div>
+
+  <div class="card" id="p9">
+    <h2>P9: Multi-line wrapped paragraph with icon aligned to line 1</h2>
+    <div class="p9-row">
+      <svg class="ico align-first-line" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#15803d" stroke-width="2">
+        <polyline points="3,8 7,12 13,4"/>
+      </svg>
+      <p class="p9-text">This multi-line checklist item wraps across three lines so the leading icon intentionally aligns with the first line rather than the vertical middle of the paragraph.</p>
+    </div>
+  </div>
+
+  <div class="card" id="p10">
+    <h2>P10: SVG with hidden/off-viewBox hover-swap duplicate path</h2>
+    <div class="icon-row">
+      <svg class="ico align-cap" data-ink-shift="0" width="20" height="20" viewBox="0 0 20 20" style="overflow: hidden">
+        <rect x="4" y="4" width="12" height="12" rx="2" fill="#1d4ed8"/>
+        <rect x="4" y="28" width="12" height="12" rx="2" fill="#1d4ed8"/>
+        <circle cx="10" cy="18" r="4" fill="#ef4444" opacity="0"/>
+      </svg>
+      <span class="lbl-caps">SWAP</span>
+    </div>
+  </div>
+
+  <div class="card p11-stack" id="p11">
+    <h2>P11: Intentional alignment offsets (hanging quote, round overshoot, stagger)</h2>
+    <p class="p11-hang"><span class="p11-q">“</span>Optical alignment instruments leave intentional typography offsets alone.”</p>
+    <h3 class="p11-round" style="font-size: 40px; line-height: 1.1">Oslo</h3>
+    <div class="p11-bar"></div>
+    <div class="p11-bar" style="margin-left: 3px"></div>
+    <div class="p11-bar"></div>
+    <div class="p11-bar" style="margin-left: 3px"></div>
+  </div>
+
+  <div class="card" id="p12">
+    <h2>P12: Trailing superscript external-link icon (10px, vertical-align: super)</h2>
+    <div style="font-size: 16px; line-height: 24px">
+      <span>Read specification</span>
+      <svg width="10" height="10" viewBox="0 0 10 10" style="display: inline-block; vertical-align: super; margin-left: 2px" fill="none" stroke="#475569" stroke-width="1.5">
+        <path d="M2 8L8 2M4 2H8V6"/>
+      </svg>
+    </div>
+  </div>
+</section>
+
+</div>
+<script>
+  // Build F10's 24x24 raster PNG with a 12x12 opaque square centered at y=15 (3px below box center 12).
+  {
+    const c = document.createElement('canvas');
+    c.width = 24; c.height = 24;
+    const g = c.getContext('2d');
+    g.fillStyle = '#0f766e';
+    g.fillRect(6, 9, 12, 12);
+    document.getElementById('f10-img').src = c.toDataURL('image/png');
+  }
+
+  // Place each `.align-cap` icon box center exactly at its sibling text's cap-height middle
+  // plus `data-ink-shift` px, so planted offsets hold identically across macOS/Linux/Windows fonts.
+  {
+    const ctx = document.createElement('canvas').getContext('2d');
+    function firstLineCapMid(el) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node = null;
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n.data.trim()) { node = n; break; }
+      }
+      const r = document.createRange();
+      r.selectNodeContents(node);
+      const line = r.getClientRects()[0];
+      const cs = getComputedStyle(el);
+      ctx.font = [cs.fontStyle, cs.fontWeight, cs.fontSize, cs.fontFamily].join(' ');
+      const mH = ctx.measureText('H');
+      const fA = mH.fontBoundingBoxAscent, fD = mH.fontBoundingBoxDescent;
+      const h = line.bottom - line.top;
+      const baseline = line.top + (fA + fD > 0 ? h * fA / (fA + fD) : h * 0.8);
+      return baseline - mH.actualBoundingBoxAscent / 2;
+    }
+
+    for (const ico of document.querySelectorAll('.align-cap')) {
+      const lbl = ico.parentElement.querySelector('span');
+      const capMid = firstLineCapMid(lbl);
+      const ir = ico.getBoundingClientRect();
+      const boxMid = (ir.top + ir.bottom) / 2;
+      const shift = parseFloat(ico.dataset.inkShift || '0');
+      ico.style.position = 'relative';
+      ico.style.top = (capMid - boxMid + shift) + 'px';
+    }
+    for (const ico of document.querySelectorAll('.align-first-line')) {
+      const lbl = ico.parentElement.querySelector('p');
+      const capMid = firstLineCapMid(lbl);
+      const ir = ico.getBoundingClientRect();
+      const boxMid = (ir.top + ir.bottom) / 2;
+      ico.style.position = 'relative';
+      ico.style.top = (capMid - boxMid) + 'px';
+    }
+    // P11: hanging quote + round overshoot
+    for (const p of document.querySelectorAll('.p11-hang')) {
+      const w = p.querySelector('.p11-q').getBoundingClientRect().width;
+      p.style.textIndent = -w + 'px';
+    }
+    for (const h of document.querySelectorAll('.p11-round')) {
+      const cs = getComputedStyle(h);
+      ctx.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+      const bearing = -ctx.measureText(h.textContent.trim()[0]).actualBoundingBoxLeft;
+      h.style.marginLeft = -bearing + 'px';
+    }
+  }
+</script>
+</body>
+</html>
