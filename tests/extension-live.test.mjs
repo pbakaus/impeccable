@@ -249,6 +249,37 @@ describe('Live fixed code', () => {
     assert.equal(out.skipped, 2);
     assert.match(out.html, /<h1 class="big">Built to be <em>opened<\/em>\.?<\/h1>/);
   });
+
+  it('hands Keep what the preview let run or load, with the real links, forms, images and components kept', async () => {
+    const out = await page.evaluate((texture) => {
+      const original = '<section class="hero"><img src="/hero.png"><my-chart></my-chart><form action="/subscribe"></form></section>';
+      const kept = ImpeccableLive.sanitize.source({
+        html: `<section class="hero v-root"><script>alert(1)</script><a href="/pricing" onclick="steal()">Pricing</a>
+          <a href="javascript:alert(2)">js</a><a href="data:text/html,x">d</a><img src="/hero.png"><img src="https://evil.test/new.png">
+          <my-chart></my-chart><remote-panel></remote-panel><form action="/subscribe"><button>Go</button></form>
+          <form action="https://evil.test/take"></form><div style="background:url(https://evil.test/y.png)">s</div></section>`,
+        css: `.v-root { background: url("https://evil.test/z.png") } .v-root .t { background: url("${texture}") }
+              .v-root p { position: fixed; color: red } @font-face { font-family: x; src: url(https://evil.test/f.woff) }
+              @media (min-width: 600px) { .v-root h1 { font-size: 64px } }`,
+      }, original, ImpeccableLive.sanitize.urls(`.hero { background: url("${texture}") }`));
+      const edits = ImpeccableLive.sanitize.source({ edits: [
+        { op: 'wrap', target: 'h1', tag: 'script' }, { op: 'wrap', target: 'h1', tag: 'x-evil' },
+        { op: 'wrap', target: 'h1', tag: 'my-chart' }, { op: 'text', target: 'h1', text: 'Hi' },
+      ] }, original).edits;
+      return { ...kept, edits };
+    }, TEXTURE);
+    for (const gone of ['<script', 'onclick', 'javascript:', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face']) {
+      assert.ok(!out.html.includes(gone) && !out.css.includes(gone), `${gone} reached Keep`);
+    }
+    assert.match(out.html, /<a href="\/pricing">Pricing<\/a>/);
+    assert.match(out.html, /<img src="\/hero\.png"><img>/);
+    assert.match(out.html, /<my-chart><\/my-chart>/);
+    assert.match(out.html, /<form action="\/subscribe"><button>Go<\/button><\/form>\s*<form><\/form>/);
+    assert.match(out.css, /\.v-root \.t \{ background: url\("data:image\/svg\+xml/);
+    assert.match(out.css, /\.v-root p \{ color: red; \}/);
+    assert.match(out.css, /@media \(min-width: 600px\) \{\n\.v-root h1 \{ font-size: 64px; \}\n\}/);
+    assert.deepEqual(out.edits.map((e) => e.tag ?? e.op), ['my-chart', 'text']);
+  });
 });
 
 // The pill (REN-2536) on a page of its own, its port standing in for the worker's: the real drawVariants
@@ -423,7 +454,7 @@ describe('Live pill', () => {
     await waitFor(`ImpeccableLive.pill.root().querySelector('.pa').textContent.includes('Copied for your coding agent')`);
     assert.deepEqual(await pageState(), before);
     const copied = await pill(() => window.copied);
-    assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px \}\n\nApply this design to the source of this element\.$/);
+    assert.match(copied, /^Page: \/pill\nElement: #hero \(Hero\)\nAction: polish\n\nHTML:\n<section class="hero v-root"><h1>Books closed by lunch\.<\/h1><\/section>\n\nCSS:\n\.v-root h1 \{ font-size: 64px; \}\n\nApply this design to the source of this element\.$/);
   });
 
   it('keeps the bar inside the window: wrapped in a narrow one, and held on screen when its element scrolls away', async () => {

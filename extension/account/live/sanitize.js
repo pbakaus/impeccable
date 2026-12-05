@@ -37,27 +37,36 @@
     return new Set([...text.matchAll(URL_TOKEN)].map((m) => urlValue(m[0])));
   }
 
-  function cleanTree(root, allow) {
+  // `own` (source mode only): what the picked element itself already holds, so Keep can hand back the person's own
+  // components, images and form targets; in the preview it is null and every rule below is the preview's.
+  function cleanTree(root, allow, own = null) {
     const stack = [root];
     while (stack.length) {
       const el = stack.pop();
       for (const child of [...el.children]) {
         // A custom element (a hyphenated name) would run the page's own constructor with attributes the model chose.
         const tag = child.localName.toLowerCase();
-        if (DROP_TAGS.has(tag) || tag.includes('-')) { child.remove(); continue; }
+        if (DROP_TAGS.has(tag) || (tag.includes('-') && !own?.tags.has(tag))) { child.remove(); continue; }
         for (const attr of [...child.attributes]) {
           const name = attr.name.toLowerCase();
           const local = attr.localName.toLowerCase();
           if (name.startsWith('on')) child.removeAttributeNode(attr);
-          else if (local === 'href') { if (!FRAGMENT.test(attr.value.trim())) child.setAttributeNS(attr.namespaceURI, attr.name, '#'); }
-          else if (DROP_ATTRS.has(local)) child.removeAttributeNode(attr);
+          // The preview points every link at itself; the source keeps the real one, unless it runs or carries a page.
+          else if (local === 'href') {
+            const v = attr.value.trim();
+            if (own) { if (isJsUrl(v) || /^data:/i.test(v.replace(/[\u0000- ]/g, ''))) child.removeAttributeNode(attr); }
+            else if (!FRAGMENT.test(v)) child.setAttributeNS(attr.namespaceURI, attr.name, '#');
+          }
+          else if (own && (local === 'form' || local === 'autofocus')) continue;
+          // A load or a target the element already had (its image, its form's action) is the person's; a new one isn't.
+          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${local}=${attr.value}`)) child.removeAttributeNode(attr); }
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
           // SVG presentation attributes (filter, mask, fill, clip-path, cursor) load through url() as CSS does.
           else if (/url\s*\(|\\/i.test(attr.value) && (attr.value.includes('\\') || badCss(attr.value, allow))) child.removeAttributeNode(attr);
         }
-        if ((tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
+        if (!own && (tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
           child.setAttribute('type', 'button');
         }
         if (child.style?.position === 'fixed') child.style.removeProperty('position');
@@ -151,5 +160,67 @@
     return `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${scoped.join('\n')}\n}`;
   }
 
-  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls };
+  /* ------------------------------ source mode (Keep) ------------------------------ */
+  // What Keep hands the person's coding agent (REN-2931): the same rules for what may run or load as the preview, without
+  // the preview's own neutralising (links to `#`, submits made buttons, images dropped, rules rooted under @scope), which
+  // would tell the agent to break the real page.
+
+  /** What the picked element itself holds: its custom element names, and its URL-carrying attributes as name=value. */
+  function own(originalHtml) {
+    const template = document.createElement('template');
+    template.innerHTML = String(originalHtml ?? '');
+    const tags = new Set(), attrs = new Set();
+    for (const el of template.content.querySelectorAll('*')) {
+      if (el.localName.includes('-')) tags.add(el.localName.toLowerCase());
+      for (const a of el.attributes) if (DROP_ATTRS.has(a.localName.toLowerCase())) attrs.add(`${a.localName.toLowerCase()}=${a.value}`);
+    }
+    return { tags, attrs };
+  }
+
+  function sourceRules(rules, allow) {
+    const out = [];
+    for (const rule of rules) {
+      if (badCss(rule.cssText, allow)) continue;
+      if (rule instanceof CSSStyleRule) {
+        if (rule.style.position === 'fixed') rule.style.removeProperty('position');
+        // As in the preview, nested rules are dropped: the agent gets what was shown.
+        const body = rule.style.cssText;
+        if (body) out.push(`${rule.selectorText} { ${body} }`);
+      } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
+        const inner = sourceRules(rule.cssRules, allow);
+        const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
+        if (inner.length) out.push(`${at} ${rule.conditionText} {\n${inner.join('\n')}\n}`);
+      } else if (rule instanceof CSSKeyframesRule) out.push(rule.cssText);
+      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped, as in the preview.
+    }
+    return out;
+  }
+
+  /**
+   * One version as Keep hands it over: `{ html, css, edits }` as the model wrote them, less what may not run or load.
+   * `originalHtml`: the picked element as captured; `allow`: the url()s in its own CSS (`urls`).
+   */
+  function source({ html: text, css: style, edits }, originalHtml, allow = new Set()) {
+    const mine = own(originalHtml);
+    const out = {};
+    if (Array.isArray(edits)) {
+      // Edits only set classes, text and wrapper tags: a wrapper that would be dropped from html is dropped here too.
+      out.edits = edits.filter((e) => e?.op !== 'wrap' || (() => {
+        const tag = String(e.tag || 'div').toLowerCase();
+        return !DROP_TAGS.has(tag) && (!tag.includes('-') || mine.tags.has(tag));
+      })());
+    } else {
+      const template = document.createElement('template');
+      template.innerHTML = String(text ?? '');
+      cleanTree(template.content, allow, mine);
+      out.html = template.innerHTML;
+    }
+    if (style) {
+      const sheet = new CSSStyleSheet();
+      try { sheet.replaceSync(String(style)); out.css = sourceRules(sheet.cssRules, allow).join('\n'); } catch { out.css = ''; }
+    }
+    return out;
+  }
+
+  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls, source };
 })();
