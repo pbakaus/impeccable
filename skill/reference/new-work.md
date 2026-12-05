@@ -35,7 +35,7 @@ Inherit its world and composition. Resolve only the new purpose, content, hierar
 
 ### Create a whole surface inside an established world
 
-Keep the visual system fixed. Derive five to seven materially different structures from the content, task, and user behavior, ordered by resonance. For a genuinely open whole page, screen, or flow, run:
+Keep the visual system fixed. Derive five to seven materially different structures from the content, task, and user behavior, ordered by resonance. A whole new page, screen, or flow is open unless the person's own words fix its layout; the kind of content (a pricing table, a list of dates, a form) never settles it. Run:
 
 `{{scripts_path}}/impeccable concept-seed --scope surface --mode <mode>`
 
