@@ -113,17 +113,10 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let loop_agents = loop_connected_agents(io);
     for (agent, file) in agent_block::user_rule_files(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        let harness = match agent {
-            "Claude Code" => "claude",
-            "Codex" => "codex",
-            "GitHub Copilot" => "copilot",
-            "opencode" => "opencode",
-            "Gemini CLI" => "gemini",
-            _ => "",
-        };
+        let harness = rule_file_harness(agent);
         let root = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let hook = source(io, harness, &root) == Source::Hook;
-        let on = file_set(&refs, hook, loop_agents.iter().any(|a| a == harness));
+        let on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
         match agent_block::write_switches(&file, &on) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
@@ -232,6 +225,18 @@ mod tests {
         assert_eq!(super::first_quoted("[ ! -f \"C:/Users/a/l\" ] || \"C:/Users/a/l\" hook").as_deref(), Some("C:/Users/a/l"));
     }
 
+    // Catches (REN-2509, Greptile) Antigravity's Loop line dropped from ~/.gemini/GEMINI.md by the next refresh,
+    // which read that file as Gemini CLI's alone; and (REN-3045) the line kept there for Gemini CLI, which has no Loop.
+    #[test]
+    fn gemini_md_keeps_the_loop_line_while_antigravity_is_connected() {
+        let connected = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(super::keeps_loop_line("Gemini CLI", &connected(&["antigravity"])));
+        assert!(!super::keeps_loop_line("Gemini CLI", &connected(&["gemini"])));
+        assert!(!super::keeps_loop_line("Gemini CLI", &connected(&["claude", "codex"])));
+        assert!(super::keeps_loop_line("Claude Code", &connected(&["claude"])));
+        assert!(!super::keeps_loop_line("Claude Code", &connected(&["antigravity"])));
+    }
+
     // Catches (REN-2877, impeccable-lead) a `loop connect` undone in silence by the next refresh because the
     // page's set lacks Loop.
     #[test]
@@ -243,6 +248,30 @@ mod tests {
         assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
         assert!(super::file_set(&["use"], true, false).is_empty());
     }
+}
+
+/// The harness whose rule file `agent_block::user_rule_files` names `agent`.
+fn rule_file_harness(agent: &str) -> &'static str {
+    match agent {
+        "Claude Code" => "claude",
+        "Codex" => "codex",
+        "GitHub Copilot" => "copilot",
+        "opencode" => "opencode",
+        "Gemini CLI" => "gemini",
+        _ => "",
+    }
+}
+
+/// Whether the rule file listed as `agent` keeps the Loop line because a harness reading it is connected to Loop.
+/// `~/.gemini/GEMINI.md` is Gemini CLI's and Antigravity's both, and only Antigravity connects to Loop: Gemini CLI
+/// gets neither Loop's tools nor its line (REN-3045), so that file keeps the line exactly while Antigravity is
+/// connected (REN-2509).
+fn keeps_loop_line(agent: &str, connected: &[String]) -> bool {
+    let readers: &[&str] = match agent {
+        "Gemini CLI" => &["antigravity"],
+        _ => &[rule_file_harness(agent)],
+    };
+    connected.iter().any(|c| readers.contains(&c.as_str()))
 }
 
 /// What an agent's user-level block holds: nothing where its SessionStart hook tells it instead

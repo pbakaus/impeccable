@@ -2707,7 +2707,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   have set their own (`meSet: false`; an older service's `me: null`), a block this machine
   already holds is sent as their first set instead of overwritten. `context` starts it at most once
   a minute; `impeccable switches-refresh [--now]` started directly (as Loop does on a change
-  notice) always runs, in a repository or not.
+  notice) always runs, in a repository or not. A rule file whose agent is connected to Loop keeps
+  the Loop line whatever the page holds; `~/.gemini/GEMINI.md`, which Gemini CLI and Antigravity
+  both read, keeps it exactly while Antigravity is connected, since Gemini CLI has no Loop (REN-3045).
   It prints one line: `synced` (files written or a change sent), `unchanged`, or
   `skipped: <why>` (not signed in, Impeccable didn't answer, another refresh is running, a
   rule file can't be read or written, Impeccable didn't take the change), and exits 0. `--help` prints `Usage: impeccable switches-refresh [--now]`;
