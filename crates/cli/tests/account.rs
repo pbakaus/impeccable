@@ -272,6 +272,8 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
+    // This Mac's own Antigravity app stays out of it.
+    env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), home.join("no-antigravity").display().to_string());
 
     let (out, err) = login_output(&env, &home);
     assert!(!err.contains("Loop"), "no Loop, no offer: {err}");
@@ -1126,4 +1128,61 @@ fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
         assert!(line.contains("Pro"), "{line}");
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none() {
+    // Catches (REN-2509, Greptile on #1700): `loop connect --agent antigravity` writes the Loop line into
+    // ~/.gemini/GEMINI.md, and the next switches refresh, reading that file as Gemini CLI's alone, took it out.
+    // And (REN-3045): without Antigravity connected, the page's set gives that file no Loop line.
+    let fake = Fake::start();
+    let mut env = fake.env("switch-antigravity");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let project = home.join("site");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/site.git"]);
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    std::fs::create_dir_all(home.join(".gemini")).unwrap();
+    let gemini = home.join(".gemini/GEMINI.md");
+    let read = || std::fs::read_to_string(&gemini).unwrap_or_default();
+    let loop_line = "Ask the person through Loop: loop.post (Impeccable)";
+    let refresh = || assert!(impeccable(&env, &["switches-refresh", "--now"]).current_dir(&project).status().unwrap().success());
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
+    refresh();
+    assert!(read().contains("Before UI work: taste.get") && !read().contains(loop_line), "Gemini CLI alone has no Loop: {}", read());
+
+    // Loop 0.2.3 and an agy, then connect Antigravity.
+    let app = home.join("Applications/Impeccable Loop.app/Contents");
+    std::fs::create_dir_all(app.join("MacOS")).unwrap();
+    let executable = |p: &std::path::Path, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(p, body).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
+    std::fs::write(app.join("Info.plist"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.3</string></dict></plist>\n").unwrap();
+    let agy = home.join("agy");
+    executable(&agy, "#!/bin/sh\nexit 99\n");
+    let mut with_agy = env.clone();
+    with_agy.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), agy.display().to_string());
+    // Connect names the production service (the fake isn't one it writes into an agent's config).
+    let mut connecting = with_agy.clone();
+    connecting.remove("IMPECCABLE_ACCOUNT_URL");
+    let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(read().contains(loop_line), "connect wrote the line: {}", read());
+
+    // The page still says only taste; the refresh keeps Antigravity's Loop line beside it.
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
+    let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success());
+    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }

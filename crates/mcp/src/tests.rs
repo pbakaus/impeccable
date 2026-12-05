@@ -485,3 +485,27 @@ fn receipts_under(prefix: &str) {
     assert_eq!(posted, Some((format!("{prefix}.post"), Some(instance.to_string()))));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// Catches (REN-2509) an underscore Loop call (`loop_post`, as Antigravity calls it) missing the claim settle, the
+// delivery receipt and the session name, which match Loop's tools by name.
+#[test]
+fn loop_tools_match_in_either_form() {
+    for name in ["loop.post", "loop_post", "needs_you.post", "needs_you_post"] {
+        assert!(is_loop_tool(name), "{name}");
+        assert_eq!(loop_name(name), "loop.post", "{name}");
+    }
+    assert_eq!(loop_name("loop_answer"), "loop.answer");
+    for name in ["taste.get", "apps_list", "looped", "browser_open"] {
+        assert!(!is_loop_tool(name), "{name}");
+    }
+    let mut call = json!({ "method": "tools/call", "params": { "name": "loop_answer", "arguments": {} } });
+    dotted(&mut call, &HashMap::new());
+    assert_eq!(call["params"]["name"], "loop.answer");
+    assert_eq!(named_by(&json!({ "method": "tools/call", "params": { "name": "loop_post", "arguments": { "from": "tab" } } })), Some("tab".into()));
+    for client in ["antigravity-client", "Google Antigravity", "agy"] {
+        assert!(wants_underscores(client), "{client}");
+    }
+    for client in ["claude-code", "codex-mcp-client", "cursor-vscode", "gemini-cli-mcp-client"] {
+        assert!(!wants_underscores(client), "{client}");
+    }
+}
