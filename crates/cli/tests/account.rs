@@ -1541,3 +1541,59 @@ exit 0
     println!("{}", table.join("\n"));
     assert!(wrong.is_empty(), "{wrong:#?}\n{}", table.join("\n"));
 }
+
+#[test]
+fn codex_session_start_prints_how_we_build_once_and_never_beside_its_block() {
+    // Catches (REN-3028): the hook verb not answering Codex's SessionStart, or printing while the
+    // AGENTS.md block also carries the lines.
+    use std::io::Write;
+    let root = fake::temp_home("codex-session-start");
+    let (project, codex) = (root.join("project"), root.join(".codex"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", "https://github.com/acme/site.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success());
+    }
+    let env = std::collections::HashMap::from([
+        ("HOME".into(), root.to_string_lossy().into_owned()),
+        ("USERPROFILE".into(), root.to_string_lossy().into_owned()),
+        ("CODEX_HOME".into(), codex.to_string_lossy().into_owned()),
+        ("IMPECCABLE_HOME".into(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into()),
+        ("IMPECCABLE_HOOK_HARNESS".into(), "codex".into()),
+        ("IMPECCABLE_TEST_GIT_DEADLINE_MS".into(), "20000".into()),
+    ]);
+    // Login's hook, as it writes it: guarded on nothing, naming the launcher, which is there.
+    let launcher = root.join("data/bin/mcp");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::write(&launcher, "").unwrap();
+    let hooks = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+        "command": format!("IMPECCABLE_HOOK_HARNESS=codex '{}' hook", launcher.display()), "timeout": 5}]}]}});
+    std::fs::write(codex.join("hooks.json"), hooks.to_string()).unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
+        "remote": {"rev": 7, "team": ["a11y"], "me": [], "teamSet": true}});
+    impeccable_account::store::write_private(&account.dir().join(format!("agent-lines-{key}.json")), entry.to_string().as_bytes()).unwrap();
+    let session = || {
+        let mut child = impeccable(&env, &["hook"]).current_dir(&root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": "codex", "cwd": project, "source": "startup",
+            "model": "gpt-6", "permission_mode": "default"
+        }).to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(session(), "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n");
+    // A project that turned Impeccable's design hook off still gets its lines: they've left the
+    // rule file for the hook, so skipping them here would leave it with neither (#1875 review).
+    std::fs::create_dir_all(project.join(".impeccable")).unwrap();
+    std::fs::write(project.join(".impeccable/config.json"), r#"{"hook":{"enabled":false}}"#).unwrap();
+    assert_eq!(session(), "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n");
+    std::fs::write(codex.join("AGENTS.md"), "<!-- impeccable start -->\nKeep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.\n<!-- impeccable end -->\n").unwrap();
+    assert_eq!(session(), "", "the block carries it");
+    std::fs::remove_dir_all(root).unwrap();
+}

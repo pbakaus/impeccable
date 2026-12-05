@@ -213,7 +213,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
-        "logout" => impeccable_account::run_logout(rest, io),
+        "logout" => {
+            let code = impeccable_account::run_logout(rest, io);
+            // How we build needs a sign-in: Codex's session hook goes with it (REN-3028).
+            if code == 0 && rest.is_empty() {
+                crate::codex_session::remove(io);
+            }
+            code
+        }
         "uploads" => impeccable_account::uploads::run(rest, io),
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
@@ -382,8 +389,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
                 }
             }
         }
-        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io| {
-            crate::agent_lines::for_session(io);
+        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io, harness| {
+            crate::agent_lines::for_session(io, harness);
         }),
         "hook-before-edit" => {
             impeccable_hook::run_hook_before_edit_with_pack(rest, io, engines.html, pack.rule_pack)

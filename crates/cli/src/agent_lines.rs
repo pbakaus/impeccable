@@ -24,14 +24,30 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 /// lines (`switch_sync::source`); otherwise the block in CLAUDE.md carries them and this stays
 /// silent. It never explains an empty result. The Loop line rides along while Claude Code is
 /// connected to Loop, whatever the page holds, since the block no longer carries it.
-pub fn for_session(io: &mut Io) {
+pub fn for_session(io: &mut Io, harness: &str) {
     use crate::switch_sync::{Source, claude_root, source};
-    let Some(root) = claude_root(io) else { return };
-    if source(io, "claude", &root) != Source::Hook || run_from_the_project(io) {
-        return;
+    match harness {
+        "claude" => {
+            let Some(root) = claude_root(io) else { return };
+            if source(io, "claude", &root) != Source::Hook || run_from_the_project(io) {
+                return;
+            }
+            let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
+            print(io, false, false, with_loop);
+        }
+        // Codex: the hook ran, so say so for the refresh; then print only while no block in Codex's
+        // rule file carries the lines, so a session never gets both (REN-3028).
+        "codex" => {
+            let Some(root) = crate::codex_session::root(io) else { return };
+            crate::codex_session::stamp(io, &root);
+            if !crate::codex_session::wired(&root) || crate::codex_session::block_present(&root) {
+                return;
+            }
+            let with_loop = crate::loop_connect::loop_enabled_for(io, "codex", &root);
+            print(io, false, false, with_loop);
+        }
+        _ => {}
     }
-    let with_loop = crate::loop_connect::loop_enabled_for(io, "claude", &root);
-    print(io, false, false, with_loop);
 }
 
 /// A repository can commit its own Claude hook beside the person's user-level one, and Claude
@@ -155,7 +171,7 @@ mod tests {
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
 
         let (mut io, out) = io_at(&dir);
-        for_session(&mut io);
+        for_session(&mut io, "claude");
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -242,7 +258,7 @@ mod tests {
                 run.cwd = project.clone();
                 run.env = io.env.clone();
                 run.env.insert("IMPECCABLE_SKILL_DIR".into(), skill.display().to_string());
-                for_session(&mut run);
+                for_session(&mut run, "claude");
                 drop(run);
                 printed.push_str(&String::from_utf8(out.stdout.borrow().clone()).unwrap());
             }
@@ -263,4 +279,84 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
         }
     }
+
+    // Catches (REN-3028, "only do one"): Codex getting How we build from both its AGENTS.md block
+    // and its session hook, or from neither, or the block going before Codex has run the hook.
+    #[test]
+    fn codex_gets_its_lines_from_exactly_one_source() {
+        use crate::switch_sync::{Source, file_set, source};
+        let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        let root = std::env::temp_dir().join(format!("codex-one-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, project) = (root.join("home"), root.join("project"));
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let (io, _) = io_at(&home);
+        let mut io = io;
+        io.cwd = project.clone();
+        io.env.insert("CODEX_HOME".into(), codex.display().to_string());
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
+        let agents_md = codex.join("AGENTS.md");
+        // The refresh: writes the block exactly as the decision says.
+        let refresh = |io: &Io| {
+            let on = file_set(&["a11y"], source(io, "codex", &codex) == Source::Hook, false);
+            crate::agent_block::write_switches(&agents_md, &on).unwrap();
+        };
+        // A Codex session starting: what its session hook prints, if it is wired to run.
+        let session = |io: &Io| -> Vec<String> {
+            if !crate::codex_session::wired(&codex) { return Vec::new(); }
+            let (mut run, out) = io_at(&home);
+            run.cwd = project.clone();
+            run.env = io.env.clone();
+            for_session(&mut run, "codex");
+            drop(run);
+            let text = String::from_utf8(out.stdout.borrow().clone()).unwrap();
+            text.lines().map(str::to_string).collect()
+        };
+        let block = || crate::agent_block::switches_in(&agents_md).unwrap_or_default();
+        let exactly_one = |name: &str, printed: &[String]| {
+            let from_block = block().contains(&"a11y");
+            let from_hook = printed.iter().filter(|l| l.as_str() == line).count();
+            assert_eq!(u8::from(from_block) + u8::try_from(from_hook).unwrap(), 1, "{name}: block {from_block}, hook printed {printed:?}");
+        };
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // No hook: the block.
+        refresh(&io);
+        exactly_one("no hook", &session(&io));
+        // Login wires the hook; Codex hasn't run it yet, so the block stays.
+        let launcher = home.join(".impeccable/bin/mcp");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, "").unwrap();
+        crate::codex_session::set(&codex, Some(&crate::codex_session::command(&launcher))).unwrap();
+        std::fs::write(codex.join("config.toml"), "[hooks]\n").unwrap();
+        refresh(&io);
+        assert_eq!(source(&io, "codex", &codex), Source::Block, "not run yet");
+        settle();
+        // The first session: the hook runs and stamps, but the block is there, so it stays silent.
+        exactly_one("first session", &session(&io));
+        assert_eq!(source(&io, "codex", &codex), Source::Hook, "it ran");
+        // The refresh drops the block; the next session gets the lines from the hook, once.
+        refresh(&io);
+        exactly_one("hook session", &session(&io));
+        // Codex's config changes (trust taken back, hooks off): the block returns, the hook stays silent.
+        settle();
+        std::fs::write(codex.join("config.toml"), "[features]\nhooks = false\n").unwrap();
+        refresh(&io);
+        assert_eq!(source(&io, "codex", &codex), Source::Block);
+        assert!(block().contains(&"a11y"));
+        // Hooks switched off for Impeccable: the block, never the hook.
+        io.env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
+        settle();
+        let _ = session(&io);
+        refresh(&io);
+        assert_eq!(source(&io, "codex", &codex), Source::Block);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }
