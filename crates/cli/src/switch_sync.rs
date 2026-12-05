@@ -99,6 +99,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // User-level files hold only the person's own set: read with no repository, the team
     // set is all on, so `me` is their own choices. SessionStart supplies repository
     // guidance where supported; other agents keep this personal fallback.
+    // Loop out of every harness it isn't offered for, before anything that needs a sign-in, so a signed-out
+    // install comes clean too (REN-3045).
+    if let Ok(Some(_connect)) = crate::loop_connect::connect_guard(io) {
+        crate::loop_connect::drop_unoffered(io);
+    }
     let Some(mut link) = impeccable_account::switches::Link::open(io) else { return "skipped: not signed in" };
     let Some(remote) = link.fetch() else { return "skipped: Impeccable didn't answer" };
     let page = remote.me.unwrap_or_default();
@@ -116,7 +121,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         let harness = rule_file_harness(agent);
         let root = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let hook = source(io, harness, &root) == Source::Hook;
-        let on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
+        let mut on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
+        // No Loop line where Loop isn't offered, whatever the page holds (REN-3045).
+        if !loop_offered_in(agent) {
+            on.retain(|id| *id != "loop");
+        }
         match agent_block::write_switches(&file, &on) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
@@ -124,7 +133,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     }
     if let Some(cursor) = agent_block::cursor_personal_file(io) {
         if link.still_current() {
-            let _ = agent_block::write_cursor(&cursor, &refs);
+            // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
+            let without_loop: Vec<&str> = refs.iter().copied().filter(|id| crate::loop_connect::offered("cursor") || *id != "loop").collect();
+            let _ = agent_block::write_cursor(&cursor, &without_loop);
         }
     }
     let next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
@@ -247,6 +258,15 @@ mod tests {
         assert_eq!(super::file_set(&["use", "loop"], false, true), vec!["use", "loop"]);
         assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
         assert!(super::file_set(&["use"], true, false).is_empty());
+    }
+}
+
+/// Whether some harness reading the rule file listed as `agent` is one Loop is offered for. GEMINI.md's readers
+/// (Gemini CLI, Antigravity) and Copilot's and opencode's aren't.
+fn loop_offered_in(agent: &str) -> bool {
+    match agent {
+        "Gemini CLI" => crate::loop_connect::offered("antigravity"),
+        _ => crate::loop_connect::offered(rule_file_harness(agent)),
     }
 }
 

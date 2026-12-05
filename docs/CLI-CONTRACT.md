@@ -2587,13 +2587,27 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
-- **Loop is not offered in Antigravity yet** (REN-3045, REN-2509): its TUI shows "Working…" through Loop's held Stop,
-  and a resume can't reach the open conversation. `loop connect --agent antigravity` and `loop connect --mcp-only
-  --agent antigravity` print `Loop doesn't support Antigravity yet.` (the `--json` form as its `error`), exit 1, and
-  write nothing; connecting every agent, `--mcp-only` alike, leaves Antigravity out; `loop status` lists no row for it,
-  so login's offer never names it; `--agent` usage lines don't name it. `loop disconnect` still undoes an earlier
-  Antigravity connection. `harnesses --catalog` reports its `loop.offered: false` (every other Loop row: `true`). What
-  follows about Antigravity describes the connection kept for when it is offered again.
+- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code and Codex
+  (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Cursor, GitHub Copilot CLI, opencode and
+  Antigravity (REN-2509: its TUI shows "Working…" through Loop's held Stop, and a resume can't reach the open
+  conversation) get none of Loop:
+  - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
+    `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
+    none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
+  - `loop status` prints `<label>: Loop doesn't support <label> yet.` for each one installed; `--json` rows carry
+    `supported` (false for these, with no other fields), and login's Loop offer never names them.
+  - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
+    rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
+    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    the Loop line from the page's set.
+  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
+    `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
+    `clientInfo.name` contains `claude` or `codex`, and answers any other client's call to one with the tool error
+    `Loop doesn't support <harness> yet.` without reaching the service.
+  - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
+    impeccable loop update` after `connected.` and in status (`update` in `--json`).
+  - `loop disconnect` still undoes any earlier connection, and the descriptions of the harnesses not offered stay
+    for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
   (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed

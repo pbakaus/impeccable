@@ -207,6 +207,9 @@ pub fn serve_limited(
     // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
+    // Loop works end to end only in Claude Code and Codex (REN-3045): any other client is listed none of Loop's tools,
+    // and a call to one is refused by name. Unset until `initialize` names the client.
+    let mut loop_client: Option<String> = None;
     let mut renamed: HashMap<String, String> = HashMap::new();
     let mut presence: Option<presence::Presence> = None;
     // Whether this agent holds the browser (its relay connection is open): its browser calls run in order on their own
@@ -270,7 +273,7 @@ pub fn serve_limited(
                         for request in std::mem::take(&mut deferred) {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                     }
                 }
@@ -286,7 +289,7 @@ pub fn serve_limited(
                             for request in std::mem::take(&mut deferred) {
                                 listed_with = Some(relay_there());
                                 let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                                frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                                frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                             }
                         }
                     }
@@ -304,10 +307,20 @@ pub fn serve_limited(
                     // A call reaches the service, and everything below, under the service's own (dotted) name.
                     if method == "tools/call" {
                         dotted(&mut request, &renamed);
+                        if let (Some(client), Some(id)) = (loop_client.as_deref().filter(|c| !loop_supported(c)), request.get("id")) {
+                            if request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_only_tool) {
+                                frame(out, &json!({ "jsonrpc": "2.0", "id": id, "result": {
+                                    "content": [{ "type": "text", "text": format!("Loop doesn't support {} yet.", client_label(client)) }],
+                                    "isError": true,
+                                } }));
+                                continue;
+                            }
+                        }
                     }
                     if method == "initialize" {
                         agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
                         underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
+                        loop_client = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(str::to_string);
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd);
                         }
@@ -372,7 +385,7 @@ pub fn serve_limited(
                         "tools/list" => {
                             listed_with = Some(relay_there());
                             let reply = tools_listed(&request, &upstream, limits.start, &tx, err);
-                            frame(out, &named_for(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed));
+                            frame(out, &named_for(without_loop(listed(reply, &request, socket, driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref()), underscores, &mut renamed));
                         }
                         _ => {
                             let key = id.to_string();
@@ -552,6 +565,42 @@ fn loop_name(name: &str) -> String {
         }
     }
     name.to_string()
+}
+
+/// Whether Loop works end to end in this client (REN-3045, Paul's full or nothing): Claude Code and Codex, by the
+/// `clientInfo.name` they give (`claude-code`, `codex-mcp-client`, and their desktop apps). Every other client keeps
+/// Impeccable's other tools and gets none of Loop's.
+fn loop_supported(client: &str) -> bool {
+    let client = client.to_ascii_lowercase();
+    client.contains("claude") || client.contains("codex")
+}
+
+/// A tool only Loop uses: Loop's own (`loop.*`, `needs_you.*`, either spelling) and the inbox its answers wake
+/// through (`inbox.*`).
+fn is_loop_only_tool(name: &str) -> bool {
+    is_loop_tool(name) || name.starts_with("inbox.") || name.starts_with("inbox_")
+}
+
+/// The harness a client is, as Loop's refusal names it.
+fn client_label(client: &str) -> String {
+    let c = client.to_ascii_lowercase();
+    for (key, label) in [("antigravity", "Antigravity"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot"), ("opencode", "opencode"), ("gemini", "Gemini CLI")] {
+        if c.contains(key) {
+            return label.to_string();
+        }
+    }
+    if client.trim().is_empty() { "this agent".to_string() } else { agent_label(client) }
+}
+
+/// A tool list without Loop's tools, for a client Loop doesn't support; unchanged for one it does, or before
+/// `initialize` names the client.
+fn without_loop(mut reply: Value, client: Option<&str>) -> Value {
+    if client.is_some_and(|c| !loop_supported(c)) {
+        if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+            list.retain(|t| !t["name"].as_str().is_some_and(is_loop_only_tool));
+        }
+    }
+    reply
 }
 
 /// Whether a client drops the schema of a tool whose name holds a dot: Antigravity (`antigravity-client`, and `agy`).

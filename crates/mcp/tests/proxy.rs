@@ -119,8 +119,9 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // A name the service would refuse as a label is cut to what it accepts, and dropped when nothing is left.
-    for (name, from) in [("Claude\u{200B} Code\n✨", Some("Claude Code")), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), Some(&*format!("{}bc", "a".repeat(38))))] {
+    // A name the service would refuse as a label is cut to what it accepts, and dropped when nothing is left (then no
+    // client Loop supports is named, so the call is refused before it would carry a `from`).
+    for (name, from) in [("Claude\u{200B} Code\n✨", Some("Claude Code")), ("\u{2800}\u{200B}", None), (&format!("codex{}é{}", "a".repeat(33), "bcd"), Some(&*format!("codex{}bc", "a".repeat(33))))] {
         let lines = [
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": name } } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
@@ -162,6 +163,7 @@ impl impeccable_mcp::Upstream for Listing {
                 { "name": "loop.post", "inputSchema": { "type": "object" } },
                 { "name": "taste.get", "inputSchema": { "type": "object" } },
                 { "name": "apps_list", "inputSchema": { "type": "object" } },
+                { "name": "inbox.read", "inputSchema": { "type": "object" } },
             ] })
         } else {
             json!({})
@@ -195,19 +197,45 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
     (names, seen)
 }
 
-// Catches (REN-2509) Antigravity seeing Loop's tools with no parameters, since it drops the schema of any tool whose
-// name holds a dot, so it could never post a card; and an underscore call losing the claim, receipt and session name
-// the proxy gives `loop.post`.
+// Catches (REN-2509) Antigravity seeing Impeccable's tools with no parameters, since it drops the schema of any tool
+// whose name holds a dot; and (REN-3045) Loop's tools reaching it at all, while Loop doesn't work there: they are
+// left out of its list, and a call to one is refused by name without reaching the service.
 #[test]
-fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
-    let (names, seen) = session_as("antigravity-client", &["loop_post", "taste_get", "loop.post", "apps_list"]);
-    assert_eq!(names, ["loop_post", "taste_get", "apps_list"]);
-    assert_eq!(seen[0]["name"], "loop.post");
-    assert_eq!(seen[0]["arguments"]["from"], "antigravity-client", "an underscore Loop call is still named for its agent");
-    assert_eq!(seen[1]["name"], "taste.get");
-    assert_eq!(seen[2]["name"], "loop.post");
-    assert_eq!(seen[2]["arguments"]["from"], "antigravity-client");
-    assert_eq!(seen[3]["name"], "apps_list");
+fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() {
+    let (names, seen) = session_as("antigravity-client", &["taste_get", "apps_list", "loop_post", "loop.post"]);
+    assert_eq!(names, ["taste_get", "apps_list"]);
+    assert_eq!(seen[0]["name"], "taste.get");
+    assert_eq!(seen[1]["name"], "apps_list");
+    assert_eq!(seen[2], Value::Null, "a refused Loop call never reaches the service");
+    assert_eq!(seen[3], Value::Null);
+}
+
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code and Codex keeps Impeccable's other
+// tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when it calls one.
+#[test]
+fn only_claude_code_and_codex_are_listed_loops_tools() {
+    for (client, loop_listed) in [
+        ("claude-code", true), ("codex-mcp-client", true), ("Codex Desktop", true),
+        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
+    ] {
+        let (names, _) = session_as(client, &[]);
+        let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
+        assert_eq!(has("loop.post"), loop_listed, "{client}: {names:?}");
+        assert_eq!(has("inbox.read"), loop_listed, "{client}: {names:?}");
+        assert!(has("taste.get") && has("apps_list"), "{client} keeps Impeccable's other tools: {names:?}");
+    }
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "cursor-vscode" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": {} } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let up = std::sync::Arc::new(Listing::default());
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
+    let reply: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support Cursor yet.");
+    assert_eq!(up.by_id(2), Value::Null);
 }
 
 // Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the
@@ -216,7 +244,7 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
 fn claude_and_codex_keep_dotted_names_and_take_either_form() {
     for client in ["claude-code", "codex-mcp-client"] {
         let (names, seen) = session_as(client, &["loop.post", "loop_post", "needs_you_post"]);
-        assert_eq!(names, ["loop.post", "taste.get", "apps_list"], "{client}");
+        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read"], "{client}");
         for (i, call) in seen.iter().enumerate() {
             assert_eq!(call["arguments"]["from"], client, "{client} call {i}");
         }

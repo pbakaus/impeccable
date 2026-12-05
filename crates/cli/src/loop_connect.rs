@@ -442,14 +442,7 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
                 },
                 // The hook that waits for the answer is the Stop one (`Stop`, `stop`, `agentStop`); a session
                 // wakes only from the Loop that gets it, and from the agent's own wake gate.
-                wakes_since: d
-                    .hooks
-                    .iter()
-                    .filter(|h| h.kind == "lifecycle" && h.event.to_ascii_lowercase().ends_with("stop"))
-                    .filter_map(|h| h.since.as_ref())
-                    .chain(d.wake_gate.as_ref())
-                    .max()
-                    .map(|v| v.to_string()),
+                wakes_since: wakes_since(d).map(|v| v.to_string()),
                 question_hook: has("adoption"),
                 context: has("context"),
                 presence: has("presence"),
@@ -460,16 +453,73 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
         .collect()
 }
 
-/// Harnesses whose Loop lifecycle doesn't work end to end yet, so Loop isn't offered there at all (Paul's full or
-/// nothing, REN-3045): connect, `--mcp-only`, status and login's offer leave them out, and naming one says so. Their
-/// descriptions stay, so disconnect still undoes an earlier connection. Antigravity (REN-2509): Loop's held Stop
-/// leaves agy's TUI saying "Working…" with the person's typing queued for up to an hour, and a resume through
-/// `agy --conversation` never reaches the open TUI.
-const NOT_OFFERED: &[&str] = &["antigravity"];
+/// The harnesses Loop works in end to end, post, wait and wake (Paul's full or nothing, REN-3045). Loop is offered
+/// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
+/// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
+/// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
+/// - Cursor, GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// - Antigravity (REN-2509): Loop's held Stop leaves agy's TUI saying "Working…" with the person's typing queued for
+///   up to an hour, and a resume through `agy --conversation` never reaches the open TUI.
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex"];
 
-/// Whether Loop is offered for `harness` (see `NOT_OFFERED`).
+/// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
-    !NOT_OFFERED.contains(&harness)
+    FULL_LIFECYCLE.contains(&harness) || kept_for_tests(harness)
+}
+
+/// Tests of the connection kept for later (hooks, records, disconnect) and of the cleanup of an earlier connect name
+/// the harnesses to treat as offered in `IMPECCABLE_TEST_LOOP_AS_BEFORE`, honoured only beside the test guard
+/// `IMPECCABLE_TEST_REAL_HOME`, which no real run sets.
+fn kept_for_tests(harness: &str) -> bool {
+    std::env::var_os("IMPECCABLE_TEST_REAL_HOME").is_some()
+        && std::env::var("IMPECCABLE_TEST_LOOP_AS_BEFORE").is_ok_and(|v| v.split(',').any(|h| h.trim() == harness))
+}
+
+/// Takes Loop back out of every harness it isn't offered for (`FULL_LIFECYCLE`), as an earlier connect left it: the
+/// Loop line in its rule files, Loop's hooks and wake plugin, and Loop's record for that folder. Its `impeccable` MCP
+/// server stays (Impeccable's other tools; the proxy hides Loop's from it), and so does everything else in the file.
+/// Quiet and best effort: `switches-refresh` runs it before anything else, signed in or not, under connect's lock, so
+/// existing installs come clean on the next refresh. Returns one line per harness it changed.
+pub(crate) fn drop_unoffered(io: &Io) -> Vec<String> {
+    let Some(home) = io.home() else { return Vec::new() };
+    let support = SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
+    let Ok(found) = installed_specs(OWNER) else { return Vec::new() };
+    let mut said = Vec::new();
+    for spec in found.committed.iter().filter(|s| !offered(&s.harness)) {
+        let Some(d) = description(&spec.harness) else { continue };
+        let mut changed = false;
+        for file in d.rule_files(&spec.root) {
+            changed |= agent_block::set(&file, "loop", false).unwrap_or(false);
+        }
+        if !spec.hooks.is_empty() || spec.wake_plugin.is_some() {
+            let rest = Spec { hooks: vec![], wake_plugin: None, ..spec.clone() };
+            let verb = if rest.mcp_entries.is_empty() && rest.mcp_servers.is_empty() && rest.mcp_approvals.is_empty() && rest.instruction.is_none() { "undo" } else { "apply" };
+            changed |= run_spec(verb, if verb == "undo" { spec } else { &rest }).is_ok();
+        }
+        if read_record(&support, &spec.harness).is_some_and(|r| r["enabled"] == true) {
+            changed |= forget_account(&support, &spec.harness, &spec.root).is_ok();
+        }
+        if changed {
+            said.push(format!("{}: {}", d.label, not_offered(&spec.harness)));
+        }
+    }
+    said
+}
+
+/// The first Loop that wakes `d`'s sessions: its own gate, and the gate of the Stop hook that holds for the answer.
+fn wakes_since(d: &AgentDescription) -> Option<semver::Version> {
+    d.hooks
+        .iter()
+        .filter(|h| h.kind == "lifecycle" && h.event.to_ascii_lowercase().ends_with("stop"))
+        .filter_map(|h| h.since.clone())
+        .chain(d.wake_gate.clone())
+        .max()
+}
+
+/// The step for an installed Loop too old to wake `d`'s sessions, if it is (an unknown version is never nagged).
+fn update_step(d: &AgentDescription, loop_version: Option<&semver::Version>) -> Option<String> {
+    let need = wakes_since(d)?;
+    loop_version.filter(|v| **v < need).map(|_| format!("Update Loop to use it with {}: impeccable loop update", d.label))
 }
 
 /// The refusal for a harness Loop isn't offered for.
@@ -569,7 +619,7 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
     connect_only(io, None)
 }
 
-/// `loop connect [--agent claude|codex|cursor|copilot|opencode]`: the full text report, sign-in and follow-up
+/// `loop connect [--agent claude|codex]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
     connect_text(io, only).0
@@ -607,7 +657,7 @@ fn connect_report(out: String, only: Option<&str>, connected: usize, failed: usi
     Ok(out)
 }
 
-/// `loop connect [--agent claude|codex|cursor|copilot|opencode] --json`, for Loop's own Settings and first-run
+/// `loop connect [--agent claude|codex] --json`, for Loop's own Settings and first-run
 /// panel: never asks anything, and always answers one JSON object on stdout. The bool
 /// is whether every agent asked for connected.
 pub(crate) fn connect_json(io: &Io, only: Option<&str>) -> (Value, bool) {
@@ -647,9 +697,17 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     let mut out = String::new();
     let mut rows = Vec::new();
     let (mut connected, mut failed) = (0, 0);
+    let installed_loop = bundle_version(&helper).as_deref().and_then(loop_version);
     for d in AGENTS {
         let (harness, label) = (d.harness, d.label);
-        if only.is_some_and(|h| h != harness) || !offered(harness) {
+        if only.is_some_and(|h| h != harness) {
+            continue;
+        }
+        if !offered(harness) {
+            if agent(io, &home, harness).is_some() {
+                out.push_str(&format!("{label}: {}\n", not_offered(harness)));
+                rows.push(json!({ "agent": harness, "label": label, "result": "unsupported" }));
+            }
             continue;
         }
         let Some(agent) = agent(io, &home, harness) else {
@@ -667,6 +725,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             Ok(manual) => {
                 connected += 1;
                 out.push_str(&format!("{label}: connected.\n"));
+                if let Some(step) = update_step(d, installed_loop.as_ref()) { out.push_str(&format!("  {step}\n")); }
                 if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
                 if !manual.is_empty() {
                     if d.follow_up.is_some() { out.push_str(&format!("  {}\n", manual.join("; "))); }
@@ -711,12 +770,16 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         .fold(home.join(SUPPORT_PARENT), |d, part| d.join(part));
     let installed = installed_specs(OWNER).map(|f| f.committed).unwrap_or_default();
     let mut agents = Vec::new();
-    for d in AGENTS.iter().filter(|d| offered(d.harness)) {
+    for d in AGENTS {
         let (harness, label) = (d.harness, d.label);
         let Some(agent) = agent(io, &home, harness) else {
-            agents.push(json!({ "agent": harness, "label": label, "detected": false }));
+            agents.push(json!({ "agent": harness, "label": label, "detected": false, "supported": offered(harness) }));
             continue;
         };
+        if !offered(harness) {
+            agents.push(json!({ "agent": harness, "label": label, "detected": true, "supported": false }));
+            continue;
+        }
         let mcp = if manual_mcp(&agent).is_some() { "manual" } else { match read_entry(&agent) {
             Entry::Exact => "registered",
             Entry::Absent => "absent",
@@ -746,7 +809,8 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         let hooks_required = d.hooks_required(loop_version.as_ref());
         let hooks = resources_ok && installed.iter().any(|s| s.harness == harness && s.root == agent.root && (!s.hooks.is_empty() || s.wake_plugin.is_some()));
         agents.push(json!({
-            "agent": harness, "label": label, "detected": true,
+            "agent": harness, "label": label, "detected": true, "supported": true,
+            "update": update_step(d, loop_version.as_ref()),
             "signIn": sign_in, "hooksRequired": hooks_required,
             "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block,
             "manualMcp": manual_mcp(&agent),
@@ -785,7 +849,8 @@ pub(crate) fn loop_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
 /// Whether a `status` agent row is connected all the way: Loop's record names it, and its
 /// MCP server, hooks and instruction are all in place.
 pub(crate) fn agent_connected(a: &Value) -> bool {
-    a["connected"] == true
+    a["supported"] != false
+        && a["connected"] == true
         && (a["hooks"] == true || a["hooksRequired"] == false)
         && (a["instruction"] == true || a["instructionRequired"] == false)
         && a["mcp"] == "registered"
@@ -803,6 +868,13 @@ pub(crate) fn status_text(v: &Value) -> String {
     };
     for a in v["agents"].as_array().into_iter().flatten() {
         let label = a["label"].as_str().unwrap_or("Agent");
+        if a["supported"] == false {
+            // Named only where it is installed: an absent agent Loop doesn't support is nothing to say.
+            if a["detected"] == true {
+                out.push_str(&format!("{label}: Loop doesn't support {label} yet.\n"));
+            }
+            continue;
+        }
         if a["detected"] != true {
             out.push_str(&format!("{label}: not found.\n"));
         } else if agent_connected(a) {
@@ -815,6 +887,7 @@ pub(crate) fn status_text(v: &Value) -> String {
                 if a["instruction"] == true { "present" } else { "missing" },
             ));
         }
+        if let Some(step) = a["update"].as_str().filter(|_| a["detected"] == true) { out.push_str(&format!("  {step}\n")); }
         if let Some(step) = a["manualMcp"].as_str() { out.push_str(&format!("  {step}\n")); }
         if let Some(step) = a["agent"].as_str().and_then(description).filter(|_| a["detected"] == true).and_then(|d| d.follow_up) {
             out.push_str(&format!("  {step}\n"));
@@ -953,16 +1026,13 @@ fn replaceable(agent: &Agent) -> Result<Option<Option<Value>>> {
     }
 }
 
-/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode] [--json]`: the MCP server alone, for a
+/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]`: the MCP server alone, for a
 /// person without the Loop app (any OS). No hooks, no taste block, no Loop records.
 pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value, bool) {
     let rows = (|| -> Result<(String, usize, usize, Vec<Value>)> {
         if let Some(h) = only {
             if description(h).is_none() {
-                return Err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
-            }
-            if !offered(h) {
-                return Err(not_offered(h));
+                return Err(format!("Unknown agent: {h}. Use {}.", AGENTS.iter().map(|d| d.harness).collect::<Vec<_>>().join(", ")));
             }
         }
         init_target(io)?;
@@ -973,7 +1043,7 @@ pub(crate) fn connect_mcp(io: &Io, only: Option<&str>) -> (Result<String>, Value
         let (mut out, mut rows, mut connected, mut failed) = (String::new(), Vec::new(), 0, 0);
         for d in AGENTS {
             let (harness, label) = (d.harness, d.label);
-            if only.is_some_and(|h| h != harness) || !offered(harness) {
+            if only.is_some_and(|h| h != harness) {
                 continue;
             }
             let Some(agent) = agent(io, &home, harness) else {

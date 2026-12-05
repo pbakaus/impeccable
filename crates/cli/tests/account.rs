@@ -1184,3 +1184,169 @@ fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
     assert!(out.status.success());
     assert!(!read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn every_catalog_harness_walks_loop_full_or_nothing() {
+    // REN-3045's walk: every harness `harnesses --catalog` declares, in one throwaway HOME, through connect, status,
+    // a signed-in refresh whose page holds the Loop switch, and the MCP tool list its client is given. Loop (its
+    // hooks, its line, its tools) reaches Claude Code and Codex, and no other harness; each harness Loop knows but
+    // doesn't support is told so. Run with --nocapture for the table posted on REN-3045.
+    use std::os::unix::fs::PermissionsExt;
+    let fake = Fake::start();
+    let mut env = fake.env("walk-full-or-nothing");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let executable = |p: &std::path::Path, body: &str| {
+        std::fs::write(p, body).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Agent CLIs in the image of the real ones (Claude and Codex keep their MCP servers in their own files); the
+    // others are never run by connect.
+    executable(&bin.join("claude"), "#!/bin/sh\nf=\"${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\"\n[ -f \"$f\" ] || echo '{}' > \"$f\"\ncase \"$2\" in\nadd-json) jq --arg n \"$5\" --argjson c \"$6\" '.mcpServers[$n]=$c' \"$f\" > \"$f.t\" && mv \"$f.t\" \"$f\";;\nremove) jq --arg n \"$5\" 'del(.mcpServers[$n])' \"$f\" > \"$f.t\" && mv \"$f.t\" \"$f\";;\nesac\nexit 0\n");
+    executable(&bin.join("codex"), r#"#!/bin/sh
+f="${CODEX_HOME:-$HOME/.codex}/config.toml"
+case "$2" in
+add)
+  n="$3"; shift 3
+  if [ "$1" = --url ]; then printf '\n[mcp_servers.%s]\nurl = "%s"\n' "$n" "$2" >> "$f"; exit 0; fi
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[mcp_servers." n ".") == 1)} !skip' "$f" > "$f.t" && mv "$f.t" "$f";;
+esac
+exit 0
+"#);
+    for name in ["cursor-agent", "copilot", "opencode", "agy"] {
+        executable(&bin.join(name), "#!/bin/sh\nexit 99\n");
+    }
+    env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
+    let app = home.join("Applications/Impeccable Loop.app/Contents");
+    std::fs::create_dir_all(app.join("MacOS")).unwrap();
+    executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
+    std::fs::write(app.join("Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.4</string></dict></plist>\n").unwrap();
+
+    // Signed in, with a page that has the Loop switch on.
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste","loop"]}"#);
+
+    let catalog: serde_json::Value = serde_json::from_slice(&impeccable(&env, &["harnesses", "--catalog"]).output().unwrap().stdout).unwrap();
+    let harnesses = catalog["harnesses"].as_array().unwrap().clone();
+    assert!(harnesses.len() >= 21, "{}", harnesses.len());
+    // Every harness installed: its skill folder, and the config folder Loop's connect reads.
+    let loop_roots = [("claude", ".claude"), ("codex", ".codex"), ("cursor", ".cursor"), ("copilot", ".copilot"), ("opencode", ".config/opencode"), ("antigravity", ".gemini")];
+    for h in &harnesses {
+        if let Some(dir) = h["skill"]["dir"].as_str() {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+    }
+    for (_, dir) in loop_roots {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+
+    // Connect and status name the production service, as a person's do (connect writes no fake into an agent's config).
+    let mut production = env.clone();
+    production.remove("IMPECCABLE_ACCOUNT_URL");
+    let connect = impeccable(&production, &["loop", "connect", "--no-taste"]).output().unwrap();
+    let connect_said = String::from_utf8_lossy(&connect.stdout).to_string() + &String::from_utf8_lossy(&connect.stderr);
+    let status_said = String::from_utf8_lossy(&impeccable(&production, &["loop", "status"]).output().unwrap().stdout).to_string();
+    println!("connect:\n{connect_said}\nstatus:\n{status_said}");
+    let refresh = impeccable(&env, &["switches-refresh", "--now"]).output().unwrap();
+    assert!(refresh.status.success());
+
+    // The tool list each client is given, from a service that lists Loop's, Taste's and the inbox's tools.
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())],
+        r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"loop.post","inputSchema":{"type":"object"}},{"name":"inbox.read","inputSchema":{"type":"object"}},{"name":"taste.get","inputSchema":{"type":"object"}}]}}"#);
+    let client_of = |id: &str| match id {
+        "claude" => "claude-code".to_string(),
+        "codex" => "codex-mcp-client".to_string(),
+        "cursor" => "cursor-vscode".to_string(),
+        "copilot" => "github-copilot-developer".to_string(),
+        "antigravity" => "antigravity-client".to_string(),
+        "gemini" => "gemini-cli-mcp-client".to_string(),
+        other => other.to_string(),
+    };
+    let tools_for = |client: &str| -> Vec<String> {
+        let input = format!(
+            "{}\n{}\n",
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": client } } }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        );
+        let mut child = impeccable(&env, &["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|r| r["id"] == 2)
+            .and_then(|r| r["result"]["tools"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    // Everything under a folder holding Loop's hooks or its line.
+    fn loop_traces(dir: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() { loop_traces(&p, out); continue; }
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            if text.contains("loop-hook") || text.contains("Ask the person through Loop") || p.file_name().is_some_and(|n| n.to_string_lossy().contains("impeccable-loop")) {
+                out.push(p.display().to_string());
+            }
+        }
+    }
+    let mut table = vec!["harness | Loop offered | connect | status | Loop hooks or line written | Loop tools listed".to_string()];
+    let mut wrong = Vec::new();
+    for h in &harnesses {
+        let id = h["id"].as_str().unwrap();
+        // Loop's own names for the harnesses it knows (the catalog's label is the skill's: "Codex CLI").
+        let label = match id {
+            "claude" => "Claude Code", "codex" => "Codex", "cursor" => "Cursor", "copilot" => "GitHub Copilot CLI",
+            "opencode" => "opencode", "antigravity" => "Antigravity",
+            _ => h["label"].as_str().unwrap(),
+        };
+        let offered = h["loop"]["offered"] == true;
+        let root = loop_roots.iter().find(|(r, _)| *r == id).map(|(_, d)| home.join(d));
+        let mut traces = Vec::new();
+        for dir in root.iter().cloned().chain(h["skill"]["dir"].as_str().map(|d| home.join(d))) {
+            loop_traces(&dir, &mut traces);
+        }
+        traces.sort();
+        traces.dedup();
+        let tools = tools_for(&client_of(id));
+        let loop_tools = tools.iter().any(|t| t.starts_with("loop") || t.starts_with("inbox"));
+        let connect_line = connect_said.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("-").to_string();
+        let status_line = status_said.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("-").to_string();
+        table.push(format!("{id} | {offered} | {connect_line} | {status_line} | {} | {loop_tools}", if traces.is_empty() { "none".into() } else { traces.len().to_string() }));
+        if offered {
+            if !connect_line.ends_with("connected.") || traces.is_empty() || !loop_tools { wrong.push(format!("{id}: should have Loop")); }
+        } else {
+            if !traces.is_empty() { wrong.push(format!("{id}: Loop written: {traces:?}")); }
+            if loop_tools { wrong.push(format!("{id}: Loop tools listed: {tools:?}")); }
+            if !tools.iter().any(|t| t.starts_with("taste")) { wrong.push(format!("{id}: lost Impeccable's other tools: {tools:?}")); }
+            if !h["loop"].is_null() {
+                let says = format!("{label}: Loop doesn't support {label} yet.");
+                if connect_line != says || status_line != says { wrong.push(format!("{id}: not told ({connect_line} / {status_line})")); }
+            }
+        }
+    }
+    println!("{}", table.join("\n"));
+    assert!(wrong.is_empty(), "{wrong:#?}\n{}", table.join("\n"));
+}
