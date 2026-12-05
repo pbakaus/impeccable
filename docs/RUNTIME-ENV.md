@@ -70,7 +70,10 @@ sign-in. Signing in again, or signing out, removes the secret from both
 backends and revokes the replaced grant. On Windows the file backend is
 refused unless `IMPECCABLE_HOME` is inside the user's profile: Windows
 files take the ACL of their directory, and only the profile is private by
-default. A same-user process can read the file backend.
+default. A same-user process can read the file backend. The same directory
+keeps `plan`, the plan word the last entitlement read named and when it
+lapses, for `context`'s `PLAN:` line (`docs/CLI-CONTRACT.md`, **`context`
+names a paid plan**): a hint for skill text, with no token or account id in it.
 
 Only the released binary uses the keychain. `release-engine.yml` builds it with
 `IMPECCABLE_RELEASE_BUILD=1`, which the account crate reads at compile time. Any

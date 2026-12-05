@@ -915,6 +915,7 @@ fn a_build_from_source_reads_a_keychain_sign_in_as_signed_out() {
         &["switches-refresh"][..],
         &["setup-report"][..],
         &["sign-in-offer-refresh"][..],
+        &["plan-refresh"][..],
     ] {
         let out = impeccable(&env, args).current_dir(&project).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -951,6 +952,106 @@ fn context_names_no_account_and_never_asks_the_service() {
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(fake.hits("/.well-known/oauth-authorization-server"), 0);
+}
+
+#[test]
+fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered() {
+    // Catches (REN-3035): skill text keyed on `PLAN:` reaching a Free or signed-out person, anyone
+    // before launch, or a boot that waits on the account service to print it.
+    let fake = Fake::start();
+    let mut env = fake.env("cli-context-plan");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let project = std::path::PathBuf::from(&env["IMPECCABLE_HOME"]).join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let dir = account.dir();
+    impeccable_account::store::private_dir(&dir).unwrap();
+    let offer = |line: &str| std::fs::write(dir.join("sign-in-offered"), line).unwrap();
+    let plan_lines = || {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!text.contains("ACCOUNT:"), "{text}");
+        text.lines().filter(|l| l.contains("PLAN:")).collect::<Vec<_>>().join("|")
+    };
+    let says = |body: serde_json::Value| {
+        fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".to_string())], body.to_string());
+        assert!(impeccable(&env, &["whoami"]).status().unwrap().success());
+    };
+
+    // Signed out: no line, even with a Pro copy on file and sign-in open.
+    offer("1 99999999999\n");
+    std::fs::write(dir.join("plan"), "pro 99999999999\n").unwrap();
+    assert_eq!(plan_lines(), "");
+
+    // Signed in on Pro: the sign-in's own read keeps the plan, and context prints it.
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    offer("1 99999999999\n");
+    assert_eq!(plan_lines(), "PLAN: pro");
+
+    // From files alone: two more boots ask the service for neither the plan nor the offer.
+    let asked = |path: &str| fake.hits(path);
+    let (plan_reads, offer_reads) = (asked("/cli/v1/entitlement"), asked("/.well-known/oauth-authorization-server"));
+    for _ in 0..2 {
+        assert_eq!(plan_lines(), "PLAN: pro");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(asked("/cli/v1/entitlement"), plan_reads);
+    assert_eq!(asked("/.well-known/oauth-authorization-server"), offer_reads);
+
+    // Team, as the service names it; Enterprise reads as Team.
+    says(serde_json::json!({ "pro": true, "reason": "plan", "plan": "team" }));
+    assert_eq!(plan_lines(), "PLAN: team");
+    says(serde_json::json!({ "pro": true, "reason": "plan", "plan": "enterprise" }));
+    assert_eq!(plan_lines(), "PLAN: team");
+
+    // A downgrade to Free: the next read overwrites the copy and the line stops.
+    says(serde_json::json!({ "pro": false, "reason": "not_entitled", "plan": "free" }));
+    assert!(std::fs::read_to_string(dir.join("plan")).unwrap().starts_with("free "));
+    assert_eq!(plan_lines(), "");
+
+    // Sign-in closed (before launch): nothing, even with a Pro copy. Closed on file, then
+    // closed at the service with a lapsed answer here, twice so the background read has landed.
+    says(serde_json::json!({ "pro": true, "reason": "plan", "plan": "pro" }));
+    assert_eq!(plan_lines(), "PLAN: pro");
+    offer("0 99999999999\n");
+    assert_eq!(plan_lines(), "");
+    fake.knobs.lock().unwrap().sign_in_closed = true;
+    offer("1 0\n");
+    assert_eq!(plan_lines(), "");
+    fake.wait_for_hits("/.well-known/oauth-authorization-server", offer_reads + 1);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(plan_lines(), "");
+    let mut never = env.clone();
+    never.insert("IMPECCABLE_NO_SIGN_IN_OFFER".into(), "1".into());
+    offer("1 99999999999\n");
+    let out = impeccable(&never, &["context"]).current_dir(&project).output().unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PLAN:"));
+    // A value from outside the binary is not a plan.
+    let mut planted = never.clone();
+    planted.insert("IMPECCABLE_CONTEXT_PLAN".into(), "pro".into());
+    let out = impeccable(&planted, &["context"]).current_dir(&project).output().unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PLAN:"));
+    fake.knobs.lock().unwrap().sign_in_closed = false;
+
+    // A lapsed copy prints nothing on that boot, which reads it again in the background.
+    std::fs::write(dir.join("plan"), "team 1\n").unwrap();
+    assert_eq!(plan_lines(), "");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !std::fs::read_to_string(dir.join("plan")).is_ok_and(|s| s.starts_with("pro ")) {
+        assert!(std::time::Instant::now() < until, "the background read never kept the plan");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(plan_lines(), "PLAN: pro");
+
+    // Signed out again: the copy is gone, and so is the line.
+    assert!(impeccable(&env, &["logout"]).status().unwrap().success());
+    assert!(!dir.join("plan").exists());
+    assert_eq!(plan_lines(), "");
 }
 
 #[test]
