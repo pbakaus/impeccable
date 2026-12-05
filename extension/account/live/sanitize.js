@@ -21,6 +21,13 @@
   const FRAGMENT = { test: (v) => SPELLED.test(v) && sameBase() };
   // A control that submits or resets becomes a plain button: the preview's form is never sent.
   const SUBMITS = new Set(['submit', 'image', 'reset']);
+  const LINKS = new Set(['a', 'area']);
+  // A position other than these (fixed, or one hidden behind var()) could cover the page or pass for browser UI.
+  const PLACES = new Set(['', 'static', 'relative', 'absolute', 'sticky']);
+  const pinned = (style) => Boolean(style) && !PLACES.has(style.position.trim().toLowerCase());
+  // A declaration block that spells anything with an escape: custom properties keep `\75rl(` as written, and var()
+  // would hand it on as a load (REN-2931). Selectors may escape (`.md\:flex`); declarations need not.
+  const escaped = (style) => style.cssText.includes('\\');
   const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
   const urlValue = (token) => token.replace(/^url\(\s*/i, '').replace(/\s*\)$/, '').replace(/^(["'])(.*)\1$/, '$2');
   // A url() passes when it is a fragment or appears, as parsed, in the picked element's own captured CSS (`allow`),
@@ -51,15 +58,19 @@
           const name = attr.name.toLowerCase();
           const local = attr.localName.toLowerCase();
           if (name.startsWith('on')) child.removeAttributeNode(attr);
-          // The preview points every link at itself; the source keeps the real one, unless it runs or carries a page.
+          // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through.
+          else if (own && (isJsUrl(attr.value) || /^data:/i.test(attr.value.replace(/[\u0000- ]/g, '')))) child.removeAttributeNode(attr);
+          // The preview points every link at itself. The source keeps a real link (a, area); any other href (SVG image,
+          // use, xlink) is a load, so it passes as a fragment or when the element already had it on that tag.
           else if (local === 'href') {
             const v = attr.value.trim();
-            if (own) { if (isJsUrl(v) || /^data:/i.test(v.replace(/[\u0000- ]/g, ''))) child.removeAttributeNode(attr); }
+            if (own) { if (!LINKS.has(tag) && !FRAGMENT.test(v) && !own.attrs.has(`${tag} href=${attr.value}`)) child.removeAttributeNode(attr); }
             else if (!FRAGMENT.test(v)) child.setAttributeNS(attr.namespaceURI, attr.name, '#');
           }
           else if (own && (local === 'form' || local === 'autofocus')) continue;
-          // A load or a target the element already had (its image, its form's action) is the person's; a new one isn't.
-          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${local}=${attr.value}`)) child.removeAttributeNode(attr); }
+          // A load or a target the element already had on the same tag (its image, its form's action) is the person's;
+          // a new one isn't.
+          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${local}=${attr.value}`)) child.removeAttributeNode(attr); }
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
@@ -69,7 +80,7 @@
         if (!own && (tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
           child.setAttribute('type', 'button');
         }
-        if (child.style?.position === 'fixed') child.style.removeProperty('position');
+        if (pinned(child.style)) child.style.removeProperty('position');
         stack.push(child);
       }
     }
@@ -122,6 +133,15 @@
     return names;
   }
 
+  /** A @keyframes rule with no escaped declaration, and no frame that pins: false to drop it. */
+  function keyframes(rule) {
+    for (const frame of rule.cssRules) {
+      if (escaped(frame.style)) return false;
+      if (pinned(frame.style)) frame.style.removeProperty('position');
+    }
+    return true;
+  }
+
   function walk(rules, hoisted, allow, names) {
     const out = [];
     for (const rule of rules) {
@@ -129,8 +149,9 @@
       if (rule instanceof CSSStyleRule) {
         const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
         if (!sels.length) continue;
+        if (escaped(rule.style)) continue;
         // A fixed layer could cover the whole page, or pass for browser or extension UI.
-        if (rule.style.position === 'fixed') rule.style.removeProperty('position');
+        if (pinned(rule.style)) rule.style.removeProperty('position');
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }
@@ -142,6 +163,7 @@
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       } else if (rule instanceof CSSKeyframesRule) {
+        if (!keyframes(rule)) continue;
         rule.name = names.get(rule.name);
         hoisted.push(rule.cssText);
       }
@@ -172,9 +194,24 @@
     const tags = new Set(), attrs = new Set();
     for (const el of template.content.querySelectorAll('*')) {
       if (el.localName.includes('-')) tags.add(el.localName.toLowerCase());
-      for (const a of el.attributes) if (DROP_ATTRS.has(a.localName.toLowerCase())) attrs.add(`${a.localName.toLowerCase()}=${a.value}`);
+      const tag = el.localName.toLowerCase();
+      for (const a of el.attributes) {
+        const local = a.localName.toLowerCase();
+        if (DROP_ATTRS.has(local) || (local === 'href' && !LINKS.has(tag))) attrs.add(`${tag} ${local}=${a.value}`);
+      }
     }
-    return { tags, attrs };
+    return { tags, attrs, root: template.content.firstElementChild };
+  }
+
+  /** What `selector` matches in `root`, the root included, as edits.js resolves a target. */
+  function targets(root, selector) {
+    if (!root || typeof selector !== 'string' || !selector.trim()) return [];
+    try { return [...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)]; } catch { return []; }
+  }
+  /** Whether `el` is, or sits inside, an element the preview drops. */
+  function dropped(el, root) {
+    for (let n = el; n; n = n === root ? null : n.parentElement) if (DROP_TAGS.has(n.localName.toLowerCase())) return true;
+    return false;
   }
 
   function sourceRules(rules, allow) {
@@ -182,7 +219,8 @@
     for (const rule of rules) {
       if (badCss(rule.cssText, allow)) continue;
       if (rule instanceof CSSStyleRule) {
-        if (rule.style.position === 'fixed') rule.style.removeProperty('position');
+        if (escaped(rule.style)) continue;
+        if (pinned(rule.style)) rule.style.removeProperty('position');
         // As in the preview, nested rules are dropped: the agent gets what was shown.
         const body = rule.style.cssText;
         if (body) out.push(`${rule.selectorText} { ${body} }`);
@@ -190,7 +228,7 @@
         const inner = sourceRules(rule.cssRules, allow);
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} {\n${inner.join('\n')}\n}`);
-      } else if (rule instanceof CSSKeyframesRule) out.push(rule.cssText);
+      } else if (rule instanceof CSSKeyframesRule) { if (keyframes(rule)) out.push(rule.cssText); }
       // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped, as in the preview.
     }
     return out;
@@ -205,10 +243,15 @@
     const out = {};
     if (Array.isArray(edits)) {
       // Edits only set classes, text and wrapper tags: a wrapper that would be dropped from html is dropped here too.
-      out.edits = edits.filter((e) => e?.op !== 'wrap' || (() => {
-        const tag = String(e.tag || 'div').toLowerCase();
-        return !DROP_TAGS.has(tag) && (!tag.includes('-') || mine.tags.has(tag));
-      })());
+      out.edits = edits.filter((e) => {
+        if (e?.op === 'wrap') {
+          const tag = String(e.tag || 'div').toLowerCase();
+          return !DROP_TAGS.has(tag) && (!tag.includes('-') || mine.tags.has(tag));
+        }
+        // Text into a script or style the element holds would be code, not words: the preview drops those elements.
+        if (e?.op === 'text') return !targets(mine.root, e.target).some((t) => dropped(t, mine.root));
+        return true;
+      });
     } else {
       const template = document.createElement('template');
       template.innerHTML = String(text ?? '');
