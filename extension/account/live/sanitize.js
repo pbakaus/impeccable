@@ -8,6 +8,8 @@
     // same family, stricter: inert containers and SVG animation that can rewrite attributes
     'template', 'frame', 'frameset', 'applet', 'portal', 'fencedframe', 'noscript',
     'animate', 'set', 'animatemotion', 'animatetransform', 'discard',
+    // obsolete raw-text containers: markup inside them, a script included, is carried along as text (REN-2931)
+    'xmp', 'plaintext', 'listing', 'noembed', 'noframes',
   ]);
   // URL-loading attributes beyond src/srcset; href is rewritten to '#', not removed.
   // `form` would tie a preview control to a real form elsewhere on the page; `is` would run a page's custom element.
@@ -21,6 +23,14 @@
   const FRAGMENT = { test: (v) => SPELLED.test(v) && sameBase() };
   // A control that submits or resets becomes a plain button: the preview's form is never sent.
   const SUBMITS = new Set(['submit', 'image', 'reset']);
+  const LINKS = new Set(['a', 'area']);
+  const RASTER = /^data:image\/(?:png|jpeg|gif|webp|avif)[;,]/i;
+  // A position other than these (fixed, or one hidden behind var()) could cover the page or pass for browser UI.
+  const PLACES = new Set(['', 'static', 'relative', 'absolute', 'sticky']);
+  const pinned = (style) => Boolean(style) && !PLACES.has(style.position.trim().toLowerCase());
+  // A declaration block that spells anything with an escape: custom properties keep `\75rl(` as written, and var()
+  // would hand it on as a load (REN-2931). Selectors may escape (`.md\:flex`); declarations need not.
+  const escaped = (style) => style.cssText.includes('\\');
   const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
   const urlValue = (token) => token.replace(/^url\(\s*/i, '').replace(/\s*\)$/, '').replace(/^(["'])(.*)\1$/, '$2');
   // A url() passes when it is a fragment or appears, as parsed, in the picked element's own captured CSS (`allow`),
@@ -37,30 +47,45 @@
     return new Set([...text.matchAll(URL_TOKEN)].map((m) => urlValue(m[0])));
   }
 
-  function cleanTree(root, allow) {
+  // `own` (source mode only): what the picked element itself already holds, so Keep can hand back the person's own
+  // components, images and form targets; in the preview it is null and every rule below is the preview's.
+  function cleanTree(root, allow, own = null) {
     const stack = [root];
     while (stack.length) {
       const el = stack.pop();
       for (const child of [...el.children]) {
         // A custom element (a hyphenated name) would run the page's own constructor with attributes the model chose.
         const tag = child.localName.toLowerCase();
-        if (DROP_TAGS.has(tag) || tag.includes('-')) { child.remove(); continue; }
+        if (DROP_TAGS.has(tag) || (tag.includes('-') && !own?.tags.has(tag))) { child.remove(); continue; }
         for (const attr of [...child.attributes]) {
           const name = attr.name.toLowerCase();
           const local = attr.localName.toLowerCase();
           if (name.startsWith('on')) child.removeAttributeNode(attr);
-          else if (local === 'href') { if (!FRAGMENT.test(attr.value.trim())) child.setAttributeNS(attr.namespaceURI, attr.name, '#'); }
-          else if (DROP_ATTRS.has(local)) child.removeAttributeNode(attr);
+          // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through. The one data:
+          // URL that passes is a raster image the element already had on that tag (an inline icon), which can't run.
+          else if (own && (isJsUrl(attr.value) || (/^data:/i.test(attr.value.replace(/[\u0000- ]/g, ''))
+            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${local}=${attr.value}`))))) child.removeAttributeNode(attr);
+          // The preview points every link at itself. The source keeps a real link (a, area); any other href (SVG image,
+          // use, xlink) is a load, so it passes as a fragment or when the element already had it on that tag.
+          else if (local === 'href') {
+            const v = attr.value.trim();
+            if (own) { if (!LINKS.has(tag) && !FRAGMENT.test(v) && !own.attrs.has(`${tag} href=${attr.value}`)) child.removeAttributeNode(attr); }
+            else if (!FRAGMENT.test(v)) child.setAttributeNS(attr.namespaceURI, attr.name, '#');
+          }
+          else if (own && (local === 'form' || local === 'autofocus')) continue;
+          // A load or a target the element already had on the same tag (its image, its form's action) is the person's;
+          // a new one isn't.
+          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${local}=${attr.value}`)) child.removeAttributeNode(attr); }
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
           // SVG presentation attributes (filter, mask, fill, clip-path, cursor) load through url() as CSS does.
           else if (/url\s*\(|\\/i.test(attr.value) && (attr.value.includes('\\') || badCss(attr.value, allow))) child.removeAttributeNode(attr);
         }
-        if ((tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
+        if (!own && (tag === 'button' || tag === 'input') && SUBMITS.has((child.getAttribute('type') ?? (tag === 'button' ? 'submit' : '')).toLowerCase())) {
           child.setAttribute('type', 'button');
         }
-        if (child.style?.position === 'fixed') child.style.removeProperty('position');
+        if (pinned(child.style)) child.style.removeProperty('position');
         stack.push(child);
       }
     }
@@ -113,6 +138,15 @@
     return names;
   }
 
+  /** A @keyframes rule with no escaped declaration, and no frame that pins: false to drop it. */
+  function keyframes(rule) {
+    for (const frame of rule.cssRules) {
+      if (escaped(frame.style)) return false;
+      if (pinned(frame.style)) frame.style.removeProperty('position');
+    }
+    return true;
+  }
+
   function walk(rules, hoisted, allow, names) {
     const out = [];
     for (const rule of rules) {
@@ -120,8 +154,9 @@
       if (rule instanceof CSSStyleRule) {
         const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
         if (!sels.length) continue;
+        if (escaped(rule.style)) continue;
         // A fixed layer could cover the whole page, or pass for browser or extension UI.
-        if (rule.style.position === 'fixed') rule.style.removeProperty('position');
+        if (pinned(rule.style)) rule.style.removeProperty('position');
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }
@@ -133,6 +168,7 @@
         const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
         if (inner.length) out.push(`${at} ${rule.conditionText} { ${inner.join('\n')} }`);
       } else if (rule instanceof CSSKeyframesRule) {
+        if (!keyframes(rule)) continue;
         rule.name = names.get(rule.name);
         hoisted.push(rule.cssText);
       }
@@ -151,5 +187,63 @@
     return `${hoisted.join('\n')}\n@scope ([data-live-variant="${safeId}"]) {\n${scoped.join('\n')}\n}`;
   }
 
-  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls };
+  /* ------------------------------ source mode (Keep) ------------------------------ */
+  // What Keep hands the person's coding agent (REN-2931): the same rules for what may run or load as the preview, without
+  // the preview's own neutralising (links to `#`, submits made buttons, images dropped, rules rooted under @scope), which
+  // would tell the agent to break the real page.
+
+  /** What the picked element itself holds: its custom element names, and its URL-carrying attributes as name=value. */
+  function own(originalHtml) {
+    const template = document.createElement('template');
+    template.innerHTML = String(originalHtml ?? '');
+    const tags = new Set(), attrs = new Set();
+    for (const el of template.content.querySelectorAll('*')) {
+      if (el.localName.includes('-')) tags.add(el.localName.toLowerCase());
+      const tag = el.localName.toLowerCase();
+      for (const a of el.attributes) {
+        const local = a.localName.toLowerCase();
+        if (DROP_ATTRS.has(local) || (local === 'href' && !LINKS.has(tag))) attrs.add(`${tag} ${local}=${a.value}`);
+      }
+    }
+    return { tags, attrs };
+  }
+
+  function sourceRules(rules, allow) {
+    const out = [];
+    for (const rule of rules) {
+      if (badCss(rule.cssText, allow)) continue;
+      if (rule instanceof CSSStyleRule) {
+        if (escaped(rule.style)) continue;
+        if (pinned(rule.style)) rule.style.removeProperty('position');
+        // As in the preview, nested rules are dropped: the agent gets what was shown.
+        const body = rule.style.cssText;
+        if (body) out.push(`${rule.selectorText} { ${body} }`);
+      } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
+        const inner = sourceRules(rule.cssRules, allow);
+        const at = rule instanceof CSSMediaRule ? '@media' : rule instanceof CSSSupportsRule ? '@supports' : '@container';
+        if (inner.length) out.push(`${at} ${rule.conditionText} {\n${inner.join('\n')}\n}`);
+      } else if (rule instanceof CSSKeyframesRule) { if (keyframes(rule)) out.push(rule.cssText); }
+      // Everything else (@font-face, @import, @layer, @property, @scope, @page…) is dropped, as in the preview.
+    }
+    return out;
+  }
+
+  /**
+   * One version as Keep hands it over: `{ html, css }` as the model wrote them, less what may not run or load. A patch
+   * variant comes as the html its edits make (edits.js), as the preview shows it, so one set of rules covers both.
+   * `originalHtml`: the picked element as captured; `allow`: the url()s in its own CSS (`urls`).
+   */
+  function source({ html: text, css: style }, originalHtml, allow = new Set()) {
+    const template = document.createElement('template');
+    template.innerHTML = String(text ?? '');
+    cleanTree(template.content, allow, own(originalHtml));
+    const out = { html: template.innerHTML, css: '' };
+    if (style) {
+      const sheet = new CSSStyleSheet();
+      try { sheet.replaceSync(String(style)); out.css = sourceRules(sheet.cssRules, allow).join('\n'); } catch { out.css = ''; }
+    }
+    return out;
+  }
+
+  (globalThis.ImpeccableLive ??= {}).sanitize = { html, css, urls, source };
 })();
