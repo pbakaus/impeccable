@@ -12,6 +12,7 @@
 
 pub mod admin;
 pub mod before_edit;
+mod edit_scope;
 pub mod hook;
 pub mod hook_claim;
 pub mod hook_lib;

@@ -100,6 +100,20 @@ pub trait HtmlEngine {
         stderr: &mut dyn std::io::Write,
     ) -> Result<Vec<Finding>, EngineError>;
 
+    /// Scan HTML source already in memory. `path` names the file in findings
+    /// and resolves local linked stylesheets relative to its parent directory.
+    fn detect_html_source(
+        &self,
+        _html: &str,
+        _path: &str,
+        _options: &ScanOptions,
+        _stderr: &mut dyn std::io::Write,
+    ) -> Result<Vec<Finding>, EngineError> {
+        Err(EngineError::new(
+            "impeccable detect: static HTML engine is not linked into this build",
+        ))
+    }
+
     /// `detect --before` / `--kept`: the page's wiring inventory
     /// ([`crate::wiring`]). Engines that cannot parse a page keep the default.
     fn wiring_inventory(&self, _path: &str) -> Result<crate::wiring::WiringInventory, EngineError> {

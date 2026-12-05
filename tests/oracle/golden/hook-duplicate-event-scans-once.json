@@ -20,6 +20,6 @@
     }
   ],
   "files": {
-    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/components/Card.module.css\":{\"editCount\":1,\"findings\":[\"gradient-text:background-clip: text + gradient#1\"]},\"<WS>/src/components/Card.tsx\":{\"editCount\":1,\"findings\":[],\"cleanAcked\":true}},\"footerShown\":true,\"reportedFindings\":[\"adc0fe8fb619474aadf2be40e5f28e815ab89379765276c843bab6b1f795cb89\"]}}}"
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/components/Card.module.css\":{\"editCount\":1,\"findings\":[\"gradient-text:background-clip: text + gradient#1\"]},\"<WS>/src/components/Card.tsx\":{\"editCount\":1,\"findings\":[]}},\"footerShown\":true,\"reportedFindings\":[\"adc0fe8fb619474aadf2be40e5f28e815ab89379765276c843bab6b1f795cb89\"]}}}"
   }
 }
