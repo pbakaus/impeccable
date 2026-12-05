@@ -9,7 +9,7 @@
     'template', 'frame', 'frameset', 'applet', 'portal', 'fencedframe', 'noscript',
     'animate', 'set', 'animatemotion', 'animatetransform', 'discard',
     // obsolete raw-text containers: markup inside them, a script included, is carried along as text (REN-2931)
-    'xmp', 'plaintext', 'listing', 'noembed',
+    'xmp', 'plaintext', 'listing', 'noembed', 'noframes',
   ]);
   // URL-loading attributes beyond src/srcset; href is rewritten to '#', not removed.
   // `form` would tie a preview control to a real form elsewhere on the page; `is` would run a page's custom element.

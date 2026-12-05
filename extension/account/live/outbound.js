@@ -11,7 +11,7 @@
 // A classic script for the content world; adds `outbound` to globalThis.ImpeccableLive.
 (() => {
   // Plus every stylesheet, link, base and meta: CSS leaves only through `css`, and nothing in the copy loads or redirects.
-  const DROP = new Set(['script', 'noscript', 'template', 'iframe', 'object', 'embed', 'frame', 'frameset', 'style', 'link', 'base', 'meta']);
+  const DROP = new Set(['script', 'noscript', 'noframes', 'template', 'iframe', 'object', 'embed', 'frame', 'frameset', 'style', 'link', 'base', 'meta']);
   // `type` beyond CHANNEL.md's list: what kind of control it is (a checkbox, a password), never a value.
   const KEEP = new Set(['class', 'id', 'style', 'role', 'alt', 'title', 'href', 'src', 'type']);
   const CAP = 200;
