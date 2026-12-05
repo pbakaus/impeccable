@@ -230,17 +230,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
         "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
         "skills" => {
-            let (code, finished) = impeccable_skills::run_finished(rest, io);
+            let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
-            // An install handing the agent the usage question has installed everything too.
-            let installed = finished || code == impeccable_skills::commands::EXIT_ASK_PERSON;
-            let verb = rest.first().map(String::as_str);
-            if installed && verb == Some("install") {
+            if code == 0 && rest.first().map(String::as_str) == Some("install") {
                 register_browser_host(&rest[1..], io);
-            }
-            // Only a verb that ran to its end: a declined one exits 0 too, and a person who declined is not asked.
-            if finished && matches!(verb, Some("install" | "update" | "link")) {
-                crate::install_sign_in::telemetry_notice(&rest[1..], io);
             }
             code
         }
@@ -256,36 +249,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             _ => impeccable_agents::run(rest, io),
         },
         "install" => {
-            let (code, finished) = impeccable_skills::run_finished(args, io);
+            let code = impeccable_skills::run(args, io);
             // Install ends by offering the sign-in, or naming it when an agent ran it (`crate::install_sign_in`).
-            // Only one that ran to its end: Ctrl-D at its questions exits 0 too, having installed nothing.
-            if finished {
+            if code == 0 {
                 register_browser_host(rest, io);
                 crate::install_sign_in::after_install(rest, io, &engines, pack.rule_pack);
-            } else if code == impeccable_skills::commands::EXIT_ASK_PERSON {
-                // Installed, and the agent still has to ask the person: browser setup, nothing else.
-                register_browser_host(rest, io);
             }
             code
         }
-        "update" => {
-            // Only an update that ran to its end asks: a declined one exits 0 too.
-            let (code, finished) = impeccable_skills::run_finished(args, io);
-            if finished {
-                crate::install_sign_in::telemetry_notice(rest, io);
-            }
-            code
-        }
-        "link" => {
-            // A submodule team never runs install, so a link at a terminal asks the
-            // usage question. Only a link that ran to its end: a declined one exits 0 too.
-            let (code, finished) = impeccable_skills::run_finished(args, io);
-            if finished {
-                crate::install_sign_in::telemetry_notice(rest, io);
-            }
-            code
-        }
-        "help" | "check" => impeccable_skills::run(args, io),
+        "help" | "link" | "update" | "check" => impeccable_skills::run(args, io),
         // skill scripts
         "context" => {
             let code = impeccable_hook::run_context(rest, io);

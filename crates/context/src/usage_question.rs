@@ -11,27 +11,20 @@ pub const NOTICE: &str = "Impeccable learns which of Impeccable's visual templat
 pub const QUESTION: &str = "Help improve Impeccable?";
 pub const OPT_OUT_COST: &str = "turns off world building and auto updates";
 
-/// An answer: its label, and the hint the picker dims beside it (in brackets elsewhere).
+/// An answer: its label, and the hint written in brackets beside it.
 pub type Choice = (&'static str, Option<&'static str>);
 pub const YES: Choice = ("Yes", Some("recommended"));
 pub const SHOW: Choice = ("Show me what you'd share first", None);
 pub const NO: Choice = ("No, opt out", Some(OPT_OUT_COST));
 
-/// The question's three answers, Yes first and preselected.
+/// The question's three answers, Yes first.
 pub const CHOICES: [Choice; 3] = [YES, SHOW, NO];
-/// The answers that decide it, asked again once "Show me" has shown `SHARE_LIST`.
-pub const CHOICES_AFTER_SHOW: [Choice; 2] = [YES, NO];
 
-/// What "Show me what you'd share first" shows, in the terminal picker and in the
-/// agent block. It matches impeccable.style/privacy.
+/// What "Show me what you'd share first" shows. It matches impeccable.style/privacy.
 pub const SHARE_LIST: &str = "Sent each time you pick a design:\n  - IDs of the templates shown and picked\n  - The design card you picked\n  - The kind of page, like \"landing page\" or \"app\" (never its content)\n  - A random key for that pick (stored only as a hash)\n  - Impeccable and catalog versions\nDaily:\n  - An update check\nNever sent:\n  - Code, files or file paths\n  - Project or repo names\n  - Your prompts or brief\n  - Anything that identifies you, like your name, email or device\nMore details: impeccable.style/privacy\n";
 
-/// What a person hears after saying yes, in the terminal or from their agent.
+/// What a person hears from their agent after saying yes.
 pub const THANKS: &str = "You're all set, and thank you. You're helping make Impeccable better for everyone.";
-/// The terminal's line after `THANKS`.
-pub const YES_TERMINAL: &str = "Change it any time: npx impeccable telemetry off";
-/// What a person hears after saying no at a terminal.
-pub const NO_TERMINAL: &str = "Telemetry is off. Turn it back on any time: npx impeccable telemetry on";
 /// What a person hears from their agent after saying no.
 pub const NO_AGENT: &str = "Telemetry is off. You can turn it back on any time by asking me.";
 
@@ -43,19 +36,8 @@ fn written((label, hint): Choice) -> String {
     }
 }
 
-/// The plain terminal prompt's line above `plain_prompt`, where no picker can draw.
-pub fn plain_prompt_lead() -> String {
-    format!("Saying no {OPT_OUT_COST}. Type s to see what's shared first.\n")
-}
-
-/// The plain terminal prompt's first ask, where `s` shows `SHARE_LIST` before deciding.
-pub fn plain_prompt() -> String {
-    format!("{QUESTION} [Y/n/s] ")
-}
-
 /// The question an agent asks the person for Impeccable, word for word, and how it
-/// saves their answer. Install's, link's and update's endings wrap it;
-/// `impeccable telemetry ask` prints it alone.
+/// saves their answer. `impeccable telemetry ask` prints it.
 pub fn agent_block() -> String {
     let options: String = CHOICES.iter().map(|c| format!("  - {}\n", written(*c))).collect();
     let again = format!("{} / {}", written(YES), NO.0);
