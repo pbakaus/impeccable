@@ -830,8 +830,11 @@ for (const [label, status, offers] of [
   test(`with no walk running, the side panel offers ${offers.join(' and ') || 'only Scan'}: ${label}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-    assert.deepEqual(h.acts(), offers);
-    assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
+    // Signed out, the home of tools (locked 4 December 2026): its four tools, Journeys' Sign in with Pro, and no Scan
+    // until Slop check is opened.
+    const tools = h.body.dataset.screen === 'signed-out' ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
+    assert.deepEqual(h.acts(), offers[0] === 'settings' ? ['settings', ...tools, ...offers.slice(1)] : offers);
+    if (!tools.length) assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
     if (offers[0] === 'get-pro') {
       assert.deepEqual([h.body.dataset.screen, h.sent.some((m) => m.account === 'personas')], ['not-pro', false]);
       const asked = (panel) => panel.sent.filter((m) => m.account === 'status').length;
@@ -1393,14 +1396,13 @@ test('the Firefox popup shows no sign-in and no Pro', async () => {
   assert.doesNotMatch([...h.nodes.values()].map(words).join(' '), PRO);
 });
 
-// Where the build signs in: under Scan, one line on Pro and its button, wired to the panel's own sign-in.
-test('signed out, the side panel shows the page it is on, Scan, and one line on Pro with Sign in with Pro', async () => {
+// Where the build signs in: the home of tools, "Before you ship", with Journeys' dark foot the panel's own sign-in.
+test('signed out, the side panel shows the page it is on, the home of tools, and Journeys with Sign in with Pro', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, signIn: { ok: false } });
   assert.equal(h.body.dataset.screen, 'signed-out');
   assert.equal(where(h), 'tidy.example');
-  const foot = h.app.querySelector('div.foot');
-  assert.match(words(foot), /With Impeccable Pro,\s+personas try your app and say where they got stuck, and your agents can use this browser\./);
-  assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Sign in with Pro/);
+  assert.match(words(h.app), /Before you ship/);
+  assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Journeys[\s\S]*Sign in with Pro/);
   await h.press('sign-in');
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));
 });
