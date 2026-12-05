@@ -122,7 +122,7 @@ pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
 
 /// Whether the user was already told about usage data: an opt-out (`off`, from
 /// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
-/// user config, which install's answer or `context`'s notice writes.
+/// user config, which `telemetry on|off` or `context`'s notice writes.
 pub fn choice_recorded(env: &Env, off: bool) -> bool {
     off || config_choice(&user_config_path(env)).is_some()
 }
@@ -1388,7 +1388,7 @@ mod tests {
 
     #[test]
     // Catches `telemetry ask` saving an answer, failing, or printing anything but the
-    // usage question install's agent ending carries, whether or not one is saved.
+    // usage question, whether or not one is saved.
     fn the_ask_verb_prints_the_agent_block_and_changes_nothing() {
         let cwd = temp_dir("ask");
         let home = format!("{}/home", cwd);
