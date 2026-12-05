@@ -214,6 +214,44 @@
     return false;
   }
 
+  // The edit schema edits.js applies, field by field: anything else (an unknown op, a field it ignores) doesn't leave.
+  const EDIT_FIELDS = { addClass: ['class'], removeClass: ['class'], wrap: ['tag', 'class'], move: ['before', 'after', 'into'], remove: [], text: ['text'] };
+  const EDIT_TAG = /^[a-z][a-z0-9-]{0,20}$/;
+  const EDIT_CLASS = /^[A-Za-z_][\w-]{0,60}$/;
+
+  /**
+   * The edits as Keep may hand them over: each checked against the element as the edits kept before it left it, so a
+   * class added first can't steer a later text edit into a script, and nothing is moved into one.
+   */
+  function sourceEdits(edits, originalHtml, mine) {
+    const kept = [];
+    for (const e of edits.slice(0, 60)) {
+      const fields = EDIT_FIELDS[e?.op];
+      if (!fields || typeof e.target !== 'string') continue;
+      const edit = { op: e.op, target: e.target };
+      for (const f of fields) if (e[f] !== undefined) edit[f] = e[f];
+      if (fields.some((f) => edit[f] !== undefined && typeof edit[f] !== 'string')) continue;
+      if ((e.op === 'addClass' || e.op === 'removeClass') && !EDIT_CLASS.test(edit.class ?? '')) continue;
+      if (e.op === 'wrap') {
+        const tag = String(edit.tag || 'div').toLowerCase();
+        if (!EDIT_TAG.test(tag) || DROP_TAGS.has(tag) || (tag.includes('-') && !mine.tags.has(tag))) continue;
+        if (edit.class !== undefined && !EDIT_CLASS.test(edit.class)) continue;
+      }
+      const state = document.createElement('template');
+      state.innerHTML = globalThis.ImpeccableLive.edits.apply(originalHtml, kept).html;
+      const root = state.content.firstElementChild;
+      // Text into a script or style would be code, not words; so would elements moved into one.
+      if (e.op === 'text' && targets(root, edit.target).some((t) => dropped(t, root))) continue;
+      if (e.op === 'move') {
+        const anchor = targets(root, edit.into ?? edit.before ?? edit.after)[0];
+        const home = edit.into !== undefined ? anchor : anchor?.parentElement;
+        if (home && dropped(home, root)) continue;
+      }
+      kept.push(edit);
+    }
+    return kept;
+  }
+
   function sourceRules(rules, allow) {
     const out = [];
     for (const rule of rules) {
@@ -243,15 +281,7 @@
     const out = {};
     if (Array.isArray(edits)) {
       // Edits only set classes, text and wrapper tags: a wrapper that would be dropped from html is dropped here too.
-      out.edits = edits.filter((e) => {
-        if (e?.op === 'wrap') {
-          const tag = String(e.tag || 'div').toLowerCase();
-          return !DROP_TAGS.has(tag) && (!tag.includes('-') || mine.tags.has(tag));
-        }
-        // Text into a script or style the element holds would be code, not words: the preview drops those elements.
-        if (e?.op === 'text') return !targets(mine.root, e.target).some((t) => dropped(t, mine.root));
-        return true;
-      });
+      out.edits = sourceEdits(edits, originalHtml, mine);
     } else {
       const template = document.createElement('template');
       template.innerHTML = String(text ?? '');

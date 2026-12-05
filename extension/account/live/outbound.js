@@ -26,20 +26,24 @@
     || SECRET_KEYS.test(el.getAttribute('autocomplete') ?? '')
     || (el.localName === 'input' && !PLAIN_INPUT.test(el.getAttribute('type') ?? '') && ['name', 'id', 'placeholder', 'aria-label'].some((a) => PASSWORDISH.test(el.getAttribute(a) ?? '')));
 
-  /** A URL as a path alone: no scheme, host, user, query or fragment. */
-  function pathOf(value) {
+  // A same-document reference (#id): an SVG gradient, symbol or filter inside the element. It names an id the element
+  // already carries, so it stays as written; as a path it would point at another document.
+  const FRAGMENT = /^#[A-Za-z_][\w.:-]*$/;
+  /** A URL as a path alone: no scheme, host, user, query or fragment; a fragment alone stays itself. */
+  function pathOf(value, hidden = new Set()) {
+    if (FRAGMENT.test(value.trim())) return hidden.has(value.trim()) ? '' : value.trim();
     try { return new URL(value, 'http://x.invalid/').pathname; } catch { return ''; }
   }
 
-  function cleanElement(el, secret) {
+  function cleanElement(el, secret, hidden) {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('data-')) { if (secret) el.removeAttribute(attr.name); else el.setAttribute(attr.name, ''); continue; }
-      if (name === 'style') { const kept = inline(attr.value); if (kept) el.setAttribute('style', kept.slice(0, CAP)); else el.removeAttribute('style'); continue; }
+      if (name === 'style') { const kept = inline(attr.value, hidden); if (kept) el.setAttribute('style', kept.slice(0, CAP)); else el.removeAttribute('style'); continue; }
       const keep = KEEP.has(name) || name.startsWith('aria-');
       // A secret field keeps only what says what it is: no id, class, label or title can carry its value.
       if (!keep || (secret && !['role', 'style', 'type'].includes(name))) { el.removeAttribute(attr.name); continue; }
-      if (name === 'href' || name === 'src') el.setAttribute(attr.name, pathOf(attr.value).slice(0, CAP));
+      if (name === 'href' || name === 'src') el.setAttribute(attr.name, pathOf(attr.value, hidden).slice(0, CAP));
       else if (attr.value.length > CAP) el.setAttribute(attr.name, attr.value.slice(0, CAP));
     }
     // Form controls lose their values: the attribute, a textarea's or option's text, a checked or selected state.
@@ -71,7 +75,7 @@
         if (child.nodeType !== Node.ELEMENT_NODE) { if (inSecret) child.remove(); continue; }
         if (DROP.has(child.localName)) { child.remove(); continue; }
         const secret = inSecret || isSecret(child);
-        cleanElement(child, secret);
+        cleanElement(child, secret, hidden);
         stack.push([child, secret]);
       }
     }
@@ -83,8 +87,9 @@
   const DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i;
 
   /** A url() kept to scheme, host and path; a data: URL only when it's an image of at most 8 KB; else none. */
-  function urlOf(value) {
+  function urlOf(value, hidden) {
     const v = value.trim();
+    if (FRAGMENT.test(v)) return hidden.has(v) ? null : v;
     if (/^data:/i.test(v)) return DATA_IMAGE.test(v) && v.length <= 8 * 1024 ? v : null;
     try {
       const at = new URL(v, 'http://x.invalid/');
@@ -92,26 +97,26 @@
       return at.origin === 'http://x.invalid' ? at.pathname : `${at.origin}${at.pathname}`;
     } catch { return null; }
   }
-  const urls = (text) => text.replace(URL_TOKEN, (_, a, b, c) => { const u = urlOf(a ?? b ?? c ?? ''); return u === null ? 'none' : `url("${u.replace(/"/g, '%22')}")`; });
+  const urls = (text, hidden = new Set()) => text.replace(URL_TOKEN, (_, a, b, c) => { const u = urlOf(a ?? b ?? c ?? '', hidden); return u === null ? 'none' : `url("${u.replace(/"/g, '%22')}")`; });
   /** Functions that load by a bare string, not url(): a declaration holding one doesn't leave. */
   const LOADS_BY_STRING = /(?:-webkit-)?image-set\s*\(|\bsrc\s*\(|@import|expression\s*\(|-moz-binding|behavior/i;
 
   /** One declaration block, every value through the same filter: loading functions out, url()s cut to their path. */
-  function decls(style) {
+  function decls(style, hidden = new Set()) {
     const out = [];
     for (let i = 0; i < style.length; i++) {
       const prop = style[i];
       const value = style.getPropertyValue(prop);
       if (LOADS_BY_STRING.test(value) || /\\/.test(value)) continue;
-      out.push(`${prop}: ${urls(value)}${style.getPropertyPriority(prop) ? ' !important' : ''};`);
+      out.push(`${prop}: ${urls(value, hidden)}${style.getPropertyPriority(prop) ? ' !important' : ''};`);
     }
     return out.join(' ');
   }
   /** An inline style attribute, parsed (never applied) and filtered as a rule's declarations are. */
-  function inline(value) {
+  function inline(value, hidden) {
     const probe = document.implementation.createHTMLDocument('').createElement('div');
     probe.setAttribute('style', String(value));
-    return decls(probe.style);
+    return decls(probe.style, hidden);
   }
 
   /** A selector list split at its top-level commas only: `:is(.a, .b)` stays one. */
@@ -150,7 +155,7 @@
     for (const rule of rules) {
       if (rule instanceof CSSStyleRule) {
         const sels = topLevel(rule.selectorText).filter((s) => s && !ATTR_VALUE.test(s) && !namesAny(s, hidden));
-        const body = decls(rule.style);
+        const body = decls(rule.style, hidden);
         if (sels.length && body) out.push(`${sels.join(', ')} { ${body} }`);
       } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
         // A condition leaves only when it is plain media or feature queries: no selector(), url(), strings or names.
