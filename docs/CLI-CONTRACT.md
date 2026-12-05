@@ -2716,6 +2716,20 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   --catalog` prints the catalog as one JSON object, `{schema: 1, start, end,
   switches: [{id, label, line}]}`, which the repo settings page mirrors. Any other
   argument prints `Usage: impeccable switches [--catalog]` and exits 2.
+- `impeccable harnesses --catalog` (REN-3043, hidden from `--help`) prints one JSON object,
+  `{schema: 1, engine, harnesses: [...]}`, joining the four places the engine declares
+  harnesses under one id each: the skill's providers (`skill: {dir, default}`, `default`
+  when `install` picks that dir with no `--providers`), the design-hook manifest each
+  provider gets (`designHook: {file, plugin}`: the file the project install writes, or
+  Hermes's plugin name), what `loop connect` writes (`ruleFile`, and `loop: {mcp, wakes:
+  {via, since}, questionHook, context, presence, approvesTools}`, `mcp` being `cli` when the
+  harness's own `mcp add` registers the server and `config` when the engine writes its
+  config, `wakes.via` `hooks` or `plugin`, `since` the first Loop whose helper wakes it),
+  and whether presence recognises it running (`seenRunning`). Each harness also carries
+  its `label` and the other names the tables use for it (`aliases`: `claude-code`, `.claude`).
+  A harness reading another's provider dir (Replit on `.agents`) has no design hook of its
+  own. A capability a harness lacks is `null` or `false`, never left out. Any other
+  argument prints `Usage: impeccable harnesses --catalog` and exits 2.
 - **The Impeccable block** (REN-2056). Each switch that is on adds one fixed,
   compiled-in line, in catalog order (`use`, `taste`, `wide`, `browser`, `system`, `critique`, `loop`, `voice`, `a11y`; all nine together are 1,448 bytes, about 362 tokens at four bytes per token), between
   `<!-- impeccable start -->` and `<!-- impeccable end -->` in the rule file the agent

@@ -242,6 +242,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "loop" => crate::loop_install::run(rest, io),
         "switches" => crate::agent_block::run(rest, io),
+        // Hidden: the harness catalog Pristine mirrors (REN-3043).
+        "harnesses" => crate::harness_catalog::run(rest, io),
         "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
@@ -735,6 +737,7 @@ const KNOWN_VERBS: &[&str] = &[
     "agents",
     "loop",
     "switches",
+    "harnesses",
     "agent-lines",
     "switches-refresh",
     "walkthrough",
