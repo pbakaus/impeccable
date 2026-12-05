@@ -1178,6 +1178,8 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
     assert!(closed.join(".claude/skills/impeccable/SKILL.md").exists(), "{text}");
+    // Install names its folder, whose temp path (impeccable-account-…) is not a word to the person.
+    let text = text.replace(&home.display().to_string(), "~");
     for word in ["sign in", "Sign in", "sign-in", "account", "login", "http"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
