@@ -39,8 +39,22 @@ fn word(e: &Entitlement) -> &'static str {
 /// Only for the sign-in the answer was about: a read that lands after a sign-out, or
 /// after someone else signed in, writes nothing.
 pub(crate) fn keep(account: &Account, login: u64, e: &Entitlement) {
-    if Store::new(account).state().is_some_and(|s| s.signed_in && s.login == login) {
-        write(account, word(e), now() + KEEP);
+    write_if(account, login, word(e), now() + KEEP, |_| true);
+}
+
+/// How long a write waits for the sign-in lock. It is a hint: a write that cannot get the
+/// lock is skipped, and the next read keeps the plan.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Writes under the sign-in lock, which a sign-in and a sign-out hold while they change
+/// who is signed in and clear this file: the check that `login` is still the current
+/// sign-in and the write are one step, so an answer about the last person never lands
+/// after the next person signed in. `still` sees the copy on file under the same lock.
+fn write_if(account: &Account, login: u64, word: &str, until: u64, still: impl Fn(Option<(&'static str, bool)>) -> bool) {
+    let store = Store::new(account);
+    let Ok(_lock) = store.lock_for(LOCK_WAIT) else { return };
+    if store.state().is_some_and(|s| s.signed_in && s.login == login) && still(cached(account)) {
+        write(account, word, until);
     }
 }
 
@@ -108,8 +122,10 @@ pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
     let login = Store::new(&account).state().filter(|s| s.signed_in).map(|s| s.login);
     let read = crate::session::Session::load_for_upload_waiting(&account, wait)
         .is_some_and(|mut session| crate::session::entitlement(&mut session).is_ok());
-    if !read && login.is_some() && Store::new(&account).state().is_some_and(|s| s.signed_in && Some(s.login) == login) {
-        write(&account, "free", now() + KEEP_FAILED);
+    if let (false, Some(login)) = (read, login) {
+        // Only over a missing or lapsed copy: an answer another read kept while this one
+        // waited stands.
+        write_if(&account, login, "free", now() + KEEP_FAILED, |kept| !kept.is_some_and(|(_, fresh)| fresh));
     }
     i32::from(!read)
 }
@@ -266,6 +282,21 @@ mod tests {
         assert!(until > now() + KEEP_FAILED - 60 && until <= now() + KEEP_FAILED, "{until}");
         assert!(!refresh_wanted(&io(&env)));
         assert_eq!(at_boot(&io(&env)), None);
+
+        // Catches: a failed background read erasing the plan another read kept meanwhile.
+        let login = Store::new(&account).state().unwrap().login;
+        keep(&account, login, &entitled(Some("team"), true));
+        assert_eq!(run_refresh(&[], &mut io(&env)), 1);
+        assert_eq!(at_boot(&io(&env)), Some("team"));
+
+        // Catches: a write that cannot take the sign-in lock (a sign-in is changing who is
+        // signed in) landing anyway. It is skipped.
+        let held = Store::new(&account).lock().unwrap();
+        let started = std::time::Instant::now();
+        keep(&account, login, &entitled(Some("pro"), true));
+        assert!(started.elapsed() >= LOCK_WAIT);
+        drop(held);
+        assert_eq!(at_boot(&io(&env)), Some("team"));
         std::fs::remove_dir_all(account.home).unwrap();
     }
 }
