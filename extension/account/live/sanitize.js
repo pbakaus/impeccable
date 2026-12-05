@@ -215,7 +215,7 @@
   }
 
   // The edit schema edits.js applies, field by field: anything else (an unknown op, a field it ignores) doesn't leave.
-  const EDIT_FIELDS = { addClass: ['class'], removeClass: ['class'], wrap: ['tag', 'class'], move: ['before', 'after', 'into'], remove: [], text: ['text'] };
+  const EDIT_FIELDS = Object.freeze({ addClass: ['class'], removeClass: ['class'], wrap: ['tag', 'class'], move: ['before', 'after', 'into'], remove: [], text: ['text'] });
   const EDIT_TAG = /^[a-z][a-z0-9-]{0,20}$/;
   const EDIT_CLASS = /^[A-Za-z_][\w-]{0,60}$/;
 
@@ -223,10 +223,15 @@
    * The edits as Keep may hand them over: each checked against the element as the edits kept before it left it, so a
    * class added first can't steer a later text edit into a script, and nothing is moved into one.
    */
-  function sourceEdits(edits, originalHtml, mine) {
+  function sourceEdits(edits, originalHtml) {
+    const E = globalThis.ImpeccableLive.edits;
+    // One element, changed in place by the edits kept so far, exactly as the preview applies them: no reparse between
+    // edits, which would turn a script inside a raw-text wrapper into text the check can't see.
+    const root = E.start(originalHtml);
     const kept = [];
+    if (!root) return kept;
     for (const e of edits.slice(0, 60)) {
-      const fields = EDIT_FIELDS[e?.op];
+      const fields = e && typeof e.op === 'string' && Object.hasOwn(EDIT_FIELDS, e.op) ? EDIT_FIELDS[e.op] : null;
       if (!fields || typeof e.target !== 'string') continue;
       const edit = { op: e.op, target: e.target };
       for (const f of fields) if (e[f] !== undefined) edit[f] = e[f];
@@ -234,20 +239,21 @@
       if ((e.op === 'addClass' || e.op === 'removeClass') && !EDIT_CLASS.test(edit.class ?? '')) continue;
       if (e.op === 'wrap') {
         const tag = String(edit.tag || 'div').toLowerCase();
-        if (!EDIT_TAG.test(tag) || DROP_TAGS.has(tag) || (tag.includes('-') && !mine.tags.has(tag))) continue;
+        if (!EDIT_TAG.test(tag) || DROP_TAGS.has(tag) || (tag.includes('-') && !own(originalHtml).tags.has(tag))) continue;
         if (edit.class !== undefined && !EDIT_CLASS.test(edit.class)) continue;
       }
-      const state = document.createElement('template');
-      state.innerHTML = globalThis.ImpeccableLive.edits.apply(originalHtml, kept).html;
-      const root = state.content.firstElementChild;
       // Text into a script or style would be code, not words; so would elements moved into one.
       if (e.op === 'text' && targets(root, edit.target).some((t) => dropped(t, root))) continue;
       if (e.op === 'move') {
-        const anchor = targets(root, edit.into ?? edit.before ?? edit.after)[0];
-        const home = edit.into !== undefined ? anchor : anchor?.parentElement;
+        // One destination only, resolved as edits.js resolves it.
+        if (['before', 'after', 'into'].filter((f) => edit[f] !== undefined).length !== 1) continue;
+        const [sel, where] = E.destination(edit);
+        const anchor = E.all(root, sel)[0];
+        const home = where === 'into' ? anchor : anchor?.parentElement;
         if (home && dropped(home, root)) continue;
       }
-      kept.push(edit);
+      // An edit the preview wouldn't apply doesn't leave either.
+      if (E.step(root, edit)) kept.push(edit);
     }
     return kept;
   }
@@ -281,7 +287,7 @@
     const out = {};
     if (Array.isArray(edits)) {
       // Edits only set classes, text and wrapper tags: a wrapper that would be dropped from html is dropped here too.
-      out.edits = sourceEdits(edits, originalHtml, mine);
+      out.edits = sourceEdits(edits, originalHtml);
     } else {
       const template = document.createElement('template');
       template.innerHTML = String(text ?? '');
