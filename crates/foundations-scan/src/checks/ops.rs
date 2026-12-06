@@ -162,6 +162,48 @@ pub(crate) fn database_backups(p: &Project<'_>) -> Option<State> {
     Some(State::Failing)
 }
 
+/// True when the repository appears to contain a backend HTTP/API server rather than
+/// a pure library or frontend-only client/storefront.
+pub(crate) fn has_backend_server(p: &Project<'_>) -> bool {
+    const SERVER_DEPS: &[&str] = &[
+        "express",
+        "fastify",
+        "koa",
+        "hono",
+        "@nestjs/core",
+        "@nestjs/common",
+        "@medusajs/framework",
+        "@apollo/server",
+    ];
+    if SERVER_DEPS.iter().any(|d| p.any_dep(d))
+        || p.other_dep("pyproject.toml", "fastapi")
+        || p.other_dep("pyproject.toml", "django")
+        || p.other_dep("pyproject.toml", "flask")
+        || p.other_dep("requirements.txt", "fastapi")
+        || p.other_dep("requirements.txt", "django")
+        || p.other_dep("requirements.txt", "flask")
+        || p.other_dep("Gemfile", "rails")
+        || p.other_dep("Cargo.toml", "axum")
+        || p.other_dep("Cargo.toml", "actix-web")
+        || p.other_dep("Cargo.toml", "rocket")
+        || p.other_dep("composer.json", "laravel/framework")
+    {
+        return true;
+    }
+    p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let l = f.to_ascii_lowercase();
+        let n = name(&l);
+        l == "config/routes.rb"
+            || l == "server/server.go"
+            || l == "server/node/server.js"
+            || (l.starts_with("server/") && matches!(n, "server.go" | "server.py" | "server.js" | "server.ts"))
+            || (l.starts_with("backend/") && matches!(n, "main.py" | "app.py" | "server.ts" | "server.js"))
+    })
+}
+
 /// Exposes a health or readiness endpoint (/health, /healthz, /up, etc.).
 pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
@@ -223,7 +265,7 @@ pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
             return Some(State::Checked);
         }
     }
-    Some(State::Failing)
+    has_backend_server(p).then_some(State::Failing)
 }
 
 /// Uses a structured logging library (Pino, Winston, Bunyan, slog, Lograge, NestJS Logger, etc.).

@@ -726,7 +726,10 @@ fn health_endpoint_detects_health_routes_and_controllers() {
     let rails = run_tree(&[("config/routes.rb", "Rails.application.routes.draw do\n  get \"up\" => \"rails/health#show\"\nend\n")]);
     assert_eq!(rails.get("health-endpoint"), Some(&State::Checked));
 
-    let none = run_tree(&[("src/server.ts", "app.get('/', (req, res) => res.send('ok'));")]);
+    let none = run_tree(&[
+        ("package.json", r#"{"dependencies":{"express":"^4.19.0"}}"#),
+        ("src/server.ts", "app.get('/', (req, res) => res.send('ok'));"),
+    ]);
     assert_eq!(none.get("health-endpoint"), Some(&State::Failing));
 }
 
