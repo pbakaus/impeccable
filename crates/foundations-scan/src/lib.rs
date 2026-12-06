@@ -255,6 +255,7 @@ pub struct FileFacts {
     package_valid: bool,
     package_library: bool,
     package_renovate: bool,
+    manifest_license: bool,
     scripts: BTreeSet<String>,
     package_dependencies: BTreeSet<String>,
     icon_links: Vec<(String, String)>,
@@ -388,8 +389,21 @@ impl FileFacts {
                     .iter()
                     .any(|k| value.get(*k).is_some());
                 facts.package_renovate = value.get("renovate").is_some();
+                facts.manifest_license = value
+                    .get("license")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || value
+                        .get("licenses")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
                 facts.package_valid = true;
             }
+        }
+        if matches!(n, "Cargo.toml" | "pyproject.toml") && !path.contains('/') {
+            static TOML_LIC: OnceLock<Regex> = OnceLock::new();
+            facts.manifest_license =
+                re(&TOML_LIC, r#"(?m)^\s*license(?:-file)?\s*="#).is_match(text);
         }
         if matches!(
             n,
@@ -931,6 +945,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("no-giant-files", giant_state);
     r.giant_files = giant;
     put("codeowners", checks::code::codeowners(&p));
+    put("license-present", checks::code::license_present(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -945,6 +960,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "legal-pages",
             "error-tracking",
             "codeowners",
+            "license-present",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

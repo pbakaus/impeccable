@@ -202,3 +202,15 @@ fn codeowners_passes_when_present_in_standard_locations() {
     let fail = run_tree(&[("README.md", "# App\n")]);
     assert_eq!(fail.get("codeowners"), Some(&State::Failing));
 }
+
+#[test]
+fn license_present_checks_root_file_and_manifest_field() {
+    let file = run_tree(&[("LICENSE", "MIT License\n")]);
+    assert_eq!(file.get("license-present"), Some(&State::Checked));
+
+    let pkg = run_tree(&[("package.json", r#"{"name":"x","license":"Apache-2.0"}"#)]);
+    assert_eq!(pkg.get("license-present"), Some(&State::Checked));
+
+    let missing = run_tree(&[("package.json", r#"{"name":"x"}"#)]);
+    assert_eq!(missing.get("license-present"), Some(&State::Failing));
+}
