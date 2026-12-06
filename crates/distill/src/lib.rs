@@ -72,6 +72,7 @@ pub struct DistillOptions {
     pub no_advisory: bool,
     pub scopes: Vec<String>,
     pub changed: bool,
+    pub changed_base: Option<String>,
 }
 
 impl Default for DistillOptions {
@@ -90,6 +91,7 @@ impl Default for DistillOptions {
             no_advisory: false,
             scopes: Vec::new(),
             changed: false,
+            changed_base: None,
         }
     }
 }
@@ -119,7 +121,7 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
     let mut scopes: Vec<String> = Vec::new();
     let mut json = false;
     let mut quiet = false;
-    let mut changed = false;
+    let mut changed_flag: Option<Option<String>> = None;
     let mut config_enabled = true;
     let mut no_inline_ignores = false;
     let mut no_design_system = false;
@@ -148,7 +150,10 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
                 quiet = true;
             }
             "--changed" => {
-                changed = true;
+                changed_flag = Some(None);
+            }
+            a if a.starts_with("--changed=") => {
+                changed_flag = Some(Some(a["--changed=".len()..].to_string()));
             }
             "--no-config" => {
                 config_enabled = false;
@@ -278,8 +283,15 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
         return 1;
     }
 
+    let changed = changed_flag.is_some();
     if changed && !targets.is_empty() {
         io.err("Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
+        return 1;
+    }
+
+    let changed_base = changed_flag.flatten();
+    if changed_base.as_deref() == Some("") {
+        io.err(impeccable_detect::changed::EMPTY_REF);
         return 1;
     }
 
@@ -327,6 +339,7 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
         no_advisory,
         scopes,
         changed,
+        changed_base,
     };
 
     match execute(&opts) {
@@ -694,11 +707,20 @@ struct HtmlCrossFileInfo {
 pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     let mut detect_ctx = DetectContext::from_options(opts);
     let mut files_to_scan: Vec<PathBuf> = Vec::new();
-    if opts.changed {
-        let Some(changed_files) =
-            impeccable_detect::changed::changed_ui_files(&detect_ctx.cwd, &detect_ctx.config.extensions)
-        else {
-            return Err(impeccable_detect::changed::NOT_A_REPO.to_string());
+    if opts.changed || opts.changed_base.is_some() {
+        let changed_files = match opts.changed_base.as_deref() {
+            Some("") => return Err(impeccable_detect::changed::EMPTY_REF.to_string()),
+            Some(base) => impeccable_detect::changed::changed_ui_files_since(
+                &detect_ctx.cwd,
+                base,
+                &detect_ctx.config.extensions,
+            )
+            .map_err(|e| e.message())?,
+            None => impeccable_detect::changed::changed_ui_files(
+                &detect_ctx.cwd,
+                &detect_ctx.config.extensions,
+            )
+            .ok_or_else(|| impeccable_detect::changed::NOT_A_REPO.to_string())?,
         };
         for f in changed_files {
             let resolved = jsp::resolve(&detect_ctx.cwd, &[&f]);
@@ -2815,6 +2837,88 @@ body { background: #0a0a16; color: #fff; }
         let _ = std::fs::remove_dir_all(&repo_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_fix_changed_with_base_ref() {
+        let repo_dir = std::env::temp_dir().join(format!("distill-changed-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo_dir);
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args([
+                    "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null",
+                    "-c", "core.fsmonitor=false",
+                    "-c", "user.email=test@example.com",
+                    "-c", "user.name=Test",
+                    "-c", "init.defaultBranch=main",
+                ])
+                .args(args)
+                .current_dir(&repo_dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .ok()
+                .is_some_and(|o| o.status.success())
+        };
+        if !run_git(&["init", "-q"]) {
+            let _ = std::fs::remove_dir_all(&repo_dir);
+            return;
+        }
+        let fixable = r#"<!doctype html><html><head><style>.grid-bg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 36px 36px; }</style></head><body><div class="grid-bg"></div><h1>Hi</h1></body></html>"#;
+        std::fs::write(repo_dir.join("base.html"), fixable).unwrap();
+        assert!(run_git(&["add", "."]));
+        assert!(run_git(&["commit", "-qm", "init"]));
+        assert!(run_git(&["checkout", "-q", "-b", "feature"]));
+        std::fs::write(repo_dir.join("branch.html"), fixable).unwrap();
+        assert!(run_git(&["add", "branch.html"]));
+        assert!(run_git(&["commit", "-qm", "branch"]));
+
+        let run_cli = |flags: &[&str]| -> (i32, String, String) {
+            let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+            let (mut io, cap) = Io::captured("", repo_dir.clone(), HashMap::new());
+            let code = run_detect_fix(&args, &mut io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            (code, out, err)
+        };
+
+        // Bare --changed on a clean tree scans nothing.
+        let (code, out, err) = run_cli(&["--fix", "--json", "--changed"]);
+        assert_eq!(code, 0, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["summary"]["filesScanned"].as_u64(), Some(0));
+
+        // --changed=main scans and fixes only the branch's committed file.
+        let (code, out, err) = run_cli(&["--fix", "--write", "--json", "--changed=main"]);
+        assert_eq!(code, 0, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["summary"]["filesScanned"].as_u64(), Some(1));
+        assert_eq!(v["summary"]["filesChanged"].as_u64(), Some(1));
+        assert!(v["files"][0]["path"].as_str().unwrap().ends_with("branch.html"));
+        assert_eq!(std::fs::read_to_string(repo_dir.join("base.html")).unwrap(), fixable);
+        assert_ne!(std::fs::read_to_string(repo_dir.join("branch.html")).unwrap(), fixable);
+
+        // Empty ref exits 1 with EMPTY_REF.
+        let (code, out, err) = run_cli(&["--fix", "--changed="]);
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "", impeccable_detect::changed::EMPTY_REF));
+
+        // Unknown ref exits 1 and names the ref.
+        let (code, out, err) = run_cli(&["--fix", "--changed=no-such-ref"]);
+        assert_eq!((code, out.as_str()), (1, ""));
+        assert!(err.contains("no-such-ref"), "{err}");
+        assert!(err.contains("fetch-depth: 0"), "{err}");
+
+        // Space form treats the following arg as a target, which conflicts with --changed.
+        let (code, out, err) = run_cli(&["--fix", "--changed", "main"]);
+        assert_eq!((code, out.as_str()), (1, ""));
+        assert_eq!(
+            err,
+            "Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&repo_dir);
     }
 
     #[test]
