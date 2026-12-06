@@ -280,6 +280,7 @@ pub struct FileFacts {
     has_db_backup_config: bool,
     has_health_endpoint: bool,
     has_structured_logging: bool,
+    has_tax_handling: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -667,6 +668,12 @@ impl FileFacts {
                 || evidence.contains("from 'bunyan'")
                 || evidence.contains("from \"bunyan\"")
                 || (evidence.contains("@nestjs/common") && evidence.contains("Logger"));
+            static TAX_HANDLING: OnceLock<Regex> = OnceLock::new();
+            facts.has_tax_handling = re(
+                &TAX_HANDLING,
+                r"(?i)(?:automatic_tax\s*[:=]\s*\{?\s*enabled\s*[:=]\s*true|\bautomatic_taxes\b|\btax_total\b|\btotalTax\b|\bcalculateTax\b)",
+            )
+            .is_match(&evidence);
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1390,6 +1397,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("health-endpoint", checks::ops::health_endpoint(&p));
     put("structured-logging", checks::ops::structured_logging(&p));
     put("order-emails", checks::commerce::order_emails(&p));
+    put("tax-handling", checks::commerce::tax_handling(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1432,6 +1440,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "health-endpoint",
             "structured-logging",
             "order-emails",
+            "tax-handling",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

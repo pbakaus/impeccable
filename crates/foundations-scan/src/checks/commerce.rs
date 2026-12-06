@@ -134,3 +134,58 @@ pub(crate) fn order_emails(p: &Project<'_>) -> Option<State> {
     });
     Some(if found { State::Checked } else { State::Failing })
 }
+
+/// Sales tax / VAT calculation configured via tax provider, commerce platform, or Stripe Automatic Tax.
+pub(crate) fn tax_handling(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const TAX_DEPS: &[&str] = &[
+        "taxjar",
+        "avatax",
+        "@paddle/paddle-js",
+        "@paddle/paddle-node-sdk",
+        "@lemonsqueezy/lemonsqueezy.js",
+        "@polar-sh/sdk",
+        "@shopify/hydrogen",
+        "@medusajs/js-sdk",
+        "@medusajs/framework",
+        "@saleor/auth-sdk",
+    ];
+    let has_dep = TAX_DEPS.iter().any(|d| p.any_dep(d))
+        || p.other_dep("Gemfile", "spree_avalara")
+        || p.other_dep("Gemfile", "taxjar-ruby");
+    if has_dep {
+        return Some(State::Checked);
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let l = f.to_ascii_lowercase();
+            matches!(
+                ext(&l),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php"
+            ) && (l.contains("checkout")
+                || l.contains("cart")
+                || l.contains("order")
+                || l.contains("tax")
+                || l.contains("stripe")
+                || l.contains("server"))
+        })
+        .collect();
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_tax_handling {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

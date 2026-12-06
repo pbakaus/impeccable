@@ -750,3 +750,18 @@ fn order_emails_detects_transactional_order_templates_and_mailers() {
     let none = run_tree(&[("src/emails/invite-member.tsx", "export default function E(){return <div/>;}")]);
     assert_eq!(none.get("order-emails"), Some(&State::Failing));
 }
+
+#[test]
+fn tax_handling_detects_tax_providers_and_uncommented_automatic_tax() {
+    let enabled = run_tree(&[(
+        "server/checkout.ts",
+        "stripe.checkout.sessions.create({ automatic_tax: { enabled: true } });",
+    )]);
+    assert_eq!(enabled.get("tax-handling"), Some(&State::Checked));
+
+    let commented = run_tree(&[(
+        "server/checkout.ts",
+        "// automatic_tax: { enabled: true }\nstripe.checkout.sessions.create({ mode: 'payment' });",
+    )]);
+    assert_eq!(commented.get("tax-handling"), Some(&State::Failing));
+}
