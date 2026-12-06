@@ -399,6 +399,7 @@ impl FileFacts {
                 | "go.mod"
                 | "Cargo.toml"
                 | "composer.json"
+                | "pubspec.yaml"
         ) {
             for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_/@.".contains(c))) {
                 if !word.is_empty() {
@@ -877,6 +878,8 @@ pub fn scan(src: &dyn Source) -> Report {
             "error-tracking",
             Some(either(w.error_tracking(), &|| p.error_tracking())),
         );
+    } else if p.has_manifest && !p.notes_only() {
+        put("error-tracking", Some(p.error_tracking()));
     }
     let (ignores, unresolved) = p.page_hints();
     r.inline_ignores = ignores;
@@ -1190,9 +1193,21 @@ impl<'a> Project<'a> {
             "build.gradle",
             "build.gradle.kts",
             "mix.exs",
+            "pubspec.yaml",
             "package.json",
         ];
+        let other_manifests = [
+            "requirements.txt",
+            "pyproject.toml",
+            "Pipfile",
+            "Gemfile",
+            "go.mod",
+            "Cargo.toml",
+            "composer.json",
+            "pubspec.yaml",
+        ];
         let mut pkgs = Vec::new();
+        let mut others = Vec::new();
         for f in &self.files {
             let depth = f.matches('/').count();
             if depth > 2 {
@@ -1203,6 +1218,8 @@ impl<'a> Project<'a> {
             }
             if name(f) == "package.json" {
                 pkgs.push(f.clone());
+            } else if other_manifests.contains(&name(f)) {
+                others.push(f.clone());
             }
         }
         for f in pkgs {
@@ -1219,19 +1236,9 @@ impl<'a> Project<'a> {
             }
         }
         // Other ecosystems' dependency names, coarse: for SDK lookups only.
-        for f in [
-            "requirements.txt",
-            "pyproject.toml",
-            "Pipfile",
-            "Gemfile",
-            "go.mod",
-            "Cargo.toml",
-            "composer.json",
-        ] {
-            if self.has(f) {
-                if let Some(facts) = self.fact(f) {
-                    self.deps.extend(facts.deps.iter().cloned());
-                }
+        for f in others {
+            if let Some(facts) = self.fact(&f) {
+                self.deps.extend(facts.deps.iter().cloned());
             }
         }
     }
@@ -1968,6 +1975,9 @@ impl<'a> Project<'a> {
             "@datadog/browser-rum",
             "trackjs",
             "airbrake-js",
+            "sentry-expo",
+            "@nestjs/observe",
+            "@react-native-firebase/crashlytics",
         ];
         let js_prefixes = [
             "@sentry/",
@@ -1998,6 +2008,9 @@ impl<'a> Project<'a> {
             ("composer.json", "sentry/sentry-laravel"),
             ("composer.json", "sentry/sentry"),
             ("composer.json", "bugsnag/bugsnag-laravel"),
+            ("pubspec.yaml", "sentry_flutter"),
+            ("pubspec.yaml", "firebase_crashlytics"),
+            ("pubspec.yaml", "bugsnag_flutter"),
         ];
         let found = js.iter().any(|d| self.any_dep(d))
             || js_prefixes.iter().any(|p| self.dep_prefix(p))
@@ -2019,14 +2032,21 @@ impl<'a> Project<'a> {
             "js", "jsx", "ts", "tsx", "mjs", "cjs", "svelte", "vue", "astro", "html", "htm", "py",
             "rb", "go", "php", "erb", "ex", "exs", "rs",
         ];
-        self.files
-            .iter()
-            .filter(|f| {
-                (CODE.contains(&ext(f)) || TEMPLATE_EXTS.contains(&ext(f)))
-                    && !is_test_path(f)
-                    && !is_minified(f)
-            })
-            .any(|f| self.fact(f).is_some_and(|facts| facts.captures_errors))
+        let mut iter = self.files.iter().filter(|f| {
+            (CODE.contains(&ext(f)) || TEMPLATE_EXTS.contains(&ext(f)))
+                && !is_test_path(f)
+                && !is_minified(f)
+        });
+        while let Some(f) = iter.next() {
+            let Some(facts) = self.fact(f) else {
+                self.prefetch_after(f, iter);
+                return false;
+            };
+            if facts.captures_errors {
+                return true;
+            }
+        }
+        false
     }
 
     fn reduced_motion(&self) -> Option<State> {

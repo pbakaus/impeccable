@@ -1,0 +1,46 @@
+//! Synthetic pass/fail tests for Foundations signals added or tightened in REN-3109.
+use impeccable_foundations_scan::{scan_listing, ListingOptions, State};
+use std::collections::BTreeMap;
+
+fn run_tree(tree: &[(&str, &str)]) -> BTreeMap<String, State> {
+    let files: Vec<(String, u64)> = tree
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.len() as u64))
+        .collect();
+    let mut contents = BTreeMap::new();
+    let opts = ListingOptions {
+        capped: false,
+        secrets: false,
+    };
+    for _ in 0..16 {
+        let out = scan_listing(&files, &contents, opts);
+        if out.wanted.is_empty() {
+            return out.items;
+        }
+        for path in &out.wanted {
+            let text = tree.iter().find(|(p, _)| p == path).expect("listed").1;
+            contents.insert(path.clone(), Some(text.to_string()));
+        }
+    }
+    panic!("scan_listing did not settle");
+}
+
+#[test]
+fn error_tracking_reads_nested_manifests_and_non_web_apps() {
+    let pass_py = run_tree(&[
+        ("backend/pyproject.toml", "[project]\ndependencies = [\"fastapi\", \"sentry-sdk\"]\n"),
+        ("backend/main.py", "print('ok')\n"),
+    ]);
+    assert_eq!(pass_py.get("error-tracking"), Some(&State::Checked));
+
+    let pass_flutter = run_tree(&[
+        ("pubspec.yaml", "name: app\ndependencies:\n  sentry_flutter: ^8.0.0\n"),
+    ]);
+    assert_eq!(pass_flutter.get("error-tracking"), Some(&State::Checked));
+
+    let fail_api = run_tree(&[
+        ("package.json", r#"{"dependencies":{"express":"4.19.0"}}"#),
+        ("src/server.ts", "export const ok = true;\n"),
+    ]);
+    assert_eq!(fail_api.get("error-tracking"), Some(&State::Failing));
+}
