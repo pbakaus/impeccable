@@ -124,7 +124,7 @@ fn record_telemetry(io: &mut Io, on: bool) {
 /// before the setup lines whose `Next:` closes a fresh sign-in.
 fn init_next(io: &mut Io) {
     io.err(
-        "\nNow type /impeccable init in your AI coding agent's chat to set up design context.\n",
+        &format!("\n{}\n", impeccable_skills::commands::NEXT),
     );
 }
 
