@@ -2351,8 +2351,10 @@ impl<'a> Project<'a> {
         let has_run = run.is_match(&text) || has_known_script_run;
         // Libraries pass with install + usage/import snippets (no server/CLI run command).
         let is_library = self
-            .fact("package.json")
-            .is_some_and(|f| f.package_library)
+            .files
+            .iter()
+            .filter(|f| f.matches('/').count() <= 2 && name(f) == "package.json")
+            .any(|f| self.fact(f).is_some_and(|ft| ft.package_library))
             || (self.has("Cargo.toml") && self.has("src/lib.rs") && !self.has("src/main.rs"))
             || (self.has("go.mod") && !self.files.iter().any(|f| name(f) == "main.go"))
             || (self.has("pyproject.toml") && !crate::checks::ops::has_backend_server(self));
