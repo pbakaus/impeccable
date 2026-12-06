@@ -275,6 +275,8 @@ pub struct FileFacts {
     migration_seen: bool,
     migration_missing: bool,
     rails_api_only: bool,
+    routes_privacy: bool,
+    routes_terms: bool,
     astro_src_dir: Option<String>,
     astro_public_dir: Option<String>,
 }
@@ -511,6 +513,17 @@ impl FileFacts {
         static API_ONLY: OnceLock<Regex> = OnceLock::new();
         facts.rails_api_only =
             re(&API_ONLY, r"\bconfig\.api_only\s*=\s*true\b").is_match(&evidence);
+        if path == "config/routes.rb" {
+            static R_PRIV: OnceLock<Regex> = OnceLock::new();
+            static R_TERMS: OnceLock<Regex> = OnceLock::new();
+            facts.routes_privacy =
+                re(&R_PRIV, r#"(?i)\bget\s+["']/?privacy(?:[-_]policy)?["']"#).is_match(&evidence);
+            facts.routes_terms = re(
+                &R_TERMS,
+                r#"(?i)\bget\s+["']/?(?:terms(?:[-_]of[-_](?:service|use))?|tos)["']"#,
+            )
+            .is_match(&evidence);
+        }
         let lower_path = path.to_ascii_lowercase();
         if lower_path.ends_with(".up.sql") {
             facts.migration_seen = true;
@@ -1924,6 +1937,9 @@ impl<'a> Project<'a> {
             "src/routes/",
             "src/views/",
             "src/screens/",
+            "src/containers/",
+            "components/static-pages/",
+            "src/components/static-pages/",
             "content/",
             "src/content/",
             "public/",
@@ -1948,34 +1964,51 @@ impl<'a> Project<'a> {
                     names.contains(&stem.trim_start_matches('(').trim_end_matches(')'))
                 })
         };
-        let privacy = self.any(|f| {
-            named(
-                f,
-                &[
-                    "privacy",
-                    "privacy-policy",
-                    "privacy_policy",
-                    "privacypolicy",
-                    "datenschutz",
-                ],
-            )
-        });
-        let terms = self.any(|f| {
-            named(
-                f,
-                &[
-                    "terms",
-                    "tos",
-                    "terms-of-service",
-                    "terms_of_service",
-                    "terms-of-use",
-                    "terms_of_use",
-                    "terms-and-conditions",
-                    "terms_and_conditions",
-                    "termsofservice",
-                ],
-            )
-        });
+        let shopify_policies = self.any_dep("@shopify/hydrogen")
+            && self.any(|f| {
+                f.starts_with("app/routes/")
+                    && f.to_ascii_lowercase().contains("policies")
+                    && f.to_ascii_lowercase().contains("policyhandle")
+            });
+        let routes_facts = self
+            .has("config/routes.rb")
+            .then(|| self.fact("config/routes.rb"))
+            .flatten();
+        let privacy = shopify_policies
+            || routes_facts.as_ref().is_some_and(|f| f.routes_privacy)
+            || self.any(|f| {
+                named(
+                    f,
+                    &[
+                        "privacy",
+                        "privacy-policy",
+                        "privacy_policy",
+                        "privacypolicy",
+                        "privacypolicypage",
+                        "datenschutz",
+                    ],
+                )
+            });
+        let terms = shopify_policies
+            || routes_facts.as_ref().is_some_and(|f| f.routes_terms)
+            || self.any(|f| {
+                named(
+                    f,
+                    &[
+                        "terms",
+                        "tos",
+                        "terms-of-service",
+                        "terms_of_service",
+                        "terms-of-use",
+                        "terms_of_use",
+                        "terms-and-conditions",
+                        "terms_and_conditions",
+                        "termsofservice",
+                        "termsofservicepage",
+                        "termsandconditionspage",
+                    ],
+                )
+            });
         if privacy && terms {
             State::Checked
         } else {

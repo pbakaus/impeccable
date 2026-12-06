@@ -122,3 +122,26 @@ fn social_previews_recognises_astro_seo_and_hydrogen_seo_config() {
     ]);
     assert_eq!(none.get("social-previews"), Some(&State::Failing));
 }
+
+#[test]
+fn legal_pages_recognises_containers_static_pages_rails_routes_and_hydrogen() {
+    let containers = run_tree(&[
+        ("index.html", "<!doctype html><div id='root'></div>"),
+        ("src/containers/PrivacyPolicyPage/PrivacyPolicyPage.js", "export default function P() {}"),
+        ("src/containers/TermsOfServicePage/TermsOfServicePage.js", "export default function T() {}"),
+    ]);
+    assert_eq!(containers.get("legal-pages"), Some(&State::Checked));
+
+    let rails = run_tree(&[
+        ("Gemfile", "gem 'rails'\n"),
+        ("app/views/layouts/application.html.erb", "<html></html>"),
+        ("config/routes.rb", "Rails.application.routes.draw do\n  get \"privacy\", to: redirect(\"/p\")\n  get \"terms\", to: redirect(\"/t\")\nend\n"),
+    ]);
+    assert_eq!(rails.get("legal-pages"), Some(&State::Checked));
+
+    let only_privacy = run_tree(&[
+        ("index.html", "<!doctype html><div id='root'></div>"),
+        ("pages/privacy.tsx", "export default function P() {}"),
+    ]);
+    assert_eq!(only_privacy.get("legal-pages"), Some(&State::Failing));
+}
