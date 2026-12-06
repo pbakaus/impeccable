@@ -678,8 +678,12 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                         "*** Begin Patch\n*** Update File: {a}\n*** Update File: {b}\n*** End Patch")}});
                 hook::run_hook(&r, &event.to_string()).stdout
             };
-            assert!(out.contains("apps/a/src/probe.css"), "{mode}: {out}");
-            assert_eq!(out.contains("DESIGN.md is newer"), stale_app == "a", "{mode}: {out}");
+            if mode == "post-clean" {
+                assert!(out.is_empty(), "{mode} must print nothing on a clean edit: {out}");
+            } else {
+                assert!(out.contains("apps/a/src/probe.css"), "{mode}: {out}");
+                assert_eq!(out.contains("DESIGN.md is newer"), stale_app == "a", "{mode}: {out}");
+            }
         }
     }
 }
@@ -1781,9 +1785,13 @@ fn run_hook_acks_and_quiet_modes() {
     let clean = t.write("src/Clean.tsx", "export const A = () => <p>hi</p>;\n");
     let ev = edit_event(&cwd, &clean, "s1");
     let one = hook::run_hook(&r, &ev);
-    assert!(one
-        .stdout
-        .contains("No deterministic design-quality issues found"));
+    assert!(
+        one.stdout.is_empty(),
+        "clean edit must print nothing: {}",
+        one.stdout
+    );
+    assert_eq!(audit_str(&one.audit, "kind"), Some("clean"));
+    assert_eq!(one.audit["emitted"], json!(false));
     assert!(
         !t.exists(".impeccable"),
         "clean edit in a project without a footprint writes nothing"
@@ -1791,12 +1799,14 @@ fn run_hook_acks_and_quiet_modes() {
     std::fs::create_dir_all(t.0.join(".impeccable")).unwrap();
     let one = hook::run_hook(&r, &ev);
     assert_eq!(audit_str(&one.audit, "kind"), Some("clean"));
+    assert!(one.stdout.is_empty());
     let two = hook::run_hook(&r, &ev);
-    assert_eq!(audit_str(&two.audit, "skipped"), Some("clean-ack-deduped"));
+    assert_eq!(audit_str(&two.audit, "kind"), Some("clean"));
     assert!(two.stdout.is_empty());
     let ts = t.write("src/util.ts", "export const x = 1;\n");
     let three = hook::run_hook(&r, &edit_event(&cwd, &ts, "s1"));
-    assert_eq!(audit_str(&three.audit, "skipped"), Some("non-ui-ack"));
+    assert_eq!(audit_str(&three.audit, "kind"), Some("clean"));
+    assert!(three.stdout.is_empty());
     let ts_slop = t.write("src/slop.ts", "const s = `.t{background: linear-gradient(90deg,#f00,#00f); -webkit-background-clip: text; color: transparent;}`;\n");
     let four = hook::run_hook(&r, &edit_event(&cwd, &ts_slop, "s1"));
     assert!(
@@ -1886,9 +1896,8 @@ fn run_hook_symlinked_cwd_and_umbrella_launch() {
     std::os::unix::fs::symlink(format!("{root}/realproj"), &link).unwrap();
     let res = hook::run_hook(&r, &edit_event(&link, &file, "sym"));
     assert_ne!(audit_str(&res.audit, "skipped"), Some("outside-project"));
-    assert!(res
-        .stdout
-        .contains("No deterministic design-quality issues found"));
+    assert_eq!(audit_str(&res.audit, "kind"), Some("clean"));
+    assert!(res.stdout.is_empty(), "{}", res.stdout);
     // umbrella: cwd has no marker; the child project gets the cache
     t.write("app/package.json", "{}");
     let css = t.write("app/src/a.css", GRADIENT_CSS);
@@ -2030,12 +2039,8 @@ fn run_hook_co_located_styles_and_tiering_config() {
         r#"{"detector":{"ignoreRules":["gradient-text"]}}"#,
     );
     let res = hook::run_hook(&r, &edit_event(&cwd, &app, "s5"));
-    assert!(
-        res.stdout
-            .contains("No deterministic design-quality issues found"),
-        "{}",
-        res.stdout
-    );
+    assert_eq!(audit_str(&res.audit, "kind"), Some("clean"));
+    assert!(res.stdout.is_empty(), "{}", res.stdout);
     // native platform gate
     t.write("PRODUCT.md", "# P\n\n## Platform\nios and android\n");
     let res = hook::run_hook(&r, &edit_event(&cwd, &app, "s6"));
@@ -3353,8 +3358,8 @@ fn concurrent_duplicate_invocations_of_one_event_scan_once() {
     ] {
         let t = Tmp::new();
         let cwd = t.path();
-        let file = t.write("src/card.css", SIDE_TAB_CSS);
-        let stdin = payload(&cwd, &file, SIDE_TAB_CSS);
+        let file = t.write("src/card.css", GRADIENT_CSS);
+        let stdin = payload(&cwd, &file, GRADIENT_CSS);
         let e = claim_env(&t, &[]);
         let results: Vec<hook::RunResult> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..4)
@@ -4861,4 +4866,306 @@ fn the_before_edit_gate_lets_a_plain_script_through_outside_impeccable_projects(
     assert_eq!(hbe(&r, &write).0, "{\"permission\":\"allow\"}");
     t.write("DESIGN.md", "# Design\n");
     assert!(hbe(&r, &write).0.starts_with("{\"permission\":\"deny\""), "with Impeccable context the gate scans it");
+}
+
+// ── REN-3039: Design hook second climb ────────────────────────────────────
+
+#[test]
+fn ren_3039_post_tool_use_suppresses_pre_existing_slop_and_reports_new_slop() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#);
+    t.write("DESIGN.md", "---\ncolors:\n  primary: '#112233'\n---\n");
+    let r = rt(&cwd);
+
+    let old_color = ".pre { color: #ff00aa; }\n";
+    let base = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 8px; }}\n");
+    // Edit 1: clean change on line 3 in a file with pre-existing immediate (design-system-color) + deferred (side-tab) slop.
+    let after1 = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 12px; }}\n");
+    let file = t.write("src/hero.css", &after1);
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &base,
+            ".note { padding: 8px; }",
+            ".note { padding: 12px; }",
+        ),
+    );
+    assert!(e1.stdout.is_empty(), "untouched pre-existing slop must stay silent on PostToolUse: {}", e1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-climb"));
+    assert!(stop1.stdout.is_empty(), "untouched pre-existing slop must stay silent at Stop: {}", stop1.stdout);
+
+    // Edit 2: introduce new immediate gradient-text on line 3 -> PostToolUse reports ONLY the new L3 gradient-text.
+    let new_grad = ".cta { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }\n";
+    let after2 = format!("{old_color}{SIDE_TAB_CSS}{new_grad}");
+    t.write("src/hero.css", &after2);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &after1,
+            ".note { padding: 12px; }\n",
+            new_grad,
+        ),
+    );
+    assert!(e2.stdout.contains("L3 [gradient-text]"), "new immediate slop on L3 must be flagged: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[design-system-color]"), "pre-existing L1 design-system-color must stay suppressed: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[side-tab]"), "pre-existing side-tab must stay suppressed: {}", e2.stdout);
+
+    // Edit 3: fix L3 gradient-text and introduce a new deferred overused-font on line 4 -> Stop reports ONLY L4 overused-font.
+    let new_font = ".copy { font-family: 'Inter', sans-serif; }\n";
+    let after3 = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 12px; }}\n{new_font}");
+    t.write("src/hero.css", &after3);
+    let e3 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &file,
+            "s-climb",
+            &after2,
+            new_grad,
+            &format!(".note {{ padding: 12px; }}\n{new_font}"),
+        ),
+    );
+    assert!(e3.stdout.is_empty(), "deferred new slop stays silent on PostToolUse: {}", e3.stdout);
+    let stop3 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-climb"));
+    assert!(stop3.stdout.contains("L4 [overused-font]"), "new deferred slop on L4 must fire at Stop: {}", stop3.stdout);
+    assert!(!stop3.stdout.contains("[design-system-color]"), "pre-existing design-system-color must stay suppressed at Stop: {}", stop3.stdout);
+    assert!(!stop3.stdout.contains("[side-tab]"), "pre-existing side-tab must stay suppressed at Stop: {}", stop3.stdout);
+}
+
+#[test]
+fn ren_3039_html_headline_edit_suppresses_old_slop_and_flags_new_and_whole_file_slop() {
+    struct StubHtml;
+    impl impeccable_detect::engines::HtmlEngine for StubHtml {
+        fn detect_html(
+            &self,
+            path: &str,
+            options: &impeccable_detect::engines::ScanOptions,
+            stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            self.detect_html_source(&content, path, options, stderr)
+        }
+        fn detect_html_source(
+            &self,
+            html: &str,
+            path: &str,
+            _options: &impeccable_detect::engines::ScanOptions,
+            _stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let mut out = Vec::new();
+            if html.contains("-webkit-background-clip: text") {
+                out.push(finding("gradient-text", path, "background-clip: text + gradient", 11.0));
+                out.push(finding("gradient-text", path, "background-clip: text + gradient", 0.0));
+            }
+            if html.contains("font-family: Inter") {
+                out.push(finding("overused-font", path, "Primary font: inter", 0.0));
+            }
+            if html.contains("color: #444") {
+                out.push(finding("low-contrast", path, "1.3:1 (need 4.5:1) — text #444444 on #333333", 11.0));
+            }
+            if html.contains("font-family: Fraunces") {
+                out.push(finding("overused-font", path, "Primary font: fraunces", 0.0));
+            }
+            Ok(out)
+        }
+    }
+    static STUB_HTML: StubHtml = StubHtml;
+
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = Runtime::new(
+        cwd.clone(),
+        HashMap::new(),
+        "/impeccable".to_string(),
+        "/opt/bin/impeccable",
+        &STUB_HTML,
+    );
+    let before = "<!doctype html>\n<style>\nbody { font-family: Inter; }\nh1 { -webkit-background-clip: text; }\n</style>\n<body>\n<h1>Old headline</h1>\n</body>\n";
+    let after_copy = before.replace("Old headline", "Ship faster with less noise");
+    let file = t.write("src/hero.html", &after_copy);
+
+    // 1. Copy-only headline edit on line 11 (same line as pre-existing gradient-text): silent at PostToolUse + Stop.
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", before, "<h1>Old headline</h1>", "<h1>Ship faster with less noise</h1>"),
+    );
+    assert!(e1.stdout.is_empty(), "HTML headline edit must be silent on PostToolUse: {}", e1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-html"));
+    assert!(stop1.stdout.is_empty(), "HTML headline edit must be silent at Stop: {}", stop1.stdout);
+
+    // 2. Edit introducing new immediate slop on line 11: flagged on PostToolUse.
+    let after_slop = after_copy.replace("<h1>Ship faster with less noise</h1>", "<h1 style=\"color: #444\">Ship faster with less noise</h1>");
+    t.write("src/hero.html", &after_slop);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", &after_copy, "<h1>Ship faster with less noise</h1>", "<h1 style=\"color: #444\">Ship faster with less noise</h1>"),
+    );
+    assert!(e2.stdout.contains("[low-contrast]"), "newly introduced HTML slop must be flagged: {}", e2.stdout);
+    assert!(!e2.stdout.contains("[gradient-text]"), "pre-existing HTML gradient-text must stay suppressed: {}", e2.stdout);
+
+    // 3. Edit triggering a newly-true whole-file (L0) rule: flagged at Stop.
+    let after_whole = after_copy.replace("font-family: Inter;", "font-family: Fraunces;");
+    t.write("src/hero.html", &after_whole);
+    let e3 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &file, "s-html", &after_slop, &after_slop, &after_whole),
+    );
+    assert!(e3.stdout.is_empty(), "deferred whole-file rule waits for Stop: {}", e3.stdout);
+    let stop3 = hook::run_stop_hook(&r, &stop_event(&cwd, "s-html"));
+    assert!(stop3.stdout.contains("[overused-font]"), "newly-true whole-file rule must fire at Stop: {}", stop3.stdout);
+}
+
+#[test]
+fn ren_3039_tsx_edit_skips_untouched_co_located_css_and_scans_newly_imported_css() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt(&cwd);
+
+    t.write("src/Card.module.css", GRADIENT_CSS);
+    t.write("src/NewSlop.css", ".cta { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }\n");
+    let before = "import './Card.module.css';\nexport const Card = () => <h1>Old</h1>;\n";
+    let after_copy = "import './Card.module.css';\nexport const Card = () => <h1>New</h1>;\n";
+    let tsx = t.write("src/Card.tsx", after_copy);
+
+    let e1 = hook::run_hook(
+        &r,
+        &edit_with_original(&cwd, &tsx, "s-tsx", before, "<h1>Old</h1>", "<h1>New</h1>"),
+    );
+    assert!(e1.stdout.is_empty(), "untouched companion stylesheet must not spam TSX copy edit: {}", e1.stdout);
+
+    // Adding a brand-new style import IS touched by the edit, so it scans.
+    let after_import = "import './Card.module.css';\nimport './NewSlop.css';\nexport const Card = () => <h1>New</h1>;\n";
+    t.write("src/Card.tsx", after_import);
+    let e2 = hook::run_hook(
+        &r,
+        &edit_with_original(
+            &cwd,
+            &tsx,
+            "s-tsx",
+            after_copy,
+            "import './Card.module.css';\n",
+            "import './Card.module.css';\nimport './NewSlop.css';\n",
+        ),
+    );
+    assert!(e2.stdout.contains("src/NewSlop.css") && e2.stdout.contains("[gradient-text]"), "newly imported stylesheet must be scanned: {}", e2.stdout);
+    assert!(!e2.stdout.contains("Card.module.css"), "still-untouched Card.module.css stays quiet: {}", e2.stdout);
+}
+
+#[test]
+fn ren_3039_apply_patch_suppresses_old_slop_and_flags_new_slop() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "codex")]));
+
+    let after_clean = format!("{SIDE_TAB_CSS}.box {{ padding: 12px; }}\n");
+    t.write("src/panel.css", &after_clean);
+    let patch_clean = "*** Begin Patch\n*** Update File: src/panel.css\n@@\n-.box { padding: 8px; }\n+.box { padding: 12px; }\n*** End Patch\n";
+    let ev1 = json!({
+        "session_id": "cx-climb", "turn_id": "t1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch_clean },
+    }).to_string();
+    let r1 = hook::run_hook(&r, &ev1);
+    assert!(r1.stdout.is_empty(), "Codex apply_patch clean edit must stay silent: {}", r1.stdout);
+    let stop1 = hook::run_stop_hook(&r, &codex_stop(&cwd, "cx-climb"));
+    assert!(stop1.stdout.is_empty(), "Codex Stop after clean edit must stay silent: {}", stop1.stdout);
+
+    // Now apply_patch introduces new gradient-text slop -> flagged.
+    let grad_line = ".box { background: linear-gradient(90deg, #06b6d4, #3b82f6); -webkit-background-clip: text; color: transparent; }";
+    let after_slop = format!("{SIDE_TAB_CSS}{grad_line}\n");
+    t.write("src/panel.css", &after_slop);
+    let patch_slop = format!("*** Begin Patch\n*** Update File: src/panel.css\n@@\n-.box {{ padding: 12px; }}\n+{grad_line}\n*** End Patch\n");
+    let ev2 = json!({
+        "session_id": "cx-climb", "turn_id": "t2", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch_slop },
+    }).to_string();
+    let r2 = hook::run_hook(&r, &ev2);
+    assert!(r2.stdout.contains("[gradient-text]"), "Codex apply_patch introducing slop must flag it: {}", r2.stdout);
+    assert!(!r2.stdout.contains("[side-tab]"), "pre-existing side-tab stays suppressed: {}", r2.stdout);
+}
+
+#[test]
+fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_finding() {
+    struct LinkedCssHtml;
+    impl impeccable_detect::engines::HtmlEngine for LinkedCssHtml {
+        fn detect_html(
+            &self,
+            path: &str,
+            options: &impeccable_detect::engines::ScanOptions,
+            stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            self.detect_html_source(&content, path, options, stderr)
+        }
+        fn detect_html_source(
+            &self,
+            _html: &str,
+            path: &str,
+            _options: &impeccable_detect::engines::ScanOptions,
+            _stderr: &mut dyn std::io::Write,
+        ) -> Result<Vec<Finding>, impeccable_detect::engines::EngineError> {
+            // Simulates reading the linked stylesheet from disk (post-edit).
+            let css_path = std::path::Path::new(path).parent().unwrap().join("styles.css");
+            let css = std::fs::read_to_string(css_path).unwrap_or_default();
+            if css.contains("color: #444") {
+                Ok(vec![finding(
+                    "low-contrast",
+                    path,
+                    "1.3:1 (need 4.5:1) — text #444444 on #333333",
+                    5.0,
+                )])
+            } else {
+                Ok(vec![])
+            }
+        }
+    }
+    static LINKED_HTML: LinkedCssHtml = LinkedCssHtml;
+
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    t.write("src/styles.css", "p { color: #444; background: #333; }\n");
+    t.write("src/page.html", "<!doctype html>\n<link rel=\"stylesheet\" href=\"styles.css\">\n<body>\n<h1>New</h1>\n<p>Hi</p>\n</body>\n");
+    let r = Runtime::new(
+        cwd.clone(),
+        env(&[("IMPECCABLE_HOOK_HARNESS", "codex")]),
+        "/impeccable".to_string(),
+        "/opt/bin/impeccable",
+        &LINKED_HTML,
+    );
+    let patch = concat!(
+        "*** Begin Patch\n",
+        "*** Update File: src/page.html\n",
+        "@@\n",
+        "-<h1>Old</h1>\n",
+        "+<h1>New</h1>\n",
+        " <p>Hi</p>\n",
+        "*** Update File: src/styles.css\n",
+        "@@\n",
+        "-p { color: #fff; background: #333; }\n",
+        "+p { color: #444; background: #333; }\n",
+        "*** End Patch\n",
+    );
+    let ev = json!({
+        "session_id": "cx-linked", "turn_id": "t1", "cwd": cwd,
+        "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": { "command": patch },
+    }).to_string();
+    let res = hook::run_hook(&r, &ev);
+    assert!(
+        res.stdout.contains("[low-contrast]"),
+        "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
+        res.stdout
+    );
 }

@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "stdout": "",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"[impeccable@1] Design hook findings requiring review in src/pricing.html (1 issue(s)):\\n- [overused-font] Overused font. Inter, Roboto, Fraunces, Geist, Plus Jakarta Sans, and Space Grotesk are used on so many sites they no longer feel distinctive. Each new wave of AI-generated UIs converges on the same handful of faces. Choose a face that gives your interface personality. If intentional: `ignore-value overused-font inter`.\\n\\nFix real issues. For false positives or intentional exceptions, run `<HOOK_ADMIN_CMD> ignore-value <rule> \\\"<value>\\\" --reason \\\"<why>\\\"` (use `\\\"*\\\"` with `--file <path>` if no value shown); ask before `ignore-file`/`ignore-rule`. Unsure: leave as is and note why.\"}}",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    }
+  ],
+  "files": {
+    ".impeccable/hook.cache.json": "{\"version\":1,\"sessions\":{\"s1\":{\"updatedAt\": <EPOCH>,\"files\":{\"<WS>/src/pricing.html\":{\"editCount\":1,\"findings\":[\"overused-font:inter#1\"],\"stopBaseline\":{\"version\":1,\"engine\":\"<ENGINE_VERSION>\",\"counts\":{}}}},\"footerShown\":true,\"reportedFindings\":[\"ac90de8f82d172ebe73963987b9d5ba3a3fd025ff2c56405dde6599c7088bdcd\"]}}}"
+  }
+}

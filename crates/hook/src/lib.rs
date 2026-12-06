@@ -12,6 +12,7 @@
 
 pub mod admin;
 pub mod before_edit;
+mod edit_scope;
 pub mod hook;
 pub mod hook_claim;
 pub mod hook_lib;
@@ -49,7 +50,7 @@ pub fn run_hook_with_pack(
     html: &dyn HtmlEngine,
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
 ) -> i32 {
-    run_hook_with_session_lines(io, html, rule_pack, &mut |_| {})
+    run_hook_with_session_lines(io, html, rule_pack, &mut |_, _| {})
 }
 
 /// Session-start extension, called only after the design hook's existing consent gate.
@@ -57,7 +58,7 @@ pub fn run_hook_with_session_lines(
     io: &mut Io,
     html: &dyn HtmlEngine,
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
-    lines: &mut dyn FnMut(&mut Io),
+    lines: &mut dyn FnMut(&mut Io, &str),
 ) -> i32 {
     let stdin = io.stdin().to_string();
     let mut rt = runtime(io, html);

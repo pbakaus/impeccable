@@ -424,12 +424,13 @@ describe('Live via Loop: what leaves the extension', () => {
         <div style="background-image: image-set('/i.png?token=set1' 1x)">x</div>
         <style>@import url("https://evil.test/a.css"); [value="hunter2"] { color: red }</style>
         <link rel="stylesheet" href="https://evil.test/b.css"><base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test/">
-        <svg><image href="https://evil.test/i.png?token=svg1"/></svg>
+        <svg><image href="https://evil.test/i.png?token=svg1"/><symbol id="ring"/><filter id="glow"/><use href="#ring"/><use href="#pw-hunter2"/><rect style="filter: url(#glow)"/></svg>
+        <a href="#reset-token-AbCd1234">Reset</a><div><noframes><script>steal()</script></noframes></div>
       </form>`));
-    for (const gone of ['steal', 'evil.test', '<script', '<iframe', '<noscript', '<style', '<link', '<base', '<meta', 'sam@northwind', 'u-881', 'hunter2', 'Swordfish', '918273', '482913', 'swordfish', '551177', 'session=abc', 'token=', 'shop.test', 'srcset', 'selected', 'image-set']) {
+    for (const gone of ['steal', 'evil.test', '<script', '<iframe', '<noscript', '<style', '<link', '<base', '<meta', 'sam@northwind', 'u-881', 'hunter2', 'Swordfish', '918273', '482913', 'swordfish', '551177', 'session=abc', 'token=', 'shop.test', 'srcset', 'selected', 'image-set', 'reset-token', 'noframes']) {
       assert.ok(!html.includes(gone), `${gone} left: ${html}`);
     }
-    for (const kept of ['class="signin"', 'data-state=""', 'id="email"', '>Email<', 'href="/cart"', 'src="/img/hero.png"', 'alt="Hero"', '>Cart<', 'type="password"', 'type="email"', 'color: red', 'url(&quot;/img/bg.png&quot;)']) {
+    for (const kept of ['class="signin"', 'data-state=""', 'id="email"', '>Email<', 'href="/cart"', 'src="/img/hero.png"', 'alt="Hero"', '>Cart<', 'type="password"', 'type="email"', 'color: red', 'url(&quot;/img/bg.png&quot;)', '<use href="#ring">', 'url(&quot;#glow&quot;)']) {
       assert.ok(html.includes(kept), `${kept} missing: ${html}`);
     }
     assert.ok(!/title="t{201,}"/.test(html), 'values capped at 200');

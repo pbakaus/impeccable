@@ -15,7 +15,7 @@ pub(crate) const SIGN_IN_BRINGS: &str = "With Impeccable Pro or Team, signing in
 
 const PATH: &str = "/cli/v1/setup";
 /// The project this folder is, sent in a header so no log carries it.
-const PROJECT_HEADER: &str = "Impeccable-Project";
+pub const PROJECT_HEADER: &str = "Impeccable-Project";
 /// Set when login's setup lines already named `impeccable loop connect`, so the
 /// CLI's own Loop sentence doesn't print the same command twice.
 static NAMED_LOOP_CONNECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -205,12 +205,15 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
         }
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
             io.err("Not signed in. Run npx impeccable login.\n");
+            // Not an error: most of Impeccable needs no account (REN-2886, impeccable-lead).
+            io.err("Detection and the skill work without an account.\n");
             // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
             // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
             if crate::sign_in_offered_at_boot(io) {
                 io.err(&format!("{SIGN_IN_BRINGS}\n"));
             }
-            return 1;
+            // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
+            return i32::from(json);
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");

@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@doc_title@@</title>
+<style>
+  /* Paper and ink from impeccable-site, system fonts, an outlined wordmark:
+     no font file and no request leaves the machine. */
+  :root {
+    color-scheme: light;
+    --ks-kinpaku: oklch(84% 0.19 80.46);
+    --ks-patina: oklch(49% 0.11 190);
+    --ks-paper: oklch(97.8% 0 0);
+    --ks-paper-raised: oklch(99.5% 0 0);
+    --ks-gray: oklch(92% 0 0);
+    --ks-ink: oklch(13% 0 0);
+    --ks-text: oklch(22% 0 0);
+    --ks-text-muted: oklch(46% 0 0);
+    --ks-rule: oklch(13% 0 0 / 0.12);
+    --ks-edge: oklch(13% 0 0 / 0.45);
+    --ks-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --ks-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --ease: cubic-bezier(.16, 1, .3, 1);
+    --tint: color-mix(in oklch, var(--ks-ink) 7%, transparent);
+    --pic-lift: 0 1px 2px oklch(13% 0 0 / 0.06), 0 10px 28px -12px oklch(13% 0 0 / 0.22);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+  ::selection { background: oklch(90% 0.12 85); color: oklch(13% 0 0); }
+  body { background: var(--ks-paper); color: var(--ks-ink); font: 16px/1.5 var(--ks-font); padding: 28px clamp(16px, 4.5vw, 64px) 48px; -webkit-font-smoothing: antialiased; caret-color: var(--ks-ink); }
+  header, main { max-width: 1312px; margin: 0 auto; }
+  header { height: 30px; }
+  .brand-logo { height: 30px; width: auto; display: block; color: var(--ks-ink); }
+  h1 { font-size: 2rem; font-weight: 600; letter-spacing: -0.025em; line-height: 1.2; margin-top: 36px; text-wrap: balance; }
+  h1:focus { outline: none; }
+  /* The line under the heading always holds its height, so the cards do not
+     move when words arrive in it. */
+  .question { color: var(--ks-text); font-size: 1.0625rem; min-height: 1.5em; margin-top: 6px; max-width: 72ch; text-wrap: pretty; }
+
+  /* Controls: one filled button per card, outlined ones for the row's own
+     actions, quiet icon-and-word ones for everything else. */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font: 600 1rem/1 var(--ks-font); height: 46px; padding: 0 20px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--ks-ink); cursor: pointer; white-space: nowrap; transition: background-color .18s var(--ease), border-color .18s var(--ease); }
+  .btn svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .btn.primary { background: var(--ks-ink); border-color: var(--ks-ink); color: var(--ks-paper); }
+  .btn.primary:hover { background: var(--ks-text); border-color: var(--ks-text); }
+  .btn.solid { background: var(--ks-paper-raised); border-color: var(--ks-edge); }
+  .btn.solid:hover { background: var(--ks-gray); }
+  .btn.quiet { border-color: color-mix(in oklch, var(--ks-ink) 30%, transparent); font-weight: 500; padding: 0 16px; }
+  .btn.quiet:hover { background: var(--tint); border-color: var(--ks-edge); }
+  .btn.bare { font-weight: 500; padding: 0 14px 0 12px; }
+  .btn.bare:hover { background: var(--tint); }
+  .btn.small { height: 34px; padding: 0 10px; font-size: .875rem; gap: 6px; border-radius: 7px; }
+  .btn.small svg { width: 15px; height: 15px; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn:focus-visible, .field:focus-visible { outline: 2px solid var(--ks-ink); outline-offset: 2px; }
+  .field { display: block; width: 100%; height: 46px; padding: 0 14px; font: 1rem/1.4 var(--ks-font); color: var(--ks-ink); background: var(--ks-paper-raised); border: 1px solid var(--ks-edge); border-radius: 8px; resize: none; }
+  .field::placeholder { color: var(--ks-text-muted); opacity: 1; }
+  .field:disabled { opacity: .5; }
+
+  /* Three across, more wrap under them. Every card shares the row's four
+     lines (picture, its caption, name, words), so names and buttons line up
+     whatever each picture's shape. */
+  #row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; margin-top: 20px; }
+  .card { display: grid; grid-template-rows: subgrid; grid-row: span 4; min-width: 0; padding-bottom: 40px; }
+  .card > .pic { grid-row: 1; align-self: end; }
+  .card > .cap { grid-row: 2; }
+  .card > .head { grid-row: 3; }
+  .card > .body { grid-row: 4; }
+
+  /* The picture is shown whole and nothing is ever laid over it. Its own
+     colors stay as drawn in either theme. */
+  .pic { position: relative; width: 100%; aspect-ratio: 1440 / 900; overflow: hidden; background: var(--review-media-paper); outline: 1px solid var(--ks-rule); box-shadow: var(--pic-lift); }
+  .pic.portrait { width: min(100%, 260px); justify-self: center; }
+  .pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .pic iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .pic.html.pending iframe { visibility: hidden; }
+  /* Not drawn yet: one word and a slow fade, nothing that travels. */
+  .pic.pending { display: grid; place-items: center; background: var(--ks-gray); box-shadow: none; }
+  .pic .wait { color: var(--ks-text); }
+  .pic.pending::after { content: ""; position: absolute; inset: 0; background: var(--ks-paper); opacity: 0; animation: drawing 1.6s ease-in-out infinite alternate; }
+  @keyframes drawing { to { opacity: .55; } }
+  /* A layout drawn as boxes, in the page's own paper and ink. */
+  .pic.wire { background: var(--ks-paper-raised); }
+  .wire-field { position: absolute; inset: 12px; }
+  .wire-region { position: absolute; border: 1px solid var(--ks-edge); border-radius: 3px; background: var(--ks-paper); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .wire-region span { font-family: var(--ks-mono); font-size: .6875rem; letter-spacing: .1em; text-transform: uppercase; color: var(--ks-text-muted); text-align: center; padding: 2px 4px; }
+  .wire-region.accent { border-color: var(--ks-patina); background: color-mix(in oklch, var(--ks-patina) 8%, var(--ks-paper)); }
+  .wire-region.accent span { color: var(--ks-patina); }
+  .cap { color: var(--ks-text-muted); font-size: .875rem; margin-top: 8px; }
+
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; margin-top: 18px; }
+  .head h2 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .larger { margin-right: -10px; }
+  .card:has(> .pic.pending) .larger, .card:not(:has(> .pic)) .larger { visibility: hidden; }
+  /* Both faces of a card's text share one cell, so swapping them moves
+     nothing: not this card, not its neighbors, not the row below. */
+  .body { display: grid; min-height: 118px; margin-top: 6px; }
+  .face { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
+  .face.off { visibility: hidden; }
+  .face.shown { animation: face .28s var(--ease); }
+  @keyframes face { from { opacity: 0; } }
+  .thesis { color: var(--ks-text); max-width: 44ch; text-wrap: pretty; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .acts { display: flex; gap: 10px; }
+  .face.form { padding-top: 6px; }
+
+  #ask { display: flex; gap: 12px; padding-top: 24px; border-top: 1px solid var(--ks-rule); }
+  #ask .field { flex: 1; min-width: 0; width: auto; padding-top: 11px; overflow: hidden; white-space: nowrap; }
+  #canon { margin-left: auto; }
+
+  /* After the choice: that option's picture, alone. */
+  body.picked #row { display: block; max-width: 928px; }
+  body.picked .card { display: block; padding: 0; }
+  body.picked .card > :not(.pic, .cap) { display: none; }
+  body.picked .pic { cursor: default; }
+
+  /* Waiting for the next ones, and the ways that wait can end. */
+  .card.skeleton .head { height: 34px; }
+  .stall { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 20px; padding: 4px 0 40px; font-size: 1.0625rem; color: var(--ks-text); }
+
+  /* The large view: the picture as big as the window allows, its bar under
+     it, never over it. */
+  #big { border: 0; margin: 0; padding: 20px; width: 100vw; height: 100dvh; max-width: none; max-height: none; background: var(--ks-paper); color: var(--ks-ink); }
+  #big[open] { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  #big:focus { outline: none; }
+  #big::backdrop { background: var(--ks-paper); }
+  #stage { flex: 1; min-height: 0; width: 100%; display: grid; place-items: center; }
+  .bigitem { grid-area: 1 / 1; position: relative; overflow: hidden; visibility: hidden; background: var(--review-media-paper); outline: 1px solid var(--ks-rule); box-shadow: 0 1px 2px oklch(13% 0 0 / 0.06), 0 14px 36px -14px oklch(13% 0 0 / 0.25); }
+  .bigitem.on { visibility: visible; }
+  .bigitem.wire { background: var(--ks-paper-raised); }
+  .bigitem img { display: block; width: 100%; height: 100%; }
+  .bigitem iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+  #bigcap { margin-top: -8px; }
+  #bigbar { flex: none; display: flex; align-items: center; gap: 10px; max-width: 100%; }
+  #bigname { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; margin-right: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #bignext, #bigbuild { margin-right: 14px; }
+  #bigclose { margin-right: -14px; }
+
+  @media (min-width: 1001px) {
+    .card > .pic:not(.pending) { cursor: zoom-in; }
+  }
+  /* Three narrow columns: the change form's longer button sits a little
+     tighter so it and Back stay on one line. */
+  @media (min-width: 1001px) and (max-width: 1240px) {
+    .form .acts { gap: 6px; }
+    .form .acts .btn { padding: 0 14px; font-size: .9375rem; }
+    .form .acts .btn.bare { padding: 0 10px 0 8px; gap: 6px; }
+  }
+  @media (max-width: 1000px) {
+    header, .brand-logo { height: 24px; }
+    h1 { font-size: 1.625rem; margin-top: 28px; }
+    #row { grid-template-columns: minmax(0, 1fr); margin-top: 28px; }
+    .head h2 { white-space: normal; }
+    .acts .choose, .acts .send { flex: 1; }
+    /* The picture already fills a phone's width, so there is no large view. */
+    .larger { display: none; }
+    #ask { flex-wrap: wrap; }
+    #reroll, #canon { width: 100%; }
+    #ask .field { height: 68px; white-space: normal; font-size: .9375rem; padding: 11px 12px; }
+    #ask .send { align-self: flex-end; }
+    .face.form .field { font-size: .9375rem; padding: 0 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pic.pending::after, .face.shown { animation: none; }
+    .btn { transition: none; }
+  }
+@@theme_css@@
+</style>
+<header>
+  <svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="82.5 82.5 476 87" role="img" aria-label="Impeccable" fill="none">
+    <g transform="translate(71.39999999999999 71.39999999999999) scale(4.533333333333333)" fill="var(--ks-kinpaku)">
+      <path d="M5 2.5 L13.5 2.5 L5.5 21.5 L5 21.5 Q2.5 21.5 2.5 19 L2.5 5 Q2.5 2.5 5 2.5 Z"/>
+      <path d="M16.5 2.5 L19 2.5 Q21.5 2.5 21.5 5 L21.5 19 Q21.5 21.5 19 21.5 L8.5 21.5 Z"/>
+    </g>
+    <g transform="translate(203.99999999999997,146.69776) scale(0.07072,-0.07072)"><path d="M57 0L57 591L134 591L134 0Z" transform="translate(0,0)" fill="currentColor"/><path d="M57 0L57 591L151 591L266 137L383 591L474 591L474 0L406 0L406 468L293 0L239 0L126 468L126 0Z" transform="translate(341.42370605468756,0)" fill="currentColor"/><path d="M57 0L57 591L248 591Q301 591 331.5 566.5Q362 542 362 492L362 385Q362 350 352.5 319Q343 288 316 269Q289 250 238 250L138 250L138 0ZM138 295L213 295Q249 295 267 319Q285 343 285 395L285 461Q285 506 268.5 526.5Q252 547 227 547L138 547Z" transform="translate(1022.9385986328125,0)" fill="currentColor"/><path d="M57 0L57 591L317 591L317 536L138 536L138 338L283 338L283 278L138 278L138 54L317 54L317 0Z" transform="translate(1561.847412109375,0)" fill="currentColor"/><path d="M203 -12Q158 -12 123 -1.5Q88 9 68 42Q48 75 48 141L48 467Q48 522 68 550.5Q88 579 123.5 589Q159 599 204 599Q250 599 283.5 588.5Q317 578 336.5 550Q356 522 356 467L356 359L279 359L279 469Q279 505 269 522.5Q259 540 242 545.5Q225 551 203 551Q181 551 164 545.5Q147 540 137.5 522.5Q128 505 128 469L128 117Q128 81 137.5 63.5Q147 46 164 40.5Q181 35 203 35Q226 35 242.5 40.5Q259 46 269 63.5Q279 81 279 117L279 213L356 213L356 141Q356 74 336.5 41.5Q317 9 283 -1.5Q249 -12 203 -12Z" transform="translate(2051.968994140625,0)" fill="currentColor"/><path d="M203 -12Q158 -12 123 -1.5Q88 9 68 42Q48 75 48 141L48 467Q48 522 68 550.5Q88 579 123.5 589Q159 599 204 599Q250 599 283.5 588.5Q317 578 336.5 550Q356 522 356 467L356 359L279 359L279 469Q279 505 269 522.5Q259 540 242 545.5Q225 551 203 551Q181 551 164 545.5Q147 540 137.5 522.5Q128 505 128 469L128 117Q128 81 137.5 63.5Q147 46 164 40.5Q181 35 203 35Q226 35 242.5 40.5Q259 46 269 63.5Q279 81 279 117L279 213L356 213L356 141Q356 74 336.5 41.5Q317 9 283 -1.5Q249 -12 203 -12Z" transform="translate(2600.60546875,0)" fill="currentColor"/><path d="M13 0L137 591L241 591L364 0L279 0L251 130L121 130L95 0ZM124 170L249 170L187 507Z" transform="translate(3149.241943359375,0)" fill="currentColor"/><path d="M57 0L57 591L247 591Q298 591 329 566.5Q360 542 360 492L360 422Q360 394 352 372.5Q344 351 330 338Q316 325 297.5 320Q279 315 265 314L265 315Q284 315 302 310.5Q320 306 333 294Q349 280 358 258Q367 236 367 206L367 122Q367 72 350.5 45.5Q334 19 305 9.5Q276 0 236 0ZM135 43L221 43Q242 43 257 49Q272 55 280.5 73.5Q289 92 289 127L289 205Q289 251 267.5 266Q246 281 213 281L135 281ZM135 331L211 331Q247 331 266 351.5Q285 372 285 413L285 479Q285 514 267.5 530.5Q250 547 225 547L135 547Z" transform="translate(3676.1197509765625,0)" fill="currentColor"/><path d="M57 0L57 591L134 591L134 54L290 54L290 0Z" transform="translate(4236.2109375,0)" fill="currentColor"/><path d="M57 0L57 591L317 591L317 536L138 536L138 338L283 338L283 278L138 278L138 54L317 54L317 0Z" transform="translate(4683.574462890625,0)" fill="currentColor"/></g>
+  </svg>
+</header>
+<main>
+  <h1 id="title" tabindex="-1">@@title@@</h1>
+  <p id="sub" class="question">@@question@@</p>
+  <div id="row">@@cards@@</div>
+  @@ask@@
+</main>
+<dialog id="big" aria-labelledby="bigname" tabindex="-1">
+  <div id="stage"></div>
+  <p id="bigcap" class="cap" hidden>Inspiration, not your page</p>
+  <div id="bigbar">
+    <strong id="bigname"></strong>
+    <button type="button" class="btn quiet" id="bigprev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span>Previous</span></button>
+    <button type="button" class="btn quiet" id="bignext"><span>Next</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+    <button type="button" class="btn bare" id="bigchange"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4"/></svg><span>Change it</span></button>
+    <button type="button" class="btn primary" id="bigbuild">Build this one</button>
+    <button type="button" class="btn bare" id="bigclose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg><span>Close</span></button>
+  </div>
+</dialog>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const row = $('row');
+  const big = $('big');
+  const wide = () => innerWidth > 1000;
+  const cardOf = (id) => [...row.querySelectorAll('.card')].find((c) => c.dataset.id === id);
+  // A followup round's pick keeps the tab: the next round arrives via
+  // --update, so the page waits for it instead of saying goodbye. Detached
+  // mode only, and the page must agree with the server: a blocking server
+  // exits on any pick and has no update channel, so a followup payload there
+  // still gets the goodbye, never a wait nothing will end.
+  const FOLLOWUP = @@followup@@;
+  const KEY = @@key@@;
+  const keyQ = KEY ? '?key=' + encodeURIComponent(KEY) : '';
+  const beat = () => { try { navigator.sendBeacon('/heartbeat' + keyQ); } catch { fetch('/heartbeat' + keyQ, { method: 'POST' }); } };
+  @@beat@@
+  const beatTimer = setInterval(beat, 5000);
+
+  // The heading and the line under it carry every state the page reaches.
+  // Focus follows them, so a screen reader hears what happened and the
+  // keyboard is never left on a control that just went away.
+  const say = (heading, line) => {
+    $('title').textContent = heading;
+    $('sub').textContent = line || '';
+    scrollTo(0, 0);
+    $('title').focus({ preventScroll: true });
+  };
+  // Quiet at the click: a second post while the first is in flight would
+  // overwrite the answer being collected, and a re-roll would renew the
+  // deadline the wait enforces.
+  const quiet = () => document.querySelectorAll('button, input, textarea').forEach((el) => { el.disabled = true; });
+  const post = (body) => fetch('/answer' + keyQ, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  // A dead server must fail loudly: awaiting a rejected fetch used to swallow
+  // the click, so the person believed a choice had landed that no one would
+  // ever collect.
+  const lost = () => {
+    row.remove();
+    $('ask')?.remove();
+    document.body.classList.add('lost');
+    say('This page lost its connection.', 'Nothing was saved. Tell your agent what you want in the chat.');
+  };
+
+  async function answer(optionId, words = '') {
+    quiet();
+    if (big.open) closeBig(false);
+    try { await post({ optionId, steer: words }); } catch { lost(); return; }
+    const card = cardOf(optionId);
+    const name = card ? card.querySelector('h2').textContent : 'The usual';
+    if (FOLLOWUP) { await awaitNextRound(name + ' it is.', undefined, 'The next choice is on its way.'); return; }
+    // The chosen picture stays where it is while the rest leave: moving a
+    // frame in the document would load it again from a server about to exit.
+    row.querySelectorAll('.card').forEach((c) => { if (c !== card) c.remove(); });
+    $('ask')?.remove();
+    document.body.classList.add('picked');
+    say(name + ' it is.', 'Your agent is building it now. You can close this tab.');
+  }
+  async function dealAgain(words = '') {
+    quiet();
+    try { await post({ optionId: 'reroll', steer: words }); } catch { lost(); return; }
+    await awaitNextRound('Drawing three more…', undefined, words ? 'You said: “' + words + '”' : '');
+  }
+
+  // One card: build it, or say what should change and build it with that.
+  const showFace = (card, name) => card.querySelectorAll('.face').forEach((face) => {
+    const on = face.classList.contains(name);
+    face.classList.toggle('off', !on);
+    face.classList.toggle('shown', on);
+    face.inert = !on;
+  });
+  const openChange = (card) => { showFace(card, 'form'); card.querySelector('.what').focus({ preventScroll: true }); };
+  const closeChange = (card) => { showFace(card, 'rest'); card.querySelector('.change').focus({ preventScroll: true }); };
+  row.addEventListener('click', (e) => {
+    const card = e.target.closest('.card');
+    if (!card || card.classList.contains('skeleton')) return;
+    if (e.target.closest('.choose')) answer(card.dataset.id);
+    else if (e.target.closest('.change')) openChange(card);
+    else if (e.target.closest('.back')) closeChange(card);
+    else if (e.target.closest('.larger, .pic')) enlarge(card);
+  });
+  row.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const card = e.target.closest('.card');
+    const what = card.querySelector('.what');
+    const words = what.value.trim();
+    if (words) answer(card.dataset.id, words); else what.focus();
+  });
+  row.addEventListener('keydown', (e) => {
+    const form = e.key === 'Escape' && e.target.closest('.face.form');
+    if (form) closeChange(form.closest('.card'));
+  });
+
+  // The row under the cards: more of them, in the person's words when given.
+  const steer = $('steer');
+  const steerWords = () => (steer ? steer.value.trim() : '');
+  $('reroll')?.addEventListener('click', () => dealAgain(steerWords()));
+  $('ask')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (steerWords()) dealAgain(steerWords()); else steer?.focus();
+  });
+  steer?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('ask').requestSubmit(); }
+  });
+  $('canon')?.addEventListener('click', () => answer('canon'));
+
+  // A picture takes its own shape once it loads, so it shows whole. Load
+  // events do not bubble; capture.
+  document.addEventListener('load', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.matches('.pic > img') || !img.naturalWidth) return;
+    const pic = img.parentElement;
+    pic.style.aspectRatio = img.naturalWidth + ' / ' + img.naturalHeight;
+    pic.classList.toggle('portrait', img.naturalHeight > img.naturalWidth * 1.05);
+  }, true);
+  const INSPIRATION = '<p class="cap">Inspiration, not your page</p>';
+  // A drawn picture holds the picture and nothing else: the waiting word goes.
+  const drawn = (pic) => { pic.classList.remove('pending'); pic.querySelector('.wait')?.remove(); };
+  const captionOf = (pic) => (pic.nextElementSibling?.classList.contains('cap') ? pic.nextElementSibling : null);
+  // Catalog art that never loads just leaves, caption and all; the card
+  // stands on its name and its sentence.
+  document.querySelectorAll('.pic.inspo > img').forEach((img) => {
+    const gone = () => { const pic = img.parentElement; captionOf(pic)?.remove(); pic.remove(); };
+    if (img.complete && img.naturalWidth === 0) gone();
+    else img.addEventListener('error', gone, { once: true });
+  });
+
+  // Comps stream in after the page opens: poll each slot until the file
+  // lands, then swap the placeholder for the image. Generation is genuinely
+  // slow and a sequential batch puts the last card many minutes out, so
+  // patience is the default: a slot only shows its inspiration as a stand-in
+  // when it has waited four minutes AND nothing has landed anywhere for four
+  // minutes, the stand-in says what it is under the picture, and polling
+  // continues so the real comp still swaps in whenever it arrives. Progress
+  // anywhere resets patience.
+  const landTracker = { last: Date.now() };
+  const pollComp = (m) => {
+    const url = m.dataset.comp;
+    const img = m.querySelector('img.comp');
+    const started = Date.now();
+    const pending = () => {
+      m.classList.add('pending'); m.classList.remove('stand-in'); captionOf(m)?.remove();
+      img.hidden = true; img.removeAttribute('src'); m.style.aspectRatio = '';
+      m.insertAdjacentHTML('afterbegin', '<span class="wait">Drawing…</span>');
+    };
+    const fallback = () => {
+      if (m.classList.contains('stand-in')) return false;
+      if (m.dataset.inspo) {
+        // A stand-in that cannot load goes back to waiting, for good.
+        img.addEventListener('error', () => { if (m.classList.contains('stand-in')) { delete m.dataset.inspo; pending(); } }, { once: true });
+        img.src = m.dataset.inspo; img.hidden = false;
+        m.classList.add('stand-in');
+        drawn(m);
+        m.insertAdjacentHTML('afterend', INSPIRATION);
+        return false;
+      }
+      // No comp and no inspiration: the card stands on its words.
+      m.remove();
+      return true;
+    };
+    const tryLoad = () => {
+      if (!m.isConnected) return;
+      const probe = new Image();
+      probe.onload = () => {
+        landTracker.last = Date.now();
+        captionOf(m)?.remove();
+        m.classList.remove('stand-in');
+        drawn(m);
+        img.src = probe.src;
+        img.hidden = false;
+      };
+      probe.onerror = () => {
+        const silent = Date.now() - landTracker.last > 240000;
+        if (Date.now() - started > 240000 && silent && fallback()) return;
+        setTimeout(tryLoad, m.classList.contains('stand-in') ? 5000 : 2500);
+      };
+      probe.src = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+    };
+    tryLoad();
+  };
+  document.querySelectorAll('.pic.comp').forEach(pollComp);
+
+  // HTML sketches stream in like comps: poll each slot until the server has
+  // this round's file, load it into the frame, and reveal it once the
+  // skeleton pass inside reports ready (or a few seconds after load, so a
+  // sketch whose script never runs still shows). The frame is scaled to the
+  // slot's width and refits on resize.
+  const fitSketch = (m) => { const f = m.querySelector('iframe'); if (f) f.style.transform = 'scale(' + (m.clientWidth / (Number(m.dataset.frameW) || 1440)) + ')'; };
+  const sketchFit = 'ResizeObserver' in window ? new ResizeObserver((entries) => entries.forEach((en) => fitSketch(en.target))) : null;
+  const revealSketch = drawn;
+  addEventListener('message', (e) => {
+    if (!e.data || e.data.impeccableSketch !== 'ready') return;
+    document.querySelectorAll('.pic.html iframe').forEach((f) => { if (f.contentWindow === e.source) revealSketch(f.closest('.pic')); });
+  });
+  const pollSketch = (m) => {
+    const url = m.dataset.html;
+    if (sketchFit) sketchFit.observe(m);
+    fitSketch(m);
+    const tryLoad = async () => {
+      if (!m.isConnected) return;
+      let ok = false;
+      try { ok = (await fetch(url, { cache: 'no-store' })).ok; } catch { /* server gone; the page says so elsewhere */ }
+      if (!ok) { setTimeout(tryLoad, 1500); return; }
+      const f = m.querySelector('iframe');
+      f.addEventListener('load', () => setTimeout(() => revealSketch(m), 4000), { once: true });
+      f.src = url;
+    };
+    tryLoad();
+  };
+  document.querySelectorAll('.pic.html').forEach(pollSketch);
+
+  // The large view steps through the options that have a picture drawn. A
+  // sketch shows as written here (the card draws its small copy as bars); an
+  // image shows at its own shape; a layout shows as its boxes.
+  let bigCards = [];
+  let bigAt = 0;
+  let bigHandBack = true;
+  const bigItem = (card) => {
+    const pic = card.querySelector(':scope > .pic');
+    const item = document.createElement('div');
+    item.className = 'bigitem';
+    if (pic.classList.contains('html')) {
+      const f = document.createElement('iframe');
+      f.setAttribute('sandbox', '');
+      f.tabIndex = -1;
+      f.title = 'Preview of ' + card.querySelector('h2').textContent;
+      item.dataset.w = pic.dataset.frameW; item.dataset.h = pic.dataset.frameH;
+      f.style.width = item.dataset.w + 'px'; f.style.height = item.dataset.h + 'px';
+      f.src = pic.dataset.html + '?raw=1';
+      item.appendChild(f);
+    } else if (pic.classList.contains('wire')) {
+      item.classList.add('wire');
+      item.dataset.w = 1440; item.dataset.h = 900;
+      item.appendChild(pic.querySelector('.wire-field').cloneNode(true));
+    } else {
+      const shown = pic.querySelector('img');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = shown.getAttribute('src');
+      item.dataset.w = shown.naturalWidth || 1440; item.dataset.h = shown.naturalHeight || 900;
+      item.appendChild(img);
+    }
+    return item;
+  };
+  const fitBig = () => {
+    if (!wide()) { closeBig(true); return; }
+    const stage = $('stage');
+    [...stage.children].forEach((item, i) => {
+      const w = Number(item.dataset.w), h = Number(item.dataset.h);
+      const s = Math.min(1, stage.clientWidth / w, stage.clientHeight / h);
+      item.style.width = w * s + 'px'; item.style.height = h * s + 'px';
+      const f = item.querySelector('iframe');
+      if (f) f.style.transform = 'scale(' + s + ')';
+      if (i === bigAt) $('bigbar').style.width = Math.max(w * s, 760) + 'px';
+    });
+  };
+  const showBig = (i) => {
+    bigAt = (i + bigCards.length) % bigCards.length;
+    const card = bigCards[bigAt];
+    $('bigname').textContent = card.querySelector('h2').textContent;
+    $('bigcap').hidden = !captionOf(card.querySelector(':scope > .pic'));
+    [...$('stage').children].forEach((item, n) => item.classList.toggle('on', n === bigAt));
+    fitBig();
+  };
+  function enlarge(card) {
+    const pictured = (c) => { const pic = c.querySelector(':scope > .pic'); return pic && !pic.classList.contains('pending'); };
+    if (!wide() || document.body.classList.contains('picked') || !pictured(card)) return;
+    bigCards = [...row.querySelectorAll('.card')].filter(pictured);
+    $('stage').replaceChildren(...bigCards.map(bigItem));
+    $('bigprev').style.visibility = $('bignext').style.visibility = bigCards.length > 1 ? '' : 'hidden';
+    big.showModal();
+    big.focus();
+    showBig(bigCards.indexOf(card));
+  }
+  // Closing hands the keyboard back to the option that was showing, however
+  // the view closed (Esc included), unless the caller sends focus elsewhere.
+  function closeBig(handBack) {
+    bigHandBack = handBack;
+    big.close();
+  }
+  big.addEventListener('close', () => {
+    $('stage').replaceChildren();
+    if (bigHandBack) bigCards[bigAt]?.querySelector('.larger')?.focus({ preventScroll: true });
+    bigHandBack = true;
+  });
+  $('bigprev').addEventListener('click', () => showBig(bigAt - 1));
+  $('bignext').addEventListener('click', () => showBig(bigAt + 1));
+  $('bigclose').addEventListener('click', () => closeBig(true));
+  $('bigbuild').addEventListener('click', () => answer(bigCards[bigAt].dataset.id));
+  $('bigchange').addEventListener('click', () => {
+    const card = bigCards[bigAt];
+    closeBig(false);
+    card.scrollIntoView({ block: 'nearest' });
+    openChange(card);
+  });
+  big.addEventListener('keydown', (e) => {
+    if (bigCards.length < 2) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); showBig(bigAt - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); showBig(bigAt + 1); }
+  });
+  addEventListener('resize', () => { if (big.open) fitBig(); });
+
+  async function awaitNextRound(heading, budgetMs = @@idle_grace_ms@@, line = '') {
+    let poll;
+    let misses = 0;
+    const waitStart = Date.now();
+    const stall = (what, message) => {
+      clearInterval(poll);
+      // A stalled page is an abandoned flow: keep heartbeating and the
+      // daemon never reaches its idle grace, so --wait spins on WAITING
+      // forever. Go silent and let the server reclaim itself. Reload must
+      // not undo that silence: an unconditional reload re-serves the same
+      // unresolved round and its fresh page beats again, so check for a
+      // delivered round first and only reload when one exists. Every other
+      // control goes quiet too: a re-roll would renew the deadline the stall
+      // just enforced, and a pick would overwrite a re-roll --wait already
+      // collected, closing the page under the agent.
+      clearInterval(beatTimer);
+      quiet();
+      // Silence is for heartbeats only: a round delivered after the deadline
+      // must still land without a click, so a beat-free watch keeps checking
+      // and reloads into it. /next-status never beats, so the daemon's idle
+      // grace still reclaims a flow nobody resumes.
+      const watch = setInterval(async () => {
+        try { if ((await (await fetch('/next-status')).json()).ready) { clearInterval(watch); location.reload(); } } catch { /* server gone; the screen already says so */ }
+      }, 1500);
+      row.style.minHeight = '';
+      row.innerHTML = '<div class="stall"><p></p><button type="button" class="btn solid reload">Reload</button></div>';
+      row.querySelector('.stall p').textContent = message;
+      say(what, '');
+      row.querySelector('.reload').addEventListener('click', async () => {
+        try {
+          if ((await (await fetch('/next-status')).json()).ready) { location.reload(); return; }
+          row.querySelector('.stall p').textContent = 'Still nothing new. Check on your agent, or tell it what you want in the chat.';
+        } catch {
+          say('This page lost its connection.', '');
+          row.querySelector('.stall p').textContent = 'Ask your agent to open it again, or tell it what you want in the chat.';
+        }
+      });
+    };
+    const late = () => stall('Nothing new arrived.', 'Check on your agent, then reload this page.');
+    // A refresh that lands after the delivery deadline has nothing left to
+    // wait for: stall before the heartbeat timer's first tick can fire, so
+    // the served page stays silent.
+    if (budgetMs <= 0) { late(); return; }
+    if (big.open) closeBig(false);
+    // The cards give way to as many empty frames, in the room they held, so
+    // the row under them stays where it was.
+    const count = row.querySelectorAll('.card').length || 1;
+    row.style.minHeight = row.offsetHeight + 'px';
+    row.innerHTML = '<article class="card skeleton"><div class="pic pending"><span class="wait">Drawing…</span></div><div class="head"></div><div class="body"></div></article>'.repeat(count);
+    // Everything goes quiet with the cards: a pick posted mid-wait can never
+    // be collected once --wait has the re-roll, only close the page.
+    quiet();
+    say(heading || 'More on the way…', line);
+    // The wait must be able to end: a dead server rejects every tick and a
+    // round nobody delivers stays ready:false forever, and both used to wait
+    // indefinitely. Distinguish them, say so, and offer a way out. The
+    // delivery deadline is the server's own idle grace, so the page never
+    // gives up on a server that would still accept the round.
+    poll = setInterval(async () => {
+      try {
+        const status = await (await fetch('/next-status')).json();
+        misses = 0;
+        if (status.ready) { clearInterval(poll); location.reload(); }
+        else if (Date.now() - waitStart > budgetMs) late();
+      } catch {
+        misses += 1;
+        if (misses >= 8) stall('This page lost its connection.', 'Ask your agent to open it again, or tell it what you want in the chat.');
+      }
+    }, 1200);
+  }
+  // A native refresh must not resurrect an answered round: while the server
+  // holds a collected re-roll or followup pick with no replacement delivered,
+  // it serves the page in waiting mode and the refresh re-enters the same
+  // bounded wait, with only the time the original deadline has left, instead
+  // of showing answered cards whose heartbeat props the daemon forever.
+  @@await_next@@
+</script>
+</html>

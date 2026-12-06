@@ -91,6 +91,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         return 0;
     };
     let rest = &args[1..];
+    // Only this router names the plan for `context`: a value from outside never reaches it.
+    io.env.remove(impeccable_account::plan_hint::ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -131,6 +133,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         crate::setup_report::schedule_taste(io, focus);
         if verb == "context" {
             crate::switch_sync::schedule(io);
+            if impeccable_account::plan_hint::claim_refresh(io) {
+                crate::setup_report::spawn_refresh(io, "plan-refresh");
+            }
         }
     }
     match verb {
@@ -208,7 +213,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
-        "logout" => impeccable_account::run_logout(rest, io),
+        "logout" => {
+            let code = impeccable_account::run_logout(rest, io);
+            // How we build needs a sign-in: Codex's session hook goes with it (REN-3028).
+            if code == 0 && rest.is_empty() {
+                crate::codex_session::remove(io);
+            }
+            code
+        }
         "uploads" => impeccable_account::uploads::run(rest, io),
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
@@ -229,6 +241,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         // Background Pro renewal (pro dispatch spawns it). Not in --help.
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
         "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
+        "plan-refresh" => impeccable_account::plan_hint::run_refresh(rest, io),
         "skills" => {
             let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
@@ -274,7 +287,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "help" | "link" | "check" => impeccable_skills::run(args, io),
         // skill scripts
         // No ACCOUNT line: Free needs no account, so the skill never sends anyone to sign in (REN-3034).
-        "context" => impeccable_hook::run_context(rest, io),
+        // A `PLAN:` line for a signed-in Pro or Team person, only while sign-in is offered. From
+        // files alone; a hint for skill text, and the service still decides every Pro call.
+        "context" => {
+            if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
+                io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+            }
+            impeccable_hook::run_context(rest, io)
+        }
         "pin" => impeccable_context::run_pin(rest, io),
         "detect-csp" => impeccable_context::run_detect_csp(rest, io),
         "palette" => impeccable_context::run_palette(rest, io),
@@ -369,8 +389,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
                 }
             }
         }
-        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io| {
-            crate::agent_lines::for_session(io);
+        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io, harness| {
+            crate::agent_lines::for_session(io, harness);
         }),
         "hook-before-edit" => {
             impeccable_hook::run_hook_before_edit_with_pack(rest, io, engines.html, pack.rule_pack)
@@ -735,6 +755,7 @@ const KNOWN_VERBS: &[&str] = &[
     "taste-refresh",
     "pro-refresh",
     "sign-in-offer-refresh",
+    "plan-refresh",
     "agents",
     "loop",
     "designer",

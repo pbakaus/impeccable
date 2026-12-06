@@ -3,7 +3,7 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, Upstream, NO_BROWSER};
+use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
@@ -119,8 +119,9 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // A name the service would refuse as a label is cut to what it accepts, and dropped when nothing is left.
-    for (name, from) in [("Claude\u{200B} Code\n✨", Some("Claude Code")), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), Some(&*format!("{}bc", "a".repeat(38))))] {
+    // Only Claude Code and Codex reach Loop (REN-3045), so a client with any other name, however it would be cut to a
+    // label, is refused before its call could carry a `from`.
+    for (name, from) in [("Claude\u{200B} Code\n✨", None), ("\u{2800}\u{200B}", None), (&format!("{}é{}", "a".repeat(38), "bcd"), None)] {
         let lines = [
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": name } } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
@@ -162,6 +163,7 @@ impl impeccable_mcp::Upstream for Listing {
                 { "name": "loop.post", "inputSchema": { "type": "object" } },
                 { "name": "taste.get", "inputSchema": { "type": "object" } },
                 { "name": "apps_list", "inputSchema": { "type": "object" } },
+                { "name": "inbox.read", "inputSchema": { "type": "object" } },
             ] })
         } else {
             json!({})
@@ -195,19 +197,45 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
     (names, seen)
 }
 
-// Catches (REN-2509) Antigravity seeing Loop's tools with no parameters, since it drops the schema of any tool whose
-// name holds a dot, so it could never post a card; and an underscore call losing the claim, receipt and session name
-// the proxy gives `loop.post`.
+// Catches (REN-2509) Antigravity seeing Impeccable's tools with no parameters, since it drops the schema of any tool
+// whose name holds a dot; and (REN-3045) Loop's tools reaching it at all, while Loop doesn't work there: they are
+// left out of its list, and a call to one is refused by name without reaching the service.
 #[test]
-fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
-    let (names, seen) = session_as("antigravity-client", &["loop_post", "taste_get", "loop.post", "apps_list"]);
-    assert_eq!(names, ["loop_post", "taste_get", "apps_list"]);
-    assert_eq!(seen[0]["name"], "loop.post");
-    assert_eq!(seen[0]["arguments"]["from"], "antigravity-client", "an underscore Loop call is still named for its agent");
-    assert_eq!(seen[1]["name"], "taste.get");
-    assert_eq!(seen[2]["name"], "loop.post");
-    assert_eq!(seen[2]["arguments"]["from"], "antigravity-client");
-    assert_eq!(seen[3]["name"], "apps_list");
+fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() {
+    let (names, seen) = session_as("antigravity-client", &["taste_get", "apps_list", "loop_post", "loop.post"]);
+    assert_eq!(names, ["taste_get", "apps_list"]);
+    assert_eq!(seen[0]["name"], "taste.get");
+    assert_eq!(seen[1]["name"], "apps_list");
+    assert_eq!(seen[2], Value::Null, "a refused Loop call never reaches the service");
+    assert_eq!(seen[3], Value::Null);
+}
+
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code and Codex keeps Impeccable's other
+// tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when it calls one.
+#[test]
+fn only_claude_code_and_codex_are_listed_loops_tools() {
+    for (client, loop_listed) in [
+        ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
+        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
+    ] {
+        let (names, _) = session_as(client, &[]);
+        let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
+        assert_eq!(has("loop.post"), loop_listed, "{client}: {names:?}");
+        assert_eq!(has("inbox.read"), loop_listed, "{client}: {names:?}");
+        assert!(has("taste.get") && has("apps_list"), "{client} keeps Impeccable's other tools: {names:?}");
+    }
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "cursor-vscode" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": {} } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let up = std::sync::Arc::new(Listing::default());
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
+    let reply: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support Cursor yet.");
+    assert_eq!(up.by_id(2), Value::Null);
 }
 
 // Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the
@@ -216,7 +244,7 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
 fn claude_and_codex_keep_dotted_names_and_take_either_form() {
     for client in ["claude-code", "codex-mcp-client"] {
         let (names, seen) = session_as(client, &["loop.post", "loop_post", "needs_you_post"]);
-        assert_eq!(names, ["loop.post", "taste.get", "apps_list"], "{client}");
+        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read"], "{client}");
         for (i, call) in seen.iter().enumerate() {
             assert_eq!(call["arguments"]["from"], client, "{client} call {i}");
         }
@@ -224,4 +252,80 @@ fn claude_and_codex_keep_dotted_names_and_take_either_form() {
         assert_eq!(seen[1]["name"], "loop.post");
         assert_eq!(seen[2]["name"], "needs_you.post");
     }
+}
+
+// Catches (REN-3029): `impeccable mcp` omitting `Impeccable-Project` on proxied `/mcp` requests,
+// causing `loop.post` in a Team repo to error with "Name the workspace", or sending a different
+// key for `.git` vs non-`.git` remotes, or sending a header outside a repository.
+#[test]
+fn sends_project_header_from_working_folder_and_omits_without_repo() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-project-header");
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let repo = home.join("crewline");
+    let plain = home.join("plain");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(["-c", "core.fsmonitor=false", "-C"])
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/crewline.git"]);
+
+    fake.route(
+        "POST",
+        "/mcp",
+        200,
+        vec![("content-type", "application/json".into())],
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [] } }).to_string(),
+    );
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+
+    // Warm git and read the canonical repo key for comparison.
+    let expected = (0..5)
+        .find_map(|_| impeccable_account::health::repo_key(&repo.display().to_string(), &env))
+        .map(|(k, _)| k)
+        .expect("repo_key");
+    assert_eq!(expected.len(), 64);
+
+    let session_input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "claude-code" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } }),
+    ]
+    .iter()
+    .map(|l| format!("{l}\n"))
+    .collect::<String>();
+
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(repo.clone()), false, Box::new(|_: &str| false)));
+    serve(session_input.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    let seen = fake.record.lock().unwrap().mcp_projects.clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|h| h.as_deref() == Some(expected.as_str())), "{seen:?}");
+
+    // Switching the remote to omit `.git` yields the exact same `Impeccable-Project` key.
+    git(&["config", "remote.origin.url", "https://github.com/acme/crewline"]);
+    fake.record.lock().unwrap().mcp_projects.clear();
+    let one_call = format!(
+        "{}\n",
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } })
+    );
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(repo.clone()), false, Box::new(|_: &str| false)));
+    serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![Some(expected)]);
+
+    // Outside any git repository, the header is omitted.
+    fake.record.lock().unwrap().mcp_projects.clear();
+    let up = std::sync::Arc::new(service_in(env.clone(), Some(plain), false, Box::new(|_: &str| false)));
+    serve(one_call.as_bytes(), &mut Vec::new(), &mut Vec::new(), up);
+    assert_eq!(fake.record.lock().unwrap().mcp_projects, vec![None]);
 }

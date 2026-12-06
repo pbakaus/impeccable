@@ -6,8 +6,9 @@ use impeccable_core::findings::Finding;
 use impeccable_core::js;
 use impeccable_detect::file_system::uses_html_engine;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::edit_scope;
 use crate::hook_lib::*;
 use crate::stop_baseline;
 use crate::util::{
@@ -227,7 +228,6 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let mut already_reported_hit = false;
     let mut fresh_groups: Vec<Group> = Vec::new();
     let mut suppression_winner: Option<String> = None;
-    let mut clean_ack_deduped = false;
     let mut skipped_bytes: u64 = 0;
     let quiet_mode = truthy(rt.env("IMPECCABLE_HOOK_QUIET")) || config.quiet;
     let mut detector_threw_any = false;
@@ -236,8 +236,29 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
     let mut suppressed_hit = false;
     let mut cache_dirty = false;
     let mut deferred_total: usize = 0;
+    let mut has_nonempty_baseline = false;
+    let mut has_unbaselined_deferred = false;
+    let mut unchanged_co_scanned: HashSet<String> = HashSet::new();
+    let mut newly_imported_sheets: HashSet<String> = HashSet::new();
+    // If a single multi-file event (e.g. apply_patch) modifies both an HTML
+    // page and a stylesheet, scanning pre-edit HTML against the post-edit
+    // stylesheet on disk could misclassify newly introduced cross-file findings
+    // (such as low-contrast) as pre-existing. Fail open for HTML in that case.
+    let event_edits_stylesheet = primary_files.iter().any(|p| {
+        matches!(
+            js::to_lower_case(&jsp::extname(p)).as_str(),
+            ".css" | ".scss" | ".sass" | ".less"
+        )
+    });
 
     for file_path in &target_files {
+        let is_primary = primary_files.contains(file_path);
+        if !is_primary
+            && unchanged_co_scanned.contains(file_path)
+            && !newly_imported_sheets.contains(file_path)
+        {
+            continue;
+        }
         audit.insert("file".into(), Value::String(file_path.clone()));
 
         if has_path_traversal(file_path) || is_sensitive_path(file_path) {
@@ -318,13 +339,37 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         let scan = scans.entry(file_path.clone()).or_insert_with(|| {
             design_system_options_for_file_content(rt, &config, &project_cwd, file_path, Some(&content))
         });
-        let is_primary = primary_files.contains(file_path);
+        let is_first_entry =
+            is_primary && !stop_baseline::has_file_entry(&cache, &session_id, file_path);
+        let scope = if is_primary && !(use_html_engine && event_edits_stylesheet) {
+            let s = edit_scope::extract(rt, &event, harness, file_path, &content);
+            if let Some(orig) = s.original.as_deref().filter(|o| !o.is_empty()) {
+                let old_imports: HashSet<String> =
+                    parse_static_style_imports(rt, orig, file_path, &project_cwd)
+                        .into_iter()
+                        .collect();
+                let new_imports =
+                    parse_static_style_imports(rt, &content, file_path, &project_cwd);
+                for sheet in &new_imports {
+                    if old_imports.contains(sheet) {
+                        unchanged_co_scanned.insert(sheet.clone());
+                    } else {
+                        newly_imported_sheets.insert(sheet.clone());
+                    }
+                }
+                for sheet in co_located_stylesheets(file_path) {
+                    if !newly_imported_sheets.contains(&sheet) {
+                        unchanged_co_scanned.insert(sheet);
+                    }
+                }
+            }
+            s
+        } else {
+            edit_scope::EditScope::default()
+        };
         if is_primary {
             if session_state.record_edited_file(&project_cwd, file_path) {
                 session_delta.record_edited_file(&project_cwd, file_path);
-            }
-            if harness == "claude" {
-                stop_baseline::capture(rt, &event, &mut cache, &session_id, file_path, use_html_engine, scan);
             }
             let edit_count = bump_edit_count(&mut cache, &session_id, file_path);
             cache_dirty = true;
@@ -346,7 +391,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
 
         let mut detector_threw = false;
         let findings: Vec<Finding> = if use_html_engine {
-            match detector_detect_html(rt, file_path, scan) {
+            match detector_detect_html_source(rt, &content, file_path, scan) {
                 Ok(f) => f,
                 Err(_) => {
                     detector_threw = true;
@@ -356,15 +401,71 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         } else {
             detector_detect_text(&content, file_path, scan)
         };
-        if !detector_threw && !use_html_engine {
+        if is_primary && !detector_threw {
+            if is_first_entry {
+                stop_baseline::capture_from_scope(
+                    rt,
+                    &mut cache,
+                    &session_id,
+                    file_path,
+                    use_html_engine,
+                    scan,
+                    &scope,
+                    &findings,
+                );
+            }
             stop_baseline::reconcile(&mut cache, &session_id, file_path, &findings);
+            if stop_baseline::has_nonempty_baseline(&cache, &session_id, file_path) {
+                has_nonempty_baseline = true;
+            }
         }
         let raw_count = findings.len();
         let filtered = filter_findings(findings, &config);
-        let (immediate, deferred) = if tiered {
-            split_findings_by_tier(filtered)
+        let has_baseline_now =
+            is_primary && !detector_threw && stop_baseline::has_baseline(&cache, &session_id, file_path);
+        if tiered && is_primary && !detector_threw && !has_baseline_now {
+            let (_, raw_deferred) = split_findings_by_tier(filtered.clone());
+            if !raw_deferred.is_empty() {
+                has_unbaselined_deferred = true;
+            }
+        }
+        let scoped = if is_primary && !detector_threw {
+            if has_baseline_now {
+                stop_baseline::classify_with_ranges(
+                    &cache,
+                    &session_id,
+                    file_path,
+                    filtered,
+                    &scope.changed_lines,
+                )
+                .findings
+            } else if let Some(orig) = scope.original.as_deref() {
+                if orig.is_empty() || filtered.is_empty() {
+                    filtered
+                } else if let Some(before) =
+                    stop_baseline::scan_text_or_html(rt, orig, file_path, use_html_engine, scan)
+                {
+                    let mut prev_counts = stop_baseline::counts_map(&before);
+                    stop_baseline::classify_counts(&mut prev_counts, filtered, &scope.changed_lines)
+                        .findings
+                } else {
+                    filtered
+                }
+            } else if !scope.changed_lines.is_empty() {
+                filtered
+                    .into_iter()
+                    .filter(|f| scope.line_overlaps(f.line))
+                    .collect()
+            } else {
+                filtered
+            }
         } else {
-            (filtered, vec![])
+            filtered
+        };
+        let (immediate, deferred) = if tiered {
+            split_findings_by_tier(scoped)
+        } else {
+            (scoped, vec![])
         };
         if !deferred.is_empty() {
             touch_file(&mut cache, &session_id, file_path);
@@ -412,18 +513,7 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         if !immediate.is_empty() {
             already_reported_hit = true;
         } else if clean_winner.is_none() {
-            if quiet_mode || !should_emit_ack_for_file(file_path, &config) {
-                clean_winner = Some(file_path.clone());
-            } else if truthy_value(
-                ensure_file(&mut cache, &session_id, file_path).get("cleanAcked"),
-            ) {
-                clean_ack_deduped = true;
-            } else {
-                ensure_file(&mut cache, &session_id, file_path)
-                    .insert("cleanAcked".into(), Value::Bool(true));
-                clean_winner = Some(file_path.clone());
-                clean_ack_deduped = false;
-            }
+            clean_winner = Some(file_path.clone());
         }
     }
     if let Some(file) = live_preview_edit {
@@ -511,33 +601,9 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
         };
     }
 
-    let mut clean_ack: Option<String> = None;
-    let note_before = session_state.design_note_shown;
-    if !quiet_mode && !already_reported_hit && suppression_winner.is_none() && !clean_ack_deduped {
-        if let Some(c) = clean_winner
-            .as_ref()
-            .filter(|c| should_emit_ack_for_file(c, &config))
-        {
-            let base = render_clean_ack(rt, c, &project_cwd);
-            let scan = &scans[c];
-            clean_ack = Some(append_design_system_note_once(
-                rt,
-                &base,
-                scan,
-                &mut cache,
-                &mut session_state,
-                &session_id,
-                &config,
-            ));
-        }
-    }
-    let note_flipped = !note_before && session_state.design_note_shown;
-    if note_flipped {
-        session_delta.design_note_shown = true;
-    }
-
     let wants_persist = deferred_total > 0
-        || note_flipped
+        || has_nonempty_baseline
+        || has_unbaselined_deferred
         || (harness == "antigravity" && !fresh_groups.is_empty())
         || (cache_dirty
             && (exists(&jsp::join(&[&project_cwd, ".impeccable"])) || exists(&get_cache_path(&project_cwd))));
@@ -607,38 +673,13 @@ pub fn run_hook(rt: &Runtime, stdin: &str) -> RunResult {
             ],
         );
     }
-    if let Some(text) = &clean_ack {
-        let c = clean_winner.as_ref().unwrap();
-        return RunResult {
-            stdout: payload(text, "PostToolUse", harness),
-            audit: with(
-                &audit,
-                vec![
-                    ("file", Value::String(c.clone())),
-                    ("emitted", Value::Bool(true)),
-                    ("kind", Value::from("clean")),
-                    ("chars", Value::from(utf16_len(text))),
-                    ("durationMs", ms_since(started)),
-                ],
-            ),
-        };
-    }
-    if clean_winner.is_some() {
+    if let Some(c) = &clean_winner {
         return result(
             &audit,
             vec![
+                ("file", Value::String(c.clone())),
                 ("emitted", Value::Bool(false)),
-                ("skipped", Value::from("non-ui-ack")),
-                ("durationMs", ms_since(started)),
-            ],
-        );
-    }
-    if clean_ack_deduped {
-        return result(
-            &audit,
-            vec![
-                ("emitted", Value::Bool(false)),
-                ("skipped", Value::from("clean-ack-deduped")),
+                ("kind", Value::from("clean")),
                 ("durationMs", ms_since(started)),
             ],
         );
@@ -930,18 +971,16 @@ pub fn run_stop_hook(rt: &Runtime, stdin: &str) -> RunResult {
                 design_system_options_for_file_content(rt, &root_config, root, file_path, Some(&content))
             });
             let findings = if use_html_engine {
-                match detector_detect_html(rt, file_path, scan) {
+                match detector_detect_html_source(rt, &content, file_path, scan) {
                     Ok(f) => f,
                     Err(_) => continue,
                 }
             } else {
                 detector_detect_text(&content, file_path, scan)
             };
-            if !use_html_engine {
-                stop_baseline::reconcile(&mut root_cache, &session_id, file_path, &findings);
-            }
+            stop_baseline::reconcile(&mut root_cache, &session_id, file_path, &findings);
             let filtered = filter_findings(findings, &root_config);
-            let classified = stop_baseline::classify(&root_cache, &session_id, file_path, use_html_engine, filtered.clone());
+            let classified = stop_baseline::classify(&root_cache, &session_id, file_path, filtered.clone());
             pre_existing += classified.pre_existing;
             new_findings += classified.new;
             let keys = finding_cache_keys(&filtered);
@@ -1123,11 +1162,11 @@ fn antigravity_stdin(rt: &Runtime, stdin: &str) -> bool {
 
 /// `impeccable hook` (hook.mjs main). Returns the exit code (always 0).
 pub fn run(rt: &Runtime, stdin: &str, io: &mut impeccable_common::Io) -> i32 {
-    run_with_session_lines(rt, stdin, io, &mut |_| {})
+    run_with_session_lines(rt, stdin, io, &mut |_, _| {})
 }
 
 pub fn run_with_session_lines(rt: &Runtime, stdin: &str, io: &mut impeccable_common::Io,
-    lines: &mut dyn FnMut(&mut impeccable_common::Io)) -> i32 {
+    lines: &mut dyn FnMut(&mut impeccable_common::Io, &str)) -> i32 {
     if let Ok(Value::Object(event)) = serde_json::from_str::<Value>(stdin) {
         if event.get("hook_event_name").and_then(Value::as_str) == Some("BeforeTool")
             && resolve_harness(rt, Some(&event)) == "gemini" {
@@ -1141,14 +1180,18 @@ pub fn run_with_session_lines(rt: &Runtime, stdin: &str, io: &mut impeccable_com
         }
         if event.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart") {
             let cwd = rt.resolve(&[event.get("cwd").and_then(Value::as_str).unwrap_or(&rt.proc_cwd)]);
-            if !truthy(rt.env("IMPECCABLE_HOOK_DISABLED")) && resolve_harness(rt, Some(&event)) == "claude"
-                && read_config(&cwd).enabled {
-                if let Some(session) = event.get("session_id").and_then(Value::as_str) {
-                    crate::build_completion::persist_session_identity(rt, session);
+            let harness = resolve_harness(rt, Some(&event));
+            // How we build's lines don't follow a project's design-hook setting: once they've left
+            // the rule file for the hook, that would leave the project with neither.
+            if !truthy(rt.env("IMPECCABLE_HOOK_DISABLED")) && matches!(harness, "claude" | "codex") {
+                if harness == "claude" && read_config(&cwd).enabled {
+                    if let Some(session) = event.get("session_id").and_then(Value::as_str) {
+                        crate::build_completion::persist_session_identity(rt, session);
+                    }
                 }
                 let original = io.cwd.clone();
                 io.cwd = std::path::PathBuf::from(&cwd);
-                lines(io);
+                lines(io, harness);
                 io.cwd = original;
             }
             return 0;

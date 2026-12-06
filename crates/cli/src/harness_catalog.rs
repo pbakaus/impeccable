@@ -123,6 +123,7 @@ pub fn catalog() -> Value {
                     "context": l.context,
                     "presence": l.presence,
                     "approvesTools": l.approves_tools,
+                    "offered": l.offered,
                 })
             });
             json!({
@@ -223,7 +224,7 @@ mod tests {
                 assert!(o.contains_key(key), "{} has no {key}", h["id"]);
             }
             if let Some(l) = h["loop"].as_object() {
-                for key in ["mcp", "wakes", "questionHook", "context", "presence", "approvesTools"] {
+                for key in ["mcp", "wakes", "questionHook", "context", "presence", "approvesTools", "offered"] {
                     assert!(l.contains_key(key), "{} loop has no {key}", h["id"]);
                 }
             }
@@ -247,6 +248,9 @@ mod tests {
         let replit = all.iter().find(|h| h["id"] == "replit").unwrap();
         assert_eq!(replit["designHook"], Value::Null, "Replit reads Codex's dir, and the hook there is Codex's");
         assert_eq!(replit["loop"], Value::Null);
+        let antigravity = all.iter().find(|h| h["id"] == "antigravity").unwrap();
+        assert_eq!(antigravity["loop"]["offered"], false, "Loop isn't offered in Antigravity yet (REN-3045)");
+        assert_eq!(claude["loop"]["offered"], true);
         let copilot = all.iter().find(|h| h["id"] == "copilot").unwrap();
         assert!(copilot["aliases"].as_array().unwrap().iter().any(|a| a == "github"));
         assert_eq!(copilot["loop"]["wakes"]["since"], "0.2.0");

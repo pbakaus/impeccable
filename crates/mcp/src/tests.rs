@@ -184,7 +184,8 @@ fn a_hung_service_never_holds_up_the_start() {
     let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
     let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
     let started = Instant::now();
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    // Claude Code, which Loop's tools are listed to (REN-3045).
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "claude-code" } } });
     let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
@@ -460,7 +461,7 @@ fn receipts_under(prefix: &str) {
     };
     let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": format!("{prefix}.post"), "arguments": { "from": "web", "title": "t" } } });
     let lines = [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex-mcp-client" } } }),
         post,
         answer(3, handed, false),
         answer(4, late, true),
