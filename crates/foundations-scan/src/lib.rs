@@ -729,13 +729,22 @@ impl FileFacts {
                 r#"(?i)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{)"#,
             )
             .is_match(&evidence);
-            let helmet_call = evidence.contains("helmet()")
-                || (evidence.contains("helmet(")
-                    && !evidence.contains("contentSecurityPolicy: false")
-                    && !evidence.contains("contentSecurityPolicy:false"));
-            let ext_manifest_csp = (matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
-                || path.to_ascii_lowercase().contains("manifest-parser"))
-                && evidence.contains("content_security_policy");
+            let helmet_call = evidence.contains("helmet(")
+                && !evidence.contains("contentSecurityPolicy: false")
+                && !evidence.contains("contentSecurityPolicy:false");
+            // MV3 browser extensions enforce a strict default CSP automatically unless
+            // the manifest explicitly weakens it with unsafe-eval or unsafe-inline.
+            let is_mv3_manifest = matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
+                && (evidence.contains("\"manifest_version\": 3")
+                    || evidence.contains("\"manifest_version\":3")
+                    || evidence.contains("manifest_version: 3"))
+                && !evidence.contains("unsafe-eval")
+                && !evidence.contains("unsafe-inline");
+            let ext_manifest_csp = is_mv3_manifest
+                || ((matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
+                    || path.to_ascii_lowercase().contains("manifest-parser"))
+                    && evidence.contains("content_security_policy")
+                    && !evidence.contains("unsafe-eval"));
             let headers_file = n == "_headers"
                 && evidence.to_ascii_lowercase().contains("content-security-policy");
             // Exclude Next.js `images: { contentSecurityPolicy: ... }` SVG-only option

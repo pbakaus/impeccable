@@ -229,6 +229,10 @@ pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
         return None;
     }
+    // Plasmo builds Manifest V3 browser extensions with MV3's strict default CSP.
+    if p.any_dep("plasmo") {
+        return Some(State::Checked);
+    }
     let candidates: Vec<&String> = p
         .files
         .iter()
@@ -253,7 +257,6 @@ pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
                 || n.contains("helmet")
                 || n.contains("csp")
                 || n.contains("bootstrap")
-                || n.contains("fileserver")
                 || f.to_ascii_lowercase().contains("manifest-parser")
                 || n == "main.ts"
                 || n == "server.ts"
