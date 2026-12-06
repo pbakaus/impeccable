@@ -261,6 +261,8 @@ pub struct FileFacts {
     client_exposed_secret: bool,
     has_csp_header: bool,
     has_dark_mode: bool,
+    has_html_tag: bool,
+    has_html_lang: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -511,6 +513,23 @@ impl FileFacts {
                     && !s.contains("PUBLIC_KEY")
                     && !s.contains("SITE_KEY")
             });
+        }
+        if (UI_EXTS.contains(&ext(path))
+            || TEMPLATE_EXTS.contains(&ext(path))
+            || matches!(ext(path), "ts" | "js"))
+            && !is_test_path(path)
+            && !is_minified(path)
+        {
+            static HTML_TAG: OnceLock<Regex> = OnceLock::new();
+            static HTML_LANG: OnceLock<Regex> = OnceLock::new();
+            if re(&HTML_TAG, r"(?i)<html(?:\s|>|/)").is_match(&evidence) {
+                facts.has_html_tag = true;
+                facts.has_html_lang = re(
+                    &HTML_LANG,
+                    r"(?is)<html\b[^>]*(\blang\s*=|\{\.\.\.|htmlattributes|data-htmlattr)",
+                )
+                .is_match(&evidence);
+            }
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1191,6 +1210,7 @@ pub fn scan(src: &dyn Source) -> Report {
         checks::web::accessibility_statement(&p),
     );
     put("preview-deployments", checks::ops::preview_deployments(&p));
+    put("html-lang", checks::web::html_lang(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {

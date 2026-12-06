@@ -474,3 +474,12 @@ fn preview_deployments_detects_platform_configs_and_pr_deploy_workflows() {
     let none = run_tree(&[("index.html", "<h1>Hi</h1>")]);
     assert_eq!(none.get("preview-deployments"), Some(&State::Failing));
 }
+
+#[test]
+fn html_lang_requires_lang_on_root_html_elements() {
+    let pass = run_tree(&[("index.html", "<!doctype html><html lang=\"en\"><head></head></html>")]);
+    assert_eq!(pass.get("html-lang"), Some(&State::Checked));
+
+    let fail = run_tree(&[("index.html", "<!doctype html><html><head></head></html>")]);
+    assert_eq!(fail.get("html-lang"), Some(&State::Failing));
+}

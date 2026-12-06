@@ -79,3 +79,75 @@ pub(crate) fn accessibility_statement(p: &Project<'_>) -> Option<State> {
     });
     Some(if found { State::Checked } else { State::Failing })
 }
+
+/// Candidate root HTML / layout entry files in a web repository.
+fn html_entry_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {
+    p.files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let lower = f.to_ascii_lowercase();
+            // Skip email templates, static error stubs, dev previews, and third-party CMS embeds
+            if lower.contains("/emails/")
+                || lower.contains("/mailers/")
+                || lower.contains("/email/")
+                || lower.contains("mailer.html")
+                || lower.contains("lookbook")
+                || lower.contains("decapcms")
+                || lower.contains("doorkeeper/admin")
+                || lower.contains("404.html")
+                || lower.contains("500.html")
+                || lower.contains("422.html")
+                || lower.contains("offline.html")
+            {
+                return false;
+            }
+            let n = crate::name(&lower);
+            matches!(
+                n,
+                "index.html"
+                    | "app.html"
+                    | "baseof.html"
+                    | "base.html"
+                    | "layout.tsx"
+                    | "layout.jsx"
+                    | "layout.astro"
+                    | "document.tsx"
+                    | "_document.tsx"
+                    | "_document.jsx"
+                    | "_document.js"
+                    | "root.tsx"
+                    | "root.jsx"
+                    | "application.html.erb"
+            ) || (lower.contains("layout") && matches!(ext(&lower), "astro" | "html" | "erb" | "tsx" | "jsx"))
+        })
+        .collect()
+}
+
+/// Root HTML document sets the `lang` attribute.
+pub(crate) fn html_lang(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates = html_entry_files(p);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut saw_html = false;
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_html_tag {
+            saw_html = true;
+            if !facts.has_html_lang {
+                return Some(State::Failing);
+            }
+        }
+    }
+    saw_html.then_some(State::Checked)
+}
