@@ -151,6 +151,7 @@ pub(crate) fn tax_handling(p: &Project<'_>) -> Option<State> {
         "@medusajs/js-sdk",
         "@medusajs/framework",
         "@saleor/auth-sdk",
+        "@opencollective/taxes",
     ];
     let has_dep = TAX_DEPS.iter().any(|d| p.any_dep(d))
         || p.other_dep("Gemfile", "spree_avalara")
@@ -174,6 +175,7 @@ pub(crate) fn tax_handling(p: &Project<'_>) -> Option<State> {
                 || l.contains("order")
                 || l.contains("tax")
                 || l.contains("stripe")
+                || l.contains("shopify")
                 || l.contains("server"))
         })
         .collect();

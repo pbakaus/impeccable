@@ -688,7 +688,7 @@ impl FileFacts {
             static TAX_HANDLING: OnceLock<Regex> = OnceLock::new();
             facts.has_tax_handling = re(
                 &TAX_HANDLING,
-                r"(?i)(?:automatic_tax\s*[:=]\s*\{?\s*enabled\s*[:=]\s*true|\bautomatic_taxes\b|\btax_total\b|\btotalTax\b|\bcalculateTax\b)",
+                r"(?i)(?:automatic_tax\s*[:=]\s*\{?\s*enabled\s*[:=]\s*true|\bautomatic_taxes\b|\btax_total\b|\btotalTax(?:Amount)?\b|\bcalculateTax\b)",
             )
             .is_match(&evidence);
         }
