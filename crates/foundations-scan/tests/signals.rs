@@ -576,3 +576,15 @@ fn sitemap_detects_files_routes_and_integrations() {
     let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
     assert_eq!(none.get("sitemap"), Some(&State::Failing));
 }
+
+#[test]
+fn robots_txt_detects_static_routes_and_next_sitemap_generation() {
+    let static_file = run_tree(&[("index.html", "<h1>Hi</h1>"), ("public/robots.txt", "User-agent: *\nAllow: /\n")]);
+    assert_eq!(static_file.get("robots-txt"), Some(&State::Checked));
+
+    let next_sitemap = run_tree(&[("next-sitemap.js", "module.exports = { generateRobotsTxt: true };")]);
+    assert_eq!(next_sitemap.get("robots-txt"), Some(&State::Checked));
+
+    let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
+    assert_eq!(none.get("robots-txt"), Some(&State::Failing));
+}

@@ -268,6 +268,7 @@ pub struct FileFacts {
     has_skip_link: bool,
     has_good_font_loading: bool,
     has_raw_custom_font: bool,
+    generates_robots_txt: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -871,6 +872,11 @@ impl FileFacts {
             }
         }
 
+        if n.starts_with("next-sitemap") {
+            facts.generates_robots_txt = evidence.contains("generateRobotsTxt")
+                && !evidence.contains("generateRobotsTxt: false")
+                && !evidence.contains("generateRobotsTxt:false");
+        }
         if n.starts_with("astro.config.") {
             static DIR: OnceLock<Regex> = OnceLock::new();
             let dir = re(
@@ -1266,6 +1272,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("error-page", checks::web::error_page(&p));
     put("font-loading", checks::web::font_loading(&p));
     put("sitemap", checks::seo::sitemap(&p));
+    put("robots-txt", checks::seo::robots_txt(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1295,6 +1302,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "error-page",
             "font-loading",
             "sitemap",
+            "robots-txt",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

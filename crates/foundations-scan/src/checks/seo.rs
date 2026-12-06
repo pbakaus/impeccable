@@ -48,3 +48,49 @@ pub(crate) fn sitemap(p: &Project<'_>) -> Option<State> {
     });
     Some(if found { State::Checked } else { State::Failing })
 }
+
+/// Crawling policy present via robots.txt file, route, or sitemap generator config.
+pub(crate) fn robots_txt(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let mut sitemap_configs: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        if matches!(
+            n,
+            "robots.txt"
+                | "robots.ts"
+                | "robots.tsx"
+                | "robots.js"
+                | "robots.mjs"
+                | "robots.txt.ts"
+                | "robots.txt.js"
+                | "robots.txt.tsx"
+                | "[robots.txt].tsx"
+                | "[robots.txt].ts"
+                | "robotstxt.js"
+                | "robotstxt.ts"
+        ) {
+            return Some(State::Checked);
+        }
+        if n.starts_with("next-sitemap") {
+            sitemap_configs.push(f);
+        }
+    }
+    let mut iter = sitemap_configs.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.generates_robots_txt {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}
