@@ -380,10 +380,8 @@ impl FileFacts {
                         facts.package_dependencies.extend(object.keys().cloned());
                     }
                 }
-                if path == "package.json" {
-                    if let Some(scripts) = value.get("scripts").and_then(Value::as_object) {
-                        facts.scripts.extend(scripts.keys().cloned());
-                    }
+                if let Some(scripts) = value.get("scripts").and_then(Value::as_object) {
+                    facts.scripts.extend(scripts.keys().cloned());
                 }
                 facts.package_library = ["main", "exports", "bin"]
                     .iter()
@@ -1267,10 +1265,10 @@ impl<'a> Project<'a> {
         for f in pkgs {
             let Some(facts) = self.fact(&f) else { continue };
             self.deps.extend(facts.deps.iter().cloned());
+            self.scripts.extend(facts.scripts.iter().cloned());
             if f == "package.json" {
                 self.root_deps
                     .extend(facts.package_dependencies.iter().cloned());
-                self.scripts.extend(facts.scripts.iter().cloned());
             }
             if facts.package_valid {
                 self.has_package_json = true;
@@ -1572,49 +1570,68 @@ impl<'a> Project<'a> {
         let Some(readme) = self.readme() else {
             return State::Failing;
         };
-        let Some(text) = self.read(readme) else {
+        let Some(raw_readme) = self.read(readme) else {
             return State::Failing;
         };
-        let text = readme_commands(&evidence_text(readme, &text));
+        let text = readme_commands(&evidence_text(readme, &raw_readme));
         static INSTALL: OnceLock<Regex> = OnceLock::new();
         static RUN: OnceLock<Regex> = OnceLock::new();
         static NO_INSTALL: OnceLock<Regex> = OnceLock::new();
         static SCRIPT: OnceLock<Regex> = OnceLock::new();
         let install = re(
             &INSTALL,
-            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+sync\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+mod\s+download\b|\bdeno\s+install\b|\bmake\s+(install|setup|deps)\b|\bbin/setup\b",
+            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci|create)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+sync\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+(mod\s+download|install)\b|\bcargo\s+install\b|\bbrew\s+install\b|\bdeno\s+install\b|\bmake\s+(install|setup|deps)\b|\bbin/setup\b|\bstripe\s+samples\s+create\b",
         );
         let run = re(
             &RUN,
-            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\brails\s+s(erver)?\b|\bbin/dev\b|\bdocker[\s-]compose\s+up\b|\bmake\s+(run|dev|start|serve)\b|\bdeno\s+(task|run)\b|\bhugo\s+server\b|\bjekyll\s+serve\b|\bartisan\s+serve\b|\bmix\s+phx\.server\b|\bnpx\s+[\w@/.-]+",
+            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)(?:[:\w-]*)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\brails\s+s(erver)?\b|\bbin/dev\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bmake\s+(run|dev|start|serve)\b|\bdeno\s+(task|run)\b|\bhugo\s+server\b|\bjekyll\s+serve\b|\bartisan\s+serve\b|\bmix\s+phx\.server\b|\bnpx\s+[\w@/.-]+",
         );
         // Tools that fetch their own dependencies on first run.
         let no_install = re(
             &NO_INSTALL,
-            r"\bcargo\s+run\b|\bgo\s+run\b|\bdocker[\s-]compose\s+up\b|\bdeno\s+(task|run)\b|\bnpx\s+[\w@/.-]+",
+            r"\bcargo\s+run\b|\bgo\s+run\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bdeno\s+(task|run)\b|\bnpx\s+[\w@/.-]+",
         );
-        if !run.is_match(&text) || !(install.is_match(&text) || no_install.is_match(&text)) {
+        let has_known_script_run = self.has_package_json
+            && re(&SCRIPT, r"\b(?:pnpm|yarn|bun)\s+([\w:.-]+)")
+                .captures_iter(&text)
+                .any(|c| self.scripts.contains(&c[1]));
+        let has_install = install.is_match(&text);
+        let has_run = run.is_match(&text) || has_known_script_run;
+        // CLI packages installed via brew/go/cargo install show install + usage blocks in the README.
+        static CLI_INSTALL: OnceLock<Regex> = OnceLock::new();
+        let cli_installed = re(&CLI_INSTALL, r"\b(brew|go|cargo)\s+install\b").is_match(&text);
+        let raw_code_blocks = raw_readme.matches("```").count() / 2;
+        if !(has_run && (has_install || no_install.is_match(&text)))
+            && !(cli_installed && raw_code_blocks >= 2)
+        {
             return State::Failing;
         }
-        // Every named script exists.
+        // When the README names npm/pnpm/yarn/bun scripts, at least one named script must exist.
+        static NAMED_SCRIPT: OnceLock<Regex> = OnceLock::new();
         let script = re(
-            &SCRIPT,
-            r"\b(npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)|\b(npm)\s+(start|test)\b|\b(pnpm|yarn)\s+(dev|start|build|preview|serve|lint)\b",
+            &NAMED_SCRIPT,
+            r"\b(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)|\bnpm\s+(start|test)(?:$|[\s`'&|;])|\b(?:pnpm|yarn|bun)\s+(dev|start|build|preview|serve|lint)(?:$|[\s`'&|;])",
         );
         if self.has_package_json {
+            let mut named_count = 0usize;
+            let mut valid_count = 0usize;
             for c in script.captures_iter(&text) {
                 let s = c
-                    .get(2)
-                    .or(c.get(4))
-                    .or(c.get(6))
+                    .get(1)
+                    .or(c.get(2))
+                    .or(c.get(3))
                     .map(|m| m.as_str())
                     .unwrap_or("");
-                if !s.is_empty() && !self.scripts.contains(s) {
-                    if s == "start" && self.has("server.js") {
-                        continue;
-                    }
-                    return State::Failing;
+                if s.is_empty() {
+                    continue;
                 }
+                named_count += 1;
+                if self.scripts.contains(s) || (s == "start" && self.has("server.js")) {
+                    valid_count += 1;
+                }
+            }
+            if named_count > 0 && valid_count == 0 && !has_known_script_run {
+                return State::Failing;
             }
         }
         State::Checked
@@ -2861,7 +2878,7 @@ fn readme_commands(text: &str) -> String {
     static COMMAND: OnceLock<Regex> = OnceLock::new();
     let command = re(
         &COMMAND,
-        r"^\s*(?:\$\s*)?(?:npx|npm|pnpm|yarn|bun|pip3?|poetry|uv|bundle|composer|mix|go|deno|make|bin/setup|bin/dev|cargo|python3?|flask|uvicorn|rails|docker|hugo|jekyll|artisan)\b",
+        r"^\s*(?:\$\s*)?(?:npx|npm|pnpm|yarn|bun|pip3?|poetry|uv|bundle|composer|mix|go|deno|make|bin/setup|bin/dev|cargo|python3?|flask|uvicorn|rails|docker|hugo|jekyll|artisan|brew|stripe)\b",
     );
     let project_command = |line: &str| {
         let words: Vec<_> = line

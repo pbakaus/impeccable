@@ -166,3 +166,30 @@ fn reversible_migrations_recognises_alembic_rails_self_down_and_forward_only_sql
     )]);
     assert_eq!(prisma.get("reversible-migrations"), Some(&State::Failing));
 }
+
+#[test]
+fn readme_runs_handles_docker_nested_scripts_and_colon_script_names() {
+    let docker = run_tree(&[
+        ("Dockerfile", "FROM alpine\n"),
+        ("README.md", "```bash\ndocker compose -f docker/docker-compose.yml up -d\n```\n"),
+    ]);
+    assert_eq!(docker.get("readme-runs"), Some(&State::Checked));
+
+    let colon = run_tree(&[
+        ("package.json", r#"{"scripts":{"start:dev":"tsx watch src/index.ts"}}"#),
+        ("README.md", "```bash\npnpm install\npnpm start:dev\n```\n"),
+    ]);
+    assert_eq!(colon.get("readme-runs"), Some(&State::Checked));
+
+    let nested = run_tree(&[
+        ("app/package.json", r#"{"scripts":{"dev":"vite"}}"#),
+        ("README.md", "```bash\nnpm install\nnpm run dev\n```\n"),
+    ]);
+    assert_eq!(nested.get("readme-runs"), Some(&State::Checked));
+
+    let broken = run_tree(&[
+        ("package.json", r#"{"scripts":{"build":"tsc"}}"#),
+        ("README.md", "```bash\nnpm install\nnpm run nonexistent\n```\n"),
+    ]);
+    assert_eq!(broken.get("readme-runs"), Some(&State::Failing));
+}
