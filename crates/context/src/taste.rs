@@ -194,6 +194,11 @@ fn render(v: &Value, env: &HashMap<String, String>) -> Option<String> {
         let label = if rule["direction"] == "prefer" { "Prefer" } else { "Avoid" };
         out.push_str(&format!("\n- {label}: {}", rule["text"].as_str()?));
     }
+    // How to apply them, when the account sent that beside the rules.
+    // Cleaned like a rule but never cut short: it is one paragraph, not a rule.
+    let apply = v["apply"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).collect::<String>();
+    let apply = apply.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !apply.is_empty() { out.push_str(&format!("\n{apply}")); }
     Some(out)
 }
 
@@ -335,6 +340,11 @@ mod tests {
         assert!(focused.ends_with("- Prefer: Repository rule"));
         assert!(focused.starts_with(&expected));
         env.remove("IMPECCABLE_TASTE_REPOSITORY");
+        // A cache with the account's apply line ends on it; one without ends on the last rule, as before.
+        let mut applied = ready.clone();
+        applied["apply"] = json!("Treat these\n rules as settled.");
+        std::fs::write(home.join("taste-motion.json"), applied.to_string()).unwrap();
+        assert_eq!(block_for(&env, Some("motion")), Some(format!("{expected}\nTreat these rules as settled.")));
 
         env.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:8787".into());
         assert!(block(&env).is_none());

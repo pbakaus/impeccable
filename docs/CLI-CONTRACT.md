@@ -3553,20 +3553,21 @@ The CLI reads standing design preferences with
 GET /cli/v1/taste?limit=12 at the account issuer, using its bearer token and
 the taste:read scope. OAuth requests that scope only when scopes_supported
 advertises it. The saved sign-in state records the granted scope as taste.
-The cache retains the sanitized `say` line for foreground reads and ignores `page`.
+The cache retains the sanitized `say` line, and on a ready reply the sanitized `apply` line, for foreground reads, and ignores `page`.
 
 `impeccable taste [--focus web|slides|motion] [--since <rev>] [--json]`
 is the foreground equivalent of `taste.get` for agents without MCP. It
 revalidates the requested slice using the same account session, conditional
 GET, repository resolution, locks, fallback and cache as the worker. Text
-prints personal rules, repository rules, the server's `say` line and
-`rev: <revision>`. JSON prints `{state, rules, repositoryRules, say, rev, paused}`. When the person paused their own taste but the repository's rules are served (`state: "ready"`, `paused: true`), text output starts with "Your own taste is paused; these are this repository's rules."
+prints personal rules, repository rules, the server's `say` line, its `apply` line
+when it sent one, and `rev: <revision>`. JSON prints `{state, rules, repositoryRules, say, rev, paused}`,
+plus `apply` when the server sent one. When the person paused their own taste but the repository's rules are served (`state: "ready"`, `paused: true`), text output starts with "Your own taste is paused; these are this repository's rules."
 The revision is the exact ETag, including quotes if present; a response
 without ETag uses the hex SHA-256 of the sanitized state/rules/repositoryRules/
-say tuple. `--since` is compared locally after revalidation. If unchanged,
+say tuple, with the `apply` line appended only when there is one. `--since` is compared locally after revalidation. If unchanged,
 text prints `Taste rules are unchanged (rev: <rev>).` and JSON prints
 `{unchanged:true, rev}`, with no repeated rules. Existing caches missing
-say/rev are fetched without a validator once to upgrade them.
+say/rev/paused/apply are fetched without a validator once to upgrade them.
 An invalid or missing focus names `web, slides or motion` and exits 1.
 Signed out or without read access, stderr directs the person to
 `impeccable login` and exits 1. With taste disabled by the environment or
@@ -3674,6 +3675,16 @@ TASTE_SETTLED
 
 No other words go with it, and with no block (no usable cache, no rules,
 IMPECCABLE_NO_TASTE) there is no `TASTE_SETTLED` either.
+
+When the cached reply carried the account's `apply` line, the Taste is
+settled (`TASTE_SETTLED` above), and How we build prints `HOW_WE_BUILD:
+skip-directions`, context prints one more part right after `TASTE_SETTLED`:
+
+TASTE_APPLY: <the apply line, control characters removed, whitespace collapsed, never shortened>
+
+With any of the three missing there is no `TASTE_APPLY`, and the skill goes
+wide (the directions chooser runs as before). The apply line never joins the
+`YOUR_TASTE` block itself.
 
 IMPECCABLE_NO_TASTE suppresses both the context block and scheduling when it
 is non-empty and neither 0 nor false (false is case-insensitive). With no
