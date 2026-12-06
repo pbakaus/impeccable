@@ -2349,12 +2349,27 @@ impl<'a> Project<'a> {
                 .any(|c| self.scripts.contains(&c[1]));
         let has_install = install.is_match(&text);
         let has_run = run.is_match(&text) || has_known_script_run;
+        // Libraries pass with install + usage/import snippets (no server/CLI run command).
+        let is_library = self
+            .fact("package.json")
+            .is_some_and(|f| f.package_library)
+            || (self.has("Cargo.toml") && self.has("src/lib.rs") && !self.has("src/main.rs"))
+            || (self.has("go.mod") && !self.files.iter().any(|f| name(f) == "main.go"))
+            || (self.has("pyproject.toml") && !crate::checks::ops::has_backend_server(self));
+        static LIB_INSTALL: OnceLock<Regex> = OnceLock::new();
+        let lib_installed = has_install
+            || re(
+                &LIB_INSTALL,
+                r"(?m)\b(?:npm|pnpm|yarn|bun)\s+add\b|\bgo\s+get\b|\bcargo\s+add\b|\[dependencies\]",
+            )
+            .is_match(&raw_readme);
         // CLI packages installed via brew/go/cargo install show install + usage blocks in the README.
         static CLI_INSTALL: OnceLock<Regex> = OnceLock::new();
         let cli_installed = re(&CLI_INSTALL, r"\b(brew|go|cargo)\s+install\b").is_match(&text);
         let raw_code_blocks = raw_readme.matches("```").count() / 2;
         if !(has_run && (has_install || no_install.is_match(&text)))
             && !(cli_installed && raw_code_blocks >= 2)
+            && !(is_library && lib_installed && raw_code_blocks >= 2)
         {
             return State::Failing;
         }
