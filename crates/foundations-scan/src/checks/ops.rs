@@ -86,3 +86,78 @@ pub(crate) fn account_deletion(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Automated database backup configuration present for database-backed apps.
+pub(crate) fn database_backups(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let has_db = p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let l = f.to_ascii_lowercase();
+        let n = name(&l);
+        matches!(
+            n,
+            "schema.prisma"
+                | "drizzle.config.ts"
+                | "drizzle.config.js"
+                | "drizzle.config.mjs"
+                | "database.yml"
+                | "schema.sql"
+                | "medusa-config.ts"
+                | "medusa-config.js"
+                | "alembic.ini"
+        ) || l == "supabase/config.toml"
+            || l.contains("db/migrate/")
+            || l.contains("store/migration/")
+            || l.contains("src/migrations/")
+            || l.contains("prisma/migrations/")
+            || l.ends_with("compose.yml")
+            || l.ends_with("compose.yaml")
+            || l.ends_with("compose.example.yml")
+            || l.ends_with("docker-compose.yml")
+            || l.ends_with("docker-compose.yaml")
+    }) || p.any_dep("drizzle-orm")
+        || p.any_dep("@prisma/client")
+        || p.any_dep("typeorm")
+        || p.any_dep("mongoose")
+        || p.other_dep("Gemfile", "pg")
+        || p.other_dep("pyproject.toml", "sqlmodel")
+        || p.other_dep("pyproject.toml", "sqlalchemy");
+    if !has_db {
+        return None;
+    }
+    let has_backup_file = p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let l = f.to_ascii_lowercase();
+        let n = name(&l);
+        matches!(n, "litestream.yml" | "litestream.yaml" | "pgbackrest.conf")
+    });
+    if has_backup_file {
+        return Some(State::Checked);
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            !is_test_path(f)
+                && ((f.starts_with(".github/workflows/") && matches!(ext(f), "yml" | "yaml"))
+                    || matches!(ext(f), "tf" | "hcl"))
+        })
+        .collect();
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_db_backup_config {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

@@ -702,3 +702,18 @@ fn hosted_checkout_passes_tokenised_providers_and_fails_raw_card_inputs() {
     ]);
     assert_eq!(raw_card.get("hosted-checkout"), Some(&State::Failing));
 }
+
+#[test]
+fn database_backups_checks_scheduled_backups_for_db_backed_apps() {
+    let litestream = run_tree(&[("prisma/schema.prisma", "model User {}"), ("litestream.yml", "dbs: []\n")]);
+    assert_eq!(litestream.get("database-backups"), Some(&State::Checked));
+
+    let cron = run_tree(&[
+        ("prisma/schema.prisma", "model User {}"),
+        (".github/workflows/backup.yml", "on:\n  schedule:\n    - cron: '0 2 * * *'\njobs:\n  b:\n    steps:\n      - run: pg_dump $DB > out.sql\n"),
+    ]);
+    assert_eq!(cron.get("database-backups"), Some(&State::Checked));
+
+    let none = run_tree(&[("prisma/schema.prisma", "model User {}")]);
+    assert_eq!(none.get("database-backups"), Some(&State::Failing));
+}

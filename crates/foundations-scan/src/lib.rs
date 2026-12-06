@@ -277,6 +277,7 @@ pub struct FileFacts {
     has_raw_img: bool,
     has_account_deletion: bool,
     has_raw_card_input: bool,
+    has_db_backup_config: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -1021,7 +1022,19 @@ impl FileFacts {
                         r"(?i)(?:vercel-action|actions-netlify|wrangler-action|pages-action|flyctl-actions|oxygen-deploy|vercel\s+deploy|netlify\s+deploy|wrangler\s+(?:pages\s+)?deploy|deploy[-_ ]?preview|preview[-_ ]?deploy|deployment_status)",
                     )
                     .is_match(&ci);
+                static DB_BAK: OnceLock<Regex> = OnceLock::new();
+                facts.has_db_backup_config = trigger_header.contains("schedule")
+                    && re(
+                        &DB_BAK,
+                        r"(?i)\b(?:pg_dump|mysqldump|mongodump|pgbackrest|wal-g|litestream|backup[-_]?db|db[-_]?backup)\b",
+                    )
+                    .is_match(&ci);
             }
+        }
+        if matches!(ext(path), "tf" | "hcl") && !is_test_path(path) {
+            facts.has_db_backup_config = evidence.contains("backup_retention_period")
+                || evidence.contains("backup_configuration")
+                || evidence.contains("automated_backup");
         }
 
         // Already cut to MAX_BYTES above; a cut through a character decodes a
@@ -1357,6 +1370,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("billing-provider", checks::commerce::billing_provider(&p));
     put("rate-limiting", checks::security::rate_limiting(&p));
     put("hosted-checkout", checks::commerce::hosted_checkout(&p));
+    put("database-backups", checks::ops::database_backups(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1395,6 +1409,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "auth-library",
             "billing-provider",
             "rate-limiting",
+            "database-backups",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
