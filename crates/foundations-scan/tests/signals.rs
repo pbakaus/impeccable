@@ -666,3 +666,12 @@ fn auth_library_passes_vetted_sdks_and_fails_hand_rolled_auth() {
     let hand_rolled = run_tree(&[("package.json", r#"{"dependencies":{"bcryptjs":"^2.4.3","jose":"^5.0.0"}}"#)]);
     assert_eq!(hand_rolled.get("auth-library"), Some(&State::Failing));
 }
+
+#[test]
+fn billing_provider_detects_payment_sdks_and_commerce_platforms() {
+    let stripe = run_tree(&[("package.json", r#"{"dependencies":{"stripe":"^16.0.0"}}"#)]);
+    assert_eq!(stripe.get("billing-provider"), Some(&State::Checked));
+
+    let none = run_tree(&[("package.json", r#"{"dependencies":{"react":"^19.0.0"}}"#)]);
+    assert_eq!(none.get("billing-provider"), Some(&State::Failing));
+}
