@@ -78,3 +78,98 @@ pub(crate) fn tests_exist(p: &Project<'_>) -> Option<State> {
     });
     Some(if found { State::Checked } else { State::Failing })
 }
+
+/// Automated code linter configuration across major ecosystems.
+pub(crate) fn linter_configured(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let config_found = p.files.iter().any(|f| {
+        if f.matches('/').count() > 3 || crate::is_test_path(f) {
+            return false;
+        }
+        let n = name(f).to_ascii_lowercase();
+        n == ".eslintrc"
+            || n.starts_with(".eslintrc.")
+            || n.starts_with("eslint.config.")
+            || matches!(
+                n.as_str(),
+                "biome.json"
+                    | "biome.jsonc"
+                    | ".oxlintrc"
+                    | ".oxlintrc.json"
+                    | "oxlint.json"
+                    | "ruff.toml"
+                    | ".ruff.toml"
+                    | ".flake8"
+                    | ".pylintrc"
+                    | "pylintrc"
+                    | ".rubocop.yml"
+                    | ".rubocop.yaml"
+                    | ".golangci.yml"
+                    | ".golangci.yaml"
+                    | ".golangci.toml"
+                    | "clippy.toml"
+                    | ".clippy.toml"
+                    | "phpstan.neon"
+                    | "phpstan.neon.dist"
+                    | "psalm.xml"
+                    | "analysis_options.yaml"
+                    | ".swiftlint.yml"
+                    | "tslint.json"
+            )
+    });
+    if config_found {
+        return Some(State::Checked);
+    }
+    let dep_found = [
+        "eslint",
+        "@biomejs/biome",
+        "oxlint",
+        "xo",
+        "standard",
+        "@antfu/eslint-config",
+        "eslint-config-next",
+    ]
+    .iter()
+    .any(|d| p.any_dep(d))
+        || p.deps
+            .iter()
+            .any(|d| d.contains("eslint-config") || d.starts_with("@eslint/"))
+        || p.other_dep("pyproject.toml", "ruff")
+        || p.other_dep("requirements.txt", "ruff")
+        || p.other_dep("pyproject.toml", "flake8")
+        || p.other_dep("requirements.txt", "flake8")
+        || p.other_dep("Gemfile", "rubocop")
+        || p.other_dep("Gemfile", "rubocop-rails-omakase");
+    if dep_found {
+        return Some(State::Checked);
+    }
+    let ci_found = p
+        .files
+        .iter()
+        .filter(|f| {
+            (f.starts_with(".github/workflows/") && matches!(crate::ext(f), "yml" | "yaml"))
+                || matches!(
+                    f.as_str(),
+                    ".gitlab-ci.yml" | ".circleci/config.yml" | "bitbucket-pipelines.yml"
+                )
+        })
+        .any(|f| p.fact(f).is_some_and(|facts| facts.ci_linter));
+    if ci_found {
+        return Some(State::Checked);
+    }
+    let manifest_found = p
+        .files
+        .iter()
+        .filter(|f| {
+            f.matches('/').count() <= 2
+                && matches!(name(f), "package.json" | "pyproject.toml" | "Cargo.toml")
+        })
+        .any(|f| p.fact(f).is_some_and(|facts| facts.manifest_linter));
+    Some(if manifest_found {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}

@@ -251,11 +251,13 @@ pub struct FileFacts {
     ci_test: bool,
     ci_trigger: bool,
     ci_unknown: bool,
+    ci_linter: bool,
     deps: BTreeSet<String>,
     package_valid: bool,
     package_library: bool,
     package_renovate: bool,
     manifest_license: bool,
+    manifest_linter: bool,
     scripts: BTreeSet<String>,
     package_dependencies: BTreeSet<String>,
     icon_links: Vec<(String, String)>,
@@ -389,6 +391,9 @@ impl FileFacts {
                     .iter()
                     .any(|k| value.get(*k).is_some());
                 facts.package_renovate = value.get("renovate").is_some();
+                facts.manifest_linter = value.get("eslintConfig").is_some()
+                    || value.get("xo").is_some()
+                    || value.get("biome").is_some();
                 facts.manifest_license = value
                     .get("license")
                     .and_then(Value::as_str)
@@ -400,10 +405,20 @@ impl FileFacts {
                 facts.package_valid = true;
             }
         }
-        if matches!(n, "Cargo.toml" | "pyproject.toml") && !path.contains('/') {
-            static TOML_LIC: OnceLock<Regex> = OnceLock::new();
-            facts.manifest_license =
-                re(&TOML_LIC, r#"(?m)^\s*license(?:-file)?\s*="#).is_match(text);
+        if matches!(n, "Cargo.toml" | "pyproject.toml") && path.matches('/').count() <= 2 {
+            if !path.contains('/') {
+                static TOML_LIC: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_license =
+                    re(&TOML_LIC, r#"(?m)^\s*license(?:-file)?\s*="#).is_match(text);
+            }
+            if n == "pyproject.toml" {
+                facts.manifest_linter = text.contains("[tool.ruff")
+                    || text.contains("[tool.flake8")
+                    || text.contains("[tool.pylint");
+            } else if n == "Cargo.toml" {
+                facts.manifest_linter = text.contains("[lints.clippy]")
+                    || text.contains("[workspace.lints.clippy]");
+            }
         }
         if matches!(
             n,
@@ -651,6 +666,12 @@ impl FileFacts {
             facts.ci_trigger = !path.starts_with(".github/")
                 || trigger.is_match(ci.split("\njobs:").next().unwrap_or(&ci));
             facts.ci_unknown = unknown;
+            static CI_LINT: OnceLock<Regex> = OnceLock::new();
+            facts.ci_linter = re(
+                &CI_LINT,
+                r"\b(cargo\s+clippy|golangci-lint|ruff\s+check|flake8|pylint|rubocop|eslint|oxlint|biome\s+(check|lint)|stylelint)\b",
+            )
+            .is_match(&commands);
         }
 
         // Already cut to MAX_BYTES above; a cut through a character decodes a
@@ -947,6 +968,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("codeowners", checks::code::codeowners(&p));
     put("license-present", checks::code::license_present(&p));
     put("tests-exist", checks::code::tests_exist(&p));
+    put("linter-configured", checks::code::linter_configured(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -963,6 +985,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "codeowners",
             "license-present",
             "tests-exist",
+            "linter-configured",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

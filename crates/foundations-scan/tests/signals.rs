@@ -232,3 +232,21 @@ fn tests_exist_detects_real_test_files_across_languages() {
     ]);
     assert_eq!(fail.get("tests-exist"), Some(&State::Failing));
 }
+
+#[test]
+fn linter_configured_detects_configs_and_dependencies() {
+    let pass_biome = run_tree(&[("biome.json", r#"{"linter":{"enabled":true}}"#)]);
+    assert_eq!(pass_biome.get("linter-configured"), Some(&State::Checked));
+
+    let pass_go = run_tree(&[
+        ("main.go", "package main\n"),
+        (".golangci.yml", "linters:\n  enable:\n    - govet\n"),
+    ]);
+    assert_eq!(pass_go.get("linter-configured"), Some(&State::Checked));
+
+    let fail = run_tree(&[
+        ("package.json", r#"{"scripts":{"lint":"next lint"}}"#),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(fail.get("linter-configured"), Some(&State::Failing));
+}
