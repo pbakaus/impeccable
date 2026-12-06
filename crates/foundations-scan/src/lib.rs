@@ -1061,7 +1061,7 @@ impl FileFacts {
                 facts.ci_preview_deploy = triggers_pr
                     && re(
                         &PR_DEPLOY,
-                        r"(?i)(?:vercel-action|actions-netlify|wrangler-action|pages-action|flyctl-actions|oxygen-deploy|vercel\s+deploy|netlify\s+deploy|wrangler\s+(?:pages\s+)?deploy|deploy[-_ ]?preview|preview[-_ ]?deploy|deployment_status)",
+                        r"(?i)(?:vercel-action|actions-netlify|wrangler-action|pages-action|flyctl-actions|oxygen-deploy|oxygen_storefront_id|deploy\s+to\s+oxygen|vercel\s+deploy|netlify\s+deploy|wrangler\s+(?:pages\s+)?deploy|deploy[-_ ]?preview|preview[-_ ]?deploy|deployment_status)",
                     )
                     .is_match(&ci);
                 static DB_BAK: OnceLock<Regex> = OnceLock::new();

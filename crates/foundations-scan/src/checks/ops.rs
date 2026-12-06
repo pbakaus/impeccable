@@ -17,7 +17,7 @@ pub(crate) fn preview_deployments(p: &Project<'_>) -> Option<State> {
     let config_found = p
         .files
         .iter()
-        .any(|f| f.matches('/').count() <= 2 && CONFIGS.contains(&name(f)));
+        .any(|f| f.matches('/').count() <= 1 && CONFIGS.contains(&name(f)));
     if config_found {
         return Some(State::Checked);
     }
