@@ -273,6 +273,8 @@ pub struct FileFacts {
     has_structured_data: bool,
     has_page_title: bool,
     has_meta_description: bool,
+    has_image_opt: bool,
+    has_raw_img: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -526,7 +528,7 @@ impl FileFacts {
         }
         if (UI_EXTS.contains(&ext(path))
             || TEMPLATE_EXTS.contains(&ext(path))
-            || matches!(ext(path), "ts" | "js" | "mjs"))
+            || matches!(ext(path), "ts" | "js" | "mjs" | "mdx"))
             && !is_test_path(path)
             && !is_minified(path)
         {
@@ -603,6 +605,14 @@ impl FileFacts {
                 r#"(?is)(?:<meta\b[^>]*\bname\s*=\s*["']description["']|\bname\s*:\s*["']description["']|\bgetSeoMeta\s*\(|\b(?:metadata|generateMetadata|rootMetadata|buildPageMetadata|seoProps|SEOProps|useSeoMeta)\b[\s\S]{0,800}\bdescription\s*:|<SEO\b[^>]*\bdescription\s*=)"#,
             )
             .is_match(&evidence);
+            static IMG_OPT: OnceLock<Regex> = OnceLock::new();
+            static RAW_IMG: OnceLock<Regex> = OnceLock::new();
+            facts.has_image_opt = re(
+                &IMG_OPT,
+                r#"(?is)(?:["']next/image["']|["']astro:assets["']|["']@nuxt/image["']|["']gatsby-plugin-image["']|["']@unpic/|\bImage\b[^;\n]*from\s+["']@shopify/hydrogen["']|<img\b[^>]*\bsrcset\s*=|\bsrcSet\s*[:=]|<picture\b)"#,
+            )
+            .is_match(&evidence);
+            facts.has_raw_img = re(&RAW_IMG, r"(?i)<img\b").is_match(&evidence);
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1304,6 +1314,7 @@ pub fn scan(src: &dyn Source) -> Report {
         "page-titles-and-descriptions",
         checks::seo::page_titles_and_descriptions(&p),
     );
+    put("image-optimisation", checks::seo::image_optimisation(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1337,6 +1348,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "canonical-urls",
             "structured-data",
             "page-titles-and-descriptions",
+            "image-optimisation",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

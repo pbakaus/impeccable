@@ -222,3 +222,66 @@ pub(crate) fn page_titles_and_descriptions(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Images use framework image optimisation, responsive srcset, or explicit dimensions.
+pub(crate) fn image_optimisation(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.any_dep("@nuxt/image") || p.any_dep("gatsby-plugin-image") || p.any_dep("astro-imagetools")
+    {
+        return Some(State::Checked);
+    }
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let e = ext(f);
+        if matches!(e, "css" | "scss" | "sass" | "less") {
+            continue;
+        }
+        if !(UI_EXTS.contains(&e)
+            || TEMPLATE_EXTS.contains(&e)
+            || matches!(e, "ts" | "js" | "mdx"))
+        {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        if n.contains("image")
+            || n.contains("img")
+            || n.contains("photo")
+            || n.contains("gallery")
+            || n.contains("cover")
+            || n.contains("hero")
+            || n.contains("card")
+            || n.contains("thumbnail")
+            || matches!(n, "index.html" | "page.tsx" | "page.jsx")
+        {
+            priority.push(f);
+        } else {
+            rest.push(f);
+        }
+    }
+    priority.extend(rest);
+    if priority.is_empty() {
+        return None;
+    }
+    let mut saw_raw = false;
+    let mut iter = priority.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_image_opt {
+            return Some(State::Checked);
+        }
+        if facts.has_raw_img {
+            saw_raw = true;
+        }
+    }
+    saw_raw.then_some(State::Failing)
+}

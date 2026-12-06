@@ -630,3 +630,18 @@ fn page_titles_and_descriptions_requires_both_title_and_meta_description() {
     let title_only = run_tree(&[("index.html", "<head><title>App</title></head>")]);
     assert_eq!(title_only.get("page-titles-and-descriptions"), Some(&State::Failing));
 }
+
+#[test]
+fn image_optimisation_detects_framework_image_srcset_and_raw_img() {
+    let next_img = run_tree(&[(
+        "components/Hero.tsx",
+        "import Image from 'next/image'; export function Hero(){return <Image src='/a.png' width={100} height={100} alt='a'/>;}",
+    )]);
+    assert_eq!(next_img.get("image-optimisation"), Some(&State::Checked));
+
+    let raw_img = run_tree(&[(
+        "components/Hero.tsx",
+        "export function Hero(){return <img src='/a.png' alt='a'/>;}",
+    )]);
+    assert_eq!(raw_img.get("image-optimisation"), Some(&State::Failing));
+}
