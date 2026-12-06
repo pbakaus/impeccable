@@ -510,3 +510,18 @@ fn viewport_meta_passes_responsive_and_fails_disabled_zoom() {
     ]);
     assert_eq!(next_ban.get("viewport-meta"), Some(&State::Failing));
 }
+
+#[test]
+fn skip_link_detects_skip_to_content_anchor_in_layout() {
+    let pass = run_tree(&[(
+        "src/Header.tsx",
+        "export function Header(){return <header><a href=\"#main-content\" className=\"sr-only\">Skip to content</a></header>;}",
+    )]);
+    assert_eq!(pass.get("skip-link"), Some(&State::Checked));
+
+    let fail = run_tree(&[(
+        "src/Header.tsx",
+        "export function Header(){return <header><nav><a href=\"/\">Home</a></nav></header>;}",
+    )]);
+    assert_eq!(fail.get("skip-link"), Some(&State::Failing));
+}

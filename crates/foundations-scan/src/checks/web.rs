@@ -221,3 +221,72 @@ pub(crate) fn viewport_meta(p: &Project<'_>) -> Option<State> {
         None
     }
 }
+
+/// Skip-to-main-content link present in layout, header, or navigation.
+pub(crate) fn skip_link(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let e = ext(f);
+        if !(crate::UI_EXTS.contains(&e)
+            || TEMPLATE_EXTS.contains(&e)
+            || matches!(e, "js" | "ts"))
+        {
+            continue;
+        }
+        if matches!(e, "css" | "scss" | "sass" | "less") {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        if n.contains("layout")
+            || n.contains("header")
+            || n.contains("navbar")
+            || n.contains("topbar")
+            || n.contains("nav")
+            || n.contains("shell")
+            || n.contains("skip")
+            || matches!(
+                n,
+                "index.html"
+                    | "app.html"
+                    | "root.tsx"
+                    | "root.jsx"
+                    | "baseof.html"
+                    | "base.html"
+                    | "application.html.erb"
+                    | "_app.tsx"
+                    | "_app.jsx"
+                    | "_app.js"
+                    | "app.tsx"
+                    | "app.jsx"
+                    | "app.vue"
+            )
+        {
+            priority.push(f);
+        } else {
+            rest.push(f);
+        }
+    }
+    priority.extend(rest);
+    if priority.is_empty() {
+        return None;
+    }
+    let mut iter = priority.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_skip_link {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

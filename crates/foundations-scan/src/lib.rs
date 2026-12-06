@@ -265,6 +265,7 @@ pub struct FileFacts {
     has_html_lang: bool,
     has_viewport_meta: bool,
     viewport_disables_zoom: bool,
+    has_skip_link: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -560,6 +561,12 @@ impl FileFacts {
                 facts.has_viewport_meta = true;
                 facts.viewport_disables_zoom = true;
             }
+            static SKIP_LINK: OnceLock<Regex> = OnceLock::new();
+            facts.has_skip_link = re(
+                &SKIP_LINK,
+                r#"(?is)(?:skip\s+to\s+(?:main\s+)?content|skip\s+navigation|skip[-_]?to[-_]?(?:main[-_]?)?content|skip[-_]?link|skipToMain(?:Content)?|SkipNavLink|<a\b[^>]*\bhref\s*=\s*["']#(?:skip|main[-_]?content|maincontent|main)["'])"#,
+            )
+            .is_match(&evidence);
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1242,6 +1249,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("preview-deployments", checks::ops::preview_deployments(&p));
     put("html-lang", checks::web::html_lang(&p));
     put("viewport-meta", checks::web::viewport_meta(&p));
+    put("skip-link", checks::web::skip_link(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1267,6 +1275,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "dark-mode-respected",
             "accessibility-statement",
             "preview-deployments",
+            "skip-link",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
