@@ -256,6 +256,7 @@ pub struct FileFacts {
     ci_uses_external: bool,
     ci_uses_unpinned: bool,
     ci_least_privilege: bool,
+    ci_preview_deploy: bool,
     gitignore_ignores_env: bool,
     client_exposed_secret: bool,
     has_csp_header: bool,
@@ -862,6 +863,17 @@ impl FileFacts {
                 facts.ci_uses_external = ext_uses;
                 facts.ci_uses_unpinned = unpinned;
                 facts.ci_least_privilege = check_workflow_permissions(text);
+                static PR_DEPLOY: OnceLock<Regex> = OnceLock::new();
+                let trigger_header = ci.split("\njobs:").next().unwrap_or(&ci);
+                let triggers_pr = trigger_header.contains("pull_request")
+                    || trigger_header.contains("deployment_status")
+                    || trigger_header.contains("push");
+                facts.ci_preview_deploy = triggers_pr
+                    && re(
+                        &PR_DEPLOY,
+                        r"(?i)(?:vercel-action|actions-netlify|wrangler-action|pages-action|flyctl-actions|oxygen-deploy|vercel\s+deploy|netlify\s+deploy|wrangler\s+(?:pages\s+)?deploy|deploy[-_ ]?preview|preview[-_ ]?deploy|deployment_status)",
+                    )
+                    .is_match(&ci);
             }
         }
 
@@ -1178,6 +1190,7 @@ pub fn scan(src: &dyn Source) -> Report {
         "accessibility-statement",
         checks::web::accessibility_statement(&p),
     );
+    put("preview-deployments", checks::ops::preview_deployments(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1202,6 +1215,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "csp-header",
             "dark-mode-respected",
             "accessibility-statement",
+            "preview-deployments",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

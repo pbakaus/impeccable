@@ -459,3 +459,18 @@ fn accessibility_statement_checks_doc_and_route() {
     let none = run_tree(&[("src/index.ts", "export {};"), ("README.md", "# App\n")]);
     assert_eq!(none.get("accessibility-statement"), Some(&State::Failing));
 }
+
+#[test]
+fn preview_deployments_detects_platform_configs_and_pr_deploy_workflows() {
+    let vercel = run_tree(&[("vercel.json", "{}\n"), ("index.html", "<h1>Hi</h1>")]);
+    assert_eq!(vercel.get("preview-deployments"), Some(&State::Checked));
+
+    let pr_wf = run_tree(&[(
+        ".github/workflows/preview.yml",
+        "on: [pull_request]\njobs:\n  deploy:\n    steps:\n      - run: vercel deploy\n",
+    )]);
+    assert_eq!(pr_wf.get("preview-deployments"), Some(&State::Checked));
+
+    let none = run_tree(&[("index.html", "<h1>Hi</h1>")]);
+    assert_eq!(none.get("preview-deployments"), Some(&State::Failing));
+}
