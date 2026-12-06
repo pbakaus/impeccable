@@ -255,6 +255,7 @@ pub struct FileFacts {
     ci_formatter: bool,
     ci_uses_external: bool,
     ci_uses_unpinned: bool,
+    ci_least_privilege: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -773,6 +774,7 @@ impl FileFacts {
                 let (ext_uses, unpinned) = check_workflow_action_pins(text);
                 facts.ci_uses_external = ext_uses;
                 facts.ci_uses_unpinned = unpinned;
+                facts.ci_least_privilege = check_workflow_permissions(text);
             }
         }
 
@@ -1077,6 +1079,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("status-or-changelog", checks::code::status_or_changelog(&p));
     put("lockfile-committed", checks::security::lockfile_committed(&p));
     put("actions-pinned-to-shas", checks::security::actions_pinned_to_shas(&p));
+    put("workflow-least-privilege", checks::security::workflow_least_privilege(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1104,6 +1107,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "no-giant-files",
             "reversible-migrations",
             "actions-pinned-to-shas",
+            "workflow-least-privilege",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),
@@ -3022,6 +3026,73 @@ fn check_workflow_action_pins(text: &str) -> (bool, bool) {
         }
     }
     (external, unpinned)
+}
+
+/// Verify a GitHub Actions workflow declares explicit least-privilege `permissions:`
+/// (either top-level or on jobs) and never grants `write-all`.
+fn check_workflow_permissions(text: &str) -> bool {
+    static WRITE_ALL: OnceLock<Regex> = OnceLock::new();
+    static JOB_KEY: OnceLock<Regex> = OnceLock::new();
+    let job_key_re = re(&JOB_KEY, r"^[A-Za-z0-9_-]+:$");
+    let mut top_level = false;
+    let mut reusable_call = false;
+    let mut in_jobs = false;
+    let mut job_indent: Option<usize> = None;
+    let mut job_count = 0usize;
+    let mut jobs_with_perm = 0usize;
+    let mut current_job_has_perm = false;
+
+    for raw in text.lines() {
+        let stripped = match raw.find(" #") {
+            Some(i) => &raw[..i],
+            None => raw,
+        };
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if re(&WRITE_ALL, r"\bpermissions\s*:\s*write-all\b").is_match(trimmed) {
+            return false;
+        }
+        if !in_jobs && trimmed.starts_with("workflow_call:") {
+            reusable_call = true;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if indent == 0 {
+            if trimmed.starts_with("permissions:") {
+                top_level = true;
+            }
+            if trimmed.starts_with("jobs:") {
+                in_jobs = true;
+            } else if in_jobs && !trimmed.starts_with('-') {
+                in_jobs = false;
+            }
+            continue;
+        }
+        if in_jobs {
+            if job_indent.is_none() && job_key_re.is_match(trimmed) {
+                job_indent = Some(indent);
+            }
+            if Some(indent) == job_indent && job_key_re.is_match(trimmed) {
+                if job_count > 0 && current_job_has_perm {
+                    jobs_with_perm += 1;
+                }
+                job_count += 1;
+                current_job_has_perm = false;
+            } else if job_indent.is_some_and(|ji| indent > ji)
+                && trimmed.starts_with("permissions:")
+            {
+                current_job_has_perm = true;
+            }
+        }
+    }
+    if job_count > 0 && current_job_has_perm {
+        jobs_with_perm += 1;
+    }
+    top_level
+        || (job_count > 0
+            && (jobs_with_perm * 2 >= job_count
+                || (reusable_call && jobs_with_perm > 0)))
 }
 
 fn ci_commands(text: &str) -> String {

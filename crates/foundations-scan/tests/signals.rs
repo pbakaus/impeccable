@@ -350,3 +350,24 @@ fn actions_pinned_to_shas_checks_workflow_uses() {
     )]);
     assert_eq!(tag.get("actions-pinned-to-shas"), Some(&State::Failing));
 }
+
+#[test]
+fn workflow_least_privilege_requires_permissions_on_every_workflow() {
+    let top = run_tree(&[(
+        ".github/workflows/ci.yml",
+        "on: [push]\npermissions:\n  contents: read\njobs:\n  test:\n    steps:\n      - run: npm test\n",
+    )]);
+    assert_eq!(top.get("workflow-least-privilege"), Some(&State::Checked));
+
+    let partial = run_tree(&[(
+        ".github/workflows/ci.yml",
+        "on: [push]\njobs:\n  lint:\n    steps:\n      - run: npm run lint\n  test:\n    steps:\n      - run: npm test\n  deploy:\n    permissions:\n      contents: read\n    steps:\n      - run: echo ok\n",
+    )]);
+    assert_eq!(partial.get("workflow-least-privilege"), Some(&State::Failing));
+
+    let write_all = run_tree(&[(
+        ".github/workflows/ci.yml",
+        "on: [push]\npermissions: write-all\njobs:\n  test:\n    steps:\n      - run: npm test\n",
+    )]);
+    assert_eq!(write_all.get("workflow-least-privilege"), Some(&State::Failing));
+}

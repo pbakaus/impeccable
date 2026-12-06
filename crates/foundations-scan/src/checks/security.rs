@@ -101,3 +101,26 @@ pub(crate) fn actions_pinned_to_shas(p: &Project<'_>) -> Option<State> {
     }
     saw_external.then_some(State::Checked)
 }
+
+/// Every GitHub Actions workflow declares explicit `permissions:` without `write-all`.
+pub(crate) fn workflow_least_privilege(p: &Project<'_>) -> Option<State> {
+    let workflows: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| f.starts_with(".github/workflows/") && matches!(crate::ext(f), "yml" | "yaml"))
+        .collect();
+    if workflows.is_empty() {
+        return None;
+    }
+    let mut iter = workflows.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if !facts.ci_least_privilege {
+            return Some(State::Failing);
+        }
+    }
+    Some(State::Checked)
+}
