@@ -342,11 +342,25 @@ pub(crate) fn auth_library(p: &Project<'_>) -> Option<State> {
         || p.other_dep("composer.json", "laravel/passport")
         || p.other_dep("composer.json", "laravel/breeze")
         || p.other_dep("composer.json", "laravel/fortify");
-    Some(if has_vetted {
-        State::Checked
-    } else {
-        State::Failing
-    })
+    if has_vetted {
+        return Some(State::Checked);
+    }
+    // Fail when the repo itself hand-rolls password/JWT/OAuth/PKCE authentication;
+    // client-only frontends that merely store tokens from an external first-party API are n/a.
+    let hand_rolled = ["bcryptjs", "bcrypt", "argon2", "jose", "jsonwebtoken"]
+        .iter()
+        .any(|d| p.any_dep(d))
+        || p.files.iter().any(|f| {
+            if crate::is_test_path(f) {
+                return false;
+            }
+            let l = f.to_ascii_lowercase();
+            let n = name(&l);
+            matches!(n, "oauth.rs" | "oauth.ts" | "oauth.js" | "session.ts" | "session.js")
+                || l.contains("auth/session")
+                || l.contains("auth/oauth")
+        });
+    hand_rolled.then_some(State::Failing)
 }
 
 /// Request rate limiting configured via middleware, library, or dedicated rate-limiter module.
