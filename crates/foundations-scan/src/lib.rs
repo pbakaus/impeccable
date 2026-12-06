@@ -279,6 +279,7 @@ pub struct FileFacts {
     has_raw_card_input: bool,
     has_db_backup_config: bool,
     has_health_endpoint: bool,
+    has_structured_logging: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -658,6 +659,14 @@ impl FileFacts {
                 r#"(?i)(?:["'`]/(?:api/(?:v\d+/)?(?:utils/)?)?health(?:z|-?check)?/?["'`]|rails/health#show|@Get\(\s*["']/?health(?:z|-?check)?["']\s*\))"#,
             )
             .is_match(&evidence);
+            facts.has_structured_logging = evidence.contains("\"log/slog\"")
+                || evidence.contains("from 'pino'")
+                || evidence.contains("from \"pino\"")
+                || evidence.contains("from 'winston'")
+                || evidence.contains("from \"winston\"")
+                || evidence.contains("from 'bunyan'")
+                || evidence.contains("from \"bunyan\"")
+                || (evidence.contains("@nestjs/common") && evidence.contains("Logger"));
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1379,6 +1388,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("hosted-checkout", checks::commerce::hosted_checkout(&p));
     put("database-backups", checks::ops::database_backups(&p));
     put("health-endpoint", checks::ops::health_endpoint(&p));
+    put("structured-logging", checks::ops::structured_logging(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1419,6 +1429,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "rate-limiting",
             "database-backups",
             "health-endpoint",
+            "structured-logging",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

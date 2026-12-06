@@ -225,3 +225,72 @@ pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Uses a structured logging library (Pino, Winston, Bunyan, slog, Lograge, NestJS Logger, etc.).
+pub(crate) fn structured_logging(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const JS_LOGGERS: &[&str] = &[
+        "pino",
+        "pino-http",
+        "nestjs-pino",
+        "winston",
+        "bunyan",
+        "roarr",
+        "tslog",
+        "@logtape/logtape",
+        "@medusajs/framework",
+    ];
+    let has_dep = JS_LOGGERS.iter().any(|d| p.any_dep(d))
+        || p.other_dep("Gemfile", "lograge")
+        || p.other_dep("Gemfile", "logtail-rails")
+        || p.other_dep("Gemfile", "semantic_logger")
+        || p.other_dep("pyproject.toml", "structlog")
+        || p.other_dep("pyproject.toml", "loguru")
+        || p.other_dep("requirements.txt", "structlog")
+        || p.other_dep("requirements.txt", "loguru")
+        || p.other_dep("go.mod", "go.uber.org/zap")
+        || p.other_dep("go.mod", "github.com/rs/zerolog")
+        || p.other_dep("go.mod", "github.com/sirupsen/logrus")
+        || p.other_dep("Cargo.toml", "tracing");
+    if has_dep {
+        return Some(State::Checked);
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let l = f.to_ascii_lowercase();
+            let n = name(&l);
+            let e = ext(&l);
+            matches!(e, "go" | "ts" | "js" | "mjs" | "rb" | "py")
+                && (n.contains("log")
+                    || matches!(
+                        n,
+                        "main.ts"
+                            | "main.go"
+                            | "server.ts"
+                            | "server.go"
+                            | "server.js"
+                            | "app.ts"
+                            | "production.rb"
+                    )
+                    || l.contains("config/"))
+        })
+        .collect();
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_structured_logging {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

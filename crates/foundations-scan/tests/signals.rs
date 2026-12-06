@@ -729,3 +729,15 @@ fn health_endpoint_detects_health_routes_and_controllers() {
     let none = run_tree(&[("src/server.ts", "app.get('/', (req, res) => res.send('ok'));")]);
     assert_eq!(none.get("health-endpoint"), Some(&State::Failing));
 }
+
+#[test]
+fn structured_logging_detects_structured_loggers_across_ecosystems() {
+    let pino = run_tree(&[("package.json", r#"{"dependencies":{"pino":"^9.0.0"}}"#)]);
+    assert_eq!(pino.get("structured-logging"), Some(&State::Checked));
+
+    let slog = run_tree(&[("cmd/app/log.go", "package main\nimport \"log/slog\"\nfunc init(){slog.Info(\"hi\")}\n")]);
+    assert_eq!(slog.get("structured-logging"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/main.ts", "console.log('started');")]);
+    assert_eq!(none.get("structured-logging"), Some(&State::Failing));
+}
