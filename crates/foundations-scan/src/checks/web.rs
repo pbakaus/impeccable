@@ -388,3 +388,79 @@ pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Custom web fonts use font-display swap/fallback, preload, or a framework font loader.
+pub(crate) fn font_loading(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.dep_prefix("@fontsource/")
+        || p.dep_prefix("@fontsource-variable/")
+        || p.any_dep("geist")
+    {
+        return Some(State::Checked);
+    }
+    let mut priority: Vec<&String> = Vec::new();
+    let mut styles: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        let e = ext(&lower);
+        if n.contains("font")
+            || n.starts_with("astro.config.")
+            || matches!(
+                n,
+                "layout.tsx"
+                    | "layout.jsx"
+                    | "layout.astro"
+                    | "_app.tsx"
+                    | "_app.jsx"
+                    | "_app.js"
+                    | "_document.tsx"
+                    | "_document.jsx"
+                    | "_document.js"
+                    | "root.tsx"
+                    | "root.jsx"
+                    | "index.html"
+                    | "app.html"
+                    | "head.html"
+                    | "_head.html.erb"
+                    | "application.html.erb"
+                    | "main.js"
+                    | "main.ts"
+                    | "main.tsx"
+            )
+        {
+            if crate::UI_EXTS.contains(&e)
+                || TEMPLATE_EXTS.contains(&e)
+                || matches!(e, "ts" | "js" | "mjs")
+            {
+                priority.push(f);
+            }
+        } else if matches!(e, "css" | "scss" | "sass" | "less") {
+            styles.push(f);
+        }
+    }
+    priority.extend(styles);
+    if priority.is_empty() {
+        return None;
+    }
+    let mut saw_raw_font = false;
+    let mut iter = priority.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_good_font_loading {
+            return Some(State::Checked);
+        }
+        if facts.has_raw_custom_font {
+            saw_raw_font = true;
+        }
+    }
+    saw_raw_font.then_some(State::Failing)
+}

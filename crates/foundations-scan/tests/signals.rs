@@ -537,3 +537,27 @@ fn error_page_detects_framework_error_routes_and_boundaries() {
     let none = run_tree(&[("app/layout.tsx", "export default function L(){return <html lang=\"en\"><body/></html>;}")]);
     assert_eq!(none.get("error-page"), Some(&State::Failing));
 }
+
+#[test]
+fn font_loading_checks_swap_preload_and_framework_font_loaders() {
+    let next_font = run_tree(&[(
+        "app/layout.tsx",
+        "import { Inter } from 'next/font/google'; export default function L(){return <html lang=\"en\"/>;}",
+    )]);
+    assert_eq!(next_font.get("font-loading"), Some(&State::Checked));
+
+    let swap = run_tree(&[(
+        "src/fonts.css",
+        "@font-face { font-family: 'Brand'; src: url('/brand.woff2'); font-display: swap; }",
+    )]);
+    assert_eq!(swap.get("font-loading"), Some(&State::Checked));
+
+    let unoptimised = run_tree(&[(
+        "src/styles.css",
+        "@font-face { font-family: 'Brand'; src: url('/brand.woff2'); }",
+    )]);
+    assert_eq!(unoptimised.get("font-loading"), Some(&State::Failing));
+
+    let system_only = run_tree(&[("src/styles.css", "body { font-family: system-ui, sans-serif; }")]);
+    assert_eq!(system_only.get("font-loading"), None);
+}

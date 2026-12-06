@@ -266,6 +266,8 @@ pub struct FileFacts {
     has_viewport_meta: bool,
     viewport_disables_zoom: bool,
     has_skip_link: bool,
+    has_good_font_loading: bool,
+    has_raw_custom_font: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -519,7 +521,7 @@ impl FileFacts {
         }
         if (UI_EXTS.contains(&ext(path))
             || TEMPLATE_EXTS.contains(&ext(path))
-            || matches!(ext(path), "ts" | "js"))
+            || matches!(ext(path), "ts" | "js" | "mjs"))
             && !is_test_path(path)
             && !is_minified(path)
         {
@@ -567,6 +569,14 @@ impl FileFacts {
                 r#"(?is)(?:skip\s+to\s+(?:main\s+)?content|skip\s+navigation|skip[-_]?to[-_]?(?:main[-_]?)?content|skip[-_]?link|skipToMain(?:Content)?|SkipNavLink|<a\b[^>]*\bhref\s*=\s*["']#(?:skip|main[-_]?content|maincontent|main)["'])"#,
             )
             .is_match(&evidence);
+            static GOOD_FONT: OnceLock<Regex> = OnceLock::new();
+            facts.has_good_font_loading = re(
+                &GOOD_FONT,
+                r#"(?is)(?:next/font/|geist/font/|@fontsource(?:-variable)?/|font-display\s*:\s*(?:swap|fallback|optional)|fonts\.googleapis\.com/[^"'\s)]*display=(?:swap|fallback|optional)|<link\b[^>]*rel\s*=\s*["']preload["'][^>]*as\s*=\s*["']font["']|<link\b[^>]*as\s*=\s*["']font["'][^>]*rel\s*=\s*["']preload["']|\bfontProviders\.)"#,
+            )
+            .is_match(&evidence);
+            facts.has_raw_custom_font = evidence.contains("@font-face")
+                || evidence.contains("fonts.googleapis.com");
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1254,6 +1264,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("viewport-meta", checks::web::viewport_meta(&p));
     put("skip-link", checks::web::skip_link(&p));
     put("error-page", checks::web::error_page(&p));
+    put("font-loading", checks::web::font_loading(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1281,6 +1292,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "preview-deployments",
             "skip-link",
             "error-page",
+            "font-loading",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
