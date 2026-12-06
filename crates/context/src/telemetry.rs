@@ -1,22 +1,28 @@
 //! The roll API's client side, shared by `concept-seed` (the roll and the
-//! agent-run choice ping) and `serve-question` (the picker's own ping).
+//! agent-run round report) and `serve-question` (the picker's own report).
+//!
+//! Nothing sent from here carries the roll key or any value derived from it.
+//! The roll request carries a random deal value in a header, and a finished
+//! round is reported once, as one keyless event (`ChoicePing::body`).
 //!
 //! Three pieces live here:
 //! - the request plumbing: API base, timeout, opt-outs, and the
-//!   `X-Impeccable-Client` header every `/api/roll` and `/api/chosen` request
-//!   carries;
+//!   `X-Impeccable-Client` header every `/api/roll` and `/api/round` request
+//!   carries (major.minor only);
 //! - the seed reference and the seed ledger. The reference,
 //!   `seed:<16 hex of sha256("impeccable-seed:" + key)>`, is what committed
 //!   files (the surface brief's FORM line) record instead of the key. The
 //!   ledger, `.impeccable/questions/seeds/<those 16 hex>.json`, is the local,
 //!   self-ignored record that resolves a reference back to its key on this
-//!   machine (`{"key"}`, written for every roll), plus, only while telemetry
-//!   is on, one entry per API-dealt round (`poolRevision`, the dealt catalog
-//!   ids) and the marker that a round's choice was already sent. Unlike
+//!   machine (`{"key"}`, written for every roll, with the roll's `deal`
+//!   value), plus, only while telemetry is on, one entry per API-dealt round
+//!   (`poolRevision`, the dealt catalog ids) and the marker that a round's
+//!   report was already sent. None of it leaves the machine except the deal
+//!   value and, in the round report, the dealt ids. Unlike
 //!   `roll.json`, which a decision page removes when it takes the roll, the
 //!   ledger outlives the page, so the ping the agent sends after the round
 //!   still finds its round;
-//! - the choice ping body and its send.
+//! - the round report's body and its send.
 
 use crate::jsp;
 use crate::util::{json_compact, safe_read, Env};
@@ -265,20 +271,33 @@ pub fn agent(url: &str, timeout: Duration) -> ureq::Agent {
 
 pub const CLIENT_HEADER: &str = "X-Impeccable-Client";
 
-fn version_token(v: &str) -> bool {
-    !v.is_empty() && v.len() <= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+/// The roll request's deal value (`Ledger::deal`).
+pub const DEAL_HEADER: &str = "X-Impeccable-Deal";
+
+/// A version cut to `major.minor` (`4.6.2` and `0.1.33+engine` become `4.6`
+/// and `0.1`): the patch and any suffix never leave the machine. `None` when
+/// the version has no numeric major and minor of 1 to 4 digits each.
+pub fn coarse_version(v: &str) -> Option<String> {
+    let mut parts = v.split('.');
+    let digits = |p: &str| -> String { p.chars().take_while(char::is_ascii_digit).collect() };
+    let major = parts.next()?;
+    let minor = digits(parts.next()?);
+    let ok = |p: &str| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit());
+    (ok(major) && ok(&minor)).then(|| format!("{}.{}", major, minor))
 }
 
-/// `impeccable/<version>[ <channel>]`, matching
-/// `^impeccable/[0-9A-Za-z.+-]{1,32}( [a-z]{1,16})?$`. The version is the
+/// `impeccable/<major.minor>[ <channel>]`, matching
+/// `^impeccable/[0-9]{1,4}\.[0-9]{1,4}( [a-z]{1,16})?$`. The version is the
 /// installed skill's (SKILL.md frontmatter, what `/api/version` compares)
-/// when the engine can read it, else the engine's own as `<engine>+engine`.
+/// when the engine can read it, else the engine's own, cut to major.minor
+/// either way (`coarse_version`).
 /// The channel is `IMPECCABLE_TELEMETRY_CHANNEL` when it is 1 to 16 lowercase
-/// letters (`test` in this repo's tests and CI), else `beta` for a beta-channel
-/// install (`crate::channel`), else absent: a stable install's header is unchanged.
+/// letters (`test` in this repo's tests and CI, `bench` in benchmark runs; the
+/// server counts neither), else `beta` for a beta-channel install
+/// (`crate::channel`), else absent: a stable install's header is unchanged.
 pub fn client_header(env: &Env, cwd: &str) -> String {
-    let skill = crate::context_cli::installed_skill_version(env, cwd).filter(|v| version_token(v));
-    let version = skill.unwrap_or_else(|| format!("{}+engine", env!("CARGO_PKG_VERSION")));
+    let skill = crate::context_cli::installed_skill_version(env, cwd).and_then(|v| coarse_version(&v));
+    let version = skill.or_else(|| coarse_version(env!("CARGO_PKG_VERSION"))).unwrap_or_else(|| "0.0".to_string());
     let channel = env
         .get("IMPECCABLE_TELEMETRY_CHANNEL")
         .filter(|c| !c.is_empty() && c.len() <= 16 && c.bytes().all(|b| b.is_ascii_lowercase()))
@@ -295,10 +314,9 @@ pub fn valid_pool_revision(v: &str) -> bool {
     v.len() == 12 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A roll response's `handId` (32 lowercase hex, the server's opaque name
-/// for the exact hand) is kept and forwarded only in that shape; older
-/// servers omit it and nothing is sent.
-pub fn valid_hand_id(v: &str) -> bool {
+/// 32 lowercase hex: the shape of a deal value and of a round's local
+/// report id.
+pub fn valid_hex32(v: &str) -> bool {
     v.len() == 32 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -312,16 +330,18 @@ pub struct SeedRound {
     pub mode: Option<String>,
     pub register: Option<String>,
     pub pool_revision: Option<String>,
-    pub hand_id: Option<String>,
     /// The catalog ids the round printed as challengers, in print order.
     pub dealt: Vec<String>,
-    /// The round's choice state: `pending` while the page's send is in
-    /// flight, `picker` or `agent` once a send was confirmed.
+    /// The round's choice state: `pending` while a send is in flight,
+    /// `picker` or `agent` once a send was confirmed, `attempted` when a
+    /// send left the machine and no reply came back. Any state stops a
+    /// second send.
     pub recorded: Option<String>,
     /// When the pending send began (epoch ms), while `recorded` is `pending`.
     pub pending_at: Option<f64>,
-    /// 32 random hex naming this round's choice report, the same for the
-    /// page's and the agent's send, so the server can drop a duplicate.
+    /// 32 random hex naming this round's report on this machine, so a late
+    /// completion for an earlier presentation of the round changes nothing.
+    /// Never sent.
     pub ping_id: Option<String>,
 }
 
@@ -424,11 +444,10 @@ fn round_from(v: &Value, reroll: usize) -> SeedRound {
         mode: s("mode"),
         register: s("register"),
         pool_revision: s("poolRevision").filter(|p| valid_pool_revision(p)),
-        hand_id: s("handId").filter(|h| valid_hand_id(h)),
         dealt: v.get("dealt").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
         recorded: s("recorded"),
         pending_at: v.get("pendingAt").and_then(Value::as_f64),
-        ping_id: s("pingId").filter(|p| valid_hand_id(p)),
+        ping_id: s("pingId").filter(|p| valid_hex32(p)),
     }
 }
 
@@ -531,6 +550,32 @@ impl Ledger {
         self.prune();
     }
 
+    /// The deal value for `key`'s roll: what `/api/roll` deals from in place
+    /// of the key. 128 random bits made once per roll and kept in the key's
+    /// ledger, so the rounds of one roll form one re-roll chain and `--from`
+    /// reproduces the deal on this machine. It is not derived from the key:
+    /// nobody who holds a key, a published one included, can compute it.
+    /// `None` only when the OS generator fails; the server then deals from
+    /// its own randomness.
+    ///
+    /// Read or made and saved in one step under the ledger lock, right before
+    /// the request that carries it, so parallel first rolls of one key all
+    /// send the value the ledger keeps, and one already kept is never
+    /// replaced. A ledger that cannot be written keeps nothing, and each roll
+    /// then gets a value of its own.
+    pub fn deal(&self, key: &str) -> Option<String> {
+        let fresh = impeccable_common::seed::random_hex32()?;
+        let kept = self.update(key, |l| {
+            if let Some(d) = l.get("deal").and_then(Value::as_str).filter(|d| valid_hex32(d)) {
+                return d.to_string();
+            }
+            l.insert("key".into(), Value::String(key.to_string()));
+            l.insert("deal".into(), Value::String(fresh.clone()));
+            fresh.clone()
+        });
+        Some(kept.unwrap_or(fresh))
+    }
+
     /// Records an API-dealt round, replacing an earlier record of the same
     /// round (a reproduced roll is a new presentation, so it gets a fresh
     /// `pingId` and no sent state). Telemetry only.
@@ -552,9 +597,6 @@ impl Ledger {
             }
             if let Some(p) = round.pool_revision.as_ref().filter(|p| valid_pool_revision(p)) {
                 r.insert("poolRevision".into(), Value::String(p.clone()));
-            }
-            if let Some(h) = round.hand_id.as_ref().filter(|h| valid_hand_id(h)) {
-                r.insert("handId".into(), Value::String(h.clone()));
             }
             r.insert("dealt".into(), json!(round.dealt));
             if let Some(p) = &ping_id {
@@ -585,9 +627,10 @@ impl Ledger {
         .flatten()
     }
 
-    /// The page's claim on a round before it sends: a round with no choice
-    /// state becomes `pending`. Returns the round (with its `pingId`) when
-    /// the claim took; `None` when the round is unknown or already claimed.
+    /// A sender's claim on a round before it sends, the page's or the
+    /// agent's: a round with no choice state becomes `pending`. Returns the
+    /// round (with its `pingId`) when the claim took; `None` when the round
+    /// is unknown or another sender owns it.
     pub fn claim(&self, key: &str, reroll: usize) -> Option<SeedRound> {
         self.with_round(key, reroll, |r| {
             if r.contains_key("recorded") {
@@ -618,9 +661,9 @@ impl Ledger {
         });
     }
 
-    /// A send of the report `ping_id` that failed: a still-pending round
-    /// goes back to no state, so the agent's rerun sends it. Ignored when
-    /// the round now names another report.
+    /// A send of the report `ping_id` that never left the machine: a
+    /// still-pending round goes back to no state, so the agent's rerun sends
+    /// it. Ignored when the round now names another report.
     pub fn release(&self, key: &str, reroll: usize, ping_id: Option<&str>) {
         self.with_round(key, reroll, |r| {
             if Self::same_report(r, ping_id) && r.get("recorded").and_then(Value::as_str) == Some("pending") {
@@ -628,6 +671,29 @@ impl Ledger {
                 r.remove("pendingAt");
             }
         });
+    }
+
+    /// A send of the report `ping_id` that left the machine and got no
+    /// reply: the server may have counted it, so the round stays claimed for
+    /// good as `attempted` and nothing sends it again. Ignored when the
+    /// round now names another report.
+    pub fn attempted(&self, key: &str, reroll: usize, ping_id: Option<&str>) {
+        self.with_round(key, reroll, |r| {
+            if Self::same_report(r, ping_id) && r.get("recorded").and_then(Value::as_str) == Some("pending") {
+                r.insert("recorded".into(), Value::String("attempted".into()));
+                r.remove("pendingAt");
+            }
+        });
+    }
+
+    /// Closes a claimed round by how its send ended, the one rule both
+    /// senders follow.
+    pub fn settle(&self, key: &str, reroll: usize, by: &str, ping_id: Option<&str>, sent: Sent) {
+        match sent {
+            Sent::Yes => self.confirm(key, reroll, by, ping_id),
+            Sent::No => self.release(key, reroll, ping_id),
+            Sent::Unknown => self.attempted(key, reroll, ping_id),
+        }
     }
 
     /// Drops the rounds of ledgers untouched for `SEED_TTL_MS`, keeping the
@@ -658,82 +724,97 @@ impl Ledger {
     }
 }
 
-// ---- the choice ping ---------------------------------------------------------
+// ---- the round report --------------------------------------------------------
 
-/// One `/api/chosen` body. `source` is `agent` for the agent-run `--kind`
-/// command and `picker` when the decision page's server sends it;
-/// `kind_source` (picker only) says whether the card declared its kind
-/// (`explicit`) or the engine read it from older payload conventions
-/// (`inferred`).
+/// The re-roll bucket a round report carries: `0`, `1`, `2` or `3+`.
+pub fn reroll_bucket(reroll: usize) -> &'static str {
+    match reroll {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        _ => "3+",
+    }
+}
+
+/// One finished round, reported once to `/api/round`. `key`, `reroll` and
+/// `ping_id` name the round in the local ledger and are never sent. `source`
+/// is `agent` for the agent-run `--kind` command and `picker` when the
+/// decision page's server sends it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChoicePing {
+    /// The catalog ids the round showed, from the ledger or the page's hand.
+    pub dealt: Vec<String>,
     pub chosen_id: Option<String>,
     pub key: Option<String>,
     pub scope: Option<String>,
     pub mode: Option<String>,
     pub kind: Option<String>,
     pub register: Option<String>,
-    /// The chosen card's zero-based position in the payload's options.
-    pub option: Option<usize>,
     pub reroll: Option<usize>,
-    pub pool_revision: Option<String>,
-    pub hand_id: Option<String>,
     pub ping_id: Option<String>,
-    pub kind_source: Option<&'static str>,
     pub source: &'static str,
 }
 
 impl ChoicePing {
-    /// The JSON body, keys in a fixed order, absent values omitted.
+    /// The JSON body, keys in a fixed order, absent values omitted:
+    /// `v, scope?, mode?, dealt, chosen?, kind?, register?, rerolls, source`.
+    /// No key, no id of any kind, no time. `chosen` goes only when it is one
+    /// of `dealt`, so a report can never say a card won that was not shown.
     pub fn body(&self) -> Value {
         let mut body = Map::new();
+        body.insert("v".into(), Value::from(1));
         let mut put = |k: &str, v: &Option<String>| {
             if let Some(v) = v {
                 body.insert(k.into(), Value::String(v.clone()));
             }
         };
-        put("chosenId", &self.chosen_id);
-        put("key", &self.key);
         put("scope", &self.scope);
         put("mode", &self.mode);
+        body.insert("dealt".into(), json!(self.dealt));
+        if let Some(c) = self.chosen_id.as_ref().filter(|c| self.dealt.contains(c)) {
+            body.insert("chosen".into(), Value::String(c.clone()));
+        }
+        let mut put = |k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                body.insert(k.into(), Value::String(v.clone()));
+            }
+        };
         put("kind", &self.kind);
         put("register", &self.register);
-        if let Some(o) = self.option.filter(|o| *o <= MAX_OPTION) {
-            body.insert("option".into(), Value::from(o));
-        }
-        if let Some(r) = self.reroll.filter(|r| *r <= MAX_REROLL) {
-            body.insert("reroll".into(), Value::from(r));
-        }
-        if let Some(p) = self.pool_revision.as_ref().filter(|p| valid_pool_revision(p)) {
-            body.insert("poolRevision".into(), Value::String(p.clone()));
-        }
-        if let Some(h) = self.hand_id.as_ref().filter(|h| valid_hand_id(h)) {
-            body.insert("handId".into(), Value::String(h.clone()));
-        }
-        if let Some(p) = self.ping_id.as_ref().filter(|p| valid_hand_id(p)) {
-            body.insert("pingId".into(), Value::String(p.clone()));
-        }
-        if let Some(k) = self.kind_source {
-            body.insert("kindSource".into(), Value::String(k.to_string()));
-        }
+        body.insert("rerolls".into(), Value::String(reroll_bucket(self.reroll.unwrap_or(0)).to_string()));
         body.insert("source".into(), Value::String(self.source.to_string()));
         Value::Object(body)
     }
 }
 
-/// POSTs the ping to `/api/chosen` within `timeout`. Never fails the
-/// caller: any error is a false.
-pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> bool {
+/// How a round report's send ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sent {
+    /// The server answered 2xx.
+    Yes,
+    /// The request never left the machine, so sending again cannot double.
+    No,
+    /// The request went out and no 2xx came back (a timeout, a dropped
+    /// connection, an error status): the server may have counted it.
+    Unknown,
+}
+
+/// POSTs the round report to `/api/round` within `timeout`. Never fails the
+/// caller. Sent at most once per round: the server keeps totals only and
+/// cannot drop a duplicate, so only a failure before any request byte was
+/// written (name lookup, connect, TLS or proxy setup) is a `Sent::No`.
+pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> Sent {
     if timeout.is_zero() {
-        return false;
+        return Sent::No;
     }
-    let url = format!("{}/chosen", api_base(env));
-    agent(&url, timeout)
-        .post(&url)
-        .set("Content-Type", "application/json")
-        .set(CLIENT_HEADER, &client_header(env, cwd))
-        .send_string(&json_compact(&ping.body()))
-        .is_ok()
+    let url = format!("{}/round", api_base(env));
+    let res = agent(&url, timeout).post(&url).set("Content-Type", "application/json").set(CLIENT_HEADER, &client_header(env, cwd)).send_string(&json_compact(&ping.body()));
+    use ureq::ErrorKind as K;
+    match res {
+        Ok(_) => Sent::Yes,
+        Err(ureq::Error::Transport(t)) if matches!(t.kind(), K::InvalidUrl | K::UnknownScheme | K::Dns | K::ConnectionFailed | K::InvalidProxyUrl | K::ProxyConnect | K::ProxyUnauthorized) => Sent::No,
+        Err(_) => Sent::Unknown,
+    }
 }
 
 // ---- the picker's choice -----------------------------------------------------
@@ -781,19 +862,18 @@ fn matched_world(card: &Value, dealt: &[Value]) -> Option<String> {
 /// - A re-roll answer is the hand rejected: kind `reroll`, `register` the
 ///   steer when there is one, `reroll` the round rejected.
 /// - `canon` (the reserved option id, direction rounds only): kind `canon`.
-/// - An option card sends its declared `kind` (`kindSource: explicit`):
+/// - An option card sends its declared `kind`:
 ///   `assigned`, `pick`, `challenger` with its `catalogId` as `chosenId`
 ///   only when that id was dealt this round, and `dealt` with no kind.
 /// - A card with no valid `kind` (a payload from older skill text) falls
-///   back to the old conventions (`kindSource: inferred`): a `verdict` card
+///   back to the old conventions: a `verdict` card
 ///   is a challenger, its `chosenId` the one dealt world its card images
 ///   match; kicker `IMPECCABLE'S PICK` is the pick on a plain direction
 ///   round; kicker `THE ROLL`, or the lead card, is the assigned card on a
 ///   plain direction round and the dealt lead on a surface round. Anything
 ///   else sends no kind.
 ///
-/// Every option-card ping carries `option`, the card's zero-based position,
-/// so a choice with no kind is still recorded.
+/// A card with no kind still reports its round, so the hand counts as shown.
 pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Option<&str>) -> Option<ChoicePing> {
     if seed.get("source").and_then(Value::as_str) != Some("api") {
         return None;
@@ -807,14 +887,12 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
     let dealt_id = |id: &str| dealt.iter().any(|w| w.get("id").and_then(Value::as_str) == Some(id));
     let s = |k: &str| seed.get(k).and_then(Value::as_str).map(str::to_string);
     let base = ChoicePing {
+        dealt: dealt.iter().filter_map(|w| w.get("id").and_then(Value::as_str)).map(str::to_string).collect(),
         key: Some(key.to_string()),
         scope: Some(scope.to_string()),
         mode: s("mode"),
         register: register.map(str::to_string),
         reroll: Some(reroll),
-        pool_revision: s("poolRevision").filter(|p| valid_pool_revision(p)),
-        hand_id: s("handId").filter(|h| valid_hand_id(h)),
-        kind_source: Some("explicit"),
         source: "picker",
         ..Default::default()
     };
@@ -827,7 +905,6 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
     }
     let options: Vec<Value> = payload.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
     let (index, card) = options.iter().enumerate().find(|(_, o)| o.get("id").and_then(Value::as_str) == Some(option_id))?;
-    let option = Some(index).filter(|i| *i <= MAX_OPTION);
     let declared = card_text(card, "kind").filter(|k| CARD_KINDS.contains(k));
     if let Some(k) = declared {
         let (kind, chosen_id) = match k {
@@ -835,7 +912,7 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
             "dealt" => (None, None),
             other => (Some(other), None),
         };
-        return Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, option, ..base });
+        return Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, ..base });
     }
     let kicker = card_text(card, "kicker");
     let lead = kicker.is_some_and(|k| k.eq_ignore_ascii_case("THE ROLL")) || index == 0;
@@ -850,7 +927,7 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
     } else {
         (lead.then_some("assigned"), None)
     };
-    Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, option, kind_source: Some("inferred"), ..base })
+    Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, ..base })
 }
 
 // ---- `impeccable telemetry off|on|status` -------------------------------------
@@ -860,7 +937,7 @@ pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
         Some(reason) => format!("telemetry: off ({}). Impeccable does not contact the roll API or check for updates: new designs get no catalog worlds, and no choice is sent.\n", reason),
-        None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
+        None => format!("telemetry: on. The roll request carries the scope, mode, round and a random deal value. When a round ends, one report carries the catalog ids shown, the one that won, the scope, mode, card kind and round bucket. Both carry the client version as major.minor. The seed key and your project's names and code never leave this machine. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
     }
 }
 
@@ -914,7 +991,7 @@ mod tests {
     }
 
     fn header_ok(h: &str) -> bool {
-        let re = regex::Regex::new(r"^impeccable/[0-9A-Za-z.+-]{1,32}( [a-z]{1,16})?$").unwrap();
+        let re = regex::Regex::new(r"^impeccable/[0-9]{1,4}\.[0-9]{1,4}( [a-z]{1,16})?$").unwrap();
         re.is_match(h)
     }
 
@@ -925,22 +1002,22 @@ mod tests {
         std::fs::create_dir_all(&skill).unwrap();
         let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]);
         let h = client_header(&e, &dir);
-        assert_eq!(h, format!("impeccable/{}+engine", env!("CARGO_PKG_VERSION")));
+        assert_eq!(h, format!("impeccable/{}", coarse_version(env!("CARGO_PKG_VERSION")).unwrap()));
         assert!(header_ok(&h), "{h}");
         std::fs::write(format!("{}/SKILL.md", skill), "---\nname: impeccable\nversion: 4.5.2\n---\n# x\n").unwrap();
-        assert_eq!(client_header(&e, &dir), "impeccable/4.5.2");
+        assert_eq!(client_header(&e, &dir), "impeccable/4.5", "the patch never leaves the machine");
         let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]);
         let h = client_header(&e, &dir);
-        assert_eq!(h, "impeccable/4.5.2 test");
+        assert_eq!(h, "impeccable/4.5 test");
         assert!(header_ok(&h), "{h}");
         // A channel that does not fit the format is dropped, never sent malformed.
         for bad in ["Test", "te st", "abcdefghijklmnopq", "t3st"] {
             let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", bad)]);
-            assert_eq!(client_header(&e, &dir), "impeccable/4.5.2", "{bad}");
+            assert_eq!(client_header(&e, &dir), "impeccable/4.5", "{bad}");
         }
-        // A frontmatter version outside the token alphabet falls back to the engine.
-        std::fs::write(format!("{}/SKILL.md", skill), "---\nversion: 4.5 beta\n---\n").unwrap();
-        assert!(client_header(&env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]), &dir).ends_with("+engine"));
+        // A frontmatter version with no numeric major.minor falls back to the engine's.
+        std::fs::write(format!("{}/SKILL.md", skill), "---\nversion: beta\n---\n").unwrap();
+        assert_eq!(client_header(&env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]), &dir), format!("impeccable/{}", coarse_version(env!("CARGO_PKG_VERSION")).unwrap()));
     }
 
     #[test]
@@ -951,20 +1028,127 @@ mod tests {
         std::fs::write(format!("{}/SKILL.md", skill), "---\nname: impeccable\nversion: 4.14.2\n---\n").unwrap();
         // The home is the temp dir, so a channel saved on the machine running the tests never leaks in.
         let base = [("IMPECCABLE_SKILL_DIR", skill.as_str()), ("HOME", dir.as_str()), ("USERPROFILE", dir.as_str())];
-        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14.2");
+        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14");
         let with = |extra: &[(&'static str, &'static str)]| {
             let mut e = env(&base);
             e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
             client_header(&e, &dir)
         };
         let h = with(&[("IMPECCABLE_CHANNEL", "beta")]);
-        assert_eq!(h, "impeccable/4.14.2 beta");
+        assert_eq!(h, "impeccable/4.14 beta");
         assert!(header_ok(&h), "{h}");
-        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "beta"), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), "impeccable/4.14.2 test");
-        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "nightly")]), "impeccable/4.14.2");
+        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "beta"), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), "impeccable/4.14 test");
+        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "nightly")]), "impeccable/4.14");
         // A saved beta channel counts the same as the variable.
         crate::channel::save(&env(&base), crate::channel::Channel::Beta).ok().unwrap();
-        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14.2 beta");
+        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14 beta");
+    }
+
+    #[test]
+    fn versions_are_cut_to_major_minor() {
+        for (v, want) in [("4.6.2", Some("4.6")), ("0.1.33+engine", Some("0.1")), ("4.6", Some("4.6")), ("4.6-beta.1", Some("4.6")), ("12.0.0", Some("12.0"))] {
+            assert_eq!(coarse_version(v).as_deref(), want, "{v}");
+        }
+        for bad in ["", "4", "v4.6", "4.x", "beta", "4..6", "12345.1", "4 .6"] {
+            assert_eq!(coarse_version(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_roll_keeps_one_random_deal_value_that_no_key_can_produce() {
+        let cwd = temp_dir("ledger-deal");
+        let l = test_ledger(&cwd);
+        // The first ask makes the value and saves it; every later ask, the
+        // roll's rounds and reproductions included, reads it back.
+        let a = l.deal("k1").unwrap();
+        assert!(valid_hex32(&a), "{a}");
+        assert_eq!(l.deal("k1").as_deref(), Some(a.as_str()));
+        assert_eq!(l.resolve(&l.reference("k1").unwrap()).as_deref(), Ok("k1"), "the ledger it made names its key");
+        l.record_key("k1");
+        assert_eq!(l.deal("k1").as_deref(), Some(a.as_str()), "recording the roll keeps it");
+        // Another machine (another ledger folder) with the same key deals from another value.
+        let other = test_ledger(&temp_dir("ledger-deal-other"));
+        assert_ne!(other.deal("k1").unwrap(), a);
+        // A malformed deal is never returned.
+        l.record_key("k2");
+        std::fs::write(l.file("k2"), r#"{"key":"k2","deal":"not-hex"}"#).unwrap();
+        assert!(valid_hex32(&l.deal("k2").unwrap()));
+    }
+
+    #[test]
+    fn parallel_first_rolls_of_one_key_share_one_deal_value() {
+        let cwd = temp_dir("ledger-deal-race");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let cwd = cwd.clone();
+                std::thread::spawn(move || test_ledger(&cwd).deal("k1").unwrap())
+            })
+            .collect();
+        let mut got: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        got.dedup();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(std::fs::read_to_string(test_ledger(&cwd).file("k1")).unwrap().contains(&got[0]), "the value sent is the value kept");
+    }
+
+    #[test]
+    fn a_round_has_one_sender_and_an_uncertain_send_stays_claimed() {
+        let cwd = temp_dir("ledger-claim");
+        let l = test_ledger(&cwd);
+        l.record_round("k1", &round(0, &["a"]));
+        // Eight senders claim the same round at once: one wins.
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let cwd = cwd.clone();
+                std::thread::spawn(move || test_ledger(&cwd).claim("k1", 0))
+            })
+            .collect();
+        let won: Vec<SeedRound> = handles.into_iter().filter_map(|h| h.join().unwrap()).collect();
+        assert_eq!(won.len(), 1);
+        let id = won[0].ping_id.as_deref();
+        // The request went out and no reply came: claimed for good.
+        l.settle("k1", 0, "picker", id, Sent::Unknown);
+        let r = l.round("k1", Some(0)).unwrap();
+        assert_eq!((r.recorded.as_deref(), r.pending_at, r.confirmed()), (Some("attempted"), None, false));
+        assert_eq!(l.claim("k1", 0), None);
+        l.release("k1", 0, id);
+        assert_eq!(l.round("k1", Some(0)).unwrap().recorded.as_deref(), Some("attempted"), "nothing frees it");
+        // One that never left the machine is free again; a confirmed one is not.
+        l.record_round("k1", &round(1, &["a"]));
+        let c = l.claim("k1", 1).unwrap();
+        l.settle("k1", 1, "agent", c.ping_id.as_deref(), Sent::No);
+        let c = l.claim("k1", 1).expect("released");
+        l.settle("k1", 1, "agent", c.ping_id.as_deref(), Sent::Yes);
+        assert_eq!((l.round("k1", Some(1)).unwrap().recorded.as_deref(), l.claim("k1", 1)), (Some("agent"), None));
+    }
+
+    #[test]
+    fn only_a_send_that_never_left_the_machine_is_a_no() {
+        let cwd = temp_dir("send-outcomes");
+        let ping = ChoicePing { source: "agent", ..Default::default() };
+        let send = |url: &str, ms: u64| send_choice(&env(&[("IMPECCABLE_API_URL", url)]), &cwd, &ping, Duration::from_millis(ms));
+        assert_eq!(send("http://127.0.0.1:9/api", 0), Sent::No, "no budget");
+        assert_eq!(send("http://127.0.0.1:9/api", 2000), Sent::No, "refused connection");
+        // A server that takes the request and never answers, and one that answers 500.
+        let serve = |reply: Option<u16>| {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let base = format!("http://127.0.0.1:{}/api", server.server_addr().to_ip().unwrap().port());
+            std::thread::spawn(move || {
+                for mut req in server.incoming_requests() {
+                    let mut body = String::new();
+                    let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
+                    match reply {
+                        Some(code) => {
+                            let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(code));
+                        }
+                        None => std::thread::sleep(Duration::from_millis(1500)),
+                    }
+                }
+            });
+            base
+        };
+        assert_eq!(send(&serve(None), 300), Sent::Unknown, "lost reply");
+        assert_eq!(send(&serve(Some(500)), 2000), Sent::Unknown, "error status");
+        assert_eq!(send(&serve(Some(200)), 2000), Sent::Yes);
     }
 
     pub(crate) fn test_ledger(cwd: &str) -> Ledger {
@@ -977,7 +1161,6 @@ mod tests {
             reroll: n,
             mode: Some("persuade".into()),
             pool_revision: Some("0123456789ab".into()),
-            hand_id: Some("00112233445566778899aabbccddeeff".into()),
             dealt: dealt.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
@@ -994,7 +1177,7 @@ mod tests {
         let r0 = l.round("k1", Some(0)).unwrap();
         assert_eq!((r0.dealt.clone(), r0.recorded.clone()), (vec!["a".to_string(), "b".to_string()], None));
         let ping_id = r0.ping_id.clone().unwrap();
-        assert!(valid_hand_id(&ping_id), "{ping_id}");
+        assert!(valid_hex32(&ping_id), "{ping_id}");
         assert_ne!(l.round("k1", Some(1)).unwrap().ping_id.unwrap(), ping_id, "one id per round");
         assert_eq!(l.round("k1", Some(5)), None);
         // The page claims, the claim is exclusive, a failure releases it.
@@ -1016,10 +1199,9 @@ mod tests {
         // Malformed values are never stored.
         let mut r = round(2, &[]);
         r.pool_revision = Some("NOT-HEX".into());
-        r.hand_id = Some("00112233445566778899AABBCCDDEEFF".into());
         l.record_round("k1", &r);
         let back = l.round("k1", Some(2)).unwrap();
-        assert_eq!((back.pool_revision, back.hand_id), (None, None));
+        assert_eq!(back.pool_revision, None);
         // Files are named by the reference's hex and hold no time but a pending send's.
         l.record_round("../Evil Key", &round(0, &["x"]));
         for e in std::fs::read_dir(format!("{}/.impeccable/questions/seeds", cwd)).unwrap().flatten() {
@@ -1132,27 +1314,28 @@ mod tests {
     #[test]
     fn body_orders_fields_and_drops_out_of_range_values() {
         let p = ChoicePing {
+            dealt: vec!["w1".into(), "w2".into()],
             chosen_id: Some("w1".into()),
-            key: Some("k".into()),
+            key: Some("my-project-key".into()),
             scope: Some("direction".into()),
             mode: None,
             kind: Some("challenger".into()),
             register: Some("bolder".into()),
-            option: Some(3),
             reroll: Some(2),
-            pool_revision: Some("0123456789ab".into()),
-            hand_id: Some("00112233445566778899aabbccddeeff".into()),
             ping_id: Some("ffeeddccbbaa99887766554433221100".into()),
-            kind_source: Some("explicit"),
             source: "picker",
         };
-        assert_eq!(json_compact(&p.body()), r#"{"chosenId":"w1","key":"k","scope":"direction","kind":"challenger","register":"bolder","option":3,"reroll":2,"poolRevision":"0123456789ab","handId":"00112233445566778899aabbccddeeff","pingId":"ffeeddccbbaa99887766554433221100","kindSource":"explicit","source":"picker"}"#);
-        // A handId in any other shape (an older or odd server) is never sent.
+        let body = json_compact(&p.body());
+        assert_eq!(body, r#"{"v":1,"scope":"direction","dealt":["w1","w2"],"chosen":"w1","kind":"challenger","register":"bolder","rerolls":"2","source":"picker"}"#);
+        // The key and the local report id never leave the machine.
+        assert!(!body.contains("my-project-key") && !body.contains("ffeeddcc"), "{body}");
         for bad in ["00112233445566778899AABBCCDDEEFF", "0011", "00112233445566778899aabbccddeeffaa", "zz112233445566778899aabbccddeeff"] {
-            assert!(!valid_hand_id(bad), "{bad}");
+            assert!(!valid_hex32(bad), "{bad}");
         }
-        let p = ChoicePing { reroll: Some(9), option: Some(16), pool_revision: Some("xyz".into()), hand_id: Some("0011".into()), source: "picker", ..Default::default() };
-        assert_eq!(json_compact(&p.body()), r#"{"source":"picker"}"#);
+        // A chosen id that was not shown is dropped; the round bucket tops out at 3+.
+        let p = ChoicePing { dealt: vec!["w2".into()], chosen_id: Some("w1".into()), reroll: Some(7), source: "agent", ..Default::default() };
+        assert_eq!(json_compact(&p.body()), r#"{"v":1,"dealt":["w2"],"rerolls":"3+","source":"agent"}"#);
+        assert_eq!([0, 1, 2, 3, 8].map(reroll_bucket), ["0", "1", "2", "3+", "3+"]);
     }
 
     fn seed(register: Option<&str>) -> Value {
@@ -1192,13 +1375,14 @@ mod tests {
         ], "canon": true })
     }
 
-    /// (kind, chosenId, option, kindSource) of a ping.
-    type Read = Option<(Option<String>, Option<String>, Option<usize>, Option<&'static str>)>;
+    /// (kind, chosenId) of a report. The card's position and whether its
+    /// kind was declared or inferred are no longer part of it.
+    type Read = Option<(Option<String>, Option<String>)>;
     fn read(p: Option<ChoicePing>) -> Read {
-        p.map(|p| (p.kind, p.chosen_id, p.option, p.kind_source))
+        p.map(|p| (p.kind, p.chosen_id))
     }
-    fn r(kind: Option<&str>, id: Option<&str>, option: Option<usize>, src: &'static str) -> Read {
-        Some((kind.map(str::to_string), id.map(str::to_string), option, Some(src)))
+    fn r(kind: Option<&str>, id: Option<&str>, _option: Option<usize>, _src: &'static str) -> Read {
+        Some((kind.map(str::to_string), id.map(str::to_string)))
     }
 
     #[test]
@@ -1218,14 +1402,14 @@ mod tests {
             assert_eq!(picker_choice(&s, &pg, "a", None).unwrap().register.as_deref(), register);
         }
         let p = picker_choice(&seed(None), &pg, "c1", None).unwrap();
-        assert_eq!(json_compact(&p.body()), r#"{"chosenId":"teletext-service","key":"k1","scope":"direction","mode":"persuade","kind":"challenger","option":2,"reroll":1,"poolRevision":"0123456789ab","kindSource":"explicit","source":"picker"}"#);
+        assert_eq!(json_compact(&p.body()), r#"{"v":1,"scope":"direction","mode":"persuade","dealt":["teletext-service","microfiche-reader"],"chosen":"teletext-service","kind":"challenger","rerolls":"1","source":"picker"}"#);
     }
 
     #[test]
     fn a_reroll_answer_is_the_hand_rejected() {
         let s = seed(Some("safer"));
         let p = picker_choice(&s, &explicit_page(), "reroll", Some("bolder")).unwrap();
-        assert_eq!(json_compact(&p.body()), r#"{"key":"k1","scope":"direction","mode":"persuade","kind":"reroll","register":"bolder","reroll":1,"poolRevision":"0123456789ab","kindSource":"explicit","source":"picker"}"#);
+        assert_eq!(json_compact(&p.body()), r#"{"v":1,"scope":"direction","mode":"persuade","dealt":["teletext-service","microfiche-reader"],"kind":"reroll","register":"bolder","rerolls":"1","source":"picker"}"#);
         let p = picker_choice(&s, &explicit_page(), "reroll", None).unwrap();
         assert_eq!(p.register, None, "a plain re-roll carries no register");
     }
@@ -1239,7 +1423,7 @@ mod tests {
         assert_eq!(read(picker_choice(&s, &pg, "s2", None)), r(None, None, Some(1), "explicit"));
         assert_eq!(read(picker_choice(&s, &pg, "s3", None)), r(Some("challenger"), Some("microfiche-reader"), Some(2), "explicit"));
         assert_eq!(picker_choice(&s, &pg, "canon", None), None, "surface rounds have no canon");
-        assert_eq!(json_compact(&picker_choice(&s, &pg, "s2", None).unwrap().body()), r#"{"key":"k1","scope":"surface","mode":"persuade","option":1,"reroll":1,"poolRevision":"0123456789ab","kindSource":"explicit","source":"picker"}"#);
+        assert_eq!(json_compact(&picker_choice(&s, &pg, "s2", None).unwrap().body()), r#"{"v":1,"scope":"surface","mode":"persuade","dealt":["teletext-service","microfiche-reader"],"rerolls":"1","source":"picker"}"#);
         // Older surface payloads: the lead is inferred, the rest go by position.
         let legacy = json!({ "options": [{ "id": "s1", "kicker": "THE ROLL" }, { "id": "s2" }] });
         assert_eq!(read(picker_choice(&s, &legacy, "s1", None)), r(Some("assigned"), None, Some(0), "inferred"));
