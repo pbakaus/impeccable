@@ -189,7 +189,7 @@ pub(crate) fn claude_root(io: &Io) -> Option<PathBuf> {
 
 /// Whether a harness Loop isn't offered for also reads `harness`'s rule file at `root`: opencode with no global
 /// AGENTS.md of its own falls back to `~/.claude/CLAUDE.md` (Greptile on #1882). Loop's line stays out of such a file,
-/// full or nothing (REN-3045); Claude Code still learns Loop from the MCP server's own instructions.
+/// full or nothing (REN-3045); Claude Code's session hook prints that one line instead (`agent_lines::for_session`).
 pub(crate) fn rule_read_by_unoffered(io: &Io, harness: &str, root: &std::path::Path) -> bool {
     if harness != "claude" || crate::loop_connect::offered("opencode") {
         return false;
@@ -201,14 +201,19 @@ pub(crate) fn rule_read_by_unoffered(io: &Io, harness: &str, root: &std::path::P
 }
 
 fn claude_user_hook_runs(io: &Io, root: &std::path::Path) -> bool {
-    use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
-    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
     if let Some(home) = io.home() {
         let opencode = io.env.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config")).join("opencode");
         let falls_back = opencode.is_dir() && !opencode.join("AGENTS.md").exists();
         if falls_back && same_dir(root, &home.join(".claude")) { return false; }
     }
+    claude_user_hook_wired(io, root)
+}
+
+/// Claude Code's user-level session hook is ours, its launcher is there, and hooks aren't switched off.
+pub(crate) fn claude_user_hook_wired(io: &Io, root: &std::path::Path) -> bool {
+    use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, manifest_is_wired};
+    if impeccable_hook::hook_lib::truthy(io.env.get("IMPECCABLE_HOOK_DISABLED").map(String::as_str)) { return false; }
     let settings = root.join("settings.json");
     let target = HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == ".claude").unwrap();
     manifest_is_wired(&settings.to_string_lossy(), &(target.manifest)()) && user_launcher_exists(&settings)
