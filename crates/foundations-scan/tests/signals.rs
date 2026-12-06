@@ -657,3 +657,12 @@ fn account_deletion_detects_self_serve_deletion_routes_and_ui() {
     let none = run_tree(&[("src/auth/login.ts", "export function login() { return true; }")]);
     assert_eq!(none.get("account-deletion"), Some(&State::Failing));
 }
+
+#[test]
+fn auth_library_passes_vetted_sdks_and_fails_hand_rolled_auth() {
+    let vetted = run_tree(&[("package.json", r#"{"dependencies":{"better-auth":"^1.0.0"}}"#)]);
+    assert_eq!(vetted.get("auth-library"), Some(&State::Checked));
+
+    let hand_rolled = run_tree(&[("package.json", r#"{"dependencies":{"bcryptjs":"^2.4.3","jose":"^5.0.0"}}"#)]);
+    assert_eq!(hand_rolled.get("auth-library"), Some(&State::Failing));
+}

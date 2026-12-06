@@ -278,3 +278,71 @@ pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Uses a vetted authentication library or managed auth SDK rather than hand-rolled auth.
+pub(crate) fn auth_library(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const JS_AUTH: &[&str] = &[
+        "next-auth",
+        "@auth/core",
+        "@auth/prisma-adapter",
+        "better-auth",
+        "@clerk/nextjs",
+        "@clerk/clerk-react",
+        "@clerk/express",
+        "lucia",
+        "passport",
+        "@nestjs/passport",
+        "express-jwt",
+        "@supabase/ssr",
+        "@supabase/supabase-js",
+        "@supabase/auth-helpers-nextjs",
+        "firebase",
+        "@auth0/nextjs-auth0",
+        "auth0",
+        "@kinde-oss/kinde-auth-nextjs",
+        "@workos-inc/authkit-nextjs",
+        "@shopify/hydrogen",
+        "@medusajs/js-sdk",
+        "@medusajs/framework",
+        "@saleor/auth-sdk",
+        "@medplum/react",
+        "sharetribe-flex-sdk",
+        "supertokens-node",
+        "openid-client",
+    ];
+    let has_vetted = JS_AUTH.iter().any(|d| p.any_dep(d))
+        || p.dep_prefix("@auth/")
+        || p.dep_prefix("@clerk/")
+        || p.dep_prefix("passport-")
+        || p.other_dep("pyproject.toml", "authlib")
+        || p.other_dep("pyproject.toml", "django-allauth")
+        || p.other_dep("pyproject.toml", "fastapi-users")
+        || (p.other_dep("pyproject.toml", "fastapi") && p.other_dep("pyproject.toml", "pyjwt"))
+        || p.other_dep("requirements.txt", "authlib")
+        || p.other_dep("requirements.txt", "django-allauth")
+        || p.other_dep("Gemfile", "devise")
+        || p.other_dep("Gemfile", "doorkeeper")
+        || p.other_dep("Gemfile", "omniauth")
+        || p.other_dep("Gemfile", "rodauth")
+        || p.other_dep("Gemfile", "spree")
+        || p.other_dep("Gemfile", "spree_core")
+        || p.other_dep("go.mod", "golang.org/x/oauth2")
+        || p.other_dep("go.mod", "github.com/golang-jwt/jwt/v5")
+        || p.other_dep("go.mod", "github.com/golang-jwt/jwt/v4")
+        || p.other_dep("go.mod", "github.com/markbates/goth")
+        || p.other_dep("pubspec.yaml", "firebase_auth")
+        || p.other_dep("pubspec.yaml", "firebase_ui_auth")
+        || p.other_dep("pubspec.yaml", "supabase_flutter")
+        || p.other_dep("composer.json", "laravel/sanctum")
+        || p.other_dep("composer.json", "laravel/passport")
+        || p.other_dep("composer.json", "laravel/breeze")
+        || p.other_dep("composer.json", "laravel/fortify");
+    Some(if has_vetted {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}
