@@ -39,6 +39,11 @@ export function hostFor(issuer) {
   if (issuer === STAGING) return 'style.impeccable.loop_live_staging';
   return 'style.impeccable.loop_live_dev';
 }
+/** Which Loop each host belongs to, as the panel names it. */
+const LOOPS = { 'style.impeccable.loop_live': 'production', 'style.impeccable.loop_live_staging': 'staging', 'style.impeccable.loop_live_dev': 'local' };
+/** How long a probed host has to say it isn't there: Chrome answers a missing or forbidden one at once. */
+const PROBE_MS = 300;
+const DESIGNER = ['none', 'asking', 'ready'];
 
 /**
  * The part of a screenshot (a `data:` PNG of the visible tab) under `rect`, in the CSS pixels of `viewport`:
@@ -66,8 +71,13 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
  * Serves the channel. `ready()`: whether Live is the person's now (live/worker.js `liveState` is 'ready'). `start(tabId)`:
  * puts Live into the tab as the panel's Live button does (live/worker.js), resolving to the document it went into.
  * Returns `accountChanged()`, which the account worker calls on every sign-in, sign-out and change of server.
+ *
+ * `onWhy(why)` hears why Live stays quiet, each time that changes, so the panel can say it (REN-3110): `{ loop: 'absent',
+ * found? }` (no Loop for this server; `found` names the Loop that is installed, asked only when `probe`, a build that
+ * can switch servers), `{ loop: 'forbidden' }` (Loop won't take this copy of the extension), `{ loop: 'closed' }` (it
+ * launched but never answered), `{ designer: 'none' | 'asking', origin }` (Loop's word for the page in front), or null.
  */
-export function serveLoop({ session, chosen, issuer, ready, start, now = () => Date.now(), crop = cropShot }) {
+export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
   if (!chrome.windows?.onFocusChanged || typeof chrome.runtime?.connectNative !== 'function') return null;
 
@@ -101,6 +111,10 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   let holding = null; // { ownerGen, windowId, until }: Loop resends holding with each heartbeat while it holds
   /** Keeps sent and not yet answered, by txId. */
   const keeps = new Map();
+  /** Why Live stays quiet, as `onWhy` was last told; and the Loop a probe found for a server, asked once per server. */
+  let why = null;
+  let probed = null; // { at, found }
+  const say = (next) => { if (JSON.stringify(next) === JSON.stringify(why)) return; why = next; try { onWhy(why); } catch { /* the listener's own */ } };
 
   const post = (message) => { try { conn?.port.postMessage(message); } catch { /* the channel went */ } };
   /** A message to the pill in exactly one document, under one ownership (its `ownerGen` always at the top). */
@@ -125,6 +139,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     conn = null;
     drawing = null;
     keeps.clear();
+    // Loop's word on the designer holds only while its channel does.
+    if (why?.designer) say(null);
     if (quiet) quietUntil = now() + quiet;
     try { was?.port.disconnect(); } catch { /* gone already */ }
   }
@@ -137,14 +153,55 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     const mine = { port, n: ++n, issuer: at, phase: 'hello', rev: 0, done: new Map() };
     conn = mine;
     port.onDisconnect.addListener(() => {
-      void chrome.runtime.lastError; // no Loop installed, or it went: read so Chrome doesn't log it
+      // Read so Chrome doesn't log it, and said: Chrome names a host that isn't installed, and one that won't take us.
+      const error = chrome.runtime.lastError?.message ?? '';
       if (conn !== mine) return;
       // A host that never welcomed us (not installed, or broken) isn't asked again for a while.
+      const before = mine.phase === 'hello' && !mine.heard;
       close(mine.phase === 'welcomed' ? 0 : ABSENT_MS);
+      if (!before) return;
+      if (/not found/i.test(error)) void absent(at);
+      else if (/forbidden/i.test(error)) say({ loop: 'forbidden' });
+      else say({ loop: 'closed' });
     });
-    port.onMessage.addListener((message) => { if (conn === mine) void heard(mine, message); });
-    setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
+    port.onMessage.addListener((message) => { if (conn === mine) { mine.heard = true; void heard(mine, message); } });
+    setTimeout(() => {
+      if (conn !== mine || mine.phase === 'welcomed') return;
+      const silent = mine.phase === 'hello' && !mine.heard;
+      close(ABSENT_MS);
+      if (silent) say({ loop: 'closed' });
+    }, HANDSHAKE_MS).unref?.();
     post({ type: 'hello', protoMin: PROTO, protoMax: PROTO });
+  }
+
+  /** No Loop for server `at`: said, with the Loop that is installed when this build may switch to its server. */
+  async function absent(at) {
+    if (probe && probed?.at !== at) probed = { at, found: await installed(hostFor(at)) };
+    if (conn || suspended || issuer() !== at) return;
+    const found = probe ? probed?.found : null;
+    say({ loop: 'absent', ...(found ? { found } : {}) });
+  }
+
+  /**
+   * The Loop installed for another server, if one is: each other host is opened and let go at once, with nothing said
+   * on it. Chrome answers a host that isn't there, or won't take us, without starting anything.
+   */
+  async function installed(ours) {
+    for (const host of Object.keys(LOOPS)) {
+      if (host === ours) continue;
+      const there = await new Promise((resolve) => {
+        let port;
+        try { port = chrome.runtime.connectNative(host); } catch { resolve(false); return; }
+        const timer = setTimeout(() => { try { port.disconnect(); } catch { /* gone */ } resolve(true); }, PROBE_MS);
+        port.onDisconnect.addListener(() => {
+          clearTimeout(timer);
+          const error = chrome.runtime.lastError?.message ?? '';
+          resolve(!/not found|forbidden/i.test(error));
+        });
+      });
+      if (there) return LOOPS[host];
+    }
+    return null;
   }
 
   const sendFocus = () => { if (conn?.phase === 'welcomed' && focus) post({ type: 'focus', windowBounds: focus.bounds }); };
@@ -169,7 +226,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
 
   async function heard(mine, m) {
     if (!m || typeof m !== 'object') return;
-    if (m.type === 'refuse') { close(REFUSED_MS); return; }
+    // Loop's account isn't this one, or Loop is older than this channel: said. Anything else is ours to fix, quietly.
+    if (m.type === 'refuse') { close(REFUSED_MS); if (m.reason === 'account' || m.reason === 'update') say({ loop: m.reason }); return; }
     // The handshake, in order: one challenge, our assertion, then the welcome. Anything out of order ends the channel.
     if (m.type === 'challenge') {
       if (mine.phase !== 'hello' || !str(m.nonce, 64) || !NONCE.test(m.nonce)) { close(REFUSED_MS); return; }
@@ -185,11 +243,18 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
     if (m.type === 'welcome') {
       if (mine.phase !== 'asserted' || m.proto !== PROTO) { close(REFUSED_MS); return; }
       mine.phase = 'welcomed';
+      if (why?.loop) say(null);
       sendFocus();
       sendState();
       return;
     }
     if (mine.phase !== 'welcomed') { close(REFUSED_MS); return; }
+    // Loop's word on the designer for the page in front: none registered, or one waiting for the person's Use on its line.
+    if (m.type === 'designer') {
+      if (!str(m.origin, 300) || !DESIGNER.includes(m.designer)) return;
+      say(m.designer === 'ready' ? null : { designer: m.designer, origin: m.origin });
+      return;
+    }
     if (m.type === 'own') {
       // Only for a snapshot this channel sent, of the tab that's focused now.
       if (!Number.isInteger(m.ownerGen) || !focus || !snap || snap.tabId !== focus.tabId || m.rev !== snap.rev) return;
@@ -502,6 +567,8 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
   function lose() {
     if (focus && conn?.phase === 'welcomed') post({ type: 'blur' });
     release(); focus = null; snap = null;
+    // Another Loop may be installed by the next look: probed again then, once.
+    probed = null;
   }
   chrome.windows.onFocusChanged.addListener((windowId) => {
     chromeFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
@@ -540,9 +607,11 @@ export function serveLoop({ session, chosen, issuer, ready, start, now = () => D
       focusGen++;
       close();
       snap = null;
+      probed = null;
+      say(null);
       let ended = false;
       return () => { if (ended) return; ended = true; suspended--; quietUntil = 0; recheck(); };
     },
-    state: () => ({ connected: conn?.phase === 'welcomed', owner, focus }),
+    state: () => ({ connected: conn?.phase === 'welcomed', owner, focus, why }),
   };
 }

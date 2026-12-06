@@ -265,6 +265,28 @@ async function startLive() {
   port.postMessage({ start: tab.id });
 }
 
+/**
+ * Why Live in Loop stays quiet on the person's local app, as the worker last heard it (account/live/loop.js `onWhy`):
+ * what's missing and the one thing to do. Nothing while Live isn't theirs, off their local app, or for another app's designer.
+ */
+let loopWhy = null;
+function loopNote(url = hereUrl) {
+  const why = loopWhy;
+  if (!why || !BUILD.account || account?.live !== 'ready' || !isLocalApp(url)) return null;
+  if (why.designer && why.origin !== siteOf(url)) return null;
+  const words = why.designer ? COPY.loopWhy[why.designer] : why.found ? COPY.loopWhy.found(why.found) : COPY.loopWhy[why.loop];
+  if (!words) return null;
+  const copy = words.code ? button('loop-why-copy', COPY.loopWhy.copy, 'sec sm', async () => {
+    try { await navigator.clipboard.writeText(words.code); } catch { return; }
+    copy.textContent = COPY.loopWhy.copied;
+    setTimeout(() => { copy.textContent = COPY.loopWhy.copy; }, 1600);
+  }) : null;
+  return el('div', { class: 'loop-why', role: 'status', 'data-why': why.designer ?? why.loop },
+    el('p', { text: words.line }),
+    words.code ? el('div', { class: 'loop-why-code' }, el('code', { text: words.code }), copy) : null,
+    words.act ? button('loop-why-settings', words.act, 'sec sm', () => { void Promise.resolve(chrome.tabs.create({ url: chrome.runtime.getURL('popup/settings.html') })).catch(() => undefined); }) : null);
+}
+
 /** The cog, and the account popover under it while open. */
 const cog = () => [
   el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'settings', title: COPY.account.title, 'aria-label': COPY.account.title, 'aria-haspopup': 'dialog', 'aria-expanded': pre.menu ? 'true' : 'false', 'aria-controls': pre.menu ? 'account-menu' : undefined, onclick: () => { if (pre.menu) closeMenu(); else openMenu(); } }, icon('cog')),
@@ -887,6 +909,7 @@ function home() {
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
   return [
     top(hereUrl, { tools: true }),
+    loopNote(),
     el('div', { class: 'middle' },
       el('div', { class: 'hero', 'data-slug': person.mine ? person.slug : undefined }, face(person, 112), el('span', { class: 'name', text: person.name }), el('p', { class: 'about', text: person.about || person.role })),
       cast()),
@@ -1638,7 +1661,8 @@ async function start() {
     if (PRE[stub]?.levels) { voice = { stop() { voice = null; pre.levels = null; render(); }, drop() {}, retype() {} }; voiceAt = PRE[stub].screen ?? 'home'; }
     view = STUBS[stub] ?? STUBS.idle;
     Object.assign(pre, { history: HISTORY }, PRE[stub] ?? PRE.home);
-    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com' };
+    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com', ...(PRE[stub]?.live ? { live: PRE[stub].live } : {}) };
+    loopWhy = PRE[stub]?.loopWhy ?? null;
     if (pre.personas?.length) choose(pre.pick);
     walker = picked();
     walkUrl = 'https://impeccable.reviews/app/tidy/outings/o-7f3a';
@@ -1669,6 +1693,8 @@ async function start() {
     };
     chrome.storage.session.onChanged.addListener((changes) => {
       if (changes.walker || changes.walkUrl) void knowWalk().then(render);
+      // Why Live stays quiet: the home says it, drawn again only there, as it holds the task box.
+      if (changes.loopWhy) { loopWhy = changes.loopWhy.newValue ?? null; if (screen() === 'home') render(); }
       // Signed in from the popup while the panel is open.
       if (changes.connected?.newValue === true) { connect(); void knowAccount().then(render); }
       if (!changes.view) return;
@@ -1693,8 +1719,9 @@ async function start() {
     // the page before: the Views lens draws it again once it has loaded.
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
-    const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
+    const [{ view: kept }, { connected: just } = {}, { loopWhy: why } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), Promise.resolve(chrome.storage.session.get('loopWhy')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
+    loopWhy = why ?? null;
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';
     // Asked again whenever the panel is looked at: a sign-in in the popup shows here.
