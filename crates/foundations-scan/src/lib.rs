@@ -258,6 +258,7 @@ pub struct FileFacts {
     package_renovate: bool,
     manifest_license: bool,
     manifest_linter: bool,
+    manifest_runtime_pin: bool,
     scripts: BTreeSet<String>,
     package_dependencies: BTreeSet<String>,
     icon_links: Vec<(String, String)>,
@@ -394,6 +395,18 @@ impl FileFacts {
                 facts.manifest_linter = value.get("eslintConfig").is_some()
                     || value.get("xo").is_some()
                     || value.get("biome").is_some();
+                facts.manifest_runtime_pin = value
+                    .get("engines")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty())
+                    || value
+                        .get("packageManager")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || value
+                        .get("volta")
+                        .and_then(Value::as_object)
+                        .is_some_and(|m| !m.is_empty());
                 facts.manifest_license = value
                     .get("license")
                     .and_then(Value::as_str)
@@ -415,9 +428,27 @@ impl FileFacts {
                 facts.manifest_linter = text.contains("[tool.ruff")
                     || text.contains("[tool.flake8")
                     || text.contains("[tool.pylint");
+                facts.manifest_runtime_pin = text.contains("requires-python");
             } else if n == "Cargo.toml" {
                 facts.manifest_linter = text.contains("[lints.clippy]")
                     || text.contains("[workspace.lints.clippy]");
+                facts.manifest_runtime_pin = text.contains("rust-version");
+            }
+        }
+        if path.matches('/').count() <= 2 {
+            if n == "go.mod" {
+                static GO_VER: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_runtime_pin =
+                    re(&GO_VER, r"(?m)^(?:go\s+\d+\.\d+|toolchain\s+go)").is_match(text);
+            } else if n == "pubspec.yaml" {
+                facts.manifest_runtime_pin =
+                    text.contains("environment:") && text.contains("sdk:");
+            } else if n == "Gemfile" {
+                static RB_VER: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_runtime_pin =
+                    re(&RB_VER, r#"(?m)^\s*ruby\s+["']"#).is_match(text);
+            } else if n == "composer.json" {
+                facts.manifest_runtime_pin = text.contains("\"php\"");
             }
         }
         if matches!(
@@ -969,6 +1000,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("license-present", checks::code::license_present(&p));
     put("tests-exist", checks::code::tests_exist(&p));
     put("linter-configured", checks::code::linter_configured(&p));
+    put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -986,6 +1018,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "license-present",
             "tests-exist",
             "linter-configured",
+            "runtime-version-pinned",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

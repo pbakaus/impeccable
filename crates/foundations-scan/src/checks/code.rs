@@ -173,3 +173,57 @@ pub(crate) fn linter_configured(p: &Project<'_>) -> Option<State> {
         State::Failing
     })
 }
+
+/// Runtime version pinned via dotfile or manifest constraint.
+pub(crate) fn runtime_version_pinned(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const PIN_FILES: &[&str] = &[
+        ".nvmrc",
+        ".node-version",
+        ".bun-version",
+        ".python-version",
+        ".ruby-version",
+        ".go-version",
+        ".tool-versions",
+        ".mise.toml",
+        "mise.toml",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        ".java-version",
+        ".sdkmanrc",
+        ".fvmrc",
+    ];
+    let file_found = p.files.iter().any(|f| {
+        f.matches('/').count() <= 1 && PIN_FILES.contains(&name(f))
+    });
+    if file_found {
+        return Some(State::Checked);
+    }
+    if !p.has_manifest {
+        return None;
+    }
+    let manifest_found = p
+        .files
+        .iter()
+        .filter(|f| {
+            f.matches('/').count() <= 2
+                && matches!(
+                    name(f),
+                    "package.json"
+                        | "pyproject.toml"
+                        | "Cargo.toml"
+                        | "go.mod"
+                        | "pubspec.yaml"
+                        | "Gemfile"
+                        | "composer.json"
+                )
+        })
+        .any(|f| p.fact(f).is_some_and(|facts| facts.manifest_runtime_pin));
+    Some(if manifest_found {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}

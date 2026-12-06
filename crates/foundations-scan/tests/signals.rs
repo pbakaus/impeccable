@@ -250,3 +250,18 @@ fn linter_configured_detects_configs_and_dependencies() {
     ]);
     assert_eq!(fail.get("linter-configured"), Some(&State::Failing));
 }
+
+#[test]
+fn runtime_version_pinned_checks_dotfiles_and_manifests() {
+    let nvmrc = run_tree(&[("package.json", r#"{"name":"a"}"#), (".nvmrc", "22\n")]);
+    assert_eq!(nvmrc.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let engines = run_tree(&[("package.json", r#"{"engines":{"node":">=20"}}"#)]);
+    assert_eq!(engines.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let gomod = run_tree(&[("go.mod", "module example.com/app\n\ngo 1.23\n")]);
+    assert_eq!(gomod.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let missing = run_tree(&[("package.json", r#"{"name":"a"}"#)]);
+    assert_eq!(missing.get("runtime-version-pinned"), Some(&State::Failing));
+}
