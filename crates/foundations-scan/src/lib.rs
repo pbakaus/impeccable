@@ -263,6 +263,8 @@ pub struct FileFacts {
     has_dark_mode: bool,
     has_html_tag: bool,
     has_html_lang: bool,
+    has_viewport_meta: bool,
+    viewport_disables_zoom: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -529,6 +531,34 @@ impl FileFacts {
                     r"(?is)<html\b[^>]*(\blang\s*=|\{\.\.\.|htmlattributes|data-htmlattr)",
                 )
                 .is_match(&evidence);
+            }
+            static VIEWPORT_META: OnceLock<Regex> = OnceLock::new();
+            static VIEWPORT_ZOOM_BAN: OnceLock<Regex> = OnceLock::new();
+            static NEXT_VIEWPORT_BAN: OnceLock<Regex> = OnceLock::new();
+            if let Some(m) = re(
+                &VIEWPORT_META,
+                r#"(?is)<meta\b[^>]*\bname\s*=\s*["']viewport["'][^>]*>|<meta\b[^>]*\bcontent\s*=\s*["'][^"']*width\s*=\s*device-width[^"']*["'][^>]*>"#,
+            )
+            .find(&evidence)
+            {
+                facts.has_viewport_meta = true;
+                if re(
+                    &VIEWPORT_ZOOM_BAN,
+                    r"(?i)(?:user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?(?:\D|$))",
+                )
+                .is_match(m.as_str())
+                {
+                    facts.viewport_disables_zoom = true;
+                }
+            }
+            if re(
+                &NEXT_VIEWPORT_BAN,
+                r"(?is)\bviewport\b[^;]{0,200}(?:maximumScale\s*:\s*1(?:\.0+)?(?:\D|$)|userScalable\s*:\s*false)",
+            )
+            .is_match(&evidence)
+            {
+                facts.has_viewport_meta = true;
+                facts.viewport_disables_zoom = true;
             }
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
@@ -1211,6 +1241,7 @@ pub fn scan(src: &dyn Source) -> Report {
     );
     put("preview-deployments", checks::ops::preview_deployments(&p));
     put("html-lang", checks::web::html_lang(&p));
+    put("viewport-meta", checks::web::viewport_meta(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1244,6 +1275,8 @@ pub fn scan(src: &dyn Source) -> Report {
             "actions-pinned-to-shas",
             "workflow-least-privilege",
             "no-client-exposed-secrets",
+            "html-lang",
+            "viewport-meta",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),

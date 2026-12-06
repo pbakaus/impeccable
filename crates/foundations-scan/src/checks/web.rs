@@ -151,3 +151,73 @@ pub(crate) fn html_lang(p: &Project<'_>) -> Option<State> {
     }
     saw_html.then_some(State::Checked)
 }
+
+/// Responsive viewport meta configured without disabling user pinch-zoom.
+pub(crate) fn viewport_meta(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let is_mobile_webview = |lower: &str| {
+        lower.contains("-ionic/")
+            || lower.contains("/ionic/")
+            || lower.contains("/cordova/")
+            || lower.contains("/capacitor/")
+    };
+    let mut candidates: Vec<&String> = html_entry_files(p)
+        .into_iter()
+        .filter(|f| !is_mobile_webview(&f.to_ascii_lowercase()))
+        .collect();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        if is_mobile_webview(&lower) {
+            continue;
+        }
+        let n = crate::name(&lower);
+        let e = ext(&lower);
+        if (n.contains("head") || n.contains("seo") || n.contains("meta"))
+            && matches!(e, "html" | "htm" | "erb" | "astro" | "tsx" | "jsx" | "ts" | "js" | "vue" | "svelte")
+            && !candidates.contains(&f)
+        {
+            candidates.push(f);
+        }
+    }
+    let next_app_router = p.any_dep("next")
+        && p.files.iter().any(|f| {
+            let l = f.to_ascii_lowercase();
+            (l.starts_with("app/") || l.starts_with("src/app/") || l.contains("/app/"))
+                && (l.ends_with("/layout.tsx") || l.ends_with("/layout.jsx"))
+                && !is_test_path(f)
+        });
+    let nuxt_app = p.files.iter().any(|f| crate::name(f).starts_with("nuxt.config."));
+    if candidates.is_empty() && !next_app_router && !nuxt_app {
+        return None;
+    }
+    let mut saw_viewport = next_app_router || nuxt_app;
+    let mut saw_html = false;
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.viewport_disables_zoom {
+            return Some(State::Failing);
+        }
+        if facts.has_viewport_meta {
+            saw_viewport = true;
+        }
+        if facts.has_html_tag {
+            saw_html = true;
+        }
+    }
+    if saw_viewport {
+        Some(State::Checked)
+    } else if saw_html {
+        Some(State::Failing)
+    } else {
+        None
+    }
+}

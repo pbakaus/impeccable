@@ -483,3 +483,30 @@ fn html_lang_requires_lang_on_root_html_elements() {
     let fail = run_tree(&[("index.html", "<!doctype html><html><head></head></html>")]);
     assert_eq!(fail.get("html-lang"), Some(&State::Failing));
 }
+
+#[test]
+fn viewport_meta_passes_responsive_and_fails_disabled_zoom() {
+    let pass = run_tree(&[(
+        "index.html",
+        "<html lang=\"en\"><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head></html>",
+    )]);
+    assert_eq!(pass.get("viewport-meta"), Some(&State::Checked));
+
+    let next_pass = run_tree(&[
+        ("package.json", r#"{"dependencies":{"next":"15.0.0"}}"#),
+        ("app/layout.tsx", "export default function L({children}:any){return <html lang=\"en\"><body>{children}</body></html>;}"),
+    ]);
+    assert_eq!(next_pass.get("viewport-meta"), Some(&State::Checked));
+
+    let zoom_ban = run_tree(&[(
+        "index.html",
+        "<html lang=\"en\"><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, user-scalable=no\"></head></html>",
+    )]);
+    assert_eq!(zoom_ban.get("viewport-meta"), Some(&State::Failing));
+
+    let next_ban = run_tree(&[
+        ("package.json", r#"{"dependencies":{"next":"15.0.0"}}"#),
+        ("app/layout.tsx", "export const viewport = { maximumScale: 1 }; export default function L({children}:any){return <html lang=\"en\"><body>{children}</body></html>;}"),
+    ]);
+    assert_eq!(next_ban.get("viewport-meta"), Some(&State::Failing));
+}
