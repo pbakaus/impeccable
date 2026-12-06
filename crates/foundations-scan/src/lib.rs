@@ -270,6 +270,7 @@ pub struct FileFacts {
     has_raw_custom_font: bool,
     generates_robots_txt: bool,
     has_canonical_url: bool,
+    has_structured_data: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -586,6 +587,8 @@ impl FileFacts {
             )
             .is_match(&evidence)
                 || (evidence.contains("astro-seo") && evidence.contains("canonical:"));
+            facts.has_structured_data = evidence.contains("application/ld+json")
+                || (evidence.contains("schema.org") && evidence.contains("@context"));
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1282,6 +1285,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("sitemap", checks::seo::sitemap(&p));
     put("robots-txt", checks::seo::robots_txt(&p));
     put("canonical-urls", checks::seo::canonical_urls(&p));
+    put("structured-data", checks::seo::structured_data(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1313,6 +1317,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "sitemap",
             "robots-txt",
             "canonical-urls",
+            "structured-data",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

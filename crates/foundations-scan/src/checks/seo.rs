@@ -167,3 +167,28 @@ pub(crate) fn canonical_urls(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Schema.org JSON-LD structured data emitted for public pages.
+pub(crate) fn structured_data(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.any_dep("schema-dts") {
+        return Some(State::Checked);
+    }
+    let candidates = seo_candidate_files(p);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_structured_data {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

@@ -600,3 +600,15 @@ fn canonical_urls_detects_link_tag_and_nextjs_alternates() {
     let none = run_tree(&[("app/layout.tsx", "export const metadata = { title: 'Hi' };")]);
     assert_eq!(none.get("canonical-urls"), Some(&State::Failing));
 }
+
+#[test]
+fn structured_data_detects_json_ld_and_schema_org_context() {
+    let jsonld = run_tree(&[(
+        "app/page.tsx",
+        "export default function P(){return <script type=\"application/ld+json\" dangerouslySetInnerHTML={{__html:'{}'}}/>;}",
+    )]);
+    assert_eq!(jsonld.get("structured-data"), Some(&State::Checked));
+
+    let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
+    assert_eq!(none.get("structured-data"), Some(&State::Failing));
+}
