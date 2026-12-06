@@ -741,3 +741,12 @@ fn structured_logging_detects_structured_loggers_across_ecosystems() {
     let none = run_tree(&[("src/main.ts", "console.log('started');")]);
     assert_eq!(none.get("structured-logging"), Some(&State::Failing));
 }
+
+#[test]
+fn order_emails_detects_transactional_order_templates_and_mailers() {
+    let tpl = run_tree(&[("src/emails/order-confirmation.tsx", "export default function E(){return <div/>;}")]);
+    assert_eq!(tpl.get("order-emails"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/emails/invite-member.tsx", "export default function E(){return <div/>;}")]);
+    assert_eq!(none.get("order-emails"), Some(&State::Failing));
+}

@@ -102,3 +102,35 @@ pub(crate) fn hosted_checkout(p: &Project<'_>) -> Option<State> {
     }
     has_provider.then_some(State::Checked)
 }
+
+/// Transactional order confirmation or receipt email templates/mailers present.
+pub(crate) fn order_emails(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.other_dep("Gemfile", "spree_emails") {
+        return Some(State::Checked);
+    }
+    let found = p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let l = f.to_ascii_lowercase();
+        let in_email_dir = l.contains("/emails/")
+            || l.contains("/email/")
+            || l.contains("/mailers/")
+            || l.contains("transaction-processes/");
+        let is_order_mail = l.contains("order_mailer")
+            || l.contains("order-mailer")
+            || l.contains("purchase-new-order")
+            || l.contains("booking-money-paid")
+            || (in_email_dir
+                && (l.contains("order") || l.contains("receipt") || l.contains("invoice"))
+                && matches!(
+                    ext(&l),
+                    "html" | "erb" | "tsx" | "jsx" | "mjml" | "hbs" | "rb" | "ts" | "js"
+                ));
+        is_order_mail
+    });
+    Some(if found { State::Checked } else { State::Failing })
+}
