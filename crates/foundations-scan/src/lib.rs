@@ -283,6 +283,8 @@ pub struct FileFacts {
     has_tax_handling: bool,
     has_img_tag: bool,
     img_missing_alt: bool,
+    has_form_input: bool,
+    unlabelled_form_input: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -634,6 +636,11 @@ impl FileFacts {
                 let (saw_img, missing_alt) = scan_img_alt(&evidence);
                 facts.has_img_tag = saw_img;
                 facts.img_missing_alt = missing_alt;
+                if ext(path) != "mdx" {
+                    let (saw_input, unlabelled) = scan_form_inputs(path, &evidence);
+                    facts.has_form_input = saw_input;
+                    facts.unlabelled_form_input = unlabelled;
+                }
             }
         }
         if !is_test_path(path)
@@ -1167,6 +1174,150 @@ fn scan_img_alt(text: &str) -> (bool, bool) {
     (saw_img, missing_alt)
 }
 
+/// Scans `<input ...>` and `<textarea ...>` tags for missing accessible labels.
+fn scan_form_inputs(path: &str, text: &str) -> (bool, bool) {
+    let lower_path = path.to_ascii_lowercase();
+    // Skip reusable low-level UI input primitive wrappers (labels are passed by callers).
+    let n = name(&lower_path);
+    if (lower_path.contains("/ui/") || lower_path.contains("/primitives/") || lower_path.contains("/components/input"))
+        && matches!(
+            n,
+            "input.tsx" | "input.jsx" | "input.js" | "textarea.tsx" | "textarea.jsx" | "textarea.js" | "index.tsx"
+        )
+        && text.contains("forwardRef")
+    {
+        return (false, false);
+    }
+    let file_has_label = text.contains("<label")
+        || text.contains("<Label")
+        || text.contains("<FormLabel")
+        || text.contains("<FormControl")
+        || text.contains("mat-label")
+        || text.contains("<mat-form-field")
+        || text.contains("label_tag")
+        || text.contains(".label ");
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut saw_input = false;
+    let mut unlabelled = false;
+    while i + 6 < len {
+        if bytes[i] == b'<' {
+            let tag_len = if bytes[i + 1..].starts_with(b"input")
+                && bytes.get(i + 6).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+            {
+                Some((6usize, false))
+            } else if bytes[i + 1..].starts_with(b"textarea")
+                && bytes.get(i + 9).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+            {
+                Some((9usize, false))
+            } else if bytes[i + 1..].starts_with(b"Input")
+                && bytes.get(i + 6).is_some_and(|b| b.is_ascii_whitespace())
+            {
+                Some((6usize, true))
+            } else if bytes[i + 1..].starts_with(b"Textarea")
+                && bytes.get(i + 9).is_some_and(|b| b.is_ascii_whitespace())
+            {
+                Some((9usize, true))
+            } else {
+                None
+            };
+            if let Some((offset, is_component)) = tag_len {
+                let start = i;
+                let mut j = i + offset;
+                let mut brace_depth = 0u32;
+                let mut quote: Option<u8> = None;
+                let mut closed = false;
+                while j < len && j - start < 2048 {
+                    let b = bytes[j];
+                    if let Some(q) = quote {
+                        if b == b'\\' {
+                            j += 2;
+                            continue;
+                        }
+                        if b == q {
+                            quote = None;
+                        }
+                    } else {
+                        match b {
+                            b'"' | b'\'' | b'`' => quote = Some(b),
+                            b'{' => brace_depth += 1,
+                            b'}' => brace_depth = brace_depth.saturating_sub(1),
+                            b'>' if brace_depth == 0 => {
+                                closed = true;
+                                j += 1;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    j += 1;
+                }
+                if closed {
+                    let tag = &text[start..j];
+                    let lower_tag = tag.to_ascii_lowercase();
+                    // Non-interactive inputs do not require labels
+                    let non_interactive = lower_tag.contains("type=\"hidden\"")
+                        || lower_tag.contains("type='hidden'")
+                        || lower_tag.contains("type=\"submit\"")
+                        || lower_tag.contains("type='submit'")
+                        || lower_tag.contains("type=\"button\"")
+                        || lower_tag.contains("type='button'")
+                        || lower_tag.contains("type=\"reset\"")
+                        || lower_tag.contains("type='reset'")
+                        || lower_tag.contains("type=\"image\"")
+                        || lower_tag.contains("type='image'")
+                        || lower_tag.contains("aria-hidden=\"true\"")
+                        || lower_tag.contains("aria-hidden={true}");
+                    if !non_interactive {
+                        saw_input = true;
+                        let has_direct_label = lower_tag.contains("aria-label")
+                            || lower_tag.contains("aria-labelledby")
+                            || lower_tag.contains("title=")
+                            || lower_tag.contains("label=")
+                            || lower_tag.contains("{...");
+                        // Check if wrapped directly inside `<label ...> ... </label>`
+                        let before_start = start.saturating_sub(400);
+                        let mut bs = before_start;
+                        while bs < start && !text.is_char_boundary(bs) {
+                            bs += 1;
+                        }
+                        let before = &text[bs..start];
+                        let wrapped_in_label = match (before.rfind("<label"), before.rfind("</label")) {
+                            (Some(o), Some(c)) => o > c,
+                            (Some(_), None) => true,
+                            _ => false,
+                        };
+                        let has_id = lower_tag.contains(" id=")
+                            || lower_tag.contains("\nid=")
+                            || lower_tag.contains("\tid=")
+                            || lower_tag.contains("[id]=")
+                            || lower_tag.contains(":id=");
+                        // Check if this input is paired with a label via id + file_has_label
+                        let id_labelled = has_id && file_has_label;
+                        // For custom <Input>/<Textarea> components, only flag when relying on placeholder with no label/FormLabel/id
+                        let is_unlabelled = if is_component {
+                            lower_tag.contains("placeholder")
+                                && !has_direct_label
+                                && !wrapped_in_label
+                                && !file_has_label
+                        } else {
+                            !has_direct_label && !wrapped_in_label && !id_labelled
+                        };
+                        if is_unlabelled {
+                            unlabelled = true;
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    (saw_input, unlabelled)
+}
+
 fn extract_icon_links(text: &str) -> Vec<(String, String)> {
     static LINK: OnceLock<Regex> = OnceLock::new();
     static REL: OnceLock<Regex> = OnceLock::new();
@@ -1487,6 +1638,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("order-emails", checks::commerce::order_emails(&p));
     put("tax-handling", checks::commerce::tax_handling(&p));
     put("image-alt-text", checks::web::image_alt_text(&p));
+    put("form-inputs-labelled", checks::web::form_inputs_labelled(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1542,6 +1694,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "viewport-meta",
             "hosted-checkout",
             "image-alt-text",
+            "form-inputs-labelled",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),

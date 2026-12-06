@@ -512,3 +512,51 @@ pub(crate) fn image_alt_text(p: &Project<'_>) -> Option<State> {
     }
     saw_img.then_some(State::Checked)
 }
+
+/// Interactive form `<input>` and `<textarea>` elements carry labels or ARIA labels.
+pub(crate) fn form_inputs_labelled(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let lower = f.to_ascii_lowercase();
+            if lower.starts_with("docs/")
+                || lower.contains("/docs/")
+                || lower.contains("/vendor/")
+                || lower.contains("/emails/")
+                || lower.contains("/mailers/")
+                || lower.contains("/email/")
+            {
+                return false;
+            }
+            matches!(
+                ext(&lower),
+                "html" | "htm" | "tsx" | "jsx" | "js" | "astro" | "vue" | "svelte" | "erb"
+            )
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut saw_input = false;
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.unlabelled_form_input {
+            return Some(State::Failing);
+        }
+        if facts.has_form_input {
+            saw_input = true;
+        }
+    }
+    saw_input.then_some(State::Checked)
+}

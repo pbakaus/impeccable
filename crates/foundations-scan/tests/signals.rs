@@ -780,3 +780,21 @@ fn image_alt_text_requires_alt_on_img_elements_and_handles_jsx_arrows() {
     let missing = run_tree(&[("src/Logo.tsx", "export function Logo(){return <img src=\"/logo.svg\" className=\"size-6\" />;}")]);
     assert_eq!(missing.get("image-alt-text"), Some(&State::Failing));
 }
+
+#[test]
+fn form_inputs_labelled_checks_label_aria_and_placeholder_only_inputs() {
+    let labelled = run_tree(&[(
+        "src/Form.tsx",
+        "export function F(){return <form><label htmlFor=\"email\">Email</label><input id=\"email\" type=\"email\" /></form>;}",
+    )]);
+    assert_eq!(labelled.get("form-inputs-labelled"), Some(&State::Checked));
+
+    let aria = run_tree(&[("index.html", "<input type=\"search\" aria-label=\"Search\" />")]);
+    assert_eq!(aria.get("form-inputs-labelled"), Some(&State::Checked));
+
+    let placeholder_only = run_tree(&[(
+        "src/Search.tsx",
+        "export function S(){return <input type=\"search\" placeholder=\"Search...\" />;}",
+    )]);
+    assert_eq!(placeholder_only.get("form-inputs-labelled"), Some(&State::Failing));
+}
