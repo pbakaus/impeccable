@@ -946,6 +946,7 @@ pub fn scan(src: &dyn Source) -> Report {
     r.giant_files = giant;
     put("codeowners", checks::code::codeowners(&p));
     put("license-present", checks::code::license_present(&p));
+    put("tests-exist", checks::code::tests_exist(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -961,6 +962,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "error-tracking",
             "codeowners",
             "license-present",
+            "tests-exist",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

@@ -214,3 +214,21 @@ fn license_present_checks_root_file_and_manifest_field() {
     let missing = run_tree(&[("package.json", r#"{"name":"x"}"#)]);
     assert_eq!(missing.get("license-present"), Some(&State::Failing));
 }
+
+#[test]
+fn tests_exist_detects_real_test_files_across_languages() {
+    let pass_ts = run_tree(&[
+        ("src/math.ts", "export const add = (a: number, b: number) => a + b;\n"),
+        ("src/math.test.ts", "test('add', () => {});\n"),
+    ]);
+    assert_eq!(pass_ts.get("tests-exist"), Some(&State::Checked));
+
+    let pass_go = run_tree(&[("pkg/sum.go", "package pkg\n"), ("pkg/sum_test.go", "package pkg\n")]);
+    assert_eq!(pass_go.get("tests-exist"), Some(&State::Checked));
+
+    let fail = run_tree(&[
+        ("package.json", r#"{"name":"app"}"#),
+        ("src/index.ts", "console.log('hi');\n"),
+    ]);
+    assert_eq!(fail.get("tests-exist"), Some(&State::Failing));
+}
