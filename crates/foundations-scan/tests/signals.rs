@@ -277,3 +277,21 @@ fn status_or_changelog_detects_changelog_history_and_routes() {
     let none = run_tree(&[("README.md", "# App\n")]);
     assert_eq!(none.get("status-or-changelog"), Some(&State::Failing));
 }
+
+#[test]
+fn lockfile_committed_checks_ecosystem_lockfiles() {
+    let pass = run_tree(&[
+        ("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+    ]);
+    assert_eq!(pass.get("lockfile-committed"), Some(&State::Checked));
+
+    let fail = run_tree(&[("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#)]);
+    assert_eq!(fail.get("lockfile-committed"), Some(&State::Failing));
+
+    let rust_lib = run_tree(&[
+        ("Cargo.toml", "[package]\nname = \"my-lib\"\nversion = \"0.1.0\"\n"),
+        ("src/lib.rs", "pub fn hi() {}\n"),
+    ]);
+    assert_eq!(rust_lib.get("lockfile-committed"), None);
+}

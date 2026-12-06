@@ -259,6 +259,7 @@ pub struct FileFacts {
     manifest_license: bool,
     manifest_linter: bool,
     manifest_runtime_pin: bool,
+    go_mod_has_require: bool,
     scripts: BTreeSet<String>,
     package_dependencies: BTreeSet<String>,
     icon_links: Vec<(String, String)>,
@@ -440,6 +441,7 @@ impl FileFacts {
                 static GO_VER: OnceLock<Regex> = OnceLock::new();
                 facts.manifest_runtime_pin =
                     re(&GO_VER, r"(?m)^(?:go\s+\d+\.\d+|toolchain\s+go)").is_match(text);
+                facts.go_mod_has_require = text.contains("require");
             } else if n == "pubspec.yaml" {
                 facts.manifest_runtime_pin =
                     text.contains("environment:") && text.contains("sdk:");
@@ -1002,6 +1004,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("linter-configured", checks::code::linter_configured(&p));
     put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
     put("status-or-changelog", checks::code::status_or_changelog(&p));
+    put("lockfile-committed", checks::security::lockfile_committed(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1021,6 +1024,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "linter-configured",
             "runtime-version-pinned",
             "status-or-changelog",
+            "lockfile-committed",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
