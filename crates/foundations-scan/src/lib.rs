@@ -729,10 +729,12 @@ impl FileFacts {
                 r#"(?i)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{)"#,
             )
             .is_match(&evidence);
-            let helmet_call = evidence.contains("helmet(")
-                && !evidence.contains("contentSecurityPolicy: false")
-                && !evidence.contains("contentSecurityPolicy:false");
-            let ext_manifest_csp = matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
+            let helmet_call = evidence.contains("helmet()")
+                || (evidence.contains("helmet(")
+                    && !evidence.contains("contentSecurityPolicy: false")
+                    && !evidence.contains("contentSecurityPolicy:false"));
+            let ext_manifest_csp = (matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
+                || path.to_ascii_lowercase().contains("manifest-parser"))
                 && evidence.contains("content_security_policy");
             let headers_file = n == "_headers"
                 && evidence.to_ascii_lowercase().contains("content-security-policy");

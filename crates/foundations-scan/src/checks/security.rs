@@ -253,6 +253,8 @@ pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
                 || n.contains("helmet")
                 || n.contains("csp")
                 || n.contains("bootstrap")
+                || n.contains("fileserver")
+                || f.to_ascii_lowercase().contains("manifest-parser")
                 || n == "main.ts"
                 || n == "server.ts"
                 || n == "server.js"
