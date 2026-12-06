@@ -383,6 +383,7 @@
   function onMove(e) {
     if (!e.isTrusted || !picking()) return;
     const el = ours(e) ? null : e.target;
+    S.point = [e.clientX, e.clientY];
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
   // While picking, the page never hears the press that picks: no link opens, no button runs.
@@ -711,9 +712,12 @@
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
-    // Point and speak (REN-2869): words with nothing picked take the element under the pointer, as a click would, and
-    // draw once, with the words.
-    if (cmd.kind === 'steer' && !S.el && S.hover && LP.mode === 'pick' && String(cmd.text ?? '').trim()) take(S.hover);
+    // Point and speak (REN-2869): words with nothing picked take the element under the pointer as they arrive (the page
+    // may have scrolled since the pointer last moved), as a click would, and draw once, with the words.
+    if (cmd.kind === 'steer' && !S.el && S.point && LP.mode === 'pick' && String(cmd.text ?? '').trim()) {
+      const under = document.elementFromPoint(...S.point);
+      if (pickable(under)) take(under);
+    }
     if (cmd.kind === 'steer' && LP.engine === 'instant') {
       if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
       LP.drewWith = 'instant';

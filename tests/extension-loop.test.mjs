@@ -652,6 +652,13 @@ describe('Live via Loop: the worker and the pill together', () => {
     await page.mouse.move(box.x + 10, box.y + 10);
     await tick(50);
     assert.equal(w.lastState().pick, undefined, 'pointing alone picks nothing');
+    // The page moves the hero out from under a still pointer (a scroll, a layout shift): words then take what is under
+    // the pointer as they arrive, here nothing pickable, never the element the pointer last moved over.
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = '400px'; });
+    await cmd('steer', { text: 'cooler' });
+    await tick(100);
+    assert.deepEqual([w.lastState().pick, await page.evaluate(() => window.__asks)], [undefined, []]);
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = ''; });
     await cmd('steer', { text: 'warmer' });
     await tick(300);
     assert.equal(w.toLoop.filter((m) => m.type === 'draw').length, draws, 'nothing goes to the designer to draw');
