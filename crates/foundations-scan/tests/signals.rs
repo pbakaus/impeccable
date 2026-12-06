@@ -44,3 +44,30 @@ fn error_tracking_reads_nested_manifests_and_non_web_apps() {
     ]);
     assert_eq!(fail_api.get("error-tracking"), Some(&State::Failing));
 }
+
+#[test]
+fn not_found_page_recognises_tanstack_angular_and_hugo_layouts() {
+    let tanstack = run_tree(&[
+        ("index.html", "<!doctype html><div id='root'></div>"),
+        (
+            "src/routes/__root.tsx",
+            "export const Route = createRootRoute({ notFoundComponent: () => <NotFound /> });\n",
+        ),
+    ]);
+    assert_eq!(tanstack.get("not-found-page"), Some(&State::Checked));
+
+    let angular = run_tree(&[
+        ("index.html", "<!doctype html><app-root></app-root>"),
+        (
+            "src/app/app.routes.ts",
+            "export const routes = [{ path: '**', component: NotFoundComponent }];\n",
+        ),
+    ]);
+    assert_eq!(angular.get("not-found-page"), Some(&State::Checked));
+
+    let missing = run_tree(&[
+        ("index.html", "<!doctype html><div id='root'></div>"),
+        ("src/App.tsx", "export const App = () => <main>Hi</main>;\n"),
+    ]);
+    assert_eq!(missing.get("not-found-page"), Some(&State::Failing));
+}

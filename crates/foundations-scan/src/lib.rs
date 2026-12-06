@@ -427,7 +427,7 @@ impl FileFacts {
         static CATCH_ALL: OnceLock<Regex> = OnceLock::new();
         facts.catch_all = re(
             &CATCH_ALL,
-            r#"path\s*[=:]\s*\{?\s*["'`](\*|/\*)["'`]|/:pathMatch\(\.\*\)\*|/:catchAll\(\.\*\)"#,
+            r#"path\s*[=:]\s*\{?\s*["'`](\*|/\*|\*\*)["'`]|/:pathMatch\(\.\*\)\*|/:catchAll\(\.\*\)|\bnotFoundComponent\s*[:=]"#,
         )
         .is_match(text);
         facts.social_preview = {
@@ -1834,7 +1834,7 @@ impl<'a> Project<'a> {
             root_boundary || self.any(|f| f.starts_with("app/routes/") && name(f).starts_with("$."))
         } else if self.dep("gatsby") {
             self.any(|f| page_404("src/pages/", f))
-        } else if self.hugo() {
+        } else if self.hugo() || self.any(|f| f.starts_with("layouts/")) {
             self.any(|f| {
                 f == "layouts/404.html"
                     || (f.starts_with("themes/") && f.ends_with("/layouts/404.html"))
