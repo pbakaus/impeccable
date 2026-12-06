@@ -119,7 +119,7 @@ pub(crate) fn linter_configured(p: &Project<'_>) -> Option<State> {
                     | "tslint.json"
             )
     });
-    if config_found {
+    if config_found || p.dep_prefix("@stylistic/") {
         return Some(State::Checked);
     }
     let dep_found = [
@@ -206,7 +206,7 @@ pub(crate) fn formatter_configured(p: &Project<'_>) -> Option<State> {
                     | ".ruff.toml"
             )
     });
-    if config_found {
+    if config_found || p.dep_prefix("@stylistic/") {
         return Some(State::Checked);
     }
     let fact_found = p
