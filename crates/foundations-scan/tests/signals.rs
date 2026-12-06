@@ -765,3 +765,18 @@ fn tax_handling_detects_tax_providers_and_uncommented_automatic_tax() {
     )]);
     assert_eq!(commented.get("tax-handling"), Some(&State::Failing));
 }
+
+#[test]
+fn image_alt_text_requires_alt_on_img_elements_and_handles_jsx_arrows() {
+    let pass = run_tree(&[(
+        "src/Hero.tsx",
+        "export function Hero(){return <img src=\"/hero.png\" onLoad={() => console.log(1)} alt=\"Hero\" />;}",
+    )]);
+    assert_eq!(pass.get("image-alt-text"), Some(&State::Checked));
+
+    let decorative = run_tree(&[("index.html", "<img src=\"/bg.png\" alt=\"\" />")]);
+    assert_eq!(decorative.get("image-alt-text"), Some(&State::Checked));
+
+    let missing = run_tree(&[("src/Logo.tsx", "export function Logo(){return <img src=\"/logo.svg\" className=\"size-6\" />;}")]);
+    assert_eq!(missing.get("image-alt-text"), Some(&State::Failing));
+}

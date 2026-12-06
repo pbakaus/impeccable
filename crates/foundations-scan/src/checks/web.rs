@@ -464,3 +464,51 @@ pub(crate) fn font_loading(p: &Project<'_>) -> Option<State> {
     }
     saw_raw_font.then_some(State::Failing)
 }
+
+/// Every UI `<img>` element provides an `alt` attribute (empty `alt=""` for decorative images).
+pub(crate) fn image_alt_text(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let lower = f.to_ascii_lowercase();
+            if lower.starts_with("docs/")
+                || lower.contains("/docs/")
+                || lower.contains("/emails/")
+                || lower.contains("/mailers/")
+                || lower.contains("/email/")
+                || lower.contains("transaction-processes/")
+            {
+                return false;
+            }
+            matches!(
+                ext(&lower),
+                "html" | "htm" | "tsx" | "jsx" | "js" | "astro" | "vue" | "svelte" | "erb" | "mdx"
+            )
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut saw_img = false;
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.img_missing_alt {
+            return Some(State::Failing);
+        }
+        if facts.has_img_tag {
+            saw_img = true;
+        }
+    }
+    saw_img.then_some(State::Checked)
+}

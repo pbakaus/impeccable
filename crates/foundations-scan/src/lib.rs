@@ -281,6 +281,8 @@ pub struct FileFacts {
     has_health_endpoint: bool,
     has_structured_logging: bool,
     has_tax_handling: bool,
+    has_img_tag: bool,
+    img_missing_alt: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -625,6 +627,14 @@ impl FileFacts {
                 r#"(?is)<input\b[^>]*\b(?:autocomplete\s*=\s*["']cc-(?:number|csc)["']|name\s*=\s*["'](?:card_?number|credit_?card_?number|cc_?number|card_?cvv|card_?cvc)["'])"#,
             )
             .is_match(&evidence);
+            if matches!(
+                ext(path),
+                "html" | "htm" | "tsx" | "jsx" | "js" | "astro" | "vue" | "svelte" | "erb" | "mdx"
+            ) {
+                let (saw_img, missing_alt) = scan_img_alt(&evidence);
+                facts.has_img_tag = saw_img;
+                facts.img_missing_alt = missing_alt;
+            }
         }
         if !is_test_path(path)
             && !is_minified(path)
@@ -1079,6 +1089,84 @@ fn whole_candidate(path: &str) -> bool {
         )
 }
 
+/// Scans `<img ...>` (and `<Image ...>`) tags with JSX brace/quote tracking so
+/// arrow functions like `onLoad={() => ...}` don't prematurely terminate a tag.
+fn scan_img_alt(text: &str) -> (bool, bool) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut saw_img = false;
+    let mut missing_alt = false;
+    while i + 5 < len {
+        if bytes[i] == b'<' {
+            let is_lower_img = bytes[i + 1..].starts_with(b"img")
+                && bytes.get(i + 4).is_some_and(|b| b.is_ascii_whitespace());
+            let is_upper_img = (bytes[i + 1..].starts_with(b"Image")
+                && bytes.get(i + 6).is_some_and(|b| b.is_ascii_whitespace()))
+                || (bytes[i + 1..].starts_with(b"Picture")
+                    && bytes.get(i + 8).is_some_and(|b| b.is_ascii_whitespace()));
+            if is_lower_img || is_upper_img {
+                let start = i;
+                let mut j = i + if is_lower_img { 4 } else { 6 };
+                let mut brace_depth = 0u32;
+                let mut quote: Option<u8> = None;
+                let mut closed = false;
+                while j < len && j - start < 2048 {
+                    let b = bytes[j];
+                    if let Some(q) = quote {
+                        if b == b'\\' {
+                            j += 2;
+                            continue;
+                        }
+                        if b == q {
+                            quote = None;
+                        }
+                    } else {
+                        match b {
+                            b'"' | b'\'' | b'`' => quote = Some(b),
+                            b'{' => brace_depth += 1,
+                            b'}' => brace_depth = brace_depth.saturating_sub(1),
+                            b'>' if brace_depth == 0 => {
+                                closed = true;
+                                j += 1;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    j += 1;
+                }
+                if closed {
+                    let tag = &text[start..j];
+                    // Ignore TypeScript generic / type assertions like `<ImageProps>` or template prose without `src` or `{...`
+                    let lower_tag = tag.to_ascii_lowercase();
+                    if lower_tag.contains("src") || lower_tag.contains("data=") || lower_tag.contains("{...") {
+                        saw_img = true;
+                        let has_alt = lower_tag.contains("alt=")
+                            || lower_tag.contains("alt =")
+                            || lower_tag.contains("[alt]")
+                            || lower_tag.contains(":alt")
+                            || lower_tag.contains("alt:")
+                            || lower_tag.contains("{...")
+                            || lower_tag.contains("aria-hidden=\"true\"")
+                            || lower_tag.contains("aria-hidden='true'")
+                            || lower_tag.contains("aria-hidden={true}")
+                            || lower_tag.contains("role=\"presentation\"")
+                            || lower_tag.contains("role=\"none\"");
+                        if !has_alt && is_lower_img {
+                            missing_alt = true;
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    (saw_img, missing_alt)
+}
+
 fn extract_icon_links(text: &str) -> Vec<(String, String)> {
     static LINK: OnceLock<Regex> = OnceLock::new();
     static REL: OnceLock<Regex> = OnceLock::new();
@@ -1398,6 +1486,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("structured-logging", checks::ops::structured_logging(&p));
     put("order-emails", checks::commerce::order_emails(&p));
     put("tax-handling", checks::commerce::tax_handling(&p));
+    put("image-alt-text", checks::web::image_alt_text(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1452,6 +1541,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "html-lang",
             "viewport-meta",
             "hosted-checkout",
+            "image-alt-text",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),
