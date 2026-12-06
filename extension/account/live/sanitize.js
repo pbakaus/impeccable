@@ -63,18 +63,18 @@
           // Nothing that runs passes, whoever wrote it: before any ownership below can let a value through. The one data:
           // URL that passes is a raster image the element already had on that tag (an inline icon), which can't run.
           else if (own && (isJsUrl(attr.value) || (/^data:/i.test(attr.value.replace(/[\u0000- ]/g, ''))
-            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${local}=${attr.value}`))))) child.removeAttributeNode(attr);
+            && !(RASTER.test(attr.value) && own.attrs.has(`${tag} ${name}=${attr.value}`))))) child.removeAttributeNode(attr);
           // The preview points every link at itself. The source keeps a fragment, or an href the element already had on
           // that tag (its real links, its SVG image or use): a new link target or load was never shown.
           else if (local === 'href') {
-            const v = attr.value.trim();
-            if (own) { if (!FRAGMENT.test(v) && !own.attrs.has(`${tag} href=${attr.value}`)) child.removeAttributeNode(attr); }
+            const v = attr.value.replace(/^[\u0000- ]+|[\u0000- ]+$/g, '');
+            if (own) { if (!FRAGMENT.test(v) && !own.attrs.has(`${tag} ${name}=${attr.value}`)) child.removeAttributeNode(attr); }
             else if (!FRAGMENT.test(v)) child.setAttributeNS(attr.namespaceURI, attr.name, '#');
           }
           else if (own && local === 'autofocus') continue;
           // A load or a target the element already had on the same tag (its image, its form's action, the form a control
           // belongs to) is the person's; a new one isn't.
-          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${local}=${attr.value}`)) child.removeAttributeNode(attr); }
+          else if (DROP_ATTRS.has(local)) { if (!own?.attrs.has(`${tag} ${name}=${attr.value}`)) child.removeAttributeNode(attr); }
           else if (isJsUrl(attr.value)) child.removeAttributeNode(attr);
           // Test both the raw text and the parsed form, so escapes (\75rl) cannot hide url(.
           else if (local === 'style' && (attr.value.includes('\\') || badCss(attr.value, allow) || badCss(child.style?.cssText ?? '', allow))) child.removeAttributeNode(attr);
@@ -112,8 +112,10 @@
 
   function splitSelectors(text) {
     const out = [];
-    let depth = 0, quote = '', cur = '';
+    let depth = 0, quote = '', cur = '', escape = false;
     for (const ch of text) {
+      if (escape) { escape = false; cur += ch; continue; }
+      if (ch === '\\') { escape = true; cur += ch; continue; }
       if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
       if (ch === '"' || ch === "'") quote = ch;
       else if (ch === '(' || ch === '[') depth++;
@@ -125,7 +127,24 @@
     return out;
   }
 
-  const ROOTED = /^\.v-root(?![\w-])/;
+  const ROOTED = /^\.v-root(?=$|[\s.#:[>~+])/;
+
+  // Rooted, and not reaching the root's siblings (`.v-root ~ main`, `.v-root + main`): the preview's @scope held such a
+  // rule inside the variant, but in the source it would style the page around it.
+  function within(sel) {
+    if (!ROOTED.test(sel)) return false;
+    let depth = 0, quote = '', i = 0;
+    for (; i < sel.length; i++) {
+      const ch = sel[i];
+      if (ch === '\\') { i++; continue; }
+      if (quote) { if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth--;
+      else if (!depth && /[\s>~+]/.test(ch)) break;
+    }
+    return !/^\s*[~+]/.test(sel.slice(i));
+  }
 
   // @keyframes can't live inside @scope, so they are hoisted under the variant's own name: a variant's `fade` must not
   // replace the page's `fade` everywhere else.
@@ -201,7 +220,7 @@
       const tag = el.localName.toLowerCase();
       for (const a of el.attributes) {
         const local = a.localName.toLowerCase();
-        if (DROP_ATTRS.has(local) || local === 'href') attrs.add(`${tag} ${local}=${a.value}`);
+        if (DROP_ATTRS.has(local) || local === 'href') attrs.add(`${tag} ${a.name.toLowerCase()}=${a.value}`);
       }
     }
     return { tags, attrs };
@@ -214,7 +233,7 @@
       if (rule instanceof CSSStyleRule) {
         // As in the preview, only selectors rooted at the variant (.v-root, which its html carries) pass: a rule for
         // `body` was never shown. Selectors stay as written, unscoped.
-        const sels = splitSelectors(rule.selectorText).filter((s) => ROOTED.test(s));
+        const sels = splitSelectors(rule.selectorText).filter(within);
         if (!sels.length || escaped(rule.style)) continue;
         if (pinned(rule.style)) rule.style.removeProperty('position');
         // As in the preview, nested rules are dropped: the agent gets what was shown.
