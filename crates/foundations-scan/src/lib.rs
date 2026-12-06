@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod checks;
 mod listing;
 pub use listing::{scan_listing, ListingOptions, ListingScan, Outcome};
 
@@ -929,6 +930,7 @@ pub fn scan(src: &dyn Source) -> Report {
     let (giant, giant_state) = p.giant_files();
     put("no-giant-files", giant_state);
     r.giant_files = giant;
+    put("codeowners", checks::code::codeowners(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -942,6 +944,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "social-previews",
             "legal-pages",
             "error-tracking",
+            "codeowners",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

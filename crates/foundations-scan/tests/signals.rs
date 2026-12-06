@@ -193,3 +193,12 @@ fn readme_runs_handles_docker_nested_scripts_and_colon_script_names() {
     ]);
     assert_eq!(broken.get("readme-runs"), Some(&State::Failing));
 }
+
+#[test]
+fn codeowners_passes_when_present_in_standard_locations() {
+    let pass = run_tree(&[(".github/CODEOWNERS", "* @org/maintainers\n")]);
+    assert_eq!(pass.get("codeowners"), Some(&State::Checked));
+
+    let fail = run_tree(&[("README.md", "# App\n")]);
+    assert_eq!(fail.get("codeowners"), Some(&State::Failing));
+}
