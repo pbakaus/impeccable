@@ -252,6 +252,8 @@ pub struct FileFacts {
     ci_trigger: bool,
     ci_unknown: bool,
     ci_linter: bool,
+    ci_formatter: bool,
+    manifest_formatter: bool,
     deps: BTreeSet<String>,
     package_valid: bool,
     package_library: bool,
@@ -396,6 +398,24 @@ impl FileFacts {
                 facts.manifest_linter = value.get("eslintConfig").is_some()
                     || value.get("xo").is_some()
                     || value.get("biome").is_some();
+                let root_dev_fmt = path == "package.json"
+                    && value
+                        .get("devDependencies")
+                        .and_then(Value::as_object)
+                        .is_some_and(|d| {
+                            [
+                                "prettier",
+                                "@biomejs/biome",
+                                "oxfmt",
+                                "dprint",
+                                "@antfu/eslint-config",
+                            ]
+                            .iter()
+                            .any(|k| d.contains_key(*k))
+                        });
+                facts.manifest_formatter = value.get("prettier").is_some()
+                    || value.get("biome").is_some()
+                    || root_dev_fmt;
                 facts.manifest_runtime_pin = value
                     .get("engines")
                     .and_then(Value::as_object)
@@ -429,12 +449,24 @@ impl FileFacts {
                 facts.manifest_linter = text.contains("[tool.ruff")
                     || text.contains("[tool.flake8")
                     || text.contains("[tool.pylint");
+                facts.manifest_formatter = text.contains("[tool.black")
+                    || text.contains("[tool.ruff")
+                    || text.contains("black");
                 facts.manifest_runtime_pin = text.contains("requires-python");
             } else if n == "Cargo.toml" {
                 facts.manifest_linter = text.contains("[lints.clippy]")
                     || text.contains("[workspace.lints.clippy]");
                 facts.manifest_runtime_pin = text.contains("rust-version");
             }
+        }
+        if n == ".editorconfig" {
+            facts.manifest_formatter =
+                text.contains("indent_style") || text.contains("indent_size");
+        }
+        if matches!(n, ".golangci.yml" | ".golangci.yaml" | ".golangci.toml") {
+            facts.manifest_formatter = text.contains("gofmt")
+                || text.contains("gofumpt")
+                || text.contains("goimports");
         }
         if path.matches('/').count() <= 2 {
             if n == "go.mod" {
@@ -703,6 +735,12 @@ impl FileFacts {
             facts.ci_linter = re(
                 &CI_LINT,
                 r"\b(cargo\s+clippy|golangci-lint|ruff\s+check|flake8|pylint|rubocop|eslint|oxlint|biome\s+(check|lint)|stylelint)\b",
+            )
+            .is_match(&commands);
+            static CI_FMT: OnceLock<Regex> = OnceLock::new();
+            facts.ci_formatter = re(
+                &CI_FMT,
+                r"\b(cargo\s+fmt|rustfmt|gofmt|gofumpt|prettier|biome\s+(format|check)|oxfmt|ruff\s+format|black\b|dart\s+format)\b",
             )
             .is_match(&commands);
         }
@@ -1002,6 +1040,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("license-present", checks::code::license_present(&p));
     put("tests-exist", checks::code::tests_exist(&p));
     put("linter-configured", checks::code::linter_configured(&p));
+    put("formatter-configured", checks::code::formatter_configured(&p));
     put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
     put("status-or-changelog", checks::code::status_or_changelog(&p));
     put("lockfile-committed", checks::security::lockfile_committed(&p));
@@ -1022,6 +1061,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "license-present",
             "tests-exist",
             "linter-configured",
+            "formatter-configured",
             "runtime-version-pinned",
             "status-or-changelog",
             "lockfile-committed",

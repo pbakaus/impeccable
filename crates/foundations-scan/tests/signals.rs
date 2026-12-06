@@ -295,3 +295,21 @@ fn lockfile_committed_checks_ecosystem_lockfiles() {
     ]);
     assert_eq!(rust_lib.get("lockfile-committed"), None);
 }
+
+#[test]
+fn formatter_configured_detects_formatters_and_rejects_unformatted_repos() {
+    let prettier = run_tree(&[("package.json", r#"{"name":"a"}"#), (".prettierrc", "{}\n")]);
+    assert_eq!(prettier.get("formatter-configured"), Some(&State::Checked));
+
+    let editorconfig = run_tree(&[
+        ("src/index.ts", "export const x = 1;\n"),
+        (".editorconfig", "[*]\nindent_style = space\nindent_size = 2\n"),
+    ]);
+    assert_eq!(editorconfig.get("formatter-configured"), Some(&State::Checked));
+
+    let none = run_tree(&[
+        ("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(none.get("formatter-configured"), Some(&State::Failing));
+}

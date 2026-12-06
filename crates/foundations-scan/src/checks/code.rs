@@ -174,6 +174,78 @@ pub(crate) fn linter_configured(p: &Project<'_>) -> Option<State> {
     })
 }
 
+/// Automated code formatter configuration across major ecosystems.
+pub(crate) fn formatter_configured(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let config_found = p.files.iter().any(|f| {
+        if f.matches('/').count() > 3 || crate::is_test_path(f) {
+            return false;
+        }
+        let n = name(f).to_ascii_lowercase();
+        n == ".prettierrc"
+            || n.starts_with(".prettierrc.")
+            || n.starts_with("prettier.config.")
+            || matches!(
+                n.as_str(),
+                ".prettierignore"
+                    | "biome.json"
+                    | "biome.jsonc"
+                    | ".oxfmtrc.json"
+                    | "oxfmt.json"
+                    | "dprint.json"
+                    | "rustfmt.toml"
+                    | ".rustfmt.toml"
+                    | ".rubocop.yml"
+                    | ".rubocop.yaml"
+                    | "pint.json"
+                    | ".php-cs-fixer.php"
+                    | ".php-cs-fixer.dist.php"
+                    | "ruff.toml"
+                    | ".ruff.toml"
+            )
+    });
+    if config_found {
+        return Some(State::Checked);
+    }
+    let fact_found = p
+        .files
+        .iter()
+        .filter(|f| {
+            f.matches('/').count() <= 2
+                && matches!(
+                    name(f),
+                    "package.json"
+                        | "pyproject.toml"
+                        | ".editorconfig"
+                        | ".golangci.yml"
+                        | ".golangci.yaml"
+                        | ".golangci.toml"
+                )
+        })
+        .any(|f| p.fact(f).is_some_and(|facts| facts.manifest_formatter));
+    if fact_found {
+        return Some(State::Checked);
+    }
+    let ci_found = p
+        .files
+        .iter()
+        .filter(|f| {
+            (f.starts_with(".github/workflows/") && matches!(crate::ext(f), "yml" | "yaml"))
+                || matches!(
+                    f.as_str(),
+                    ".gitlab-ci.yml" | ".circleci/config.yml" | "bitbucket-pipelines.yml"
+                )
+        })
+        .any(|f| p.fact(f).is_some_and(|facts| facts.ci_formatter));
+    Some(if ci_found {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}
+
 /// Runtime version pinned via dotfile or manifest constraint.
 pub(crate) fn runtime_version_pinned(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
