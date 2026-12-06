@@ -804,3 +804,15 @@ fn form_inputs_labelled_checks_label_aria_and_placeholder_only_inputs() {
     )]);
     assert_eq!(placeholder_only.get("form-inputs-labelled"), Some(&State::Failing));
 }
+
+#[test]
+fn openapi_spec_detects_static_specs_and_swagger_generators() {
+    let swagger = run_tree(&[("package.json", r#"{"dependencies":{"@nestjs/swagger":"^7.0.0"}}"#)]);
+    assert_eq!(swagger.get("openapi-spec"), Some(&State::Checked));
+
+    let none = run_tree(&[
+        ("package.json", r#"{"dependencies":{"express":"^4.19.0"}}"#),
+        ("src/server.ts", "app.get('/users', handler);"),
+    ]);
+    assert_eq!(none.get("openapi-spec"), Some(&State::Failing));
+}

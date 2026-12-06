@@ -1641,6 +1641,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("tax-handling", checks::commerce::tax_handling(&p));
     put("image-alt-text", checks::web::image_alt_text(&p));
     put("form-inputs-labelled", checks::web::form_inputs_labelled(&p));
+    put("openapi-spec", checks::ops::openapi_spec(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1684,6 +1685,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "structured-logging",
             "order-emails",
             "tax-handling",
+            "openapi-spec",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

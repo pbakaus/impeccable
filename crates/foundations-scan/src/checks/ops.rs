@@ -339,3 +339,44 @@ pub(crate) fn structured_logging(p: &Project<'_>) -> Option<State> {
     }
     has_backend_server(p).then_some(State::Failing)
 }
+
+/// API exposes an OpenAPI / Swagger specification via static file or framework generator.
+pub(crate) fn openapi_spec(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const DEPS: &[&str] = &[
+        "@nestjs/swagger",
+        "swagger-ui-express",
+        "swagger-jsdoc",
+        "@asteasolutions/zod-to-openapi",
+        "@fastify/swagger",
+        "@hono/zod-openapi",
+        "tsoa",
+        "openapi-typescript",
+    ];
+    let has_dep = DEPS.iter().any(|d| p.any_dep(d))
+        || p.other_dep("pyproject.toml", "fastapi")
+        || p.other_dep("requirements.txt", "fastapi")
+        || p.other_dep("pyproject.toml", "drf-spectacular")
+        || p.other_dep("Gemfile", "rswag")
+        || p.other_dep("Cargo.toml", "utoipa")
+        || p.other_dep("go.mod", "github.com/swaggo/swag");
+    if has_dep {
+        return Some(State::Checked);
+    }
+    let has_file = p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let n = name(f).to_ascii_lowercase();
+        matches!(
+            n.as_str(),
+            "openapi.yaml" | "openapi.yml" | "openapi.json" | "swagger.yaml" | "swagger.yml" | "swagger.json"
+        )
+    });
+    if has_file {
+        return Some(State::Checked);
+    }
+    has_backend_server(p).then_some(State::Failing)
+}
