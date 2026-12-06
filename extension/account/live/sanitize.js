@@ -110,40 +110,46 @@
     return doc.importNode(parsed, true);
   }
 
-  function splitSelectors(text) {
-    const out = [];
-    let depth = 0, quote = '', cur = '', escape = false;
-    for (const ch of text) {
-      if (escape) { escape = false; cur += ch; continue; }
-      if (ch === '\\') { escape = true; cur += ch; continue; }
-      if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
+  // Selectors are read with CSS's own whitespace, [ \t\n\f\r], never JavaScript's \s or trim(): those take U+00A0 and
+  // other characters that CSS reads as part of a name.
+  const cssTrim = (t) => t.replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
+
+  /**
+   * Calls `at(i)` for each index of `text` outside quotes, escapes, brackets and parentheses; stops when it returns true.
+   * An escape is a backslash and one character, or up to six hex digits and the one whitespace that ends them (`\31 x`).
+   * Returns the index it stopped at, or the length.
+   */
+  function scan(text, at) {
+    let depth = 0, quote = '';
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '\\') { i += /^[0-9a-fA-F]{1,6}[ \t\n\f\r]?|^[^]?/.exec(text.slice(i + 1, i + 8))[0].length; continue; }
+      if (quote) { if (ch === quote) quote = ''; continue; }
       if (ch === '"' || ch === "'") quote = ch;
       else if (ch === '(' || ch === '[') depth++;
       else if (ch === ')' || ch === ']') depth--;
-      else if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
-      cur += ch;
+      else if (!depth && at(i)) return i;
     }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
+    return text.length;
   }
 
-  const ROOTED = /^\.v-root(?=$|[\s.#:[>~+])/;
+  function splitSelectors(text) {
+    const out = [];
+    let start = 0;
+    scan(text, (i) => { if (text[i] === ',') { out.push(cssTrim(text.slice(start, i))); start = i + 1; } });
+    const last = cssTrim(text.slice(start));
+    if (last) out.push(last);
+    return out.filter(Boolean);
+  }
+
+  const ROOTED = /^\.v-root(?=$|[ \t\n\f\r.#:[>~+])/;
 
   // Rooted, and not reaching the root's siblings (`.v-root ~ main`, `.v-root + main`): the preview's @scope held such a
   // rule inside the variant, but in the source it would style the page around it.
   function within(sel) {
     if (!ROOTED.test(sel)) return false;
-    let depth = 0, quote = '', i = 0;
-    for (; i < sel.length; i++) {
-      const ch = sel[i];
-      if (ch === '\\') { i++; continue; }
-      if (quote) { if (ch === quote) quote = ''; continue; }
-      if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === '(' || ch === '[') depth++;
-      else if (ch === ')' || ch === ']') depth--;
-      else if (!depth && /[\s>~+]/.test(ch)) break;
-    }
-    return !/^\s*[~+]/.test(sel.slice(i));
+    const end = scan(sel, (i) => /[ \t\n\f\r>~+]/.test(sel[i]));
+    return !/^[ \t\n\f\r]*[~+]/.test(sel.slice(end));
   }
 
   // @keyframes can't live inside @scope, so they are hoisted under the variant's own name: a variant's `fade` must not

@@ -271,6 +271,8 @@ describe('Live fixed code', () => {
               body { background: hotpink } main .v-root, .v-root .k { color: teal }
               .v-root ~ #checkout { display: none } .v-root:has(+ main) + main { display: none }
               .v-root .x\\[y, body { color: navy } .v-root\\,body { color: olive }
+              .v-root.\\31 x ~ #checkout { display: none } .v-root.\u00a0x ~ #checkout { display: none }
+              .v-root\u00a0x #checkout { display: none }
               .v-root .e { --remote: \\75rl("https://evil.test/e.png"); background-image: var(--remote) }
               .v-root .q { --placement: fixed; position: var(--placement) !important; inset: 0 }
               .v-root .a { animation: pin 1s } @keyframes pin { from, to { position: fixed; inset: 0 } }`,
