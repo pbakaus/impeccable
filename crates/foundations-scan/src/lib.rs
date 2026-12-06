@@ -257,6 +257,7 @@ pub struct FileFacts {
     ci_uses_unpinned: bool,
     ci_least_privilege: bool,
     gitignore_ignores_env: bool,
+    client_exposed_secret: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -486,6 +487,27 @@ impl FileFacts {
             if let Some(cap) = re(&EXTENDS, r#""extends"\s*:\s*"([^"]+)""#).captures(&clean) {
                 facts.tsconfig_extends = Some(cap[1].to_string());
             }
+        }
+        let check_client_env = matches!(
+            ext(path),
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "astro"
+        ) || ((n.starts_with(".env")
+            || n.starts_with("env-example")
+            || n.starts_with("example.env"))
+            && !is_env_file(n));
+        if check_client_env && !is_test_path(path) && !is_minified(path) {
+            static CLIENT_SECRET: OnceLock<Regex> = OnceLock::new();
+            let pat = re(
+                &CLIENT_SECRET,
+                r"\b(?:NEXT_PUBLIC|VITE|NUXT_PUBLIC|PUBLIC|EXPO_PUBLIC|REACT_APP|GATSBY|PLASMO_PUBLIC)_[A-Z0-9_]*?(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|DATABASE_URL|DB_PASSWORD|POSTGRES_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GROQ_API_KEY|REPLICATE_API_TOKEN|SOURCE_TOKEN|WEBHOOK_SECRET|SIGNING_KEY|ADMIN_KEY|MASTER_KEY)[A-Z0-9_]*\b",
+            );
+            facts.client_exposed_secret = pat.find_iter(&evidence).any(|m| {
+                let s = m.as_str();
+                !s.contains("PUBLISHABLE")
+                    && !s.contains("ANON")
+                    && !s.contains("PUBLIC_KEY")
+                    && !s.contains("SITE_KEY")
+            });
         }
         if n == ".gitignore" {
             facts.gitignore_ignores_env = text.lines().any(|l| {
@@ -1097,6 +1119,10 @@ pub fn scan(src: &dyn Source) -> Report {
     put("actions-pinned-to-shas", checks::security::actions_pinned_to_shas(&p));
     put("workflow-least-privilege", checks::security::workflow_least_privilege(&p));
     put("env-safety", checks::security::env_safety(&p));
+    put(
+        "no-client-exposed-secrets",
+        checks::security::no_client_exposed_secrets(&p),
+    );
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1125,6 +1151,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "reversible-migrations",
             "actions-pinned-to-shas",
             "workflow-least-privilege",
+            "no-client-exposed-secrets",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),

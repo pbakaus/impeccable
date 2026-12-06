@@ -393,3 +393,24 @@ fn env_safety_requires_gitignored_env_and_example_template() {
     ]);
     assert_eq!(no_ignore.get("env-safety"), Some(&State::Failing));
 }
+
+#[test]
+fn no_client_exposed_secrets_flags_secret_prefixes_and_allows_publishable_keys() {
+    let safe = run_tree(&[
+        ("src/stripe.ts", "export const k = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;\n"),
+        (".env.example", "NEXT_PUBLIC_SUPABASE_ANON_KEY=abc\nSTRIPE_SECRET_KEY=sk_test\n"),
+    ]);
+    assert_eq!(safe.get("no-client-exposed-secrets"), Some(&State::Checked));
+
+    let leaked = run_tree(&[(
+        "src/ai.ts",
+        "export const k = process.env.NEXT_PUBLIC_OPENAI_API_KEY;\n",
+    )]);
+    assert_eq!(leaked.get("no-client-exposed-secrets"), Some(&State::Failing));
+
+    let secret = run_tree(&[
+        ("src/app.ts", "export const x = 1;\n"),
+        (".env.example", "VITE_JWT_SECRET=changeme\n"),
+    ]);
+    assert_eq!(secret.get("no-client-exposed-secrets"), Some(&State::Failing));
+}

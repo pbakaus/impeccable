@@ -185,3 +185,41 @@ pub(crate) fn env_safety(p: &Project<'_>) -> Option<State> {
         State::Failing
     })
 }
+
+/// No secret/server-only credentials exposed through client-bundled env var prefixes.
+pub(crate) fn no_client_exposed_secrets(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if crate::is_test_path(f) || crate::is_minified(f) {
+                return false;
+            }
+            let n = name(f);
+            matches!(
+                crate::ext(f),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "astro"
+            ) || ((n.starts_with(".env")
+                || n.starts_with("env-example")
+                || n.starts_with("example.env"))
+                && !crate::is_env_file(n))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.client_exposed_secret {
+            return Some(State::Failing);
+        }
+    }
+    Some(State::Checked)
+}
