@@ -235,6 +235,30 @@ describe('Live fixed code', () => {
     assert.deepEqual(out, { deleted: 0, labels: [null, 'own'], popover: false, own: true, twin: [true, false] });
   });
 
+  it('keeps a preview press from a window capture listener the page added before Live loaded (REN-2931)', async () => {
+    const early = await browser.newPage();
+    await early.setRequestInterception(true);
+    early.on('request', (r) => r.respond({ status: 200, contentType: 'text/html', body: `<!doctype html><section id="hero"><p>Row</p></section><button data-delete id="real">Delete</button><script>
+      window.deleted = 0;
+      window.addEventListener('click', (e) => { if (e.target.closest('[data-delete]')) window.deleted++; }, true);
+    </script>` }));
+    // As the manifest loads it on a loopback app: at document_start, before the page's own scripts.
+    await early.evaluateOnNewDocument(source('account/live/fence.js'));
+    await early.goto('http://localhost:5173/');
+    await early.addScriptTag({ content: LIVE });
+    const deleted = await early.evaluate(() => {
+      const wrapper = ImpeccableLive.render.show(document.getElementById('hero'),
+        { html: '<section class="v-root"><button data-delete>Delete</button></section>', css: '' }, 'early', new Set());
+      wrapper.querySelector('[data-delete]').click();
+      ImpeccableLive.render.restore();
+      const heardPreview = window.deleted;
+      document.getElementById('real').click();
+      return [heardPreview, window.deleted];
+    });
+    await early.close();
+    assert.deepEqual(deleted, [0, 1], 'the page hears its own press, never one on the preview');
+  });
+
   it('applies patch edits only inside the element', async () => {
     const out = await page.evaluate(() => {
       const html = '<section class="hero"><h1>Made to be <em>opened</em>.</h1><p class="note">Ships soon.</p></section>';

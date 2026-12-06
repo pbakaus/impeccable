@@ -78,8 +78,10 @@
     if (e.type === 'submit' || (e.type === 'click' && e.target.closest?.('a'))) e.preventDefault();
     e.stopImmediatePropagation();
   };
-  // Registered once, as the script loads, so it runs before window capture listeners a page adds later.
-  for (const type of EVENTS) window.addEventListener(type, fence, true);
+  // On a loopback app, fence.js registered at document_start, before any page listener. Elsewhere, registered once as
+  // this script loads, so it runs before window capture listeners a page adds later.
+  if (globalThis.ImpeccableLive?.fence) globalThis.ImpeccableLive.fence.use(fence);
+  else for (const type of EVENTS) window.addEventListener(type, fence, true);
 
   // A copied field keeps its name otherwise, joining the original's group: checking a radio would uncheck the person's
   // real choice. A reference to an element outside the copy (a label's `for`, a popover target) would reach a real

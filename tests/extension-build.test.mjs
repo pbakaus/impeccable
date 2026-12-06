@@ -202,7 +202,7 @@ describe('Live in the builds', () => {
       stageStore(source, path.join(dir, 'store'));
       stageFirefox(source, path.join(dir, 'firefox'));
       for (const build of ['store', 'firefox']) {
-        for (const file of ['worker', 'pill', 'capture', 'render']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
+        for (const file of ['worker', 'pill', 'capture', 'render', 'fence']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
       }
       assert.doesNotMatch(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import .*account/m);
       assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: false/);
