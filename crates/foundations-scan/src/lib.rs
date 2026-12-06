@@ -2231,6 +2231,10 @@ impl<'a> Project<'a> {
         if self.notes_only() {
             return None;
         }
+        // Reusable static-site themes (e.g. a Hugo theme with theme.toml and no deployable site) are n/a.
+        if self.has("theme.toml") && !self.has("hugo.toml") && !self.has("hugo.yaml") {
+            return None;
+        }
         // Expo builds and ships through EAS, set up in `eas.json`. A bare
         // React Native app has no one place for it, so nothing is claimed.
         if self.dep("expo") || self.dep("react-native") {
