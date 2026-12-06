@@ -44,6 +44,9 @@ pub(crate) fn account_deletion(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
         return None;
     }
+    if p.files.iter().any(|f| f == "Cargo.toml") && !has_backend_server(p) {
+        return None;
+    }
     let mut candidates: Vec<&String> = Vec::new();
     for f in &p.files {
         if is_test_path(f) || is_minified(f) {
