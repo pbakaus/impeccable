@@ -290,3 +290,101 @@ pub(crate) fn skip_link(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Custom runtime error page or ErrorBoundary present to recover from crashes.
+pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.any_dep("react-error-boundary") {
+        return Some(State::Checked);
+    }
+    let mut has_error_file = false;
+    let mut candidates: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        let e = ext(&lower);
+        if matches!(
+            n,
+            "error.tsx"
+                | "error.jsx"
+                | "error.ts"
+                | "error.js"
+                | "global-error.tsx"
+                | "global-error.jsx"
+                | "global-error.ts"
+                | "global-error.js"
+                | "_error.tsx"
+                | "_error.jsx"
+                | "_error.js"
+                | "+error.svelte"
+                | "error.vue"
+                | "500.tsx"
+                | "500.jsx"
+                | "500.js"
+                | "500.html"
+                | "500.astro"
+                | "500.svelte"
+                | "500.html.erb"
+        ) || (matches!(e, "tsx" | "jsx" | "ts" | "js" | "vue" | "svelte")
+            && (n.contains("errorboundary")
+                || n.contains("error-boundary")
+                || n.contains("error_boundary")))
+        {
+            has_error_file = true;
+            break;
+        }
+        if matches!(
+            n,
+            "root.tsx"
+                | "root.jsx"
+                | "__root.tsx"
+                | "__root.jsx"
+                | "app.tsx"
+                | "app.jsx"
+                | "_app.tsx"
+                | "_app.jsx"
+                | "_app.js"
+                | "main.tsx"
+                | "main.jsx"
+                | "layout.tsx"
+                | "layout.jsx"
+        ) {
+            candidates.push(f);
+        }
+    }
+    if has_error_file {
+        return Some(State::Checked);
+    }
+    // Pure static site generators (Hugo, Astro, Jekyll, Eleventy) have no server/client
+    // runtime crash surface unless they explicitly opt into an error page.
+    let is_static_generator = p.files.iter().any(|f| {
+        let l = f.to_ascii_lowercase();
+        let n = crate::name(&l);
+        n.starts_with("astro.config.")
+            || matches!(
+                n,
+                "theme.toml" | "hugo.toml" | "hugo.yaml" | "hugo.json" | "_config.yml" | ".eleventy.js" | "eleventy.config.js"
+            )
+            || l.contains("layouts/_default/baseof.html")
+            || l.contains("layouts/_partials/head.html")
+    });
+    if is_static_generator {
+        return None;
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.error_boundary {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

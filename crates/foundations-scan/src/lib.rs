@@ -689,7 +689,10 @@ impl FileFacts {
                 .filter_map(|i| i.get("src").and_then(Value::as_str).map(str::to_string))
                 .collect();
         }
-        facts.error_boundary = text.contains("ErrorBoundary");
+        facts.error_boundary = text.contains("ErrorBoundary")
+            || text.contains("errorComponent")
+            || text.contains("componentDidCatch")
+            || text.contains("getDerivedStateFromError");
         static CATCH_ALL: OnceLock<Regex> = OnceLock::new();
         facts.catch_all = re(
             &CATCH_ALL,
@@ -1250,6 +1253,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("html-lang", checks::web::html_lang(&p));
     put("viewport-meta", checks::web::viewport_meta(&p));
     put("skip-link", checks::web::skip_link(&p));
+    put("error-page", checks::web::error_page(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1276,6 +1280,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "accessibility-statement",
             "preview-deployments",
             "skip-link",
+            "error-page",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

@@ -525,3 +525,15 @@ fn skip_link_detects_skip_to_content_anchor_in_layout() {
     )]);
     assert_eq!(fail.get("skip-link"), Some(&State::Failing));
 }
+
+#[test]
+fn error_page_detects_framework_error_routes_and_boundaries() {
+    let next = run_tree(&[("app/layout.tsx", "export default function L(){}"), ("app/error.tsx", "export default function E(){}")]);
+    assert_eq!(next.get("error-page"), Some(&State::Checked));
+
+    let boundary = run_tree(&[("src/App.tsx", "export function App(){return <ErrorBoundary><div/></ErrorBoundary>;}")]);
+    assert_eq!(boundary.get("error-page"), Some(&State::Checked));
+
+    let none = run_tree(&[("app/layout.tsx", "export default function L(){return <html lang=\"en\"><body/></html>;}")]);
+    assert_eq!(none.get("error-page"), Some(&State::Failing));
+}
