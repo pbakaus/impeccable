@@ -381,9 +381,11 @@
   const picking = () => S.mode === 'picking' || S.mode === 'kept';
   // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
   function onMove(e) {
-    if (!e.isTrusted || !picking()) return;
-    const el = ours(e) ? null : e.target;
+    if (!e.isTrusted) return;
+    // Where the pointer is, in every mode: words spoken after a let-go take what is under it now (REN-2869).
     S.point = [e.clientX, e.clientY];
+    if (!picking()) return;
+    const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
   // While picking, the page never hears the press that picks: no link opens, no button runs.
@@ -845,6 +847,7 @@
     L.render.restore();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
+    S.point = null;
     for (const type of PRESSES) removeEventListener(type, onPress, true);
     removeEventListener('keydown', onKey, true);
     host?.remove();
