@@ -1265,6 +1265,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("skip-link", checks::web::skip_link(&p));
     put("error-page", checks::web::error_page(&p));
     put("font-loading", checks::web::font_loading(&p));
+    put("sitemap", checks::seo::sitemap(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1293,6 +1294,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "skip-link",
             "error-page",
             "font-loading",
+            "sitemap",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

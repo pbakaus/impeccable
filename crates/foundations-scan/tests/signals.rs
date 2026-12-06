@@ -561,3 +561,18 @@ fn font_loading_checks_swap_preload_and_framework_font_loaders() {
     let system_only = run_tree(&[("src/styles.css", "body { font-family: system-ui, sans-serif; }")]);
     assert_eq!(system_only.get("font-loading"), None);
 }
+
+#[test]
+fn sitemap_detects_files_routes_and_integrations() {
+    let route = run_tree(&[("app/sitemap.ts", "export default function sitemap(){return [];}")]);
+    assert_eq!(route.get("sitemap"), Some(&State::Checked));
+
+    let astro = run_tree(&[
+        ("package.json", r#"{"dependencies":{"@astrojs/sitemap":"^3.0.0"}}"#),
+        ("src/pages/index.astro", "<h1>Hi</h1>"),
+    ]);
+    assert_eq!(astro.get("sitemap"), Some(&State::Checked));
+
+    let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
+    assert_eq!(none.get("sitemap"), Some(&State::Failing));
+}
