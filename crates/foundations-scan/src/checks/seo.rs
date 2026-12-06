@@ -46,7 +46,13 @@ pub(crate) fn sitemap(p: &Project<'_>) -> Option<State> {
                 | "hugo.json"
         ) || (n.starts_with("sitemap.") && n.contains("xml"))
     });
-    Some(if found { State::Checked } else { State::Failing })
+    if found {
+        Some(State::Checked)
+    } else if crate::checks::web::has_web_ui(p) {
+        Some(State::Failing)
+    } else {
+        None
+    }
 }
 
 /// Crawling policy present via robots.txt file, route, or sitemap generator config.
@@ -92,7 +98,7 @@ pub(crate) fn robots_txt(p: &Project<'_>) -> Option<State> {
             return Some(State::Checked);
         }
     }
-    Some(State::Failing)
+    crate::checks::web::has_web_ui(p).then_some(State::Failing)
 }
 
 pub(crate) fn seo_candidate_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {

@@ -1,5 +1,22 @@
 use crate::{ext, is_minified, is_test_path, Project, State, STYLE_EXTS, TEMPLATE_EXTS};
 
+/// True when the repository contains at least one non-test web UI template/page file.
+pub(crate) fn has_web_ui(p: &Project<'_>) -> bool {
+    p.files.iter().any(|f| {
+        if is_test_path(f) || is_minified(f) {
+            return false;
+        }
+        let lower = f.to_ascii_lowercase();
+        if lower.contains("/emails/") || lower.contains("/mailers/") || lower.contains("/email/") {
+            return false;
+        }
+        matches!(
+            ext(&lower),
+            "html" | "htm" | "tsx" | "jsx" | "astro" | "svelte" | "vue" | "erb" | "mdx"
+        )
+    })
+}
+
 /// Web UI adapts to dark mode via prefers-color-scheme, Tailwind `dark:`, dark theme tokens, or theme provider.
 pub(crate) fn dark_mode_respected(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
@@ -355,6 +372,9 @@ pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
     }
     if has_error_file {
         return Some(State::Checked);
+    }
+    if !has_web_ui(p) {
+        return None;
     }
     // Pure static site generators (Hugo, Astro, Jekyll, Eleventy) have no server/client
     // runtime crash surface unless they explicitly opt into an error page.
