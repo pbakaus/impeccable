@@ -184,18 +184,14 @@ pub(crate) fn viewport_meta(p: &Project<'_>) -> Option<State> {
             candidates.push(f);
         }
     }
-    let next_app_router = p.any_dep("next")
-        && p.files.iter().any(|f| {
-            let l = f.to_ascii_lowercase();
-            (l.starts_with("app/") || l.starts_with("src/app/") || l.contains("/app/"))
-                && (l.ends_with("/layout.tsx") || l.ends_with("/layout.jsx"))
-                && !is_test_path(f)
-        });
+    // Next.js (App or Pages Router) and Nuxt inject a responsive viewport meta by default
+    // unless explicitly overridden to disable user zoom.
+    let next_app = p.any_dep("next");
     let nuxt_app = p.files.iter().any(|f| crate::name(f).starts_with("nuxt.config."));
-    if candidates.is_empty() && !next_app_router && !nuxt_app {
+    if candidates.is_empty() && !next_app && !nuxt_app {
         return None;
     }
-    let mut saw_viewport = next_app_router || nuxt_app;
+    let mut saw_viewport = next_app || nuxt_app;
     let mut saw_html = false;
     let mut iter = candidates.into_iter();
     while let Some(f) = iter.next() {
