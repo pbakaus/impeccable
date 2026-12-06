@@ -1,4 +1,4 @@
-use crate::{is_test_path, Project, State};
+use crate::{ext, is_minified, is_test_path, Project, State, TEMPLATE_EXTS, UI_EXTS};
 
 /// Uses an established billing or payment provider SDK (Stripe, Paddle, LemonSqueezy, Shopify, etc.).
 pub(crate) fn billing_provider(p: &Project<'_>) -> Option<State> {
@@ -59,4 +59,46 @@ pub(crate) fn billing_provider(p: &Project<'_>) -> Option<State> {
     } else {
         State::Failing
     })
+}
+
+/// Checkout uses hosted or tokenised payment elements without raw credit-card input fields.
+pub(crate) fn hosted_checkout(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let has_provider = billing_provider(p) == Some(State::Checked);
+    let mut checkout_files: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let e = ext(f);
+        if !(UI_EXTS.contains(&e) || TEMPLATE_EXTS.contains(&e)) {
+            continue;
+        }
+        if matches!(e, "css" | "scss" | "sass" | "less") {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        if lower.contains("checkout")
+            || lower.contains("payment")
+            || lower.contains("billing")
+            || lower.contains("card")
+            || lower.contains("cart")
+            || lower.contains("pay")
+        {
+            checkout_files.push(f);
+        }
+    }
+    let mut iter = checkout_files.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_raw_card_input {
+            return Some(State::Failing);
+        }
+    }
+    has_provider.then_some(State::Checked)
 }

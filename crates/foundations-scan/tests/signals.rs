@@ -687,3 +687,18 @@ fn rate_limiting_detects_libraries_and_dedicated_limiters() {
     let none = run_tree(&[("src/server.ts", "export function serve() {}")]);
     assert_eq!(none.get("rate-limiting"), Some(&State::Failing));
 }
+
+#[test]
+fn hosted_checkout_passes_tokenised_providers_and_fails_raw_card_inputs() {
+    let stripe = run_tree(&[
+        ("package.json", r#"{"dependencies":{"@stripe/react-stripe-js":"^2.0.0"}}"#),
+        ("src/components/CheckoutForm.tsx", "export function CheckoutForm(){return <PaymentElement/>;}"),
+    ]);
+    assert_eq!(stripe.get("hosted-checkout"), Some(&State::Checked));
+
+    let raw_card = run_tree(&[
+        ("package.json", r#"{"dependencies":{"stripe":"^16.0.0"}}"#),
+        ("src/components/CheckoutForm.tsx", "export function CheckoutForm(){return <input name=\"cardNumber\" autocomplete=\"cc-number\"/>;}"),
+    ]);
+    assert_eq!(raw_card.get("hosted-checkout"), Some(&State::Failing));
+}

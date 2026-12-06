@@ -276,6 +276,7 @@ pub struct FileFacts {
     has_image_opt: bool,
     has_raw_img: bool,
     has_account_deletion: bool,
+    has_raw_card_input: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -614,6 +615,12 @@ impl FileFacts {
             )
             .is_match(&evidence);
             facts.has_raw_img = re(&RAW_IMG, r"(?i)<img\b").is_match(&evidence);
+            static RAW_CARD: OnceLock<Regex> = OnceLock::new();
+            facts.has_raw_card_input = re(
+                &RAW_CARD,
+                r#"(?is)<input\b[^>]*\b(?:autocomplete\s*=\s*["']cc-(?:number|csc)["']|name\s*=\s*["'](?:card_?number|credit_?card_?number|cc_?number|card_?cvv|card_?cvc)["'])"#,
+            )
+            .is_match(&evidence);
         }
         if !is_test_path(path)
             && !is_minified(path)
@@ -1349,6 +1356,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("auth-library", checks::security::auth_library(&p));
     put("billing-provider", checks::commerce::billing_provider(&p));
     put("rate-limiting", checks::security::rate_limiting(&p));
+    put("hosted-checkout", checks::commerce::hosted_checkout(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1397,6 +1405,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "no-client-exposed-secrets",
             "html-lang",
             "viewport-meta",
+            "hosted-checkout",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),
