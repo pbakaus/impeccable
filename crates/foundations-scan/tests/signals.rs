@@ -435,3 +435,18 @@ fn csp_header_detects_real_csp_and_ignores_commented_rails_and_next_image_sandbo
     )]);
     assert_eq!(svg_only.get("csp-header"), Some(&State::Failing));
 }
+
+#[test]
+fn dark_mode_respected_checks_media_queries_tailwind_dark_and_themes() {
+    let tw = run_tree(&[(
+        "src/Card.tsx",
+        r#"export const Card = () => <div className="bg-white dark:bg-zinc-900">Hi</div>;"#,
+    )]);
+    assert_eq!(tw.get("dark-mode-respected"), Some(&State::Checked));
+
+    let light_only = run_tree(&[(
+        "src/app.css",
+        "body { background: #fff; color: #111; }\n",
+    )]);
+    assert_eq!(light_only.get("dark-mode-respected"), Some(&State::Failing));
+}

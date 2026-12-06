@@ -259,6 +259,7 @@ pub struct FileFacts {
     gitignore_ignores_env: bool,
     client_exposed_secret: bool,
     has_csp_header: bool,
+    has_dark_mode: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -509,6 +510,30 @@ impl FileFacts {
                     && !s.contains("PUBLIC_KEY")
                     && !s.contains("SITE_KEY")
             });
+        }
+        if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
+            && !is_test_path(path)
+            && !is_minified(path)
+        {
+            static DARK_MODE: OnceLock<Regex> = OnceLock::new();
+            // Exclude `<link ... media="(prefers-color-scheme: dark)">` favicon-only hints.
+            let is_css = matches!(ext(path), "css" | "scss" | "sass" | "less");
+            let dark_css = is_css
+                && (evidence.contains("prefers-color-scheme: dark")
+                    || evidence.contains("prefers-color-scheme:dark")
+                    || evidence.contains("light-dark(")
+                    || re(
+                        &DARK_MODE,
+                        r#"(?i)(?:^|[\s,{])(?:body\.dark\b|\.dark\b|\.dark-theme\b|\.theme-dark\b|\[data-theme\s*=\s*["']dark["']\]|\[data-mode\s*=\s*["']dark["']\]|color-scheme\s*:\s*(?:light\s+dark|dark\s+light)|@custom-variant\s+dark\b|nb-register-theme\([^)]*dark)"#,
+                    )
+                    .is_match(&evidence));
+            static DARK_TW: OnceLock<Regex> = OnceLock::new();
+            let dark_ui = re(
+                &DARK_TW,
+                r#"(?:[\s"'`])dark:(?:bg|text|border|from|to|via|ring|fill|stroke|prose|divide|placeholder|hover|focus)-[a-z0-9]|\bmatchMedia\(\s*['"]\(prefers-color-scheme:\s*dark\)['"]\s*\)|\bdarkMode\s*:\s*(?:\[\s*)?["'](?:class|media|selector)["']|\b(?:theme|colorScheme|colorMode)\s*===?\s*["']dark["']|\btheme\s*===?\s*["']light["']\s*\?\s*["']dark["']"#,
+            )
+            .is_match(&evidence);
+            facts.has_dark_mode = dark_css || dark_ui;
         }
         if !is_test_path(path)
             && !is_minified(path)
@@ -1148,6 +1173,7 @@ pub fn scan(src: &dyn Source) -> Report {
         checks::security::no_client_exposed_secrets(&p),
     );
     put("csp-header", checks::security::csp_header(&p));
+    put("dark-mode-respected", checks::web::dark_mode_respected(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1170,6 +1196,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "status-or-changelog",
             "lockfile-committed",
             "csp-header",
+            "dark-mode-respected",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
