@@ -346,3 +346,74 @@ pub(crate) fn auth_library(p: &Project<'_>) -> Option<State> {
         State::Failing
     })
 }
+
+/// Request rate limiting configured via middleware, library, or dedicated rate-limiter module.
+pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    const JS_RL: &[&str] = &[
+        "@upstash/ratelimit",
+        "express-rate-limit",
+        "@nestjs/throttler",
+        "rate-limiter-flexible",
+        "@fastify/rate-limit",
+        "hono-rate-limiter",
+        "@arcjet/next",
+        "@arcjet/node",
+        "koa-ratelimit",
+    ];
+    let has_dep = JS_RL.iter().any(|d| p.any_dep(d))
+        || p.other_dep("Gemfile", "rack-attack")
+        || p.other_dep("pyproject.toml", "slowapi")
+        || p.other_dep("pyproject.toml", "django-ratelimit")
+        || p.other_dep("pyproject.toml", "flask-limiter")
+        || p.other_dep("requirements.txt", "slowapi")
+        || p.other_dep("requirements.txt", "django-ratelimit")
+        || p.other_dep("requirements.txt", "flask-limiter")
+        || p.other_dep("Cargo.toml", "tower_governor")
+        || p.other_dep("Cargo.toml", "governor");
+    if has_dep {
+        return Some(State::Checked);
+    }
+    // Client-only mobile apps without a server/functions directory have no HTTP endpoints to rate-limit.
+    let is_mobile = p.any_dep("react-native")
+        || p.any_dep("expo")
+        || p.files.iter().any(|f| name(f) == "pubspec.yaml");
+    let has_backend = p.files.iter().any(|f| {
+        let l = f.to_ascii_lowercase();
+        l.starts_with("server/")
+            || l.starts_with("backend/")
+            || l.starts_with("api/")
+            || l.starts_with("functions/")
+            || l.starts_with("supabase/functions/")
+            || l.contains("/server/")
+            || l.contains("/backend/")
+    });
+    if is_mobile && !has_backend {
+        return None;
+    }
+    let has_module = p.files.iter().any(|f| {
+        if crate::is_test_path(f) {
+            return false;
+        }
+        let e = crate::ext(f);
+        if !matches!(
+            e,
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go" | "py" | "rb" | "rs" | "php"
+        ) {
+            return false;
+        }
+        let lower = f.to_ascii_lowercase();
+        lower.contains("rate-limit")
+            || lower.contains("rate_limit")
+            || lower.contains("ratelimit")
+            || lower.contains("rack_attack")
+            || lower.contains("throttler")
+    });
+    Some(if has_module {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}

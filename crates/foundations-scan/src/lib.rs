@@ -1348,6 +1348,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("account-deletion", checks::ops::account_deletion(&p));
     put("auth-library", checks::security::auth_library(&p));
     put("billing-provider", checks::commerce::billing_provider(&p));
+    put("rate-limiting", checks::security::rate_limiting(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1385,6 +1386,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "account-deletion",
             "auth-library",
             "billing-provider",
+            "rate-limiting",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

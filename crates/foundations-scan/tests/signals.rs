@@ -675,3 +675,15 @@ fn billing_provider_detects_payment_sdks_and_commerce_platforms() {
     let none = run_tree(&[("package.json", r#"{"dependencies":{"react":"^19.0.0"}}"#)]);
     assert_eq!(none.get("billing-provider"), Some(&State::Failing));
 }
+
+#[test]
+fn rate_limiting_detects_libraries_and_dedicated_limiters() {
+    let lib = run_tree(&[("package.json", r#"{"dependencies":{"express-rate-limit":"^7.0.0"}}"#)]);
+    assert_eq!(lib.get("rate-limiting"), Some(&State::Checked));
+
+    let module = run_tree(&[("src/lib/auth-rate-limit.ts", "export function limit() {}")]);
+    assert_eq!(module.get("rate-limiting"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/server.ts", "export function serve() {}")]);
+    assert_eq!(none.get("rate-limiting"), Some(&State::Failing));
+}
