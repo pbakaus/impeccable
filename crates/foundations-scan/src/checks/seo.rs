@@ -192,3 +192,33 @@ pub(crate) fn structured_data(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Pages configure both document titles and meta descriptions.
+pub(crate) fn page_titles_and_descriptions(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates = seo_candidate_files(p);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut saw_title = p.any_dep("nextra") || p.any_dep("nextra-theme-blog") || p.any_dep("nextra-theme-docs");
+    let mut saw_desc = false;
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_page_title {
+            saw_title = true;
+        }
+        if facts.has_meta_description {
+            saw_desc = true;
+        }
+        if saw_title && saw_desc {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

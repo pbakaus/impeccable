@@ -612,3 +612,21 @@ fn structured_data_detects_json_ld_and_schema_org_context() {
     let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
     assert_eq!(none.get("structured-data"), Some(&State::Failing));
 }
+
+#[test]
+fn page_titles_and_descriptions_requires_both_title_and_meta_description() {
+    let html = run_tree(&[(
+        "index.html",
+        "<head><title>App</title><meta name=\"description\" content=\"My app\"></head>",
+    )]);
+    assert_eq!(html.get("page-titles-and-descriptions"), Some(&State::Checked));
+
+    let next = run_tree(&[(
+        "app/layout.tsx",
+        "export const metadata = { title: 'App', description: 'My app' };",
+    )]);
+    assert_eq!(next.get("page-titles-and-descriptions"), Some(&State::Checked));
+
+    let title_only = run_tree(&[("index.html", "<head><title>App</title></head>")]);
+    assert_eq!(title_only.get("page-titles-and-descriptions"), Some(&State::Failing));
+}

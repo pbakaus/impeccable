@@ -271,6 +271,8 @@ pub struct FileFacts {
     generates_robots_txt: bool,
     has_canonical_url: bool,
     has_structured_data: bool,
+    has_page_title: bool,
+    has_meta_description: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -589,6 +591,18 @@ impl FileFacts {
                 || (evidence.contains("astro-seo") && evidence.contains("canonical:"));
             facts.has_structured_data = evidence.contains("application/ld+json")
                 || (evidence.contains("schema.org") && evidence.contains("@context"));
+            static PAGE_TITLE: OnceLock<Regex> = OnceLock::new();
+            static META_DESC: OnceLock<Regex> = OnceLock::new();
+            facts.has_page_title = re(
+                &PAGE_TITLE,
+                r#"(?is)(?:<title\b|\bgetSeoMeta\s*\(|\b(?:metadata|generateMetadata|rootMetadata|buildPageMetadata|seoProps|SEOProps|useSeoMeta)\b[\s\S]{0,600}\btitle\s*:|<SEO\b[^>]*\btitle\s*=)"#,
+            )
+            .is_match(&evidence);
+            facts.has_meta_description = re(
+                &META_DESC,
+                r#"(?is)(?:<meta\b[^>]*\bname\s*=\s*["']description["']|\bname\s*:\s*["']description["']|\bgetSeoMeta\s*\(|\b(?:metadata|generateMetadata|rootMetadata|buildPageMetadata|seoProps|SEOProps|useSeoMeta)\b[\s\S]{0,800}\bdescription\s*:|<SEO\b[^>]*\bdescription\s*=)"#,
+            )
+            .is_match(&evidence);
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1286,6 +1300,10 @@ pub fn scan(src: &dyn Source) -> Report {
     put("robots-txt", checks::seo::robots_txt(&p));
     put("canonical-urls", checks::seo::canonical_urls(&p));
     put("structured-data", checks::seo::structured_data(&p));
+    put(
+        "page-titles-and-descriptions",
+        checks::seo::page_titles_and_descriptions(&p),
+    );
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1318,6 +1336,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "robots-txt",
             "canonical-urls",
             "structured-data",
+            "page-titles-and-descriptions",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
