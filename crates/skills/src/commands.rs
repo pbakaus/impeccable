@@ -117,6 +117,9 @@ fn hook_paths_line(sys: &Sys, dests: &[String]) -> String {
 // ─── help ────────────────────────────────────────────────────────────────────
 
 /// JS: showHelp()
+/// The one next step install leaves a person with; login's install says the same (REN-2886).
+pub const NEXT: &str = "Next: in your agent's chat (not this terminal), type /impeccable init, then ask it to /impeccable critique a page.";
+
 fn show_help(io: &mut Io) -> R<()> {
     let commands: Vec<Value> = match download(&format!("{API_BASE}/api/commands"))
         .ok()
@@ -136,8 +139,7 @@ fn show_help(io: &mut Io) -> R<()> {
     out(io, "  Install:  npx impeccable install");
     out(io, "  Link:     npx impeccable link --source=.impeccable");
     out(io, "  Update:   npx impeccable update");
-    out(io, "  Docs:     https://impeccable.style/cheatsheet");
-    out(io, "  Next:     ask your agent to /impeccable critique a page\n");
+    out(io, "  Docs:     https://impeccable.style/cheatsheet\n");
     out(io, &format!("  {} Description", pad("Command", 22)));
     out(io, &format!("  {} {}", "-".repeat(22), "-".repeat(52)));
 
@@ -980,8 +982,8 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     report_hook_targets(&sys, io, &hook_targets, if want_hooks { &targets } else { &[] });
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
-        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.", "Next: ask your agent to /impeccable critique a page."]),
-        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\nNext: ask your agent to /impeccable critique a page.\n"),
+        Some(steps) => steps.done(io, "Done", &[NEXT]),
+        None => out(io, &format!("\nDone! {NEXT}\n")),
     }
     Ok(())
 }
