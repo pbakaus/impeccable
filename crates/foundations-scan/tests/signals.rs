@@ -145,3 +145,24 @@ fn legal_pages_recognises_containers_static_pages_rails_routes_and_hydrogen() {
     ]);
     assert_eq!(only_privacy.get("legal-pages"), Some(&State::Failing));
 }
+
+#[test]
+fn reversible_migrations_recognises_alembic_rails_self_down_and_forward_only_sql() {
+    let alembic = run_tree(&[(
+        "backend/app/alembic/versions/001_init.py",
+        "def upgrade():\n    pass\ndef downgrade():\n    pass\n",
+    )]);
+    assert_eq!(alembic.get("reversible-migrations"), Some(&State::Checked));
+
+    let rails_self = run_tree(&[(
+        "db/migrate/20240101_create_settings.rb",
+        "class CreateSettings < ActiveRecord::Migration[7.2]\n  def self.up\n  end\n  def self.down\n  end\nend\n",
+    )]);
+    assert_eq!(rails_self.get("reversible-migrations"), Some(&State::Checked));
+
+    let prisma = run_tree(&[(
+        "prisma/migrations/20240101_init/migration.sql",
+        "CREATE TABLE users (id INT PRIMARY KEY);\n",
+    )]);
+    assert_eq!(prisma.get("reversible-migrations"), Some(&State::Failing));
+}

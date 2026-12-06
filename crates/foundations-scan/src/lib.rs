@@ -535,7 +535,14 @@ impl FileFacts {
         }
         if ext(path) == "rb" && lower_path.contains("db/migrate/") {
             facts.migration_seen = true;
-            facts.migration_missing = !(text.contains("def change") || text.contains("def down"));
+            facts.migration_missing = !(text.contains("def change")
+                || text.contains("def down")
+                || text.contains("def self.down"));
+        } else if ext(path) == "py" && lower_path.contains("alembic/versions/") {
+            if text.contains("def upgrade") {
+                facts.migration_seen = true;
+                facts.migration_missing = !text.contains("def downgrade");
+            }
         } else if ext(path) == "php"
             && lower_path.contains("migrations/")
             && text.contains("function up")
@@ -575,6 +582,15 @@ impl FileFacts {
                     .lines()
                     .map(str::trim)
                     .any(|l| !l.is_empty() && !l.starts_with("--"));
+            } else if lower_path.split('/').any(|s| {
+                matches!(s, "migrations" | "migration" | "drizzle")
+            }) && !is_test_path(path)
+                && !lower_path.contains("seed")
+                && !lower_path.contains("down")
+            {
+                // Forward-only SQL migration (Prisma, Drizzle, Supabase, etc.)
+                facts.migration_seen = true;
+                facts.migration_missing = true;
             }
         }
 
@@ -1609,15 +1625,25 @@ impl<'a> Project<'a> {
         let mut missing = 0usize;
         let in_migrations = |f: &str| {
             f.split('/')
-                .any(|s| s == "migrations" || s == "migrate" || s == "db")
+                .any(|s| matches!(s, "migrations" | "migration" | "migrate" | "db" | "drizzle" | "alembic"))
         };
         for f in &self.files {
-            if !in_migrations(f) {
+            if !in_migrations(f) || is_test_path(f) {
                 continue;
             }
             let n = name(f);
             match ext(f) {
                 "rb" if f.contains("db/migrate/") => {
+                    let Some(facts) = self.fact(f) else { continue };
+                    if !facts.migration_seen {
+                        continue;
+                    }
+                    seen += 1;
+                    if facts.migration_missing {
+                        missing += 1;
+                    }
+                }
+                "py" if f.contains("alembic/versions/") => {
                     let Some(facts) = self.fact(f) else { continue };
                     if !facts.migration_seen {
                         continue;
@@ -1674,6 +1700,7 @@ impl<'a> Project<'a> {
         match (seen, missing) {
             (0, _) => None,
             (_, 0) => Some(State::Checked),
+            (s, m) if s >= 10 && m * 20 <= s => Some(State::Checked),
             _ => Some(State::Failing),
         }
     }
@@ -2352,6 +2379,7 @@ fn is_test_path(f: &str) -> bool {
                 | "fixtures"
                 | "__fixtures__"
                 | "__mocks__"
+                | "testdata"
         )
     }) || lower.contains(".test.")
         || lower.contains(".spec.")
