@@ -124,3 +124,64 @@ pub(crate) fn workflow_least_privilege(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Checked)
 }
+
+/// `.env` files are gitignored, no real `.env` is committed, and an example template exists.
+pub(crate) fn env_safety(p: &Project<'_>) -> Option<State> {
+    let is_template = |f: &str| {
+        if f.matches('/').count() > 2 || crate::is_test_path(f) {
+            return false;
+        }
+        let n = name(f).to_ascii_lowercase();
+        matches!(
+            n.as_str(),
+            ".env.example"
+                | ".env.sample"
+                | ".env.template"
+                | ".env.local.example"
+                | ".env.example.local"
+                | ".env-template"
+                | ".env-example"
+                | ".example.env"
+                | "example.env"
+                | ".env.defaults"
+                | ".env.dist"
+        ) || n.starts_with("env-example")
+            || n.starts_with("example.env")
+            || (n.starts_with(".env.") && (n.ends_with(".example") || n.ends_with(".sample") || n.ends_with(".template")))
+    };
+    let is_committed_real_env = |f: &str| {
+        if f.matches('/').count() > 2 || crate::is_test_path(f) {
+            return false;
+        }
+        let n = name(f).to_ascii_lowercase();
+        matches!(n.as_str(), ".env" | ".env.local" | ".env.production" | ".env.prod")
+    };
+    let has_template = p.files.iter().any(|f| is_template(f));
+    let has_real_env = p.files.iter().any(|f| is_committed_real_env(f));
+    let uses_dotenv = ["dotenv", "@t3-oss/env-nextjs", "@t3-oss/env-core", "envalid"]
+        .iter()
+        .any(|d| p.any_dep(d))
+        || p.other_dep("pyproject.toml", "pydantic-settings")
+        || p.other_dep("pyproject.toml", "python-dotenv")
+        || p.other_dep("requirements.txt", "python-dotenv")
+        || p.other_dep("go.mod", "github.com/joho/godotenv")
+        || p.other_dep("Gemfile", "dotenv-rails")
+        || p.other_dep("Gemfile", "dotenv");
+
+    if !has_template && !has_real_env && !uses_dotenv {
+        return None;
+    }
+    if has_real_env || !has_template {
+        return Some(State::Failing);
+    }
+    let ignores_env = p
+        .files
+        .iter()
+        .filter(|f| name(f) == ".gitignore" && f.matches('/').count() <= 1)
+        .any(|f| p.fact(f).is_some_and(|facts| facts.gitignore_ignores_env));
+    Some(if ignores_env {
+        State::Checked
+    } else {
+        State::Failing
+    })
+}

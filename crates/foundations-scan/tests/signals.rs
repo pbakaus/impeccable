@@ -371,3 +371,25 @@ fn workflow_least_privilege_requires_permissions_on_every_workflow() {
     )]);
     assert_eq!(write_all.get("workflow-least-privilege"), Some(&State::Failing));
 }
+
+#[test]
+fn env_safety_requires_gitignored_env_and_example_template() {
+    let pass = run_tree(&[
+        (".gitignore", "node_modules/\n.env\n.env*.local\n"),
+        (".env.example", "DATABASE_URL=postgres://localhost/app\n"),
+    ]);
+    assert_eq!(pass.get("env-safety"), Some(&State::Checked));
+
+    let committed = run_tree(&[
+        (".gitignore", ".env\n"),
+        (".env.example", "API_KEY=\n"),
+        (".env", "API_KEY=local\n"),
+    ]);
+    assert_eq!(committed.get("env-safety"), Some(&State::Failing));
+
+    let no_ignore = run_tree(&[
+        (".gitignore", "node_modules/\n"),
+        (".env.example", "API_KEY=\n"),
+    ]);
+    assert_eq!(no_ignore.get("env-safety"), Some(&State::Failing));
+}

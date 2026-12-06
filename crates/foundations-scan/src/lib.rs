@@ -256,6 +256,7 @@ pub struct FileFacts {
     ci_uses_external: bool,
     ci_uses_unpinned: bool,
     ci_least_privilege: bool,
+    gitignore_ignores_env: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -485,6 +486,21 @@ impl FileFacts {
             if let Some(cap) = re(&EXTENDS, r#""extends"\s*:\s*"([^"]+)""#).captures(&clean) {
                 facts.tsconfig_extends = Some(cap[1].to_string());
             }
+        }
+        if n == ".gitignore" {
+            facts.gitignore_ignores_env = text.lines().any(|l| {
+                let l = l.trim();
+                !l.starts_with('#')
+                    && !l.starts_with('!')
+                    && (l == ".env"
+                        || l == "/.env"
+                        || l == "**/.env"
+                        || l == ".env*"
+                        || l == ".env.*"
+                        || l == "*.env"
+                        || l.starts_with(".env.")
+                        || l.ends_with("/.env"))
+            });
         }
         if n == ".editorconfig" {
             facts.manifest_formatter =
@@ -1080,6 +1096,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("lockfile-committed", checks::security::lockfile_committed(&p));
     put("actions-pinned-to-shas", checks::security::actions_pinned_to_shas(&p));
     put("workflow-least-privilege", checks::security::workflow_least_privilege(&p));
+    put("env-safety", checks::security::env_safety(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
