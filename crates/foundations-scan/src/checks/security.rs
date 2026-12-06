@@ -378,21 +378,24 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
     if has_dep {
         return Some(State::Checked);
     }
-    // Client-only mobile apps without a server/functions directory have no HTTP endpoints to rate-limit.
-    let is_mobile = p.any_dep("react-native")
+    // Client-only mobile apps and static Vite/CRA SPAs without a server/functions/Next/Remix
+    // directory have no HTTP endpoints to rate-limit.
+    let is_client_only_shell = p.any_dep("react-native")
         || p.any_dep("expo")
-        || p.files.iter().any(|f| name(f) == "pubspec.yaml");
-    let has_backend = p.files.iter().any(|f| {
-        let l = f.to_ascii_lowercase();
-        l.starts_with("server/")
-            || l.starts_with("backend/")
-            || l.starts_with("api/")
-            || l.starts_with("functions/")
-            || l.starts_with("supabase/functions/")
-            || l.contains("/server/")
-            || l.contains("/backend/")
-    });
-    if is_mobile && !has_backend {
+        || p.files.iter().any(|f| name(f) == "pubspec.yaml")
+        || (p.any_dep("vite") && !p.any_dep("next") && !p.any_dep("@shopify/hydrogen"));
+    let has_backend = crate::checks::ops::has_backend_server(p)
+        || p.files.iter().any(|f| {
+            let l = f.to_ascii_lowercase();
+            l.starts_with("server/")
+                || l.starts_with("backend/")
+                || l.starts_with("api/")
+                || l.starts_with("functions/")
+                || l.starts_with("supabase/functions/")
+                || l.contains("/server/")
+                || l.contains("/backend/")
+        });
+    if is_client_only_shell && !has_backend {
         return None;
     }
     let has_module = p.files.iter().any(|f| {
@@ -407,11 +410,16 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
             return false;
         }
         let lower = f.to_ascii_lowercase();
+        if lower.contains("/messaging/") && lower.contains("/steps/") {
+            return false;
+        }
         lower.contains("rate-limit")
             || lower.contains("rate_limit")
             || lower.contains("ratelimit")
             || lower.contains("rack_attack")
             || lower.contains("throttler")
+            || lower.contains("login-throttle")
+            || lower.contains("login_throttle")
     });
     Some(if has_module {
         State::Checked
