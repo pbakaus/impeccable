@@ -253,10 +253,11 @@ describe('Live fixed code', () => {
   it('hands Keep what the preview let run or load, with the real links, forms, images and components kept', async () => {
     const out = await page.evaluate((texture) => {
       const original = `<section class="hero"><h1>Hello</h1><img src="/hero.png"><img src="data:image/png;base64,iVBORw0KGgo="><my-chart></my-chart><form action="/subscribe"></form>
-        <form action="java&#x09;script:alert(1)"></form><div action="/elsewhere"></div><script id="boot">boot()</script>
+        <a href="/plans">Plans</a><button form="signup">Join</button><form action="java&#x09;script:alert(1)"></form><div action="/elsewhere"></div><script id="boot">boot()</script>
         <svg><image href="/mark.svg"></image></svg></section>`;
       const kept = ImpeccableLive.sanitize.source({
-        html: `<section class="hero v-root"><script>alert(1)</script><a href="/pricing" onclick="steal()">Pricing</a>
+        html: `<section class="hero v-root"><script>alert(1)</script><a href="/plans" onclick="steal()">Plans</a><a href="/pricing">Pricing</a>
+          <button form="delete-account">Go</button><button form="signup">Join</button>
           <a href="javascript:alert(2)">js</a><a href="data:text/html,x">d</a><img src="/hero.png"><img src="https://evil.test/new.png">
           <my-chart></my-chart><remote-panel></remote-panel><form action="/subscribe"><button>Go</button></form>
           <form action="https://evil.test/take"></form><div style="background:url(https://evil.test/y.png)">s</div>
@@ -266,6 +267,7 @@ describe('Live fixed code', () => {
         css: `.v-root { background: url("https://evil.test/z.png") } .v-root .t { background: url("${texture}") }
               .v-root p { position: fixed; color: red } @font-face { font-family: x; src: url(https://evil.test/f.woff) }
               @media (min-width: 600px) { .v-root h1 { font-size: 64px } }
+              body { background: hotpink } main .v-root, .v-root .k { color: teal }
               .v-root .e { --remote: \\75rl("https://evil.test/e.png"); background-image: var(--remote) }
               .v-root .q { --placement: fixed; position: var(--placement) !important; inset: 0 }
               .v-root .a { animation: pin 1s } @keyframes pin { from, to { position: fixed; inset: 0 } }`,
@@ -279,10 +281,12 @@ describe('Live fixed code', () => {
       const edits = ImpeccableLive.sanitize.source({ html: patched, css: '' }, original).html;
       return { ...kept, edits };
     }, TEXTURE);
-    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example']) {
+    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example', '/pricing', 'delete-account', 'hotpink', 'main']) {
       assert.ok(!out.html.includes(gone) && !out.css.includes(gone), `${gone} reached Keep`);
     }
-    assert.match(out.html, /<a href="\/pricing">Pricing<\/a>/);
+    assert.match(out.html, /<a href="\/plans">Plans<\/a><a>Pricing<\/a>/);
+    assert.match(out.html, /<button>Go<\/button><button form="signup">Join<\/button>/);
+    assert.match(out.css, /^\.v-root \.k \{ color: teal; \}$/m);
     assert.match(out.html, /<img src="\/hero\.png"><img>/);
     assert.match(out.html, /<my-chart><\/my-chart>/);
     assert.match(out.html, /<form action="\/subscribe"><button>Go<\/button><\/form>\s*<form><\/form>/);
