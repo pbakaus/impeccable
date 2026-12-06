@@ -11,7 +11,7 @@ import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
-import { isLocalApp, isLoopback } from '../guard.js';
+import { isLocalApp, isLoopback, isLoopLiveOrigin } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -272,7 +272,8 @@ async function startLive() {
 let loopWhy = null;
 function loopNote(url = hereUrl) {
   const why = loopWhy;
-  if (!why || !BUILD.account || account?.live !== 'ready' || !isLocalApp(url)) return null;
+  // Only where Loop would take the page (loop.js uses the same check): another local app can't be fixed by these words.
+  if (!why || !BUILD.account || account?.live !== 'ready' || !isLoopLiveOrigin(url)) return null;
   if (why.designer && why.origin !== siteOf(url)) return null;
   const words = why.designer ? COPY.loopWhy[why.designer] : why.found ? COPY.loopWhy.found(why.found) : COPY.loopWhy[why.loop];
   if (!words) return null;
