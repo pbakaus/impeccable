@@ -254,6 +254,8 @@ pub struct FileFacts {
     ci_linter: bool,
     ci_formatter: bool,
     manifest_formatter: bool,
+    tsconfig_strict: Option<bool>,
+    tsconfig_extends: Option<String>,
     deps: BTreeSet<String>,
     package_valid: bool,
     package_library: bool,
@@ -320,6 +322,7 @@ impl FileFacts {
                 .sum::<usize>()
             + self.astro_src_dir.as_ref().map_or(0, String::capacity)
             + self.astro_public_dir.as_ref().map_or(0, String::capacity)
+            + self.tsconfig_extends.as_ref().map_or(0, String::capacity)
     }
 
     fn from_text(path: &str, text: &str, stylesheet_unresolved: bool) -> Self {
@@ -457,6 +460,27 @@ impl FileFacts {
                 facts.manifest_linter = text.contains("[lints.clippy]")
                     || text.contains("[workspace.lints.clippy]");
                 facts.manifest_runtime_pin = text.contains("rust-version");
+            }
+        }
+        if (n.starts_with("tsconfig") || path.to_ascii_lowercase().contains("tsconfig"))
+            && ext(path) == "json"
+        {
+            // Strip only standalone // comment lines, never /* ... */ which collides with globs like "@/*" and "**/*".
+            let clean: String = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            static STRICT_TRUE: OnceLock<Regex> = OnceLock::new();
+            static STRICT_FALSE: OnceLock<Regex> = OnceLock::new();
+            static EXTENDS: OnceLock<Regex> = OnceLock::new();
+            if re(&STRICT_TRUE, r#""strict"\s*:\s*true\b"#).is_match(&clean) {
+                facts.tsconfig_strict = Some(true);
+            } else if re(&STRICT_FALSE, r#""strict"\s*:\s*false\b"#).is_match(&clean) {
+                facts.tsconfig_strict = Some(false);
+            }
+            if let Some(cap) = re(&EXTENDS, r#""extends"\s*:\s*"([^"]+)""#).captures(&clean) {
+                facts.tsconfig_extends = Some(cap[1].to_string());
             }
         }
         if n == ".editorconfig" {
@@ -1041,6 +1065,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("tests-exist", checks::code::tests_exist(&p));
     put("linter-configured", checks::code::linter_configured(&p));
     put("formatter-configured", checks::code::formatter_configured(&p));
+    put("typescript-strict", checks::code::typescript_strict(&p));
     put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
     put("status-or-changelog", checks::code::status_or_changelog(&p));
     put("lockfile-committed", checks::security::lockfile_committed(&p));

@@ -246,6 +246,126 @@ pub(crate) fn formatter_configured(p: &Project<'_>) -> Option<State> {
     })
 }
 
+/// TypeScript strict mode enabled in tsconfig.json (following local extends chains and known strict presets).
+pub(crate) fn typescript_strict(p: &Project<'_>) -> Option<State> {
+    let has_ts_source = p.files.iter().any(|f| {
+        matches!(crate::ext(f), "ts" | "tsx")
+            && !crate::is_test_path(f)
+            && !f.starts_with("docs/")
+            && !f.ends_with(".d.ts")
+    });
+    if !has_ts_source {
+        return None;
+    }
+    let configs: Vec<&String> = if p.has("tsconfig.json") {
+        p.files
+            .iter()
+            .filter(|f| f.as_str() == "tsconfig.json")
+            .collect()
+    } else {
+        p.files
+            .iter()
+            .filter(|f| {
+                name(f) == "tsconfig.json"
+                    && f.matches('/').count() <= 2
+                    && !crate::is_test_path(f)
+                    && !f.starts_with("docs/")
+            })
+            .collect()
+    };
+    if configs.is_empty() {
+        return None;
+    }
+
+    let resolve_tsconfig = |from: &str, target: &str| -> Option<String> {
+        let base_dir = match from.rfind('/') {
+            Some(i) => &from[..i],
+            None => "",
+        };
+        let mut parts: Vec<&str> = if base_dir.is_empty() {
+            Vec::new()
+        } else {
+            base_dir.split('/').collect()
+        };
+        for seg in target.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                s => parts.push(s),
+            }
+        }
+        let joined = parts.join("/");
+        if joined.ends_with(".json") {
+            Some(joined)
+        } else {
+            Some(format!("{joined}.json"))
+        }
+    };
+
+    let check_one = |start: &str| -> Option<bool> {
+        let mut cur = start.to_string();
+        for _ in 0..5 {
+            let facts = p.fact(&cur)?;
+            if let Some(strict) = facts.tsconfig_strict {
+                return Some(strict);
+            }
+            let Some(ext_ref) = facts.tsconfig_extends.as_deref() else {
+                return Some(false);
+            };
+            if ext_ref.contains("astro/tsconfigs/strict")
+                || ext_ref.contains("@tsconfig/strictest")
+                || ext_ref.contains("@tsconfig/bun")
+                || ext_ref.contains("@tsconfig/recommended")
+                || ext_ref.contains("@sindresorhus/tsconfig")
+                || ext_ref.contains("@total-typescript/tsconfig")
+            {
+                return Some(true);
+            }
+            if ext_ref.starts_with('.') {
+                if let Some(next) = resolve_tsconfig(&cur, ext_ref) {
+                    cur = next;
+                    continue;
+                }
+            }
+            // Workspace package extends (e.g. "@org/tsconfig/base.json"): look for matching basename in repo
+            if let Some(file_name) = ext_ref.rsplit('/').next() {
+                let target_name = if file_name.ends_with(".json") {
+                    file_name.to_string()
+                } else {
+                    format!("{file_name}.json")
+                };
+                if let Some(hit) = p.files.iter().find(|f| {
+                    name(f) == target_name && f.contains("tsconfig") && f.as_str() != cur.as_str()
+                }) {
+                    cur = hit.clone();
+                    continue;
+                }
+            }
+            return Some(false);
+        }
+        Some(false)
+    };
+
+    let mut any_strict = false;
+    let mut all_resolved = true;
+    for cfg in configs {
+        match check_one(cfg) {
+            Some(true) => any_strict = true,
+            Some(false) => {}
+            None => all_resolved = false,
+        }
+    }
+    if any_strict {
+        Some(State::Checked)
+    } else if all_resolved {
+        Some(State::Failing)
+    } else {
+        None
+    }
+}
+
 /// Runtime version pinned via dotfile or manifest constraint.
 pub(crate) fn runtime_version_pinned(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {

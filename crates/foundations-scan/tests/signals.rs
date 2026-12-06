@@ -313,3 +313,25 @@ fn formatter_configured_detects_formatters_and_rejects_unformatted_repos() {
     ]);
     assert_eq!(none.get("formatter-configured"), Some(&State::Failing));
 }
+
+#[test]
+fn typescript_strict_follows_extends_and_presets() {
+    let direct = run_tree(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"strict":true}}"#),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(direct.get("typescript-strict"), Some(&State::Checked));
+
+    let extended = run_tree(&[
+        ("tsconfig.json", r#"{"extends":"./.configs/tsconfig.base.json"}"#),
+        (".configs/tsconfig.base.json", r#"{"compilerOptions":{"strict":true}}"#),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(extended.get("typescript-strict"), Some(&State::Checked));
+
+    let off = run_tree(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"strict":false}}"#),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(off.get("typescript-strict"), Some(&State::Failing));
+}
