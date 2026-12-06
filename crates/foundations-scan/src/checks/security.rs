@@ -347,7 +347,7 @@ pub(crate) fn auth_library(p: &Project<'_>) -> Option<State> {
     }
     // Fail when the repo itself hand-rolls password/JWT/OAuth/PKCE authentication;
     // client-only frontends that merely store tokens from an external first-party API are n/a.
-    let hand_rolled = ["bcryptjs", "bcrypt", "argon2", "jose", "jsonwebtoken"]
+    let hand_rolled = ["bcryptjs", "bcrypt", "argon2", "jose"]
         .iter()
         .any(|d| p.any_dep(d))
         || p.files.iter().any(|f| {
@@ -356,7 +356,7 @@ pub(crate) fn auth_library(p: &Project<'_>) -> Option<State> {
             }
             let l = f.to_ascii_lowercase();
             let n = name(&l);
-            matches!(n, "oauth.rs" | "oauth.ts" | "oauth.js" | "session.ts" | "session.js")
+            matches!(n, "oauth.rs" | "session.ts" | "session.js")
                 || l.contains("auth/session")
                 || l.contains("auth/oauth")
         });
