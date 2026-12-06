@@ -414,3 +414,24 @@ fn no_client_exposed_secrets_flags_secret_prefixes_and_allows_publishable_keys()
     ]);
     assert_eq!(secret.get("no-client-exposed-secrets"), Some(&State::Failing));
 }
+
+#[test]
+fn csp_header_detects_real_csp_and_ignores_commented_rails_and_next_image_sandbox() {
+    let pass = run_tree(&[(
+        "next.config.js",
+        r#"module.exports = { async headers() { return [{ headers: [{ key: "Content-Security-Policy", value: "default-src 'self'" }] }]; } };"#,
+    )]);
+    assert_eq!(pass.get("csp-header"), Some(&State::Checked));
+
+    let commented_rails = run_tree(&[(
+        "config/initializers/content_security_policy.rb",
+        "# Rails.application.configure do\n#   config.content_security_policy do |policy|\n#   end\n# end\n",
+    )]);
+    assert_eq!(commented_rails.get("csp-header"), Some(&State::Failing));
+
+    let svg_only = run_tree(&[(
+        "next.config.ts",
+        r#"export default { images: { dangerouslyAllowSVG: true, contentSecurityPolicy: "default-src 'self'; sandbox;" } };"#,
+    )]);
+    assert_eq!(svg_only.get("csp-header"), Some(&State::Failing));
+}

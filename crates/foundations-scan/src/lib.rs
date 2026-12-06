@@ -258,6 +258,7 @@ pub struct FileFacts {
     ci_least_privilege: bool,
     gitignore_ignores_env: bool,
     client_exposed_secret: bool,
+    has_csp_header: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -508,6 +509,29 @@ impl FileFacts {
                     && !s.contains("PUBLIC_KEY")
                     && !s.contains("SITE_KEY")
             });
+        }
+        if !is_test_path(path)
+            && !is_minified(path)
+            && (matches!(
+                ext(path),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rb" | "py" | "go" | "php" | "html" | "htm" | "json" | "toml" | "yml" | "yaml"
+            ) || n == "_headers")
+        {
+            static CSP_HDR: OnceLock<Regex> = OnceLock::new();
+            let has_header = re(
+                &CSP_HDR,
+                r#"(?i)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{)"#,
+            )
+            .is_match(&evidence);
+            let helmet_call = evidence.contains("helmet(")
+                && !evidence.contains("contentSecurityPolicy: false")
+                && !evidence.contains("contentSecurityPolicy:false");
+            let ext_manifest_csp = matches!(n, "manifest.json" | "manifest.ts" | "manifest.js")
+                && evidence.contains("content_security_policy");
+            let headers_file = n == "_headers"
+                && evidence.to_ascii_lowercase().contains("content-security-policy");
+            // Exclude Next.js `images: { contentSecurityPolicy: ... }` SVG-only option
+            facts.has_csp_header = has_header || helmet_call || ext_manifest_csp || headers_file;
         }
         if n == ".gitignore" {
             facts.gitignore_ignores_env = text.lines().any(|l| {
@@ -1123,6 +1147,7 @@ pub fn scan(src: &dyn Source) -> Report {
         "no-client-exposed-secrets",
         checks::security::no_client_exposed_secrets(&p),
     );
+    put("csp-header", checks::security::csp_header(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1144,6 +1169,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "runtime-version-pinned",
             "status-or-changelog",
             "lockfile-committed",
+            "csp-header",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

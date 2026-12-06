@@ -223,3 +223,58 @@ pub(crate) fn no_client_exposed_secrets(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Checked)
 }
+
+/// Content-Security-Policy header configured in framework/server config, middleware, or MV3 manifest.
+pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if crate::is_test_path(f) || crate::is_minified(f) {
+                return false;
+            }
+            let n = name(f).to_ascii_lowercase();
+            let e = crate::ext(f);
+            n == "_headers"
+                || n == "vercel.json"
+                || n == "netlify.toml"
+                || n == "manifest.json"
+                || n == "manifest.ts"
+                || n == "manifest.js"
+                || n.starts_with("next.config.")
+                || n.starts_with("nuxt.config.")
+                || n.starts_with("svelte.config.")
+                || n.starts_with("middleware.")
+                || n.starts_with("entry.server.")
+                || n.contains("security")
+                || n.contains("helmet")
+                || n.contains("csp")
+                || n.contains("bootstrap")
+                || n == "main.ts"
+                || n == "server.ts"
+                || n == "server.js"
+                || n == "app.ts"
+                || n == "app.js"
+                || n == "index.html"
+                || f.ends_with("config/initializers/content_security_policy.rb")
+                || matches!(e, "html" | "htm")
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Some(State::Failing);
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_csp_header {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}
