@@ -645,3 +645,15 @@ fn image_optimisation_detects_framework_image_srcset_and_raw_img() {
     )]);
     assert_eq!(raw_img.get("image-optimisation"), Some(&State::Failing));
 }
+
+#[test]
+fn account_deletion_detects_self_serve_deletion_routes_and_ui() {
+    let ui = run_tree(&[("components/settings/DeleteAccount.tsx", "export function DeleteAccount(){return <button>Delete</button>;}")]);
+    assert_eq!(ui.get("account-deletion"), Some(&State::Checked));
+
+    let api = run_tree(&[("src/auth/auth.controller.ts", "export class AuthController { @Delete('me') remove() {} }")]);
+    assert_eq!(api.get("account-deletion"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/auth/login.ts", "export function login() { return true; }")]);
+    assert_eq!(none.get("account-deletion"), Some(&State::Failing));
+}

@@ -275,6 +275,7 @@ pub struct FileFacts {
     has_meta_description: bool,
     has_image_opt: bool,
     has_raw_img: bool,
+    has_account_deletion: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -613,6 +614,35 @@ impl FileFacts {
             )
             .is_match(&evidence);
             facts.has_raw_img = re(&RAW_IMG, r"(?i)<img\b").is_match(&evidence);
+        }
+        if !is_test_path(path)
+            && !is_minified(path)
+            && matches!(
+                ext(path),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php" | "erb" | "html" | "vue" | "svelte" | "dart"
+            )
+        {
+            static ACCT_DEL: OnceLock<Regex> = OnceLock::new();
+            let lp = path.to_ascii_lowercase();
+            let in_acct_area = lp.contains("account")
+                || lp.contains("user")
+                || lp.contains("profile")
+                || lp.contains("auth")
+                || lp.contains("setting")
+                || lp.contains("login")
+                || lp.contains("security")
+                || lp.contains("collective");
+            if in_acct_area {
+                facts.has_account_deletion = re(
+                    &ACCT_DEL,
+                    r#"(?i)(?:\bdeleteAccount(?:Mutation)?\b|\bdeleteOwnUser\b|\bdelete_user_me\b|\bdelete_account\b|@Delete\(\s*['"]me['"]\s*\)|\.delete\(\s*['"]/(?:users/)?me['"]|deleteUser\s*:\s*\{[^}]{0,120}enabled\s*:\s*true|Delete account|Delete Account)"#,
+                )
+                .is_match(&evidence)
+                    || (lp.contains("profiles_controller.rb") && evidence.contains("def destroy"))
+                    || (lp.contains("user_service.go")
+                        && evidence.contains("DeleteUser")
+                        && evidence.contains("currentUser"));
+            }
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1315,6 +1345,7 @@ pub fn scan(src: &dyn Source) -> Report {
         checks::seo::page_titles_and_descriptions(&p),
     );
     put("image-optimisation", checks::seo::image_optimisation(&p));
+    put("account-deletion", checks::ops::account_deletion(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1349,6 +1380,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "structured-data",
             "page-titles-and-descriptions",
             "image-optimisation",
+            "account-deletion",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
