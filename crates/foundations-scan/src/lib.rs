@@ -3010,6 +3010,10 @@ impl<'a> Project<'a> {
                 || lower.contains("_pb.")
                 || lower.contains(".pb.")
                 || lower.contains("bundle")
+                || lower.ends_with("supabase/types.ts")
+                || lower.ends_with("database.types.ts")
+                || lower.ends_with("types/supabase.ts")
+                || matches!(name(&lower), "svg.html" | "icons.html" | "sprites.html")
             {
                 continue;
             }
