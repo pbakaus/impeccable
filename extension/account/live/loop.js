@@ -43,6 +43,8 @@ export function hostFor(issuer) {
 const LOOPS = { 'style.impeccable.loop_live': 'production', 'style.impeccable.loop_live_staging': 'staging', 'style.impeccable.loop_live_dev': 'local' };
 /** How long a probed host has to say it isn't there: Chrome answers a missing or forbidden one at once. */
 const PROBE_MS = 300;
+/** With a reason on show, the soonest a look at the app tries Loop again. */
+const RETRY_MS = 5_000;
 const DESIGNER = ['none', 'asking', 'ready'];
 
 /**
@@ -74,8 +76,9 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
  *
  * `onWhy(why)` hears why Live stays quiet, each time that changes, so the panel can say it (REN-3110): `{ loop: 'absent',
  * found? }` (no Loop for this server; `found` names the Loop that is installed, asked only when `probe`, a build that
- * can switch servers), `{ loop: 'forbidden' }` (Loop won't take this copy of the extension), `{ loop: 'closed' }` (it
- * launched but never answered), `{ designer: 'none' | 'asking', origin }` (Loop's word for the page in front), or null.
+ * can switch servers), `{ loop: 'closed' }` (installed, not running), `{ loop: 'account' | 'update' }` (Loop's refusal),
+ * `{ designer: 'none' | 'asking', origin }` (Loop's word for the page in front), or null. While a `loop` reason stands,
+ * a look at the app tries again after RETRY_MS rather than the whole back-off: the person may have just fixed it.
  */
 export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
@@ -114,6 +117,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
   /** Why Live stays quiet, as `onWhy` was last told; and the Loop a probe found for a server, asked once per server. */
   let why = null;
   let probed = null; // { at, found }
+  let tried = -Infinity;
   const say = (next) => { if (JSON.stringify(next) === JSON.stringify(why)) return; why = next; try { onWhy(why); } catch { /* the listener's own */ } };
 
   const post = (message) => { try { conn?.port.postMessage(message); } catch { /* the channel went */ } };
@@ -146,7 +150,10 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
   }
 
   function connect() {
-    if (conn || suspended || now() < quietUntil) return;
+    if (conn || suspended) return;
+    // Within the back-off, only a reason on show brings Loop a knock, at most once per RETRY_MS.
+    if (now() < quietUntil && !(why?.loop && now() - tried >= RETRY_MS)) return;
+    tried = now();
     let port;
     const at = issuer();
     try { port = chrome.runtime.connectNative(hostFor(at)); } catch { quietUntil = now() + ABSENT_MS; return; }
@@ -160,17 +167,13 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
       const before = mine.phase === 'hello' && !mine.heard;
       close(mine.phase === 'welcomed' ? 0 : ABSENT_MS);
       if (!before) return;
+      // Not installed; or installed and exited at once, which Loop's helper does when Loop isn't running (loop-mac).
+      // Any other failure (forbidden, a helper that hangs) is nothing we can name a fix for: said by no one.
       if (/not found/i.test(error)) void absent(at);
-      else if (/forbidden/i.test(error)) say({ loop: 'forbidden' });
-      else say({ loop: 'closed' });
+      else if (/exited/i.test(error)) say({ loop: 'closed' });
     });
     port.onMessage.addListener((message) => { if (conn === mine) { mine.heard = true; void heard(mine, message); } });
-    setTimeout(() => {
-      if (conn !== mine || mine.phase === 'welcomed') return;
-      const silent = mine.phase === 'hello' && !mine.heard;
-      close(ABSENT_MS);
-      if (silent) say({ loop: 'closed' });
-    }, HANDSHAKE_MS).unref?.();
+    setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
     post({ type: 'hello', protoMin: PROTO, protoMax: PROTO });
   }
 

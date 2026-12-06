@@ -135,6 +135,13 @@ describe('Live via Loop: the extension’s end', () => {
     const closed = world({ loop: 'exits' });
     await serve(closed);
     assert.deepEqual(closed.whys, [{ loop: 'closed' }], 'installed, not running: its helper exits at once');
+    // Loop opened just after: a look 5 s on knocks again within the back-off, and no sooner.
+    closed.clock.pass(1_000);
+    await closed.focusTo();
+    assert.equal(closed.toLoop.filter((m) => m.type === 'hello').length, 1, 'not straight away');
+    closed.clock.pass(4_000);
+    await closed.focusTo();
+    assert.equal(closed.toLoop.filter((m) => m.type === 'hello').length, 2, 'once a reason shows, a look tries again');
     for (const [reason, why] of [['account', [{ loop: 'account' }]], ['update', [{ loop: 'update' }]], ['protocol', []], ['timeout', []]]) {
       const w = world();
       await serve(w);

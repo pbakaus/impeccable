@@ -22,11 +22,10 @@ export const COPY = {
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
   /** Why Live in Loop stays quiet on the person's local app (REN-3110): what's missing, and the one thing to do. */
   loopWhy: {
-    absent: { line: 'Live needs Impeccable Loop on this Mac.', code: 'npx impeccable loop install' },
+    absent: { line: 'Live needs Impeccable Loop.', code: 'npx impeccable loop install' },
     found: (loop) => ({ line: `Your Loop is for ${loop}. Switch this extension to ${loop} in Settings to use Live.`, act: 'Open Settings' }),
-    forbidden: { line: 'Loop doesn’t accept this copy of the extension. Install Loop again to use Live.', code: 'npx impeccable loop install' },
     closed: { line: 'Open Impeccable Loop to use Live.' },
-    account: { line: 'Loop is signed in as someone else. Sign in to Loop with this account to use Live.' },
+    account: { line: 'Loop isn’t signed in to this account. Sign in to Loop with it to use Live.' },
     update: { line: 'Update Impeccable Loop to use Live.', code: 'npx impeccable loop update' },
     none: { line: 'No designer for this app yet. In its repo, ask your coding agent to run:', code: 'npx impeccable designer' },
     asking: { line: 'Loop is asking to use your designer. Press Use at the bottom of your screen.' },

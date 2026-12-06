@@ -150,6 +150,10 @@ export const PRE = {
   'loop-account': { personas: PERSONAS, pick: 3, here: 'http://localhost:5173/', live: 'ready', loopWhy: { loop: 'account' } },
   'loop-update': { personas: PERSONAS, pick: 3, here: 'http://localhost:5173/', live: 'ready', loopWhy: { loop: 'update' } },
   'loop-none': { personas: PERSONAS, pick: 3, here: 'http://localhost:5173/', live: 'ready', loopWhy: { designer: 'none', origin: 'http://localhost:5173' } },
+  // The same reasons where they must not show: off the local app, and another app's designer.
+  'loop-elsewhere': { personas: PERSONAS, pick: 3, here: 'https://shop.example/', live: 'ready', loopWhy: { loop: 'absent' } },
+  'loop-other-app': { personas: PERSONAS, pick: 3, here: 'http://localhost:3000/', live: 'ready', loopWhy: { designer: 'none', origin: 'http://localhost:5173' } },
+  'loop-not-ready': { personas: PERSONAS, pick: 3, here: 'http://localhost:5173/', live: 'scope', loopWhy: { loop: 'absent' } },
   'loop-asking': { personas: PERSONAS, pick: 3, here: 'http://localhost:5173/', live: 'ready', loopWhy: { designer: 'asking', origin: 'http://localhost:5173' } },
   // The account and its personas still coming: the top bar and the dots.
   loading: { here: 'https://shop.example/' },
