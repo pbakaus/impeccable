@@ -450,3 +450,12 @@ fn dark_mode_respected_checks_media_queries_tailwind_dark_and_themes() {
     )]);
     assert_eq!(light_only.get("dark-mode-respected"), Some(&State::Failing));
 }
+
+#[test]
+fn accessibility_statement_checks_doc_and_route() {
+    let doc = run_tree(&[("src/index.ts", "export {};"), ("ACCESSIBILITY.md", "# Accessibility\n")]);
+    assert_eq!(doc.get("accessibility-statement"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/index.ts", "export {};"), ("README.md", "# App\n")]);
+    assert_eq!(none.get("accessibility-statement"), Some(&State::Failing));
+}

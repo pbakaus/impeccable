@@ -1174,6 +1174,10 @@ pub fn scan(src: &dyn Source) -> Report {
     );
     put("csp-header", checks::security::csp_header(&p));
     put("dark-mode-respected", checks::web::dark_mode_respected(&p));
+    put(
+        "accessibility-statement",
+        checks::web::accessibility_statement(&p),
+    );
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1197,6 +1201,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "lockfile-committed",
             "csp-header",
             "dark-mode-respected",
+            "accessibility-statement",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

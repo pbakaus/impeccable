@@ -43,3 +43,39 @@ pub(crate) fn dark_mode_respected(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Public accessibility statement page or document present.
+pub(crate) fn accessibility_statement(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let found = p.files.iter().any(|f| {
+        if is_test_path(f) {
+            return false;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        let stem = n.split('.').next().unwrap_or("");
+        let depth = f.matches('/').count();
+        if depth <= 1
+            && matches!(stem, "accessibility" | "accessibility-statement" | "accessibility_statement")
+            && matches!(ext(&lower), "md" | "mdx" | "txt" | "html")
+        {
+            return true;
+        }
+        lower.split('/').any(|seg| {
+            let s = seg.split('.').next().unwrap_or("");
+            matches!(s, "accessibility" | "accessibility-statement" | "accessibility_statement")
+        }) && crate::PAGE_EXTS.contains(&ext(&lower))
+            && (lower.starts_with("app/")
+                || lower.starts_with("src/app/")
+                || lower.starts_with("pages/")
+                || lower.starts_with("src/pages/")
+                || lower.starts_with("routes/")
+                || lower.starts_with("src/routes/")
+                || lower.starts_with("content/")
+                || lower.starts_with("legal/")
+                || lower.starts_with("docs/"))
+    });
+    Some(if found { State::Checked } else { State::Failing })
+}
