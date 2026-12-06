@@ -161,3 +161,67 @@ pub(crate) fn database_backups(p: &Project<'_>) -> Option<State> {
     }
     Some(State::Failing)
 }
+
+/// Exposes a health or readiness endpoint (/health, /healthz, /up, etc.).
+pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    if p.any_dep("@nestjs/terminus") || p.any_dep("@medusajs/framework") {
+        return Some(State::Checked);
+    }
+    let mut candidates: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let l = f.to_ascii_lowercase();
+        let n = name(&l);
+        let e = ext(&l);
+        if matches!(e, "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "rs" | "php")
+            && (n.starts_with("health.")
+                || n.starts_with("healthz.")
+                || n.starts_with("health-check.")
+                || n.starts_with("health_check.")
+                || n.starts_with("healthcheck")
+                || l.contains("/health/route.")
+                || l.contains("/healthz/route.")
+                || l.contains("/health/ready/route.")
+                || l.contains("/health/health.controller."))
+        {
+            return Some(State::Checked);
+        }
+        if matches!(e, "ts" | "js" | "mjs" | "go" | "py" | "rb" | "rs" | "php")
+            && (matches!(
+                n,
+                "routes.rb"
+                    | "server.go"
+                    | "main.go"
+                    | "main.py"
+                    | "app.py"
+                    | "utils.py"
+                    | "server.ts"
+                    | "server.js"
+                    | "app.ts"
+                    | "app.js"
+                    | "index.ts"
+                    | "index.js"
+            ) || l.contains("routes/")
+                || l.contains("router")
+                || l.contains("health"))
+        {
+            candidates.push(f);
+        }
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_health_endpoint {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}

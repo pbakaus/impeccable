@@ -717,3 +717,15 @@ fn database_backups_checks_scheduled_backups_for_db_backed_apps() {
     let none = run_tree(&[("prisma/schema.prisma", "model User {}")]);
     assert_eq!(none.get("database-backups"), Some(&State::Failing));
 }
+
+#[test]
+fn health_endpoint_detects_health_routes_and_controllers() {
+    let route = run_tree(&[("app/api/health/route.ts", "export function GET(){return Response.json({ok:true});}")]);
+    assert_eq!(route.get("health-endpoint"), Some(&State::Checked));
+
+    let rails = run_tree(&[("config/routes.rb", "Rails.application.routes.draw do\n  get \"up\" => \"rails/health#show\"\nend\n")]);
+    assert_eq!(rails.get("health-endpoint"), Some(&State::Checked));
+
+    let none = run_tree(&[("src/server.ts", "app.get('/', (req, res) => res.send('ok'));")]);
+    assert_eq!(none.get("health-endpoint"), Some(&State::Failing));
+}
