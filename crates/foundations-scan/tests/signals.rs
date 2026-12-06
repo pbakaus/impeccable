@@ -265,3 +265,15 @@ fn runtime_version_pinned_checks_dotfiles_and_manifests() {
     let missing = run_tree(&[("package.json", r#"{"name":"a"}"#)]);
     assert_eq!(missing.get("runtime-version-pinned"), Some(&State::Failing));
 }
+
+#[test]
+fn status_or_changelog_detects_changelog_history_and_routes() {
+    let md = run_tree(&[("CHANGELOG.md", "# Changelog\n## 1.0.0\n")]);
+    assert_eq!(md.get("status-or-changelog"), Some(&State::Checked));
+
+    let hist = run_tree(&[("HISTORY.md", "# History\n")]);
+    assert_eq!(hist.get("status-or-changelog"), Some(&State::Checked));
+
+    let none = run_tree(&[("README.md", "# App\n")]);
+    assert_eq!(none.get("status-or-changelog"), Some(&State::Failing));
+}

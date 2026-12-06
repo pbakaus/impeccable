@@ -1001,6 +1001,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("tests-exist", checks::code::tests_exist(&p));
     put("linter-configured", checks::code::linter_configured(&p));
     put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
+    put("status-or-changelog", checks::code::status_or_changelog(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1019,6 +1020,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "tests-exist",
             "linter-configured",
             "runtime-version-pinned",
+            "status-or-changelog",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",

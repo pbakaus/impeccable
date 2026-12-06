@@ -227,3 +227,54 @@ pub(crate) fn runtime_version_pinned(p: &Project<'_>) -> Option<State> {
         State::Failing
     })
 }
+
+/// Project changelog, release notes, or status page present.
+pub(crate) fn status_or_changelog(p: &Project<'_>) -> Option<State> {
+    if p.files.is_empty() {
+        return None;
+    }
+    let found = p.files.iter().any(|f| {
+        if crate::is_test_path(f) {
+            return false;
+        }
+        let lower = f.to_ascii_lowercase();
+        let depth = f.matches('/').count();
+        let n = name(&lower);
+        let stem = n.split('.').next().unwrap_or("");
+        let is_log_stem = matches!(
+            stem,
+            "changelog" | "history" | "changes" | "release-notes" | "release_notes" | "news"
+        );
+        if depth == 0 && is_log_stem {
+            return true;
+        }
+        let is_doc_or_view = matches!(
+            crate::ext(&lower),
+            "md" | "mdx" | "markdown" | "txt" | "rst" | "html" | "erb"
+        );
+        if is_log_stem
+            && is_doc_or_view
+            && (lower.starts_with("docs/")
+                || lower.starts_with("packages/")
+                || lower.starts_with("apps/")
+                || lower.starts_with("app/")
+                || lower.starts_with("proto/")
+                || lower.starts_with("content/")
+                || lower.starts_with("pages/")
+                || lower.starts_with("src/"))
+        {
+            return true;
+        }
+        // Dedicated changelog or status route/page
+        lower.split('/').any(|seg| matches!(seg, "changelog" | "status"))
+            && crate::PAGE_EXTS.contains(&crate::ext(&lower))
+            && (lower.starts_with("app/")
+                || lower.starts_with("src/app/")
+                || lower.starts_with("pages/")
+                || lower.starts_with("src/pages/")
+                || lower.starts_with("routes/")
+                || lower.starts_with("src/routes/")
+                || lower.starts_with("content/"))
+    });
+    Some(if found { State::Checked } else { State::Failing })
+}
