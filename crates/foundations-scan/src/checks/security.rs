@@ -76,3 +76,28 @@ pub(crate) fn lockfile_committed(p: &Project<'_>) -> Option<State> {
         State::Failing
     })
 }
+
+/// Every external GitHub Action in `.github/workflows/*.yml` is pinned to a 40-char commit SHA.
+pub(crate) fn actions_pinned_to_shas(p: &Project<'_>) -> Option<State> {
+    let workflows: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| f.starts_with(".github/workflows/") && matches!(crate::ext(f), "yml" | "yaml"))
+        .collect();
+    if workflows.is_empty() {
+        return None;
+    }
+    let mut saw_external = false;
+    let mut iter = workflows.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.ci_uses_unpinned {
+            return Some(State::Failing);
+        }
+        saw_external |= facts.ci_uses_external;
+    }
+    saw_external.then_some(State::Checked)
+}

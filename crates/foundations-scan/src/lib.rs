@@ -253,6 +253,8 @@ pub struct FileFacts {
     ci_unknown: bool,
     ci_linter: bool,
     ci_formatter: bool,
+    ci_uses_external: bool,
+    ci_uses_unpinned: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -767,6 +769,11 @@ impl FileFacts {
                 r"\b(cargo\s+fmt|rustfmt|gofmt|gofumpt|prettier|biome\s+(format|check)|oxfmt|ruff\s+format|black\b|dart\s+format)\b",
             )
             .is_match(&commands);
+            if path.starts_with(".github/workflows/") {
+                let (ext_uses, unpinned) = check_workflow_action_pins(text);
+                facts.ci_uses_external = ext_uses;
+                facts.ci_uses_unpinned = unpinned;
+            }
         }
 
         // Already cut to MAX_BYTES above; a cut through a character decodes a
@@ -1069,6 +1076,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("runtime-version-pinned", checks::code::runtime_version_pinned(&p));
     put("status-or-changelog", checks::code::status_or_changelog(&p));
     put("lockfile-committed", checks::security::lockfile_committed(&p));
+    put("actions-pinned-to-shas", checks::security::actions_pinned_to_shas(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1095,6 +1103,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "secrets-out-of-repo",
             "no-giant-files",
             "reversible-migrations",
+            "actions-pinned-to-shas",
         ];
         r.items.retain(|id, s| match s {
             State::Checked => FOUND_PASS.contains(id),
@@ -2955,6 +2964,64 @@ fn ci_known_non_test_commands(text: &str) -> bool {
         .map(|command| command.trim().trim_matches(['\'', '"']))
         .filter(|command| !command.is_empty())
         .all(|command| known.is_match(command))
+}
+
+/// Inspect `uses:` directives in a GitHub Actions workflow, supporting quotes,
+/// trailing `# v4` comments, and in-file YAML anchors (`&anchor` / `*anchor`).
+fn check_workflow_action_pins(text: &str) -> (bool, bool) {
+    static USES: OnceLock<Regex> = OnceLock::new();
+    static PINNED_SHA: OnceLock<Regex> = OnceLock::new();
+    static DOCKER_DIGEST: OnceLock<Regex> = OnceLock::new();
+    let uses_re = re(&USES, r#"^\s*(?:-\s*)?uses\s*:\s*(.+)$"#);
+    let sha_re = re(&PINNED_SHA, r"@[0-9a-fA-F]{40}$");
+    let docker_re = re(&DOCKER_DIGEST, r"@sha256:[0-9a-fA-F]{64}$");
+    let mut anchors: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut external = false;
+    let mut unpinned = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        // Strip inline YAML comment preceded by whitespace.
+        let line = match raw_line.find(" #") {
+            Some(i) => &raw_line[..i],
+            None => raw_line,
+        };
+        let Some(cap) = uses_re.captures(line) else {
+            continue;
+        };
+        let mut val = cap[1].trim();
+        // Handle YAML anchor definition `&name value` or alias `*name`.
+        if let Some(rest) = val.strip_prefix('&') {
+            if let Some((anchor, actual)) = rest.split_once(char::is_whitespace) {
+                let cleaned = actual.trim().trim_matches(|c| c == '"' || c == '\'');
+                anchors.insert(anchor.to_string(), cleaned.to_string());
+                val = cleaned;
+            }
+        } else if let Some(alias) = val.strip_prefix('*') {
+            if let Some(resolved) = anchors.get(alias.trim()) {
+                val = resolved.as_str();
+            } else {
+                continue;
+            }
+        } else {
+            val = val.trim_matches(|c| c == '"' || c == '\'');
+        }
+        if val.is_empty() || val.starts_with("./") || val.starts_with("../") {
+            continue;
+        }
+        external = true;
+        let is_pinned = if val.starts_with("docker://") {
+            docker_re.is_match(val)
+        } else {
+            sha_re.is_match(val)
+        };
+        if !is_pinned {
+            unpinned = true;
+        }
+    }
+    (external, unpinned)
 }
 
 fn ci_commands(text: &str) -> String {

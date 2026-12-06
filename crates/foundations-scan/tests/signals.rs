@@ -335,3 +335,18 @@ fn typescript_strict_follows_extends_and_presets() {
     ]);
     assert_eq!(off.get("typescript-strict"), Some(&State::Failing));
 }
+
+#[test]
+fn actions_pinned_to_shas_checks_workflow_uses() {
+    let pinned = run_tree(&[(
+        ".github/workflows/ci.yml",
+        "on: [push]\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4\n      - uses: ./local-action\n",
+    )]);
+    assert_eq!(pinned.get("actions-pinned-to-shas"), Some(&State::Checked));
+
+    let tag = run_tree(&[(
+        ".github/workflows/ci.yml",
+        "on: [push]\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n",
+    )]);
+    assert_eq!(tag.get("actions-pinned-to-shas"), Some(&State::Failing));
+}
