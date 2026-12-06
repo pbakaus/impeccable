@@ -96,3 +96,29 @@ fn app_icons_recognises_nested_static_folders_and_template_links() {
     ]);
     assert_eq!(only_favicon.get("app-icons"), Some(&State::Failing));
 }
+
+#[test]
+fn social_previews_recognises_astro_seo_and_hydrogen_seo_config() {
+    let astro = run_tree(&[
+        ("package.json", r#"{"dependencies":{"astro":"4.0.0"}}"#),
+        (
+            "src/layouts/Layout.astro",
+            r#"<SEO openGraph={{ basic: { title: "Hi", image: "/og.jpg" } }} />"#,
+        ),
+    ]);
+    assert_eq!(astro.get("social-previews"), Some(&State::Checked));
+
+    let hydrogen = run_tree(&[
+        ("package.json", r#"{"dependencies":{"@remix-run/react":"2.0.0"}}"#),
+        (
+            "app/lib/seo.server.ts",
+            "export function product(): SeoConfig { return { title: 'Tee', media: { url: '/p.png' } }; }\n",
+        ),
+    ]);
+    assert_eq!(hydrogen.get("social-previews"), Some(&State::Checked));
+
+    let none = run_tree(&[
+        ("index.html", "<!doctype html><title>Site</title>"),
+    ]);
+    assert_eq!(none.get("social-previews"), Some(&State::Failing));
+}

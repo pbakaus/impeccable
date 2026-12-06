@@ -435,7 +435,8 @@ impl FileFacts {
             t.contains("og:image")
                 || t.contains("twitter:image")
                 || (t.contains("useSeoMeta") && t.contains("ogImage"))
-                || (t.contains("openGraph") && t.contains("images"))
+                || (t.contains("openGraph") && (t.contains("images") || t.contains("image")))
+                || (t.contains("SeoConfig") && t.contains("media"))
         };
         static CAPTURE: OnceLock<Regex> = OnceLock::new();
         let capture = re(
@@ -1887,7 +1888,7 @@ impl<'a> Project<'a> {
         }) {
             return State::Checked;
         }
-        let found = self
+        let mut iter = self
             .files
             .iter()
             .filter(|f| {
@@ -1898,13 +1899,17 @@ impl<'a> Project<'a> {
                         "html" | "htm" | "astro" | "svelte" | "vue" | "tsx" | "jsx" | "ts" | "js"
                     )
             })
-            .filter(|f| !is_test_path(f))
-            .any(|f| self.fact(f).is_some_and(|facts| facts.social_preview));
-        if found {
-            State::Checked
-        } else {
-            State::Failing
+            .filter(|f| !is_test_path(f));
+        while let Some(f) = iter.next() {
+            let Some(facts) = self.fact(f) else {
+                self.prefetch_after(f, iter);
+                return State::Failing;
+            };
+            if facts.social_preview {
+                return State::Checked;
+            }
         }
+        State::Failing
     }
 
     /// Pages, routes or content named privacy and terms, at the root or in
