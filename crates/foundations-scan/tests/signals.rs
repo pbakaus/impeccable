@@ -71,3 +71,28 @@ fn not_found_page_recognises_tanstack_angular_and_hugo_layouts() {
     ]);
     assert_eq!(missing.get("not-found-page"), Some(&State::Failing));
 }
+
+#[test]
+fn app_icons_recognises_nested_static_folders_and_template_links() {
+    let nested = run_tree(&[
+        ("index.html", "<!doctype html><h1>Blog</h1>"),
+        ("public/static/favicons/favicon.ico", "ico"),
+        ("public/static/favicons/apple-touch-icon.png", "png"),
+    ]);
+    assert_eq!(nested.get("app-icons"), Some(&State::Checked));
+
+    let template = run_tree(&[
+        ("hugo.toml", "baseURL = 'https://example.com'\n"),
+        (
+            "layouts/_partials/head.html",
+            r#"<link rel="icon" href="{{ .Site.Params.favicon }}"><link rel="apple-touch-icon" href="{{ .Site.Params.appleIcon }}">"#,
+        ),
+    ]);
+    assert_eq!(template.get("app-icons"), Some(&State::Checked));
+
+    let only_favicon = run_tree(&[
+        ("index.html", "<!doctype html><h1>Site</h1>"),
+        ("public/favicon.ico", "ico"),
+    ]);
+    assert_eq!(only_favicon.get("app-icons"), Some(&State::Failing));
+}

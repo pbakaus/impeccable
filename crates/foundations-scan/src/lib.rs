@@ -633,13 +633,25 @@ fn extract_icon_links(text: &str) -> Vec<(String, String)> {
     static LINK: OnceLock<Regex> = OnceLock::new();
     static REL: OnceLock<Regex> = OnceLock::new();
     static HREF: OnceLock<Regex> = OnceLock::new();
+    static DYN_HREF: OnceLock<Regex> = OnceLock::new();
     re(&LINK, r"(?is)<link\b[^>]*>")
         .find_iter(text)
         .filter_map(|link| {
             let tag = link.as_str();
             let rel = re(&REL, r#"(?i)\brel\s*=\s*["']([^"']+)["']"#).captures(tag)?;
-            let href = re(&HREF, r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).captures(tag)?;
-            Some((rel[1].to_ascii_lowercase(), href[1].to_string()))
+            if let Some(href) = re(&HREF, r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).captures(tag) {
+                let val = href[1].to_string();
+                let mapped = if val.contains("{{") || val.contains("${") {
+                    "{dynamic}".to_string()
+                } else {
+                    val
+                };
+                return Some((rel[1].to_ascii_lowercase(), mapped));
+            }
+            if re(&DYN_HREF, r"(?i)\bhref\s*=\s*\{\{?").is_match(tag) {
+                return Some((rel[1].to_ascii_lowercase(), "{dynamic}".to_string()));
+            }
+            None
         })
         .collect()
 }
@@ -1653,23 +1665,20 @@ impl<'a> Project<'a> {
     }
 
     fn app_icons(&self) -> State {
-        let dirs = [
-            "",
-            "public/",
-            "static/",
-            "app/",
-            "src/app/",
-            "src/",
-            "assets/",
-            "src/assets/",
-            "web/",
-            "public/icons/",
-            "static/icons/",
-            "public/images/",
-        ];
         let in_dirs = |f: &str| {
-            dirs.iter()
-                .any(|d| f.starts_with(d) && !f[d.len()..].contains('/'))
+            if is_test_path(f) || f.starts_with("docs/") {
+                return false;
+            }
+            if !f.contains('/') {
+                return true;
+            }
+            let dir = &f[..f.rfind('/').unwrap_or(0)];
+            dir.split('/').any(|seg| {
+                matches!(
+                    seg,
+                    "public" | "static" | "assets" | "icons" | "favicons" | "images" | "app" | "web"
+                )
+            }) || dir == "src"
         };
         let image = |f: &str| {
             matches!(
@@ -1727,9 +1736,12 @@ impl<'a> Project<'a> {
         }) {
             let Some(facts) = self.fact(f) else { continue };
             for (rel, href) in &facts.icon_links {
-                // An icon written into the page itself is still an icon.
-                if href.starts_with("data:image/") {
+                // An icon written into the page itself or bound via a template expression.
+                if href.starts_with("data:image/") || href == "{dynamic}" {
                     favicon |= rel.split_whitespace().any(|r| r == "icon");
+                    if href == "{dynamic}" {
+                        large |= rel == "apple-touch-icon";
+                    }
                     continue;
                 }
                 let Some(target) = self.icon_target(f, href) else {
