@@ -334,5 +334,5 @@ pub(crate) fn structured_logging(p: &Project<'_>) -> Option<State> {
             return Some(State::Checked);
         }
     }
-    Some(State::Failing)
+    has_backend_server(p).then_some(State::Failing)
 }

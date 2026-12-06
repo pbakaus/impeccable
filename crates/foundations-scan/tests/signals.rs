@@ -741,7 +741,10 @@ fn structured_logging_detects_structured_loggers_across_ecosystems() {
     let slog = run_tree(&[("cmd/app/log.go", "package main\nimport \"log/slog\"\nfunc init(){slog.Info(\"hi\")}\n")]);
     assert_eq!(slog.get("structured-logging"), Some(&State::Checked));
 
-    let none = run_tree(&[("src/main.ts", "console.log('started');")]);
+    let none = run_tree(&[
+        ("package.json", r#"{"dependencies":{"express":"^4.19.0"}}"#),
+        ("src/main.ts", "console.log('started');"),
+    ]);
     assert_eq!(none.get("structured-logging"), Some(&State::Failing));
 }
 
