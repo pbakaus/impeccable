@@ -588,3 +588,15 @@ fn robots_txt_detects_static_routes_and_next_sitemap_generation() {
     let none = run_tree(&[("app/page.tsx", "export default function P(){return <main/>;}")]);
     assert_eq!(none.get("robots-txt"), Some(&State::Failing));
 }
+
+#[test]
+fn canonical_urls_detects_link_tag_and_nextjs_alternates() {
+    let html = run_tree(&[("index.html", "<head><link rel=\"canonical\" href=\"https://example.com/\" /></head>")]);
+    assert_eq!(html.get("canonical-urls"), Some(&State::Checked));
+
+    let next = run_tree(&[("app/layout.tsx", "export const metadata = { alternates: { canonical: './' } };")]);
+    assert_eq!(next.get("canonical-urls"), Some(&State::Checked));
+
+    let none = run_tree(&[("app/layout.tsx", "export const metadata = { title: 'Hi' };")]);
+    assert_eq!(none.get("canonical-urls"), Some(&State::Failing));
+}

@@ -1,4 +1,4 @@
-use crate::{is_test_path, Project, State};
+use crate::{ext, is_minified, is_test_path, Project, State, TEMPLATE_EXTS, UI_EXTS};
 
 /// XML sitemap file, route, or framework sitemap integration present.
 pub(crate) fn sitemap(p: &Project<'_>) -> Option<State> {
@@ -89,6 +89,79 @@ pub(crate) fn robots_txt(p: &Project<'_>) -> Option<State> {
             return None;
         };
         if facts.generates_robots_txt {
+            return Some(State::Checked);
+        }
+    }
+    Some(State::Failing)
+}
+
+pub(crate) fn seo_candidate_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let e = ext(f);
+        if matches!(e, "css" | "scss" | "sass" | "less") {
+            continue;
+        }
+        if !(UI_EXTS.contains(&e) || TEMPLATE_EXTS.contains(&e) || matches!(e, "ts" | "js" | "mjs"))
+        {
+            continue;
+        }
+        let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        if n.contains("seo")
+            || n.contains("meta")
+            || n.contains("head")
+            || n.contains("layout")
+            || n.contains("schema")
+            || n.contains("json-ld")
+            || n.contains("jsonld")
+            || n.contains("structured")
+            || matches!(
+                n,
+                "page.tsx"
+                    | "page.jsx"
+                    | "page.js"
+                    | "root.tsx"
+                    | "root.jsx"
+                    | "index.html"
+                    | "baseof.html"
+                    | "_document.tsx"
+                    | "_document.jsx"
+                    | "_document.js"
+                    | "theme.config.tsx"
+                    | "theme.config.jsx"
+                    | "contentlayer.config.ts"
+            )
+        {
+            priority.push(f);
+        } else {
+            rest.push(f);
+        }
+    }
+    priority.extend(rest);
+    priority
+}
+
+/// Canonical URL links or framework canonical metadata configured.
+pub(crate) fn canonical_urls(p: &Project<'_>) -> Option<State> {
+    if p.notes_only() {
+        return None;
+    }
+    let candidates = seo_candidate_files(p);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut iter = candidates.into_iter();
+    while let Some(f) = iter.next() {
+        let Some(facts) = p.fact(f) else {
+            p.prefetch_after(f, iter);
+            return None;
+        };
+        if facts.has_canonical_url {
             return Some(State::Checked);
         }
     }

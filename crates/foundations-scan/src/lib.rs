@@ -269,6 +269,7 @@ pub struct FileFacts {
     has_good_font_loading: bool,
     has_raw_custom_font: bool,
     generates_robots_txt: bool,
+    has_canonical_url: bool,
     manifest_formatter: bool,
     tsconfig_strict: Option<bool>,
     tsconfig_extends: Option<String>,
@@ -578,6 +579,13 @@ impl FileFacts {
             .is_match(&evidence);
             facts.has_raw_custom_font = evidence.contains("@font-face")
                 || evidence.contains("fonts.googleapis.com");
+            static CANONICAL: OnceLock<Regex> = OnceLock::new();
+            facts.has_canonical_url = re(
+                &CANONICAL,
+                r#"(?is)(?:rel\s*=\s*["']canonical["']|\balternates\s*:\s*\{[^}]{0,200}\bcanonical\b|\balternates\.canonical\b|\bcanonical\s*=\s*\{|\bgetSeoMeta\s*\(|\bcanonicalUrl\b|\bcanonicalURL\b)"#,
+            )
+            .is_match(&evidence)
+                || (evidence.contains("astro-seo") && evidence.contains("canonical:"));
         }
         if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
             && !is_test_path(path)
@@ -1273,6 +1281,7 @@ pub fn scan(src: &dyn Source) -> Report {
     put("font-loading", checks::web::font_loading(&p));
     put("sitemap", checks::seo::sitemap(&p));
     put("robots-txt", checks::seo::robots_txt(&p));
+    put("canonical-urls", checks::seo::canonical_urls(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
@@ -1303,6 +1312,7 @@ pub fn scan(src: &dyn Source) -> Report {
             "font-loading",
             "sitemap",
             "robots-txt",
+            "canonical-urls",
         ];
         const FOUND_FAIL: &[&str] = &[
             "secrets-out-of-repo",
