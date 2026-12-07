@@ -10,6 +10,7 @@ globalThis.IMPECCABLE_WORDS = {
     agentSites: 'Sites your agent may always use',
     remove: 'Remove',
     failed: 'Couldn’t sign in. Try again.',
+    serverRefused: 'That isn’t an Impeccable server this build can sign in to.',
     notPro: 'This account doesn’t have Impeccable Pro.',
   },
 };
