@@ -141,11 +141,19 @@
     .quiet.word { padding: 0 14px; color: var(--text-2); }
     .txt { padding: 0 6px 0 10px; color: var(--text); }
     .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
-    /* The notice: what's missing, then its command or its one press, and a way to close it. Its words wrap. */
-    .note { max-width: min(560px, calc(100vw - 16px)); white-space: normal; justify-content: flex-start; }
-    .note .txt { flex: 1 1 220px; }
+    /* The notice: what's missing, then its command or its one press, and a way to close it, in one row. In a narrow
+       window the words and the close share the first row and the actions take the second; the words wrap. */
+    .note { flex-wrap: nowrap; justify-content: flex-start; white-space: normal; }
+    .note .txt { flex: 0 1 auto; min-width: 0; }
+    .acts { display: inline-flex; flex: none; gap: 8px; align-items: center; }
     .cmd { padding: 0 10px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); color: var(--text);
       font: 400 12px/34px var(--mono); white-space: nowrap; user-select: all; }
+    @media (max-width: 640px) {
+      .note { flex-wrap: wrap; border-radius: 18px; }
+      .note .txt { flex: 1 1 0; padding-top: 6px; padding-bottom: 6px; align-self: flex-start; }
+      .note .quiet { order: 1; }
+      .note .acts { order: 2; flex: 1 0 100%; justify-content: flex-end; }
+    }
     .was { position: fixed; background-repeat: no-repeat; background-color: var(--paper); }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
     .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
@@ -471,9 +479,9 @@
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     } else if (S.mode === 'notice') {
       const n = S.notice;
-      h = `<div class="pill note"><span class="txt" role="status">${esc(n.line)}</span>
-        ${n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${S.copied ? 'Copied' : 'Copy'}</button>` : ''}
-        ${n.act ? `<button type="button" class="k key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : ''}
+      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${S.copied ? 'Copied' : 'Copy'}</button>`
+        : n.act ? `<button type="button" class="k key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : '';
+      h = `<div class="pill note"><span class="txt" role="status">${esc(n.line)}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
         <button type="button" class="k quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
     }
     // Only a new mode or new versions refresh the pill: typing and focus stay where they are.

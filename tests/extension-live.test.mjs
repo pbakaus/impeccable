@@ -534,7 +534,7 @@ describe('Live pill', () => {
         window.ImpeccableLive = { quiet: true, connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, disconnect() {}, postMessage: (m) => (window.sent ??= []).push(m) }) };
       });
       await page.addScriptTag({ content: LIVE + '\n' + source('account/live/pill.js') });
-      const text = () => page.evaluate(() => { const root = ImpeccableLive.pill.root(); const pa = root?.host.isConnected ? root.querySelector('.pa') : null; return pa && !pa.hidden ? [...pa.querySelectorAll('span, code, button')].map((n) => n.textContent.trim()).filter(Boolean).join(' ') : ''; });
+      const text = () => page.evaluate(() => { const root = ImpeccableLive.pill.root(); const pa = root?.host.isConnected ? root.querySelector('.pa') : null; return pa && !pa.hidden ? [...pa.querySelectorAll('.txt, code, button')].map((n) => n.textContent.trim()).filter(Boolean).join(' ') : ''; });
       const press = async (sel) => (await page.evaluateHandle((s) => ImpeccableLive.pill.root().querySelector(s), sel)).asElement().click();
       assert.equal(await page.evaluate(() => ImpeccableLive.pill.root()), null, 'put there, and nothing drawn until a notice');
       await page.evaluate(() => ImpeccableLive.pill.notice({ loop: 'absent' }));
