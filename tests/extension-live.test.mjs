@@ -274,6 +274,50 @@ describe('Live fixed code', () => {
     assert.match(out.html, /<h1 class="big">Built to be <em>opened<\/em>\.?<\/h1>/);
   });
 
+  // A coding agent's version (the designer, REN-2916) writes rules for the element as it is: `.card`, not `.v-root.card`.
+  // They're rooted for it, a rule already at the root keeps its meaning, and what can't be rooted is counted.
+  it('roots a version\'s rules for the element\'s own classes, keeps rooted ones as written, and counts what it drops', async () => {
+    const out = await page.evaluate(() => {
+      const host = document.createElement('div');
+      host.innerHTML = '<style>.card { padding: 3px } .card .title { margin: 0 } .card { .title { letter-spacing: 1px } }</style><section class="card" id="agent-card"><h2 class="title">Plans</h2></section>';
+      document.body.append(host);
+      const card = document.getElementById('agent-card');
+      const shown = (css) => {
+        const variant = { html: '<section class="card"><h2 class="title">Plans</h2><p class="note">New</p></section>', css };
+        const wrapper = ImpeccableLive.render.show(card, variant, 'agent', new Set());
+        const root = wrapper.querySelector('.v-root');
+        const look = { root: getComputedStyle(root).backgroundColor, title: getComputedStyle(root.querySelector('.title')).color,
+          note: getComputedStyle(root.querySelector('.note')).color, outside: getComputedStyle(document.body).backgroundColor, dropped: variant.dropped };
+        ImpeccableLive.render.restore();
+        return look;
+      };
+      const result = {
+        // On the root, and on a descendant, written for the element as the page has it.
+        unrooted: shown('.card { background: #2f9e6e } .card .title { color: rgb(1, 2, 3) }'),
+        // Already at the root: unchanged in meaning (the root itself, and its children).
+        rooted: shown('.v-root { background: rgb(4, 5, 6) } .v-root > .note { color: rgb(7, 8, 9) }'),
+        // What can't be rooted (the page's body, a load, an at-rule that never runs) is dropped and counted.
+        dropped: shown('.card { background: #2f9e6e } body { background: rgb(9, 9, 9) } .card .title { background: url(https://evil.test/x.png) } @font-face { font-family: x }'),
+        whole: shown('.card .title { color: rgb(1, 2, 3) }'),
+        // Nested rules are dropped from a preview, and counted: never a version shown whole without them.
+        nested: shown('.card { background: #2f9e6e; .title { color: rgb(1, 2, 3) } }'),
+        // What the draw sends as the element's CSS is already rooted: an agent that echoes it keeps it.
+        sent: ImpeccableLive.capture.capture(card).css,
+      };
+      host.remove();
+      return result;
+    });
+    assert.deepEqual([out.unrooted.root, out.unrooted.title], ['rgb(47, 158, 110)', 'rgb(1, 2, 3)'], 'unrooted rules reach the root and inside it');
+    assert.deepEqual([out.rooted.root, out.rooted.note], ['rgb(4, 5, 6)', 'rgb(7, 8, 9)'], 'rooted rules keep their meaning');
+    assert.deepEqual([out.dropped.root, out.dropped.outside === 'rgb(9, 9, 9)', out.dropped.dropped], ['rgb(47, 158, 110)', false, 3]);
+    assert.equal(out.whole.dropped, 0);
+    assert.deepEqual([out.nested.root, out.nested.dropped], ['rgb(47, 158, 110)', 1]);
+    // A nested rule the element's look depends on is sent too, under its rooted selector.
+    assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{\s*(?:& )?\.title \{ letter-spacing: 1px; \}\s*\}$/m);
+    assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{ padding: 3px; \}$/m);
+    assert.match(out.sent, /^\.v-root:is\(\.card \.title\), \.v-root :is\(\.card \.title\) \{ margin: 0px; \}$/m);
+  });
+
   it('hands Keep what the preview let run or load, with the real links, forms, images and components kept', async () => {
     const out = await page.evaluate((texture) => {
       const original = `<section class="hero"><h1>Hello</h1><img src="/hero.png"><img src="data:image/png;base64,iVBORw0KGgo="><my-chart></my-chart><form action="/subscribe"></form>
@@ -310,12 +354,17 @@ describe('Live fixed code', () => {
       const edits = ImpeccableLive.sanitize.source({ html: patched, css: '' }, original).html;
       return { ...kept, edits };
     }, TEXTURE);
-    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example', '/pricing', 'delete-account', 'hotpink', 'main', '#checkout', 'body', 'olive', '/retired', '#ok']) {
+    for (const gone of ['<script', 'onclick', 'javascript:', 'java\tscript', 'data:text', 'evil.test', 'remote-panel', 'position', '@font-face', '\\75rl', '/unowned.svg', '/elsewhere', 'noframes', 'x.example', '/pricing', 'delete-account', 'hotpink', '/retired', '#ok']) {
       assert.ok(!out.html.includes(gone) && !out.css.includes(gone), `${gone} reached Keep`);
     }
     assert.match(out.html, /<a href="\/plans">Plans<\/a><a>Pricing<\/a>/);
     assert.match(out.html, /<button>Go<\/button><button form="signup">Join<\/button>/);
-    assert.match(out.css, /^\.v-root \.k \{ color: teal; \}$/m);
+    // Every rule is rooted at the version (sanitize.js `rootSelector`), so none reaches the page around it: a selector
+    // for the root through the page (`main .v-root`) is rooted by its subject, and none reaches the root's siblings.
+    const selectors = [...out.css.matchAll(/^([^@\n{}][^{}\n]*?) \{/gm)].flatMap((m) => m[1].split(/,(?![^(]*\))/).map((x) => x.trim())).filter((x) => !/^\d+%|^from|^to/.test(x));
+    assert.ok(selectors.length && selectors.every((x) => /^\.v-root(?=$|[ .:#[])/.test(x)), selectors.join(' | '));
+    assert.ok(!/[~+]/.test(selectors.join(' ')), 'nothing reaches the root\'s siblings');
+    assert.match(out.css, /^\.v-root:is\(main \.v-root\), \.v-root :is\(main \.v-root\), \.v-root \.k \{ color: teal; \}$/m);
     assert.match(out.css, /^\.v-root \.x\\\[y \{ color: navy; \}$/m);
     assert.match(out.html, /<a>ok<\/a><svg><a>R<\/a><\/svg>/);
     assert.match(out.html, /<img src="\/hero\.png"><img>/);
