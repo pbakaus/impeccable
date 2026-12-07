@@ -81,6 +81,8 @@ b { font-weight: 500; }
 .top > :last-child:not(.icon-only):not(.grow):not(.acct) { margin-right: 12px; }
 .where { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .where b { color: var(--ink); }
+/* Make a persona's own button leaves the site no room in a narrow panel. */
+@media (max-width: 440px) { .top:has(> [data-act="from-app"]) > .where { display: none; } }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
 .middle { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; padding: 24px 0 8px; }
 .hero { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
@@ -439,9 +441,9 @@ b { font-weight: 500; }
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
-/* Everything on the home sits on the centre line: the headline (after the home's top row, which Slop check has too),
+/* Everything on the home sits on the centre line: the headline (and Slop check's, not the other tools'),
    each group's name between two rules, and every tile's words. */
-.top:not(.out-top) + .out-hd, .out-line { text-align: center; }
+.out-hd:not(:has(+ .out-body:not(.out-slop))), .out-line { text-align: center; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .out-grp::before { content: ""; }
@@ -532,16 +534,13 @@ b { font-weight: 500; }
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
   #app.screen-signed-out { padding-inline: 16px; }
-  #app.screen-signed-out > .top { margin-left: 12px; }
-  #app.screen-signed-out > .top:not(.out-top) { margin-right: 13px; } /* the cog still 45px in */
+  #app.screen-signed-out > .top { margin-inline: 12px 13px; } /* the cog still 45px in */
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .out-cta { margin: 0 -12px; padding: 0 12px; }
 }
 
 /* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */
-.out-back { display: inline-flex; align-items: center; gap: 4px; height: 32px; margin-left: -8px; padding: 0 10px 0 6px; border-radius: 10px; font-size: 13px; font-weight: 500; color: var(--ink); }
-.out-back:hover { background: var(--paper-deep); }
 .out-body { flex: 1 0 auto; display: flex; flex-direction: column; }
 .out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
 .out-body .views[data-state="drawn"] .views-hd { display: none; }

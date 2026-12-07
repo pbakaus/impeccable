@@ -145,7 +145,6 @@ const ICONS = {
   blind: ['M3 3l18 18', 'M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5', 'M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5', 'M9.9 9.9a3 3 0 0 0 4.2 4.2'],
   person: ['M12 5.5a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2z', 'M5 8l7 1.5L19 8', 'M12 9.5V14l-3 7M12 14l3 7'],
   plus: ['M12 5v14M5 12h14'],
-  back: ['M19 12H5M11 6l-6 6 6 6'],
   left: ['M15 5l-7 7 7 7'],
   close: ['M6 6l12 12M18 6L6 18'],
   check: ['M5 12.5l4.5 4.5L19 7.5'],
@@ -225,12 +224,16 @@ const name = () => view.who?.name || walker?.name || '';
 /** The persona walking, with its face: the one picked here, else the one the server sent (a walk started elsewhere). */
 const walking = () => (walker && walker.name === view.who?.name ? walker : { name: name(), face: view.who?.face ?? null });
 
-/** The site the panel walks; before a walk, Scan and the cog beside it, which opens the account (`accountMenu`) under it. */
-function top(url = hereUrl, { tools = false, back = null } = {}) {
+/**
+ * The site the panel walks; before a walk, Scan and the cog beside it, which opens the account (`accountMenu`) under it.
+ * A screen with a way `back` has the chevron before the site, and the cog where the home has it. `none` is what it says
+ * with no site; `more` goes before the cog.
+ */
+function top(url = hereUrl, { tools = false, back = null, act: named = 'back', none = COPY.top.noSite, more = null } = {}) {
   const host = hostOf(url);
   return el('div', { class: 'top' },
-    back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: back }, icon('back')) : null,
-    host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : el('span', { class: 'where', text: COPY.top.noSite }),
+    back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': named, title: COPY.top.back, 'aria-label': COPY.top.back, onclick: () => { pre.menu = false; back(); } }, icon('left')) : null,
+    host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : none ? el('span', { class: 'where', text: none }) : null,
     el('span', { class: 'grow' }),
     // Scan scans: it opens the detector and presses its own Scan this page (popup/popup.js), which takes the tab in
     // front at the press and knows the pages it can't scan.
@@ -239,7 +242,8 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
       document.getElementById('btn-scan').click();
     }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
-    tools ? cog() : null,
+    more,
+    tools || back ? cog() : null,
   );
 }
 
@@ -277,7 +281,7 @@ function accountMenu() {
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       onSlop() ? prefs : null,
-      signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
+      signedIn && screen() !== 'personas' ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       button('help', COPY.account.help, 'sec full', () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); }),
       signedIn ? button('sign-out', COPY.account.signOut, 'sec full', () => { void signOut(); }) : null),
   ];
@@ -325,7 +329,7 @@ function scan() {
   const back = () => { leaveLens(); pre.screen = pre.back ?? 'home'; render(); };
   const lens = pre.lens ?? 'design';
   return [
-    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', back), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
+    top(hereUrl, { back, none: null }),
     el('div', { class: 'seg lens', role: 'group', 'aria-label': COPY.top.scan }, LENSES.map((to) => el('button', {
       type: 'button', 'data-act': `lens-${to}`, 'aria-pressed': lens === to ? 'true' : 'false',
       onclick: () => { if (lens === to) return; leaveLens(); pre.lens = to; render(); if (to === 'alignment') void checkAlign(); if (to === 'views') void drawViews(); },
@@ -759,9 +763,8 @@ function maker() {
   clearTimeout(introWait);
   introWait = wait > 0 ? setTimeout(revealBox, wait) : null;
   const parts = [
-    el('div', { class: 'top' }, made || pre.making ? null : el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: () => goHome() }, icon('back')),
-      el('span', { class: 'grow' }),
-      made || pre.making || !pre.apps?.length ? null : button('from-app', COPY.make.fromApp, 'sec sm', () => { Object.assign(pre, { modal: true, appsOpen: false, modalSite: siteOf(hereUrl) }); render(); app.querySelector('[data-act="apps"]')?.focus(); })),
+    made || pre.making ? el('div', { class: 'top' }) : top(hereUrl, { back: () => goHome(), none: null,
+      more: !pre.apps?.length ? null : button('from-app', COPY.make.fromApp, 'sec sm', () => { Object.assign(pre, { modal: true, appsOpen: false, modalSite: siteOf(hereUrl) }); render(); app.querySelector('[data-act="apps"]')?.focus(); }) }),
     el('div', { class: 'middle' }, hero),
     made ? el('div', { class: 'box' }, button('confirm', COPY.make.confirm, 'gold full tall', confirmMade)) : el('div', { class: plays ? 'box waits' : 'box', inert: wait > 0, style: plays ? `animation-delay:${wait}ms` : undefined },
             // At the limit, picking an app's personas is all that's left here: the limit stands where the form was.
@@ -1351,6 +1354,7 @@ function history() {
  */
 const ownAndDefaults = (list) => [...list.filter((each) => each.mine && each.slug), ...list.filter((each) => each.default)];
 function openYours() {
+  if (screen() === 'end') ended = true;
   Object.assign(pre, { menu: false, screen: 'personas', sure: null, removing: false, yoursNote: '' });
   void loadYours();
   render();
@@ -1542,20 +1546,12 @@ function signedOut() {
 
 /** A tool's screen: Back and the page it is on, the tool's name in the home's headline voice, then what it found. */
 function outScreen() {
-  const host = hostOf(hereUrl);
   // The detector's list names its first group in the panel's words, not the shared list's "AI tells" (asked for before
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
   const box = pre.out === 'slop' ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
-  // Slop check's row is the home's: the cog in the same place, and the title under it centred (panel.css).
-  const row = pre.out === 'slop' ? el('div', { class: 'top' },
-    el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'out-back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: leaveTool }, icon('left')),
-    host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null,
-    el('span', { class: 'grow' }), cog()) : el('div', { class: 'top out-top' },
-    el('button', { class: 'out-back', type: 'button', 'data-act': 'out-back', onclick: leaveTool }, icon('back'), el('span', { text: COPY.top.back })),
-    el('span', { class: 'grow' }), host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null);
-  return [row, el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
+  return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
 
@@ -1625,6 +1621,9 @@ if (globalThis.MutationObserver && document.getElementById('panel-scan')) new Mu
 async function signOut() {
   const answer = await chrome.runtime.sendMessage({ account: 'sign-out' }).catch(() => null);
   account = answer?.ok === true && answer.available === true ? answer : { ...account, signedIn: false };
+  // From any screen with the cog: the next person to sign in starts at the home.
+  if (screen() === 'end') ended = true;
+  if (['scan', 'make', 'history', 'personas'].includes(pre.screen)) pre.screen = 'home';
   pre.personas = undefined;
   pre.apps = undefined;
   pre.menu = false;
@@ -1731,8 +1730,8 @@ function render() {
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
   if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
-  // The account popover belongs to the home and the screens before Pro, which have the cog: another screen closes it.
-  if (!['home', 'signed-out', 'not-pro', 'terminal'].includes(shown)) pre.menu = false;
+  // The account popover belongs to the screens that have the cog: another screen closes it.
+  if (!['home', 'signed-out', 'not-pro', 'terminal', 'scan', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
