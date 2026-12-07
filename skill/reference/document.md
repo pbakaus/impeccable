@@ -164,6 +164,7 @@ The sidecar extends frontmatter with what Stitch's schema cannot hold: tonal ram
 ```
 
 Sidecar rules:
+- **Metadata keys:** Key `colorMeta` and `typographyMeta` entries by the exact matching token name in the frontmatter's `colors` and `typography` groups.
 - **Component snippets (5 to 10 key components):** Include canonical primitives (each button variant separately, inputs, navigation, chips, cards) plus distinctive signature components; skip plain layout wrappers. If no component library exists yet, synthesize canonical primitives from tokens so the panel renders something on day zero.
 - **Shadow DOM self-containment:** Expand all Tailwind utilities to literal CSS, use `var(--token)` when exposed on `:root` (otherwise resolve JS themes to literal values), inline icons as SVG paths (never icon packages or `<img>`), include `:hover`, `:focus-visible`, and `:active` states, omit universal resets, and prefix every class with `ds-`.
 - **Tonal ramps:** Give each color an 8-step `tonalRamp` from dark (~15% lightness) to light (~95%) using existing project scales or OKLCH synthesis with reduced chroma at the ends.

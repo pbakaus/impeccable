@@ -1,6 +1,6 @@
 # New visual work
 
-Use this flow for a new surface or a replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds strategy for one route or artifact. Complete [init.md](init.md) first when PRODUCT.md is missing; a missing DESIGN.md does not route back to init. For a chosen comp's region map, see [region-map.md](region-map.md).
+Use this flow for a new surface or replacement visual identity. PRODUCT.md owns product truth, DESIGN.md owns durable visual decisions, and a surface brief holds one route's strategy. Complete [init.md](init.md) first if PRODUCT.md is missing (never for a missing DESIGN.md). See [region-map.md](region-map.md) for region maps.
 
 ## 1. Decide what is already true
 
@@ -124,7 +124,7 @@ Preserve semantics, accessibility, performance, responsiveness, project conventi
 
 Inspect target sizes in one capture pass per breakpoint into `.impeccable/review/`:
 
-- **Web:** Run `{{scripts_path}}/impeccable first-viewport <page> --thesis <FIRST VIEWPORT selector> --action <primary action selector> --capture .impeccable/review` (writes `desktop.png` and `mobile.png`, checks fold, gaps, sample labels with `--figures-supplied`, and dead actions; build no custom harness). Add `user-<width>.png` if the harness reports the user's viewport width.
+- **Web:** Run `{{scripts_path}}/impeccable first-viewport <page> --thesis <FIRST VIEWPORT selector> --action <primary action selector> --capture .impeccable/review` (writes `desktop.png` and `mobile.png`, checks fold, gaps, sample labels, and dead actions; build no custom harness). Pass `--figures-supplied` only when the user supplied the figures. Add `user-<width>.png` if the harness reports the user's viewport width.
 - **Native:** Capture shipped device classes per OS (`phone.png`, `tablet.png`, suffixed per OS on adaptive) per the platform reference.
 - **Interactive surfaces:** Run one pass driving every reachable state (open, closed, hover, focus, error, empty, overlong content) for overlap and clipping.
 
@@ -136,7 +136,7 @@ After confirmation, stop in-thread defect hunts. On hookless web builds, run `{{
 
 ### Finish review handoff
 
-Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Cursor; on Copilot, say "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first; wait with one long timeout and respawn once on empty or thrashed returns. Pass the request, confirmed answers, artifact path, `.impeccable/review/` screenshots, direction contract, hook or detector findings, QUALITY BAR and approved comp paths (or chosen decision comp on code-led builds), comp-led `.impeccable/build/state.json`, spec, `.impeccable/review/diff/hero/` and `final/`, `craft-floor.md`, whether code-led and whether image generation existed, and on native `[ios.md](ios.md)` or `[android.md](android.md)` plus "no detector ran". Only harnesses without subagents run [degraded/finish-reviewer.md](degraded/finish-reviewer.md) inline after leaving build context, disclosed in one line. <!-- rule:skill-finish-separate-reviewer -->
+Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Cursor; on Copilot, say "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first; wait with one long timeout and respawn once on empty or thrashed returns. Pass the request, confirmed answers, artifact path, `.impeccable/review/` screenshots, direction contract, hook or detector findings, QUALITY BAR and approved comp paths (or chosen decision comp on code-led builds), comp-led `.impeccable/build/state.json`, spec, `.impeccable/review/diff/hero/` and `final/`, `craft-floor.md`, the build path and image-generation status, and on native `[ios.md](ios.md)`, `[android.md](android.md)`, or both on adaptive plus "no detector ran". Only harnesses without subagents run [degraded/finish-reviewer.md](degraded/finish-reviewer.md) inline after leaving build context, disclosed in one line. <!-- rule:skill-finish-separate-reviewer -->
 
 Act on the disposition word (always one of four):
 
@@ -151,7 +151,7 @@ Report the final verdict under the reviewer's disposition word and scope without
 
 ### Documentation and close
 
-After the last correction, if DESIGN.md exists at the write boundary on a new or replacement world or approved system change, show it first. {{ask_instruction}} Offer refresh, overwrite, or merge (seeded worlds' first builds auto-refresh, keeping `world:` and sidecar `seededFrom`). Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel with the post-correction verdict or review (respawning after any later batch once the prior run returns), passing the project root, artifact path, direction contract, PRODUCT.md, [document.md](document.md), write boundary, and that choice. Without subagents, load [degraded/documenter.md](degraded/documenter.md) and [document.md](document.md). New, replacement, seeded worlds, and approved system changes must produce token-bearing DESIGN.md and `.impeccable/design.json`; ordinary extensions compare against the incumbent system, preserve files, report evidence, and leave pre-existing drift alone. Finish only once review and documentation complete. <!-- rule:skill-documenter-records-the-world -->
+After the last correction, if DESIGN.md exists at the write boundary on a new or replacement world or approved system change, show it first. {{ask_instruction}} Offer refresh, overwrite, or merge (seeded worlds' first builds auto-refresh, keeping `world:` and sidecar `seededFrom`). Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel with the post-correction verdict or review (respawning after any later batch once the prior run returns), passing the project root, artifact path, direction contract, PRODUCT.md, [document.md](document.md), write boundary, and that choice. Without subagents, load [degraded/documenter.md](degraded/documenter.md) and [document.md](document.md). New, replacement, seeded worlds, and approved system changes must write token-bearing DESIGN.md and `.impeccable/design.json`; extensions check against the incumbent system, preserve files, report evidence, and leave pre-existing drift alone. Finish only when both complete. <!-- rule:skill-documenter-records-the-world -->
 
 On comp-led builds, run `{{scripts_path}}/impeccable build-phase finish --disposition <ship|fix|rebuild|recapture>` before closing; any edit after the last captured gate requires rerunning `finish --disposition ship`. Never record `fix` over an open gate; follow its route or report it open.
 
