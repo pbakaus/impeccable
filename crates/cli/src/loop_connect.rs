@@ -239,10 +239,9 @@ const STOP_HOLD: semver::Version = semver::Version::new(0, 1, 4);
 const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
 // The first Loop whose helper waits for Antigravity in the background and answers its `permit` hook (REN-3139):
-// the first station build containing pristine #10621. PARKED: loop-mac names that build once #10621 merges, and
-// this stays 0.2.3 until then, so the branch must not merge before it is set. No presence hook yet: Loop's helper
-// maps Antigravity's events to SessionStart, PreToolUse, PostToolUse and Stop only.
-const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 3);
+// 0.2.6, the first release containing pristine #10621 (loop-mac). No presence hook yet: Loop's helper maps
+// Antigravity's events to SessionStart, PreToolUse, PostToolUse and Stop only.
+const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those

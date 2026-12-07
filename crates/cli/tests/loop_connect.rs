@@ -2259,8 +2259,8 @@ fn a_refresh_takes_loop_out_of_an_earlier_unsupported_connect_and_keeps_its_serv
 #[test]
 fn antigravity_connects_through_the_local_server_and_a_named_hook() {
     // Catches (REN-2509): Antigravity had no Loop connection at all.
-    // 0.2.3 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
-    for (name, app_only, loop_version) in [("agy", false, "0.2.3"), ("agy-app-only", true, "26.1204.2143")] {
+    // 0.2.6 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
+    for (name, app_only, loop_version) in [("agy", false, "0.2.6"), ("agy-app-only", true, "26.1204.2143")] {
         let mut b = Box::new(name);
         b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
         b.install_loop_version(loop_version);
@@ -2325,7 +2325,7 @@ fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
     let mut b = Box::new("agy-old-loop");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
     // The last Loop before the helper knew Antigravity.
-    b.install_loop_version("0.2.2");
+    b.install_loop_version("0.2.5");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
     let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
