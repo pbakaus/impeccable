@@ -5,17 +5,17 @@ field; paste them as they are. Keep this file in step with the manifest
 (`extension/manifest.json`) and the rule registry (the count comes from
 `extension/detector/antipatterns.json` after `bun run build:extension`).
 
-> Draft: the lines about journeys (permissions, remote code, data usage) are not
-> final. The repository owner reviews store copy before any of it is pasted.
+> Draft: the lines about journeys, the account and Live (permissions, remote
+> code, data usage) are not final. The repository owner reviews store copy
+> before any of it is pasted.
 
 This listing describes the store build (`dist/extension.zip`, staged by
-`bun run build:extension`). The unpacked development build (the `extension/`
-folder as committed) does more, and none of it ships to the store: it signs in
-to an Impeccable account (`identity`, `alarms`, `notifications`), starts
-journeys on the person's own tab from the side panel, checks in with the server
-every 30 seconds while signed in with Impeccable Pro, sends the side panel's
-current page address (query included), task and persona text to the server, offers talk to type through
-Chrome's speech recognition, and takes journeys from staging and this machine.
+`bun run build:extension`). Since REN-2932 the store build carries the
+Impeccable account too: sign-in, journeys from the side panel, and Live. It
+shows them only once production offers sign-in; until then the side panel shows
+no sign-in and no Pro. The store build talks to production alone. The unpacked
+development build (the `extension/` folder as committed) also takes journeys
+and Live from staging and this machine.
 
 ## Name
 Impeccable
@@ -110,10 +110,14 @@ Check and test your site's design: find design problems on any page, and, with I
 - **tabGroups**: Puts the journey's tab in a named group of its own so the person can tell it apart from their own tabs.
 - **sidePanel**: Shows the journey as it happens, with Pause, Take over and Stop.
 - **downloads**: Cancels and removes any download the journey's tab starts; a journey never saves files.
+- **identity**: Signs the person in to their Impeccable account through Chrome's own sign-in window, only when they press Sign in.
+- **alarms**: While signed in with Impeccable Pro, checks every 30 seconds whether the person's agent asked to start a journey.
+- **notifications**: Tells the person their agent asked to start a journey, with Start and Not now; nothing else.
+- **nativeMessaging**: Talks to the Impeccable Loop app on the person's own computer, so Live in Loop can show the page they're designing. It reaches only Impeccable's own app, and only while they're signed in with Impeccable Pro.
 - **declarativeNetRequestWithHostAccess**: While a journey runs and has not been allowed to change anything, blocks requests that would change something (form posts and other writes) that the journey's own page cannot be held from: a tab it opens, a frame from another site inside it, and its site's background workers. The rules are removed as soon as writes are allowed, the person takes over, or the journey ends.
 
 ## Remote code
 The extension's own code, including the rule engine (WebAssembly), ships inside the package. A journey runs only the extension's own page helpers (`walks/page-helpers.js`, generated, readable source): the server names one and gives its data, to read and act on the journey's tab, never typing into or reading a field the page marks as a password, card or one-time code (by its `type` or `autocomplete`), and taking screenshots with those fields blacked out (checked as drawn before each screenshot, which is not taken otherwise). A field that may hold a password (one named for a password, or a text field a "show password" button put in its place) is blacked out and never read too. A card or code field the page does not mark is not known as one. A journey marks each password field it sees on the journey's tab (`data-impeccable-secret-field`), each field that may hold one (`data-impeccable-secret-maybe`), and the forms round them (`data-impeccable-secret-form`, `data-impeccable-secret-form-name`), so one the person shows as text stays covered in screenshots; the marks stay with that page. Cookie banners are declined with DuckDuckGo's autoconsent rules (MPL-2.0), bundled in `walks/consent-rules.js`. Until every server names helpers, an older server may still send short page scripts that run in the journey's tab only, and such a journey pauses while a password field or a field that may hold one is filled (for the latter, until the person presses Continue); nothing from the network runs in the extension itself.
 
 ## Data usage
-Scans run locally; no page content, findings, or identifiers leave the browser. During a journey the person started, what the server asks for of the journey's tab (screenshots, page content and its address) is sent to Impeccable's server to run the journey and show its results to that person; nothing from any other tab is read or sent. When a journey pauses itself at a sign-in page, it takes one screenshot of that page with every field drawn blank and sends it with the page's title, if the server asks for it. Nothing else of the journey's tab is taken or sent while it is paused. Outside a journey the extension sends nothing to any server. Certify: not being sold to third parties, not used for purposes unrelated to the single purpose, not used for creditworthiness or lending.
+Scans run locally; no page content, findings, or identifiers leave the browser. During a journey the person started, what the server asks for of the journey's tab (screenshots, page content and its address) is sent to Impeccable's server to run the journey and show its results to that person; nothing from any other tab is read or sent. When a journey pauses itself at a sign-in page, it takes one screenshot of that page with every field drawn blank and sends it with the page's title, if the server asks for it. Nothing else of the journey's tab is taken or sent while it is paused. Signed in, the extension also sends the side panel's current page address (query included), the task and persona text the person types to start a journey, and, in Live, the element they pick (its HTML and CSS) and what they ask for it, to Impeccable's server. Live sends a picture of that element only to the Impeccable Loop app on their own computer. Signed out, and outside a journey, the extension sends nothing to any server. Certify: not being sold to third parties, not used for purposes unrelated to the single purpose, not used for creditworthiness or lending.

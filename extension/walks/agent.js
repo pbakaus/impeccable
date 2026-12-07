@@ -23,6 +23,7 @@ import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
 import { isLive } from './view.js';
 import { COPY } from './panel/copy.js';
+import { BUILD } from '../shared/build.js';
 
 export const HOST = 'style.impeccable.browser';
 /** Sites the person always allows their agent on, kept in this browser alone. */
@@ -498,11 +499,11 @@ function heard(frame) {
 }
 
 /**
- * Connects to the CLI's host while Chrome can start it: a store build without `nativeMessaging` never does, and one
- * without the CLI installed is told so at once and tries again a minute later.
+ * Connects to the CLI's host while Chrome can start it: the store build never does (`BUILD.agent`, until its Pro check,
+ * REN-2053), and one without the CLI installed is told so at once and tries again a minute later.
  */
 export function connect() {
-  if (port || typeof chrome.runtime.connectNative !== 'function') return;
+  if (port || !BUILD.agent || typeof chrome.runtime.connectNative !== 'function') return;
   let p;
   try { p = chrome.runtime.connectNative(HOST); } catch { return; }
   port = p;
@@ -515,7 +516,7 @@ export function connect() {
   });
 }
 
-if (typeof chrome.runtime.connectNative === 'function') {
+if (BUILD.agent && typeof chrome.runtime.connectNative === 'function') {
   chrome.alarms?.create('agent-host', { periodInMinutes: 1 });
   chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === 'agent-host') connect(); });
   chrome.runtime.onStartup.addListener(connect);

@@ -1203,9 +1203,10 @@ test('the side panel’s first run shows once: Before you start, then the tab gr
   assert.equal(next.body.dataset.screen, 'home');
 });
 
-test('the store build’s side panel asks nothing of an account and offers only the detector', async () => {
-  const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
-  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], [], 'off']);
+// REN-2932: the store build carries the account, and signs in against production once the server offers sign-in.
+test('the store build’s side panel signs in like the developer build once production offers it', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, root: stagedStore(), personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  assert.deepEqual([h.sent.some((m) => m.account === 'status'), h.body.dataset.screen], [true, 'home']);
 });
 
 /* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
@@ -1437,11 +1438,12 @@ test('Settings lists the rules turned off by name, and Turn on brings one back',
   assert.equal(h.node('rules-off').hidden, true, 'nothing turned off: no list');
 });
 
-// The launch gate: a build without the account shows nothing of sign-in or Pro, in the side panel or the popup.
+// The launch gate: while production doesn't offer sign-in, the store build shows nothing of sign-in or Pro, in the side
+// panel or the popup (REN-2932: the account is in the build, held back by the server's word alone).
 const PRO = /\bPro\b|sign.?in/i;
-test('the store build’s side panel shows no sign-in and no Pro', async () => {
+test('the store build’s side panel shows no sign-in and no Pro while production offers no sign-in', async () => {
   const store = stagedStore();
-  const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: store });
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: false }, root: store });
   assert.equal(h.body.dataset.screen, 'terminal');
   assert.doesNotMatch(words(h.body), PRO);
   assert.doesNotMatch(words(h.body), /npx|terminal/i, 'the detector alone: no command to copy');
