@@ -146,6 +146,7 @@ const ICONS = {
   person: ['M12 5.5a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2z', 'M5 8l7 1.5L19 8', 'M12 9.5V14l-3 7M12 14l3 7'],
   plus: ['M12 5v14M5 12h14'],
   back: ['M19 12H5M11 6l-6 6 6 6'],
+  left: ['M15 5l-7 7 7 7'],
   close: ['M6 6l12 12M18 6L6 18'],
   check: ['M5 12.5l4.5 4.5L19 7.5'],
   down: ['M6 9l6 6 6-6'],
@@ -242,8 +243,17 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
   );
 }
 
+/** Slop check is the screen shown. */
+const onSlop = () => screen() === 'signed-out' && pre.out === 'slop';
+/**
+ * The detector's two settings (panel.html, worked by popup/popup.js): in the cog on Slop check, under the list on the
+ * other screens that show Scan. The same elements, moved.
+ */
+const prefs = [...(document.querySelectorAll?.('#scan-prefs > .pref') ?? [])];
+for (const control of prefs.flatMap((pref) => [...pref.querySelectorAll('button')])) control.dataset.act = control.id; // keeps its focus in a redraw
+
 /** The cog's name: nothing says Account where there is none. */
-const cogName = () => (account === null ? COPY.account.noAccount : COPY.account.title);
+const cogName = () => (onSlop() ? COPY.account.settings : account === null ? COPY.account.noAccount : COPY.account.title);
 /** The cog, and the account popover under it while open. */
 const cog = () => [
   el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'settings', title: cogName(), 'aria-label': cogName(), 'aria-haspopup': 'dialog', 'aria-expanded': pre.menu ? 'true' : 'false', 'aria-controls': pre.menu ? 'account-menu' : undefined, onclick: () => { if (pre.menu) closeMenu(); else openMenu(); } }, icon('cog')),
@@ -257,25 +267,26 @@ const cog = () => [
 const helpUrl = () => `https://github.com/pbakaus/impeccable/issues/new?${new URLSearchParams({ body: `Extension version: ${chrome.runtime.getManifest?.()?.version ?? 'unknown'}\n\n` })}`;
 /**
  * The account, in a popover under the cog: who is signed in, Report an issue, and Sign out last; on every screen
- * before Pro, Report an issue alone. A click outside it, Esc, or the cog again closes it.
+ * before Pro, Report an issue alone, under the detector's settings on Slop check. A click outside it, Esc, or the cog again closes it.
  */
 function accountMenu() {
   const signedIn = account?.signedIn === true && account.pro !== false;
   return [
     el('div', { class: 'acct-scrim', 'aria-hidden': true, onclick: () => closeMenu() }),
-    el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': cogName() },
+    el('div', { class: `acct${onSlop() ? ' has-prefs' : ''}`, id: 'account-menu', role: 'dialog', 'aria-label': cogName() },
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
+      onSlop() ? prefs : null,
       signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       button('help', COPY.account.help, 'sec full', () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); }),
       signedIn ? button('sign-out', COPY.account.signOut, 'sec full', () => { void signOut(); }) : null),
   ];
 }
-/** Opens the account popover, focus on its first button (Your personas, signed in; else Report an issue). */
+/** Opens the account popover, focus on its first control (a setting on Slop check; Your personas, signed in; else Report an issue). */
 function openMenu() {
   pre.menu = true;
   render();
-  (app.querySelector('[data-act="your-personas"]') ?? app.querySelector('[data-act="help"]'))?.focus();
+  (app.querySelector('.acct [aria-checked="true"]') ?? app.querySelector('[data-act="your-personas"]') ?? app.querySelector('[data-act="help"]'))?.focus();
 }
 /** Closes it; focus goes back to the cog. */
 function closeMenu() {
@@ -1508,10 +1519,14 @@ function outScreen() {
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
   const box = pre.out === 'slop' ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
-  return [el('div', { class: 'top out-top' },
+  // Slop check's row is the home's: the cog in the same place, and the title under it centred (panel.css).
+  const row = pre.out === 'slop' ? el('div', { class: 'top' },
+    el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'out-back', title: COPY.top.back, 'aria-label': COPY.top.back, onclick: leaveTool }, icon('left')),
+    host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null,
+    el('span', { class: 'grow' }), cog()) : el('div', { class: 'top out-top' },
     el('button', { class: 'out-back', type: 'button', 'data-act': 'out-back', onclick: leaveTool }, icon('back'), el('span', { text: COPY.top.back })),
-    el('span', { class: 'grow' }), host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null),
-  el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
+    el('span', { class: 'grow' }), host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : null);
+  return [row, el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
 
@@ -1721,7 +1736,8 @@ function render() {
   wait(drawn.length === 0);
   // While Slop check is open the detector scans each page it comes to by itself (popup/popup.js `auto`).
   const detector = document.getElementById('panel-scan');
-  const auto = shown === 'signed-out' && pre.out === 'slop';
+  const auto = onSlop();
+  if (!auto && prefs.length && prefs[0].parentElement?.id !== 'scan-prefs') document.getElementById('scan-prefs')?.prepend(...prefs);
   if (detector?.dataset && (detector.dataset.auto === 'yes') !== auto) {
     if (auto) detector.dataset.auto = 'yes'; else delete detector.dataset.auto;
     detector.dispatchEvent?.(new Event('auto'));

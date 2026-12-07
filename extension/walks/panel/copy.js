@@ -64,9 +64,9 @@ export const COPY = {
   },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
-   * account (the store build, or a server not yet offering sign-in).
+   * account (the store build, or a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
    */
-  account: { title: 'Account', noAccount: 'Help', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
+  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',

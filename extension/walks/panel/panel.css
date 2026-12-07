@@ -308,6 +308,10 @@ b { font-weight: 500; }
 .acct-scrim { position: fixed; inset: 0; z-index: 4; }
 /* 8px in from the panel's edge, as the row's ink ends, so its edge and its whole shadow show. */
 .acct { position: absolute; top: calc(100% + 6px); right: 8px; z-index: 5; width: 240px; max-width: 100%; gap: 10px; padding: 12px; }
+/* Slop check's: the detector's two settings above Report an issue. */
+.acct.has-prefs { width: 304px; }
+.acct .pref { min-height: 36px; padding: 0 2px 0 4px; }
+.acct .pref + .btn { margin-top: 2px; }
 .acct-who { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .acct-who b { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 
@@ -435,7 +439,7 @@ b { font-weight: 500; }
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
-/* Everything on the home sits on the centre line: the headline (the one after the home's top row, not a tool screen's),
+/* Everything on the home sits on the centre line: the headline (after the home's top row, which Slop check has too),
    each group's name between two rules, and every tile's words. */
 .top:not(.out-top) + .out-hd, .out-line { text-align: center; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
@@ -570,7 +574,14 @@ b { font-weight: 500; }
 .reading .line { position: absolute; inset: 0; transform: translateY(56%); }
 .reading .line::before { content: ""; position: absolute; left: -7.222%; top: -.4167%; width: 114.444%; height: .8333%; border-radius: 2px; background: var(--gold); }
 .reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
-.out-slop .count { margin: 0 0 14px; gap: 10px; }
+/* Centred under the title: the number, then its word. */
+.out-slop .count { flex-direction: column; align-items: center; margin: 0 0 18px; gap: 10px; }
+.out-slop .scan:is([data-state="clean"], [data-state="failed"], [data-state="loading"], [data-state="too-big"]) :is(.scan-clean, .scan-line) { text-align: center; }
+.out-slop .scan[data-state="failed"] .scan-go { justify-self: center; margin-left: 0; }
+/* Its settings are in the cog: what stays under the list is the rules turned off, when there are any. */
+.out-slop .scan #btn-settings, .out-slop .scan .scan-prefs > .pref { display: none !important; }
+.out-slop .scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:has(> .rules-off:not([hidden])) { display: block; }
+.out-slop .scan .scan-prefs:not(:has(> .rules-off:not([hidden]))) { display: none; }
 .out-slop .count-number { font-size: 72px; line-height: .8; }
 .out-slop .count-label { font-family: var(--font); font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--muted); }
 .out-slop #btn-copy-all { height: 48px; margin-top: 0; border-radius: 12px; font-size: 15px; box-shadow: 0 1px 1px oklch(13% 0 0 / .06), 0 4px 12px oklch(60% .15 80 / .22); transition: background-color .2s var(--ease); }
