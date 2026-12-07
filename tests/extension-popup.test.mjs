@@ -50,7 +50,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
     document: h.document,
-    setTimeout, clearTimeout, URL,
+    setTimeout, clearTimeout, URL, URLSearchParams,
     async fetch(url) {
       if (!rules || !url.endsWith('detector/antipatterns.json')) throw new Error('not found');
       return { ok: true, async json() { return rules; } };
@@ -73,6 +73,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
       runtime: {
         onMessage: event('message'),
         getURL: file => `chrome-extension://ext/${file}`,
+        getManifest: () => ({ version: '9.9.9' }),
         sendMessage(message, callback) {
           messages.push(message);
           // An answer may be worked out from the message, and come later.
@@ -132,23 +133,24 @@ test('popup distinguishes a clean scan from no scan or a failed scan', async () 
   assert.equal(h.node('scan-error').textContent, 'Scan blocked');
 });
 
-// Which detector states scan.css shows Copy for your agent in: a rule showing it either names the state or excludes others.
-function copyShownIn(states) {
+const STATES = ['rest', 'scanning', 'found', 'clean', 'loading', 'blocked', 'failed'];
+// Which detector states scan.css shows a part in: a rule showing it either names the state or excludes others.
+function shownIn(part) {
   const css = readFileSync(path.join(SOURCE, 'shared/scan.css'), 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
   const shows = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter(([, , body]) => /display:\s*(?!none)[\w-]+/.test(body))
     .flatMap(([, selectors]) => selectors.split(/,(?![^(]*\))/).map((s) => s.trim()))
-    .filter((s) => /#btn-copy-all|\.scan-acts > \.btn/.test(s));
+    .filter((s) => part.test(s));
   const covers = (selector, shown) => {
     const named = [...selector.matchAll(/(?<!:not\()\[data-state="(\w+)"\]/g)].map((m) => m[1]);
     const unnamed = [...selector.matchAll(/:not\(\[data-state="(\w+)"\]\)/g)].map((m) => m[1]);
     return (named.length === 0 || named.includes(shown)) && !unnamed.includes(shown);
   };
-  return states.filter((shown) => shows.some((s) => covers(s, shown)));
+  return STATES.filter((shown) => shows.some((s) => covers(s, shown)));
 }
 
 test('Copy for your agent shows wherever it works: after a scan that found something, and after a clean one', () => {
-  assert.deepEqual(copyShownIn(['rest', 'scanning', 'found', 'clean', 'blocked', 'failed']), ['found', 'clean']);
+  assert.deepEqual(shownIn(/#btn-copy-all|\.scan-acts > \.btn/), ['found', 'clean']);
 });
 
 test('popup ignores background-tab and unscoped broadcasts', async () => {
@@ -1190,23 +1192,38 @@ test('the detector says it is scanning on the button, then shows what it found, 
   assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['failed', 'Couldn’t scan this page.']);
 });
 
-for (const [label, tab, line] of [
-  ['a browser page', { id: 7, url: 'chrome://extensions/', status: 'complete' }, /can’t scan/i],
-  ['the Web Store', { id: 7, url: 'https://chromewebstore.google.com/detail/x', status: 'complete' }, /can’t scan/i],
-  ['a tab still loading', { id: 7, url: pageUrl, status: 'loading' }, /loading/i],
+for (const [label, tab, shown, line] of [
+  ['a browser page', { id: 7, url: 'chrome://extensions/', status: 'complete' }, 'blocked', 'Impeccable can’t read this page.'],
+  ['a new tab', { id: 7, url: 'chrome://newtab/', status: 'loading' }, 'blocked', 'Impeccable can’t read this page.'],
+  ['the Web Store', { id: 7, url: 'https://chromewebstore.google.com/detail/x', status: 'complete' }, 'blocked', 'Impeccable can’t read this page.'],
+  ['a tab still loading', { id: 7, url: pageUrl, status: 'loading' }, 'loading', 'The page is still loading.'],
 ]) {
   test(`the detector says in one line why it can’t scan ${label}`, async () => {
     const h = await popup({ initial: { findings: [] } });
     await h.activate(tab);
-    assert.equal(h.node('panel-scan').dataset.state, 'blocked');
-    assert.match(h.node('scan-error').textContent, line);
-    if (tab.status !== 'loading') return;
+    assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], [shown, line]);
+    if (shown !== 'loading') return;
     h.tab = { ...tab, status: 'complete' };
     h.navigate({ status: 'complete' });
     await tick();
     assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['rest', '']);
   });
 }
+
+// The drawing on a page that is only loading would flash on every load.
+test('Open a web page, its drawing and Report an issue show on a page no extension can read, and nowhere else', async () => {
+  for (const part of [/\.scan-pic/, /\.scan-open/, /\.scan-issue/]) assert.deepEqual(shownIn(part), ['blocked'], String(part));
+  for (const page of ['popup/popup.html', 'walks/panel/panel.html']) {
+    const html = readFileSync(path.join(SOURCE, page), 'utf8');
+    assert.match(html, /<svg class="scan-pic"[^>]* aria-hidden="true">.*<\/svg>\s*<h2 class="scan-open">Open a web page<\/h2>\s*<p class="scan-line" id="scan-error" role="status"[^>]*><\/p>\s*<a class="btn scan-issue" id="scan-issue" target="_blank"[^>]*>Report an issue<\/a>/, page);
+  }
+  // A new issue on the public repository: the extension's version, nothing of the person or the page, as the cog's way to report a problem has it.
+  const h = await popup();
+  const at = new URL(h.node('scan-issue').attributes.href);
+  assert.deepEqual([`${at.origin}${at.pathname}`, [...at.searchParams]], ['https://github.com/pbakaus/impeccable/issues/new', [['body', 'Extension version: 9.9.9\n\n']]]);
+  const [here, cog] = ['popup/popup.js', 'walks/panel/panel.js'].map((file) => readFileSync(path.join(SOURCE, file), 'utf8').match(/`https:\/\/github\.com\/pbakaus\/impeccable\/issues\/new.*`/)?.[0]);
+  assert.equal(here, cog);
+});
 
 // Catches a single-page app's address change (no load, so no `complete`) leaving the detector waiting for a load.
 test('an address change without a load leaves the detector ready to scan', async () => {
