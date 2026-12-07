@@ -842,12 +842,30 @@ impl Origin {
         if let Some(resolved) = remote.as_ref().and_then(|r| r.resolved.as_deref()) {
             return Some(Some(hex(&Sha256::digest(resolved.as_bytes()))));
         }
-        let Some(top) = impeccable_context::context::find_git_boundary_root(cwd, env) else {
+        let Some(top) = git_top(cwd, env) else {
             // A remote that isn't a host's URL outside any repository is not a repository either.
             return Some(None);
         };
         let id = read_id(&local_id_file(&top, env)?)?;
         Some(Some(hex(&Sha256::digest(id.as_bytes()))))
+    }
+}
+
+/// The nearest folder at or above `cwd` holding a `.git`, from file checks alone. Unlike the
+/// context crate's boundary walk, the home folder's own `.git` counts (a repository rooted at
+/// HOME is a repository); the walk stops after it.
+fn git_top(cwd: &str, env: &std::collections::HashMap<String, String>) -> Option<String> {
+    let home = impeccable_context::jsp::resolve(&impeccable_context::util::homedir(env), &[]);
+    let mut dir = impeccable_context::jsp::resolve(cwd, &[]);
+    loop {
+        if impeccable_context::context::has_git_boundary(&dir) {
+            return Some(dir);
+        }
+        let parent = impeccable_context::jsp::dirname(&dir);
+        if dir == home || parent == dir {
+            return None;
+        }
+        dir = parent;
     }
 }
 

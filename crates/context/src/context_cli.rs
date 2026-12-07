@@ -1305,8 +1305,8 @@ fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
             insert_before_documents(parts, token.to_string());
         }
     }
-    if let Some(block) = crate::taste::block_for(env, focus) {
-        if crate::taste::settled_for(env, focus) {
+    if let Some((block, settled)) = crate::taste::block_and_settled(env, focus) {
+        if settled {
             insert_before_documents(parts, TASTE_SETTLED.to_string());
         }
         insert_before_documents(parts, block);

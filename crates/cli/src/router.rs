@@ -276,6 +276,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "harnesses" => crate::harness_catalog::run(rest, io),
         "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
+        "agent-lines-refresh" => impeccable_account::switches::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
         // The one MCP server an agent runs, over stdio (REN-2053). Never schedules a report: it serves for the agent's whole session.
         "mcp" => impeccable_mcp::run(rest, io),
@@ -311,8 +312,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             }
             // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
             // cached How we build reply alone (never the network).
-            if let Some(on) = boot_origin.as_ref().and_then(|origin| impeccable_account::switches::boot_choices(io, origin)) {
-                io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+            // A missing or minute-old copy is read again by a detached worker, as Taste is: this
+            // boot prints what is cached, the next one what the worker kept.
+            let key = boot_origin.as_ref().and_then(|origin| impeccable_account::switches::boot_key(io, origin));
+            if let Some(key) = key {
+                if impeccable_account::switches::refresh_wanted(io, key.as_deref()) {
+                    let args = match key.as_deref() { Some(k) => vec!["--key", k], None => vec!["--personal"] };
+                    impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
+                }
+                if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
+                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                }
             }
             impeccable_hook::run_context(rest, io)
         }
@@ -785,6 +795,7 @@ const KNOWN_VERBS: &[&str] = &[
     "harnesses",
     "agent-lines",
     "switches-refresh",
+    "agent-lines-refresh",
     "walkthrough",
     "mcp",
     "skills",

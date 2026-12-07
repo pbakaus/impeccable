@@ -146,10 +146,19 @@ pub fn block(env: &HashMap<String, String>) -> Option<String> {
 /// a repository's principle can be what settled it; [`block_for`] decides whether there is a
 /// Taste to print at all.
 pub fn settled_for(env: &HashMap<String, String>, focus: Option<&str>) -> bool {
-    accepted(env, focus).is_some_and(|v| {
-        v["settled"] == true
-            && v["repository"].as_str() == env.get("IMPECCABLE_TASTE_REPOSITORY").map(String::as_str)
-    })
+    accepted(env, focus).is_some_and(|v| settled_in(&v, env))
+}
+
+fn settled_in(v: &Value, env: &HashMap<String, String>) -> bool {
+    v["settled"] == true
+        && v["repository"].as_str() == env.get("IMPECCABLE_TASTE_REPOSITORY").map(String::as_str)
+}
+
+/// The Taste block and whether that same cache says Taste has settled, from one read of the file,
+/// so a refresh replacing it in between can't pair one reply's block with another's marker.
+pub fn block_and_settled(env: &HashMap<String, String>, focus: Option<&str>) -> Option<(String, bool)> {
+    let v = accepted(env, focus)?;
+    Some((render(&v, env)?, settled_in(&v, env)))
 }
 
 /// The taste cache for `focus` when context may use it: Taste not switched off, this service's,
@@ -171,7 +180,10 @@ fn accepted(env: &HashMap<String, String>, focus: Option<&str>) -> Option<Value>
 }
 
 pub fn block_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<String> {
-    let v = accepted(env, focus)?;
+    render(&accepted(env, focus)?, env)
+}
+
+fn render(v: &Value, env: &HashMap<String, String>) -> Option<String> {
     let mut rules = rules(&v["rules"]);
     if env.get("IMPECCABLE_TASTE_REPOSITORY").is_some_and(|repository| v["repository"].as_str() == Some(repository.as_str())) {
         rules.extend(self::rules(&v["repositoryRules"]));

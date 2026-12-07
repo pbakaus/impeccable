@@ -3248,9 +3248,19 @@ outside a repository). The key is the health uploads' repository key, worked
 out with no git process and no write of its own: from the one bounded origin
 read the boot already makes for Taste when there is a remote; without one, from
 the repository's local id if an earlier upload kept it (the top found by its
-`.git` boundary); outside any `.git` boundary, the personal key. A repository
-with no remote and no kept id, or an origin read that didn't answer in time,
-prints no line. The cache is used only when it is this service's
+`.git` boundary, the home folder's own included); outside any `.git` boundary,
+the personal key. A repository with no remote and no kept id (one rooted at
+HOME included), or an origin read that didn't answer in time, prints no line.
+
+The boot never waits for the reply. When the stored state says signed in (not
+under `CI` or `IMPECCABLE_NO_SWITCH_SYNC`) and the copy under that key is
+missing, another service's or sign-in's, or a minute old, the router starts the
+hidden `agent-lines-refresh --key <key>` (or `--personal`) detached, as Taste's
+refresh is started: one `GET /cli/v1/agents` with the stored sign-in, kept only
+while that sign-in is current, silent, exit 0 (2 for bad arguments). A
+signed-out machine starts none, and the worker run by hand reads and writes
+nothing there. So the first boot after a change prints what was cached, and
+the next one what the worker kept. The cache is used only when it is this service's
 (`issuer`), under a day old, and, while a sign-in is stored, that sign-in's.
 A set chosen for the repository (`teamSet`) wins; otherwise the person's own
 (`me`, falling back to `team`), as for `agent-lines`. A machine with no account
@@ -3656,7 +3666,7 @@ When the reply says `"settled": true` (a distilled principle is in the served
 slice), the cache keeps `settled: true`; any other reply, and any state but
 ready, keeps `settled: false`. A cache written before `settled` was kept
 ignores its ETag once and fetches a full reply. While context prints the block
-above from that cache, and the cache's `repository` is the repository this boot
+above from that cache (one read of the file decides both), and the cache's `repository` is the repository this boot
 is in (both none outside a GitHub repository), it prints one more part right
 before the block, exactly:
 
