@@ -207,7 +207,7 @@ pub fn serve_limited(
     // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
-    // Loop works end to end only in Claude Code and Codex (REN-3045): any other client is listed none of Loop's tools,
+    // Loop works end to end only in Claude Code, Codex and Antigravity (REN-3045, REN-3139): any other client is listed none of Loop's tools,
     // and a call to one is refused by name. Unset until `initialize` names the client.
     let mut loop_client: Option<String> = None;
     let mut renamed: HashMap<String, String> = HashMap::new();
