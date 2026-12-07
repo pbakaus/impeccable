@@ -287,7 +287,8 @@ check "setup: a second login says so and opens nothing" '[ $rc = 0 ] && ! grep -
 
 # 5c. Journey 3: a saved critique says where it went, in one line after its path.
 critique() {
-  printf '# Critique\nThe header crowds the first screen.\n' > "$R2/critique-body.md"
+  # Counts over a report that lists no findings are refused (pristine REN-3063), so the body lists the three it counts.
+  printf '# Critique\nThe header crowds the first screen.\n\n#### All Findings\n| ID | P | H | Where | What | Fix |\n|---|---|---|---|---|---|\n| F1 | P0 | H1 | header | Crowds the first screen | Shorten it |\n| F2 | P1 | H4 | nav | Two links share a label | Rename one |\n| F3 | P1 | H8 | footer | Low contrast | Darken the text |\n' > "$R2/critique-body.md"
   (cd "$R2" && IMPECCABLE_CRITIQUE_META='{"target":"the homepage","total_score":28,"max_score":40,"na_heuristics":"","p0_count":1,"p1_count":2}' \
     exec "$BIN" critique-storage write index.html critique-body.md) > "$H/$1.out" 2> "$H/$1.err"
 }
