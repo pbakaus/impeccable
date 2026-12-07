@@ -93,6 +93,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     let rest = &args[1..];
     // Only this router names the plan for `context`: a value from outside never reaches it.
     io.env.remove(impeccable_account::plan_hint::ENV);
+    // The same for its How we build choices.
+    io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -302,6 +304,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "context" => {
             if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
                 io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+            }
+            // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
+            // cached How we build reply alone (never the network).
+            if let Some(on) = impeccable_account::switches::boot_choices(io) {
+                io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
             }
             impeccable_hook::run_context(rest, io)
         }

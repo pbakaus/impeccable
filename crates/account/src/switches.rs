@@ -37,6 +37,36 @@ pub(crate) fn parse(body: &Value) -> Option<Remote> {
     Some(Remote { rev: body["rev"].as_u64()?, team: ids(body.get("team")?)?, me, me_set, team_set })
 }
 
+/// The ids in force for this repository: a set someone chose for the repository (`team`, when
+/// `teamSet`) wins, otherwise the person's own (`me`, falling back to `team`). `"team"` or `"me"`
+/// names where they came from. The one precedence every reader of the How we build sets uses.
+pub fn in_force(remote: Remote) -> (&'static str, Vec<String>) {
+    let (from, ids) = if remote.team_set { ("team", remote.team) } else { ("me", remote.me.or(remote.team)) };
+    (from, ids.unwrap_or_default())
+}
+
+/// How we build choices that change how the skill works rather than add a rule-file line. Never in
+/// `agent_block::CATALOG`, so they never reach AGENTS.md or CLAUDE.md; `context` prints a fixed
+/// token for each one that is on.
+pub const BOOT_CHOICES: [&str; 2] = ["skiplayouts", "skipdirections"];
+
+/// The [`BOOT_CHOICES`] on for the repository at `cwd`, comma-joined, for `context`. Files only: the
+/// cached `GET /cli/v1/agents` reply [`cached_read`] keeps, with its issuer, sign-in and one-day
+/// checks, and never the network. A machine with no account folder for this service pays no git.
+/// `None` when nothing is on, or nothing usable is cached.
+pub fn boot_choices(io: &Io) -> Option<String> {
+    let account = Account::from_env(&io.env).ok()?;
+    if !account.dir().is_dir() {
+        return None;
+    }
+    let key = crate::health::repo_key(&io.cwd.to_string_lossy(), &io.env).map(|(k, _)| k);
+    // A spent budget: the cache alone.
+    let remote = cached_read(io, key.as_deref(), std::time::Instant::now())?;
+    let (_, ids) = in_force(remote);
+    let on: Vec<&str> = BOOT_CHOICES.into_iter().filter(|c| ids.iter().any(|i| i == c)).collect();
+    (!on.is_empty()).then(|| on.join(","))
+}
+
 /// Best-effort session guidance. Bound credential lookup, DNS and the whole GET together.
 /// Expired tokens are left to the normal account workers; this path never refreshes.
 /// Cache entries live for one day, allowing offline work without keeping old guidance indefinitely.
@@ -194,6 +224,59 @@ mod tests {
         crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
         assert!(cached_read(&io, Some(&key), spent()).is_none());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn boot_choices_come_from_a_fresh_same_service_cache_only() {
+        // Catches (REN-3182): `context` naming a How we build choice that is off, from another
+        // service's or a stale reply, or overriding a repository's own set with the person's.
+        let root = std::env::temp_dir().join(format!("boot-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Not a git repository: the person's own cache, `agent-lines-personal.json`.
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".into(), root.join("home").to_string_lossy().into_owned()),
+            ("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into()),
+        ]);
+        let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), project.clone(), env);
+        let account = Account::from_env(&io.env).unwrap();
+        // No account folder for this service: nothing, and no git asked.
+        assert_eq!(boot_choices(&io), None);
+        crate::store::private_dir(&account.dir()).unwrap();
+        let path = account.dir().join("agent-lines-personal.json");
+        let plant = |remote: Value, issuer: &str, at: u64| {
+            let entry = json!({"issuer": issuer, "fetchedAt": at, "remote": remote});
+            crate::store::write_private(&path, entry.to_string().as_bytes()).unwrap();
+        };
+        let now = crate::session::now();
+        // Absent: no cache at all.
+        assert_eq!(boot_choices(&io), None);
+        // Off: the ids aren't in the set (an older service never sends them).
+        plant(json!({"rev":1,"team":["a11y"],"me":["a11y","wide"],"teamSet":false,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io), None);
+        // On, in a fixed order whatever the service's, with unknown ids left out.
+        plant(json!({"rev":2,"team":[],"me":["skipdirections","a11y","skiplayouts","skipeverything"],"teamSet":false,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts,skipdirections"));
+        plant(json!({"rev":3,"team":[],"me":["skipdirections"],"teamSet":false,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io).as_deref(), Some("skipdirections"));
+        // A repository's own set wins over the person's, both ways.
+        plant(json!({"rev":4,"team":["a11y"],"me":["skiplayouts"],"teamSet":true,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io), None);
+        plant(json!({"rev":5,"team":["skiplayouts"],"me":[],"teamSet":true,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts"));
+        // Stale: a day old.
+        plant(json!({"rev":6,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), &account.issuer, now - 86400 - 60);
+        assert_eq!(boot_choices(&io), None);
+        // Wrong issuer: another service's reply under this one's folder.
+        plant(json!({"rev":7,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), "https://other.example", now);
+        assert_eq!(boot_choices(&io), None);
+        // And another service read from this folder's copy never: its own folder is empty.
+        plant(json!({"rev":8,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), &account.issuer, now);
+        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts"));
+        io.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.staging.impeccable.style".into());
+        assert_eq!(boot_choices(&io), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

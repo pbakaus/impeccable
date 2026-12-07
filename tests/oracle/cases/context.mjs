@@ -270,6 +270,40 @@ const cases = [
       })), 0o600);
     },
   })),
+  // REN-3182: TASTE_SETTLED when the usable taste cache says a distilled principle is served.
+  {
+    id: 'context-taste-settled', verb: 'context', workspace: 'ctx-empty',
+    env: env({ IMPECCABLE_HOME: '<WS>/.oracle-taste', IMPECCABLE_ACCOUNT_URL: 'https://api.impeccable.style', IMPECCABLE_NO_TASTE: null }),
+    setup: (ws) => write(ws, '.oracle-taste/taste.json', JSON.stringify({
+      version: 1, fetchedAt: Math.floor(Date.now() / 1000), etag: '"taste-2"',
+      issuer: 'https://api.impeccable.style', state: 'ready', settled: true, repository: null,
+      rules: [
+        { id: 'square', direction: 'prefer', text: 'Keep corners square: 0 to 2px radius on buttons, cards, inputs and images.' },
+      ],
+    })),
+  },
+  // REN-3182: `HOW_WE_BUILD:` lines from the cached How we build reply, from files alone. Signed
+  // out, so nothing detached starts and the day-old copy still serves; the workspace is no git
+  // repository, so the person's own cache is read.
+  ...[
+    ['both', { rev: 3, team: [], me: ['skipdirections', 'a11y', 'skiplayouts'], teamSet: false, meSet: true }],
+    // The repository's own set wins over the person's.
+    ['team-wins', { rev: 4, team: ['skiplayouts'], me: ['skipdirections'], teamSet: true, meSet: true }],
+  ].map(([name, remote]) => ({
+    id: `context-how-we-build-${name}`, verb: 'context', workspace: 'ctx-empty',
+    env: env({ IMPECCABLE_HOME: '<WS>/.oracle-hwb', IMPECCABLE_ACCOUNT_URL: PLAN_ISSUER, IMPECCABLE_NO_SWITCH_SYNC: '1' }),
+    setup: (ws) => {
+      const dir = `.oracle-hwb/account/${crypto.createHash('sha256').update(PLAN_ISSUER).digest('hex').slice(0, 16)}`;
+      fs.chmodSync(write(ws, `${dir}/agent-lines-personal.json`, JSON.stringify({
+        issuer: PLAN_ISSUER, fetchedAt: Math.floor(Date.now() / 1000), remote,
+      })), 0o600);
+    },
+  })),
+  // A value from outside the binary names no choice: only the router sets the variable.
+  {
+    id: 'context-how-we-build-planted', verb: 'context', workspace: 'ctx-empty',
+    env: env({ IMPECCABLE_HOME: '<WS>/.oracle-hwb', IMPECCABLE_ACCOUNT_URL: PLAN_ISSUER, IMPECCABLE_NO_SWITCH_SYNC: '1', IMPECCABLE_CONTEXT_HOW_WE_BUILD: 'skiplayouts,skipdirections' }),
+  },
   { id: 'context-empty', verb: 'context', workspace: 'ctx-empty', env: env(), files: IMPECCABLE_FILES },
   { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
   // The stable path for a user who never opts in (REN-2841, recorded against
