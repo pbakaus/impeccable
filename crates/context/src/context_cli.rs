@@ -896,12 +896,15 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
     value == Some(false)
 }
 
+/// Whether the daily update check is off for work in `cwd`: its own switches, or an
+/// opt-out that stops it too.
+pub fn update_check_off(env: &Env, cwd: &str) -> bool {
+    env.get("IMPECCABLE_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty()) || update_check_disabled_by_config(cwd) || crate::telemetry::opt_out_stops_update_check(env, cwd)
+}
+
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telemetry_off: bool) -> Option<String> {
-    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) {
-        return None;
-    }
-    if update_check_disabled_by_config(cwd) || telemetry_off {
+pub fn compute_update_directive(env: &Env, provider: &Provider, off: bool) -> Option<String> {
+    if off {
         return None;
     }
     let local = read_local_skill_version(provider)?;
@@ -1055,8 +1058,8 @@ pub fn run_with_hook_repair(
         }
     }
     // An opt-out where context runs, or in the workspace `--target` selects.
-    let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
-    let update_directive = compute_update_directive(&cwd, &env, &provider, telemetry_off);
+    let update_off = update_check_off(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::opt_out_stops_update_check(&env, t));
+    let update_directive = compute_update_directive(&env, &provider, update_off);
     let cmd = &provider.command;
 
     if !ctx.has_product {
@@ -2323,10 +2326,11 @@ mod update_check_tests {
             assert_eq!(boot(), (true, true));
             assert!(!user_config.exists(), "context records no answer");
         }
-        for answer in ["true", "false"] {
-            std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
-            std::fs::write(&user_config, format!("{{\"telemetry\": {answer}}}")).unwrap();
-            assert_eq!(boot(), (answer == "true", true), "{answer}");
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        // An older No (no `updateCheck` beside it) meant both, and stays that way.
+        for (config, checks) in [(r#"{"telemetry": true}"#, true), (r#"{"telemetry": false}"#, false), (r#"{"telemetry": false, "updateCheck": true}"#, true), (r#"{"telemetry": true, "updateCheck": false}"#, false)] {
+            std::fs::write(&user_config, config).unwrap();
+            assert_eq!(boot(), (checks, true), "{config}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }

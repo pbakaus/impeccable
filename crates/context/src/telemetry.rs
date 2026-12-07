@@ -65,9 +65,14 @@ pub fn user_config_path(env: &Env) -> String {
     jsp::join(&[&crate::util::homedir(env), ".impeccable", "config.json"])
 }
 
+/// A config file's true-or-false value for `key`, when it holds one.
+fn config_bool(path: &str, key: &str) -> Option<bool> {
+    safe_read(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get(key).and_then(Value::as_bool))
+}
+
 /// A config file's `"telemetry"` choice, when it holds one.
 fn config_choice(path: &str) -> Option<bool> {
-    safe_read(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("telemetry").and_then(Value::as_bool))
+    config_bool(path, "telemetry")
 }
 
 fn config_says_off(path: &str) -> bool {
@@ -80,15 +85,24 @@ fn config_says_off(path: &str) -> bool {
 /// `config.local.json` (a project may opt everyone out; nothing opts back in
 /// over an off anywhere).
 pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
-    for var in ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY"] {
-        if env_opts_out(env.get(var)) {
-            return Some(format!("{} is set", var));
-        }
+    if let Some(reason) = env_opt_out_reason(env) {
+        return Some(reason);
     }
     let user = user_config_path(env);
     if config_says_off(&user) {
         return Some(format!("\"telemetry\": false in {}", impeccable_common::jsp::to_posix(&user)));
     }
+    project_opt_out_reason(env, cwd)
+}
+
+fn env_opt_out_reason(env: &Env) -> Option<String> {
+    ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY"].into_iter().find(|var| env_opts_out(env.get(*var))).map(|var| format!("{} is set", var))
+}
+
+fn project_opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
+    // A project at the home directory shares its file with the user config, which
+    // is read as the person's own answer, never as the project's.
+    let user = jsp::resolve(&user_config_path(env), &[]);
     // The project config is read where `context` reads its defaults: the
     // working directory, the resolved project root, then the repo root.
     let project = crate::context::resolve_project(cwd, &crate::target_args::TargetOptions::default(), env);
@@ -105,7 +119,7 @@ pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
     for root in &roots {
         for name in ["config.local.json", "config.json"] {
             let p = jsp::join(&[root, ".impeccable", name]);
-            if config_says_off(&p) {
+            if p != user && config_says_off(&p) {
                 // Shown with forward slashes on every platform, like every
                 // path the engine prints.
                 let shown = jsp::relative(cwd, cwd, &p);
@@ -118,6 +132,20 @@ pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
 
 pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
     opt_out_reason(env, cwd).is_some()
+}
+
+/// Whether an opt-out also stops the daily update check. The environment variables
+/// and a project's `"telemetry": false` do. The person's own No does not, unless it
+/// was saved when No still meant both: `record_choice` writes `"updateCheck": true`
+/// beside a No given since, so one without it is an older answer and is kept as given.
+/// `"updateCheck": false` in the user config stops the check whatever the answer.
+pub fn opt_out_stops_update_check(env: &Env, cwd: &str) -> bool {
+    let user = user_config_path(env);
+    let user_stops = match config_bool(&user, "updateCheck") {
+        Some(check) => !check,
+        None => config_says_off(&user),
+    };
+    user_stops || env_opt_out_reason(env).is_some() || project_opt_out_reason(env, cwd).is_some()
 }
 
 /// Whether the user has answered the usage question: an opt-out (`off`, from
@@ -173,12 +201,17 @@ impl std::fmt::Display for RecordError {
 /// answer overwrites a choice already there; the notice's "told" marker never undoes
 /// an opt-out another process saved. The read and the write share the config's lock,
 /// and the file is replaced whole, so a concurrent `telemetry off` is never lost.
+/// A new No keeps the update check (`opt_out_stops_update_check`); repeating an older
+/// No, or an `updateCheck` the person set, changes nothing about it.
 pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, RecordError> {
     update_user_config(env, |m| {
         if !overwrite && m.get("telemetry").is_some_and(Value::is_boolean) {
             return false;
         }
-        m.insert("telemetry".into(), Value::Bool(on));
+        let before = m.insert("telemetry".into(), Value::Bool(on));
+        if !on && before != Some(Value::Bool(false)) && !m.contains_key("updateCheck") {
+            m.insert("updateCheck".into(), Value::Bool(true));
+        }
         true
     })
 }
@@ -872,7 +905,10 @@ pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
-        Some(reason) => format!("telemetry: off ({}). Impeccable does not contact the roll API or check for updates: new designs get no catalog worlds, and no choice is sent.\n", reason),
+        Some(reason) => {
+            let updates = if crate::context_cli::update_check_off(env, cwd) { "The daily update check is off too." } else { "The daily update check still runs; IMPECCABLE_NO_UPDATE_CHECK=1 turns it off." };
+            format!("telemetry: off ({}). Impeccable does not contact the roll API: new designs get no catalog worlds, and no choice is sent. {}\n", reason, updates)
+        }
         None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
     }
 }
@@ -1420,7 +1456,60 @@ mod tests {
         let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
         assert!(matches!(record_choice(&e, false, true), Ok(Recorded::Written)));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false }));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false, "updateCheck": true }));
+    }
+
+    // Catches a new No turning off the update check, an older No (or one repeated
+    // today) or an opt-out set elsewhere losing it, and `status` saying the wrong one.
+    #[test]
+    fn a_new_no_keeps_the_update_check_and_every_older_opt_out_still_stops_it() {
+        let cwd = temp_dir("no-updates");
+        let home = format!("{}/home", cwd);
+        let project = format!("{}/project", cwd);
+        let config = format!("{}/.impeccable/config.json", home);
+        std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
+        std::fs::create_dir_all(format!("{}/.git", project)).unwrap();
+        std::fs::create_dir_all(format!("{}/.impeccable", project)).unwrap();
+        let call = |verb: &str, extra: &[(&str, &str)]| {
+            let mut e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            e.extend(env(extra));
+            let (mut io, cap) = impeccable_common::Io::captured("", std::path::PathBuf::from(&project), e.clone());
+            assert_eq!(run(&[verb.to_string()], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            let stops = crate::context_cli::update_check_off(&e, &project);
+            if out.starts_with("telemetry: off") {
+                assert_eq!((out.contains("update check is off too"), out.contains("update check still runs")), (stops, !stops), "{out}");
+            }
+            assert!(verb != "off" || telemetry_disabled(&e, &project));
+            stops
+        };
+        let saved = || serde_json::from_str::<Value>(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        // Never asked, and changing a Yes: No leaves the check on, also when repeated.
+        for before in [None, Some(r#"{"telemetry": true}"#)] {
+            let _ = std::fs::remove_file(&config);
+            if let Some(text) = before {
+                std::fs::write(&config, text).unwrap();
+            }
+            for _ in 0..2 {
+                assert!(!call("off", &[]));
+                assert_eq!(saved(), json!({ "telemetry": false, "updateCheck": true }));
+            }
+        }
+        for var in ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK"] {
+            assert!(call("status", &[(var, "1")]), "{var}");
+        }
+        for text in [r#"{"telemetry": false}"#, r#"{"updateCheck": false}"#] {
+            let p = format!("{}/.impeccable/config.json", project);
+            std::fs::write(&p, text).unwrap();
+            assert!(call("status", &[]), "{text}");
+            std::fs::remove_file(&p).unwrap();
+        }
+        // An older No stays as given; so does a check the person turned off.
+        for before in [json!({ "telemetry": false }), json!({ "telemetry": false, "updateCheck": false })] {
+            std::fs::write(&config, before.to_string()).unwrap();
+            assert!(call("status", &[]) && call("off", &[]));
+            assert_eq!(saved(), before);
+        }
     }
 
     #[test]
@@ -1473,12 +1562,12 @@ mod tests {
         assert_eq!(code, 0);
         assert!(out.starts_with("telemetry: off (\"telemetry\": false in "), "{out}");
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": false }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": false, "updateCheck": true }));
         assert!(call(&["status"]).1.starts_with("telemetry: off"));
         assert!(recorded(&[]));
         assert!(call(&["on"]).1.starts_with("telemetry: on."));
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": true }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": true, "updateCheck": true }));
         assert!(recorded(&[]), "keeping it on is a choice too");
         assert_eq!(call(&["maybe"]).0, 1);
     }

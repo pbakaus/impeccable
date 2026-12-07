@@ -7,7 +7,7 @@
 pub const NOTICE: &str = "Impeccable learns which of Impeccable's visual templates, if any, inspired your design, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! Details: impeccable.style/privacy\n";
 
 pub const QUESTION: &str = "Help improve Impeccable?";
-pub const OPT_OUT_COST: &str = "turns off world building and auto updates";
+pub const OPT_OUT_COST: &str = "turns off world building";
 
 /// An answer: its label, and the hint written in brackets beside it.
 pub type Choice = (&'static str, Option<&'static str>);
@@ -19,7 +19,7 @@ pub const NO: Choice = ("No, opt out", Some(OPT_OUT_COST));
 pub const CHOICES: [Choice; 3] = [YES, SHOW, NO];
 
 /// What "Show me what you'd share first" shows. It matches impeccable.style/privacy.
-pub const SHARE_LIST: &str = "Sent each time you pick a design:\n  - IDs of the templates shown and picked\n  - The design card you picked\n  - The kind of page, like \"landing page\" or \"app\" (never its content)\n  - A random key for that pick (stored only as a hash)\n  - Impeccable and catalog versions\nDaily:\n  - An update check\nNever sent:\n  - Code, files or file paths\n  - Project or repo names\n  - Your prompts or brief\n  - Anything that identifies you, like your name, email or device\nMore details: impeccable.style/privacy\n";
+pub const SHARE_LIST: &str = "Sent each time you pick a design:\n  - IDs of the templates shown and picked\n  - The design card you picked\n  - The kind of page, like \"landing page\" or \"app\" (never its content)\n  - A random key for that pick (stored only as a hash)\n  - Impeccable and catalog versions\nNever sent:\n  - Code, files or file paths\n  - Project or repo names\n  - Your prompts or brief\n  - Anything that identifies you, like your name, email or device\nMore details: impeccable.style/privacy\n";
 
 /// What a person hears from their agent after saying yes.
 pub const THANKS: &str = "You're all set, and thank you. You're helping make Impeccable better for everyone.";
@@ -106,7 +106,7 @@ mod tests {
              Help improve Impeccable?\n\
              \x20 - Yes (recommended)\n\
              \x20 - Show me what you'd share first\n\
-             \x20 - No, opt out (turns off world building and auto updates)\n\
+             \x20 - No, opt out (turns off world building)\n\
              \n\
              If they pick \"Show me what you'd share first\", show this, then ask again with Yes (recommended) / No, opt out:\n\
              \n\
@@ -116,8 +116,6 @@ mod tests {
              \x20 - The kind of page, like \"landing page\" or \"app\" (never its content)\n\
              \x20 - A random key for that pick (stored only as a hash)\n\
              \x20 - Impeccable and catalog versions\n\
-             Daily:\n\
-             \x20 - An update check\n\
              Never sent:\n\
              \x20 - Code, files or file paths\n\
              \x20 - Project or repo names\n\
