@@ -43,10 +43,12 @@ Scan files or URLs for UI anti-patterns and design quality issues.
 
 Options:
   --json              Output results as JSON
-  --changed           Scan the UI files git reports as changed under the
+  --changed[=<ref>]   Scan the UI files git reports as changed under the
                       current directory: modified or staged tracked files
-                      and untracked files git does not ignore. Takes no
-                      targets
+                      and untracked files git does not ignore. With a ref
+                      (--changed=origin/main), scan files changed since
+                      that ref's merge base with HEAD, including commits
+                      on this branch. Takes no targets
   --quiet             In text mode, only print the final findings count
   --github            Write GitHub Actions annotations for each
                       finding. Not with --json, --sarif or --list-rules
@@ -114,6 +116,8 @@ Exit status:
   2  Scan completed with primary findings
   Operational failure takes precedence when a multi-target scan is partial.
   --changed outside a git work tree exits 1 with an error and scans nothing.
+  --changed=<ref> exits 1 and scans nothing when the ref is unknown or has
+  no merge base (a shallow clone). The error names the ref.
   --kept: 0 wiring kept, 1 a wiring item is missing, 2 a file could not be
   compared (no --before inventory); 2 takes precedence. --before: 0 saved,
   1 a file could not be recorded.
@@ -121,7 +125,8 @@ Exit status:
 
 Fix mode:
   --fix rewrites only findings detect itself reports, on the same paths and
-  with the same config, scope, and inline ignores. Default rules:
+  with the same config, scope, and inline ignores. It accepts --changed
+  and --changed=<ref> to limit fixes to changed files. Default rules:
   codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
   radial-halo, radial-spotlight-glow.
 
@@ -157,6 +162,7 @@ Examples:
   impeccable detect --cdp 9222 --target \"My App\" --json
   impeccable detect --json .
   impeccable detect --json --changed
+  impeccable detect --github --changed=origin/main
   impeccable detect --github src/
   impeccable detect --sarif src/
   impeccable detect --list-rules
@@ -191,6 +197,32 @@ fn take_value_flag(args: &mut Vec<String>, name: &str) -> Option<Option<String>>
             Some(v) if !v.starts_with("--") => found = Some(Some(args.remove(i))),
             _ => found = Some(None),
         }
+    }
+    found
+}
+
+/// `--changed` / `--changed=<ref>`. `None` when the flag is absent,
+/// `Some(None)` for a bare `--changed`, `Some(Some(ref))` when a base was
+/// given. Only `--changed=<ref>` takes a ref; a bare `--changed` leaves
+/// any following positional argument as a target. An empty ref
+/// (`--changed=`, an unset `$BASE_REF`) is kept as `Some(Some(""))` so
+/// the caller can reject it instead of quietly scanning only the work
+/// tree. The last occurrence wins.
+fn take_changed_flag(args: &mut Vec<String>) -> Option<Option<String>> {
+    let mut found: Option<Option<String>> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix("--changed=") {
+            found = Some(Some(v.to_string()));
+            args.remove(i);
+            continue;
+        }
+        if args[i] != "--changed" {
+            i += 1;
+            continue;
+        }
+        args.remove(i);
+        found = Some(None);
     }
     found
 }
@@ -729,7 +761,6 @@ fn detect_cli(
     let sarif_mode = has(&args, "--sarif");
     let help_mode = has(&args, "--help");
     let no_advisory = has(&args, "--no-advisory");
-    let changed_mode = has(&args, "--changed");
     if has(&args, "--fast") {
         io.err("Note: --fast is deprecated and ignored. The full scan is fast now and runs every rule.\n");
     }
@@ -873,6 +904,8 @@ fn detect_cli(
             std::rc::Rc::new(move |path: &str| should_ignore_detection_file(path, &cwd, &config))
         }),
     };
+    let changed_flag = take_changed_flag(&mut args);
+    let changed_mode = changed_flag.is_some();
     let targets: Vec<String> = expand_joined_url_targets(
         args.iter()
             .filter(|a| !a.starts_with("--"))
@@ -904,10 +937,13 @@ fn detect_cli(
         if cdp.is_some() {
             other.push("--cdp");
         }
-        for flag in ["--list-rules", "--github", "--sarif", "--changed"] {
+        for flag in ["--list-rules", "--github", "--sarif"] {
             if has(&args, flag) {
                 other.push(flag);
             }
+        }
+        if changed_mode {
+            other.push("--changed");
         }
         if let Some(message) = usage_error(mode, &targets, &other) {
             io.err(&message);
@@ -966,11 +1002,20 @@ fn detect_cli(
         return Err(Exit(1));
     }
     // Resolved before the scan so stdin is never read under --changed.
-    let changed: Option<Vec<String>> = if changed_mode {
-        match crate::changed::changed_ui_files(&cwd, &detection_config.extensions) {
-            Some(files) => Some(files),
-            None => {
-                io.err(crate::changed::NOT_A_REPO);
+    let changed: Option<Vec<String>> = if let Some(base) = changed_flag {
+        let listed = match base {
+            Some(base) if base.is_empty() => {
+                io.err(crate::changed::EMPTY_REF);
+                return Err(Exit(1));
+            }
+            Some(base) => crate::changed::changed_ui_files_since(&cwd, &base, &detection_config.extensions),
+            None => crate::changed::changed_ui_files(&cwd, &detection_config.extensions)
+                .ok_or(crate::changed::ChangedError::NotARepo),
+        };
+        match listed {
+            Ok(files) => Some(files),
+            Err(e) => {
+                io.err(&e.message());
                 return Err(Exit(crate::changed::NOT_A_REPO_EXIT));
             }
         }
