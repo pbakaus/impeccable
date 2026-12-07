@@ -399,7 +399,8 @@ fn print_roadmap(
                 io.out(&format!("  {f} ({lines} lines)\n"));
             }
         }
-        io.out(&format!("  Ask your agent: /impeccable foundations {id}\n"));
+        let command = impeccable_context::provider::detect(&io.env, &io.cwd.to_string_lossy()).command;
+        io.out(&format!("  Ask your agent: {command} foundations {id}\n"));
     } else if !items.is_empty() {
         io.out("\nEverything checked is in place.\n");
     }

@@ -682,6 +682,26 @@ describe('replacePlaceholders', () => {
     expect(result).toContain('.codex/skills/impeccable/scripts/context.mjs');
     expect(result).toContain('https://example.com/impeccable');
   });
+
+  // Pi and Oh My Pi register a skill as `/skill:<name>`; neither has `/impeccable` (#1888).
+  test.each(['pi', 'omp'])('names commands /skill:impeccable for %s without rewriting paths', (provider) => {
+    const source = [
+      '{{command_prefix}}impeccable doctor',
+      '`/impeccable foundations <id>`',
+      '{{scripts_path}}/impeccable foundations',
+      '/impeccable-finish-reviewer',
+      'https://example.com/impeccable',
+    ].join('\n');
+
+    expect(replacePlaceholders(source, provider, [], ['impeccable']).split('\n')).toEqual([
+      '/skill:impeccable doctor',
+      '`/skill:impeccable foundations <id>`',
+      '{{scripts_path}}/impeccable foundations',
+      '/impeccable-finish-reviewer',
+      'https://example.com/impeccable',
+    ]);
+    expect(replacePlaceholders('{{available_commands}}', provider)).toStartWith('/skill:impeccable adapt, ');
+  });
 });
 
 describe('replaceScriptProviderMarker', () => {

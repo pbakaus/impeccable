@@ -128,7 +128,7 @@ Source files use placeholders that get replaced per-provider:
 - `{{model}}` — Model name (Claude, Gemini, GPT, etc.)
 - `{{config_file}}` — Config file name (CLAUDE.md, .cursorrules, etc.)
 - `{{ask_instruction}}` — How to ask user questions
-- `{{command_prefix}}` — `/` or `$` depending on provider
+- `{{command_prefix}}` — `/`, `$` or `/skill:` depending on provider
 - `{{available_commands}}` — the commands suggested as next steps (from `IMPECCABLE_SUB_COMMANDS` in `scripts/lib/utils.js`)
 - `{{scripts_path}}` — provider-aware path to the skill's scripts directory
 - `{{reference_path}}` — agent bodies only (`skill/agents/*.md`): the skill's `reference/` directory, relative to each emitted copy

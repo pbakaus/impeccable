@@ -39,7 +39,7 @@ Your skill instructions here...
 - `{{model}}` -- Provider-specific model name (e.g., "Claude", "Gemini", "GPT")
 - `{{config_file}}` -- Provider-specific config file (e.g., "CLAUDE.md", ".cursorrules")
 - `{{ask_instruction}}` -- How to ask the user for clarification
-- `{{command_prefix}}` -- Slash command prefix (`/` for most, `$` for Codex)
+- `{{command_prefix}}` -- Slash command prefix (`/` for most, `$` for Codex, `/skill:` for Pi and Oh My Pi)
 - `{{available_commands}}` -- Comma-separated list of user-invocable commands
 
 ## Building

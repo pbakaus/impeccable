@@ -653,6 +653,7 @@ const cases = [
   { id: 'doctor-legacy-live-dir', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => write(ws, '.impeccable-live/sessions/s1.json', '{}\n'), args: ['--fix'], env: env() },
   { id: 'doctor-spent-build-artifacts', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => { write(ws, '.impeccable/build/state.json', JSON.stringify({ comp: '.impeccable/mocks/comp-1.png', finish: { disposition: 'ship', spent: ['.impeccable/mocks/comp-2.png', '.impeccable/mocks/comp-3.png'] } }) + '\n'); write(ws, '.impeccable/mocks/comp-1.png', 'x'); write(ws, '.impeccable/mocks/comp-2.png', 'x'); }, args: ['--json'], env: env() },
   { id: 'doctor-design-seed-marker', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => write(ws, 'DESIGN.md', "<!-- SEED: established with the user before implementation; re-run /impeccable document once there's code to capture the actual tokens and components. -->\n# Seed\n\n## Colors\n- **Ink** (#111): Text.\n\n## Typography\n**Body Font:** Inter\n"), args: ['--json'], env: env() },
+  { id: 'doctor-design-seed-marker-pi', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => write(ws, 'DESIGN.md', "<!-- SEED: established with the user before implementation; re-run /skill:impeccable document once there's code to capture the actual tokens and components. -->\n# Seed\n\n## Colors\n- **Ink** (#111): Text.\n\n## Typography\n**Body Font:** Inter\n"), args: ['--json'], env: env() },
   { id: 'doctor-design-coverage-missing-all', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => write(ws, 'DESIGN.md', '# Thin\n\nNo canonical sections at all.\n'), env: env() },
   { id: 'doctor-sidecar-schema-missing', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => { write(ws, 'DESIGN.md', '# D\n\n## Colors\n- x\n\n## Typography\n- y\n\n## Components\n- z\n'); write(ws, '.impeccable/design.json', '{"title":"x"}\n'); sidecarNewer(ws); }, args: ['--json'], env: env() },
   { id: 'doctor-config-local-and-shared', verb: 'doctor', workspace: 'ctx-product-only', setup: (ws) => { write(ws, '.impeccable/config.json', '{"buildPath":"comp","detector":{"ignoreRules":["*","GRADIENT-TEXT"]}}\n'); write(ws, '.impeccable/config.local.json', '{"buildPath":"maybe","nope":1}\n'); }, env: env() },
@@ -723,6 +724,7 @@ const cases = [
       { id: 'design-lookup-token', verb: 'design-lookup', workspace: 'ctx-signals', setup, args: ['lift'], env: env() },
       { id: 'design-lookup-value-and-section', verb: 'design-lookup', workspace: 'ctx-signals', setup, args: ['#C8552B', 'elevation'], env: env() },
       { id: 'design-lookup-nothing', verb: 'design-lookup', workspace: 'ctx-signals', setup, args: ['patina'], env: env() },
+      { id: 'design-lookup-no-design-pi', verb: 'design-lookup', workspace: 'ctx-product-only', args: ['lift'], env: env({ IMPECCABLE_PROVIDER_ID: 'pi' }) },
       { id: 'design-lookup-no-term', verb: 'design-lookup', workspace: 'ctx-signals', setup, env: env() },
     ];
   })(),
@@ -762,6 +764,7 @@ const cases = [
   { id: 'pin-unpin-skips-non-pinned', verb: 'pin', workspace: 'ctx-pin', args: ['unpin', 'audit'], env: env(), files: ['.*/skills/**'] },
   { id: 'pin-then-unpin', verb: 'pin', workspace: 'ctx-pin', env: env(), files: ['.*/skills/**'], steps: [{ args: ['pin', 'critique'] }, { args: ['pin', 'critique'] }, { args: ['unpin', 'critique'] }, { args: ['unpin', 'critique'] }] },
   { id: 'pin-i-impeccable-alias', verb: 'pin', workspace: 'ctx-empty', setup: (ws) => write(ws, '.codex/skills/i-impeccable/SKILL.md', '---\nname: i-impeccable\n---\n'), args: ['pin', 'shape'], env: env(), files: ['.*/skills/**'] },
+  { id: 'pin-pi-omp-skill-prefix', verb: 'pin', workspace: 'ctx-empty', setup: (ws) => { for (const dir of ['.pi', '.omp']) write(ws, `${dir}/skills/impeccable/SKILL.md`, '---\nname: impeccable\n---\n'); }, args: ['pin', 'shape'], env: env(), files: ['.*/skills/**'] },
   // #483: OpenCode does not surface a pinned SKILL.md in its slash menu, so a
   // pin there writes `commands/impeccable-<cmd>.md` instead, in the project
   // scope and in the user config dir, and never a `.opencode/skills/<cmd>`.

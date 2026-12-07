@@ -1,6 +1,7 @@
 //! JS: pin.mjs -> `impeccable pin <pin|unpin> <command>`
 
 use crate::jsp;
+use crate::provider::{command_prefix, provider_from_skill_dir, SOURCE_PROVIDER};
 use crate::util::{exists, is_home_dir, read_json, safe_read};
 use impeccable_common::Io;
 
@@ -12,7 +13,6 @@ const HARNESS_DIRS: [&str; 20] = [
     ".claude", ".cursor", ".devin", ".dsh", ".gemini", ".codex", ".agents", ".agent", ".github", ".grok", ".hermes", ".trae", ".trae-cn",
     ".pi", ".omp", ".opencode", ".kiro", ".rovodev", ".vibe", ".qoder",
 ];
-const CODEX_HARNESSES: [&str; 2] = [".codex", ".agents"];
 pub const VALID_COMMANDS: [&str; 24] = [
     "craft", "init", "extract", "document", "shape", "critique", "audit", "polish", "bolder", "quieter", "distill",
     "harden", "onboard", "live", "animate", "colorize", "typeset", "layout", "delight", "overdrive", "clarify",
@@ -52,12 +52,9 @@ fn find_harness_dirs(project_root: &str) -> Vec<String> {
 }
 
 fn command_prefix_for(skills_dir: &str) -> &'static str {
-    let harness = jsp::basename(&jsp::dirname(skills_dir));
-    if CODEX_HARNESSES.contains(&harness.as_str()) {
-        "$"
-    } else {
-        "/"
-    }
+    let id = provider_from_skill_dir(&jsp::join(&[skills_dir, "impeccable"])).unwrap_or(SOURCE_PROVIDER);
+    // `.agents` carries the Codex build.
+    command_prefix(if id == "agents" { "codex" } else { id })
 }
 
 fn generate_pinned_skill(command: &str, metadata: &serde_json::Value, prefix: &str, is_codex: bool) -> String {

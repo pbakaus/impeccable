@@ -171,7 +171,7 @@ const SEED_MARKER_TAIL: &str = "impeccable document once there's code to capture
 pub fn check_design_coverage(design: Option<&str>, design_path: Option<&str>) -> Vec<Finding> {
     let Some(design) = design.filter(|d| !d.is_empty()) else { return vec![] };
     let model = parse_design_md(design);
-    let is_seed = ["/", "$"].iter().any(|p| {
+    let is_seed = ["/", "$", "/skill:"].iter().any(|p| {
         design.contains(&format!("<!-- SEED: established with the user before implementation; re-run {}{}", p, SEED_MARKER_TAIL))
     });
     let required: Vec<&str> = if is_seed { vec!["colors", "typography"] } else { vec!["colors", "typography", "components"] };

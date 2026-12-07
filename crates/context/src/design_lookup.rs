@@ -354,7 +354,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         }
     };
     let Some(rel) = ctx.design_path.clone() else {
-        io.out("No DESIGN.md here. `/impeccable document` writes one from the code.\n");
+        let command = crate::provider::detect(&io.env, &cwd).command;
+        io.out(&format!("No DESIGN.md here. `{command} document` writes one from the code.\n"));
         return 0;
     };
     let path = jsp::resolve(&cwd, &[&rel]);
