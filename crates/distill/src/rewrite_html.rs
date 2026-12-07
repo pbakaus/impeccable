@@ -179,6 +179,7 @@ pub fn rewrite_html_file_with_options(
         stylesheet_rules: &cascaded_rules,
         extra_sources: &[],
         doc_ignores: &doc_ignores,
+        standalone_guard: None,
     };
     let css_edit_start = edits.len();
     rewrite_css_rules(&all_css_rules, &css_ctx, &mut edits, &mut skipped);
