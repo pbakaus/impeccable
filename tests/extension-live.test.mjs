@@ -598,7 +598,7 @@ describe('Live pill', () => {
       window.__impeccableCreateOverlay = () => ({ clearOverlays() {} });
       Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage: async () => ({}) } } });
       (0, eval)(script);
-      await new Promise((resolve) => listener({ action: 'align' }, {}, resolve));
+      await new Promise((resolve) => listener({ action: 'measure', instrument: 'align' }, {}, resolve));
       await new Promise((resolve) => listener({ action: 'scan', scanId: 's1' }, {}, resolve));
       for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
       return seen;
