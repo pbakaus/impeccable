@@ -35,7 +35,7 @@ Inherit its world and composition. Resolve only the new purpose, content, hierar
 
 ### Create a whole surface inside an established world
 
-Keep the visual system fixed. Derive five to seven materially different structures from the content, task, and user behavior, ordered by resonance. A whole new page, screen, or flow is open unless the person's own words fix its layout; the kind of content (a pricing table, a list of dates, a form) never settles it. Run:
+Keep the visual system fixed. Derive five to seven materially different structures from the content, task, and user behavior, ordered by resonance. A whole new page, screen, or flow is open unless the person's own words fix its layout; the kind of content (a pricing table, a list of dates, a form) never settles it. When the boot printed HOW_WE_BUILD: skip-layouts, the person turned this round off: derive the structure yourself and build it, with no decision page. Run:
 
 `{{scripts_path}}/impeccable concept-seed --scope surface --mode <mode>`
 
