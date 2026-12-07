@@ -421,16 +421,17 @@ pub fn run_kept(targets: &[String], json_mode: bool, io: &mut Io, engines: &Engi
         }
         let rel = project_relative(&cwd, &root, target);
         let inv_rel = inventory_path(&rel);
+        let rel_arg = impeccable_common::launcher::path_arg(&rel);
         let saved = match std::fs::read_to_string(jsp::resolve(&root, &[&inv_rel])) {
             Ok(text) => parse_inventory(&text, &rel).map_err(|why| {
                 (
                     "bad-inventory",
-                    format!("the saved wiring in {inv_rel} cannot be compared ({why}); run detect --before {rel} again"),
+                    format!("the saved wiring in {inv_rel} cannot be compared ({why}); run detect --before {rel_arg} again"),
                 )
             }),
             Err(_) => Err((
                 "no-inventory",
-                format!("no saved wiring for {rel}; run detect --before {rel} first"),
+                format!("no saved wiring for {rel}; run detect --before {rel_arg} first"),
             )),
         };
         let now = saved.and_then(|before| {

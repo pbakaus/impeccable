@@ -1400,7 +1400,7 @@ fn render_template_caps_and_footers() {
     // single quotes under sh, double quotes on Windows.
     let self_cmd = quote_command_arg("/opt/bin/impeccable", cfg!(windows));
     assert!(text.contains(&format!(
-        "run `{self_cmd} hooks ignore-value <rule> \"<value>\" --reason \"<why>\"`"
+        "run `{self_cmd} hooks ignore-value <rule> '<value>' --reason '<why>'`"
     )));
     assert!(text.contains("ask before `ignore-file`/`ignore-rule`."));
     let short = render_template(
@@ -1484,10 +1484,9 @@ fn render_template_dedupes_descriptions_and_quotes_hints() {
         &c,
         &opts("/x"),
     );
-    assert!(hostile.contains(&format!(
-        "ignore-value overused-font {}",
-        quote_command_arg("$(touch pwned)", cfg!(windows))
-    )));
+    // Windows has no spelling for `$` that every shell keeps literal, so the hint is left out.
+    assert_eq!(hostile.contains("ignore-value overused-font '$(touch pwned)'"), !cfg!(windows));
+    assert_eq!(hostile.contains("ignore-value overused-font"), !cfg!(windows));
     let no_hint = {
         let mut x = f("side-tab", 1.0, "Side tab", "d", "s");
         x.extras.insert("ignoreValue".into(), json!("Inter"));

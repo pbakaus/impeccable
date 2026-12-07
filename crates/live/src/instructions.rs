@@ -84,8 +84,8 @@ pub fn instructions_for_event(event: &Map<String, Value>, self_cmd: &str) -> Opt
     match event.get("type").and_then(|t| t.as_str())? {
         "generate" => Some(generate_instructions(event, self_cmd)),
         "steer" => Some(format!(
-            "Do what the message asks (page edits, navigation help, or a short answer). Then reply exactly once: {} (on failure: --reply {} error \"Short reason\"). No pickup ack; poll again immediately after.",
-            reply_cmd(self_cmd, &id, "steer_done [\"optional short toast\"]"),
+            "Do what the message asks (page edits, navigation help, or a short answer). Then reply exactly once: {} (on failure: --reply {} error 'Short reason'). No pickup ack; poll again immediately after.",
+            reply_cmd(self_cmd, &id, "steer_done ['optional short toast']"),
             id
         )),
         "prefetch" => {
@@ -171,7 +171,7 @@ pub fn instructions_for_event(event: &Map<String, Value>, self_cmd: &str) -> Opt
                 ""
             };
             Some(format!(
-                "The user already clicked Apply; never ask, discard, or redirect. Delegate the source edits to the impeccable_manual_edit_applier subagent when available (pass cwd, scripts path, event id, page URL, chunk/deadline, batch, evidencePath); it must not poll or reply. {}Reply exactly once: {} (status \"partial\"/\"error\" with failed[] when not every entry applied). Then poll again.",
+                "The user already clicked Apply; never ask, discard, or redirect. Delegate the source edits to the impeccable_manual_edit_applier subagent when available (pass cwd, scripts path, event id, page URL, chunk/deadline, batch, evidencePath); it must not poll or reply. {}Reply exactly once: {} (status \"partial\"/\"error\" with failed[] when not every entry applied; inside the JSON write an apostrophe as \\u0027). Then poll again.",
                 repair,
                 reply_cmd(self_cmd, &id, "done --data '{\"status\":\"done\",\"appliedEntryIds\":[...],\"failed\":[],\"files\":[...],\"notes\":[]}'")
             ))
@@ -242,11 +242,13 @@ fn generate_instructions(event: &Map<String, Value>, self_cmd: &str) -> String {
         let mut locator = String::new();
         for (flag, value) in [("--element-id", el_id), ("--classes", classes), ("--tag", tag)] {
             if !value.is_empty() {
-                locator.push_str(&format!(" {} \"{}\"", flag, value));
+                if let Some(arg) = impeccable_common::launcher::literal_arg(&value, cfg!(windows)) {
+                    locator.push_str(&format!(" {} {}", flag, arg));
+                }
             }
         }
         steps.push(format!(
-            "Preflight could not scaffold{}. Run {} --id {} --count {}{} --text \"<first ~80 chars of the picked element's textContent>\". Keep the flags separate; --text disambiguates repeated siblings. On a fallback error, follow live.md's Handle fallback.",
+            "Preflight could not scaffold{}. Run {} --id {} --count {}{} --text '<first ~80 chars of element.textContent>'. Keep the flags separate; --text disambiguates repeated siblings. On a fallback error, follow live.md's Handle fallback.",
             err,
             script_cmd(self_cmd, "live-wrap"),
             id,
@@ -271,7 +273,7 @@ fn generate_instructions(event: &Map<String, Value>, self_cmd: &str) -> String {
         )),
     }
     steps.push(format!(
-        "When all {} variants are delivered: {}. Then poll again. If generation fails after the browser flipped to GENERATING, reply --reply {} error \"Short reason\" so the bar resets (never live-accept --discard for this).",
+        "When all {} variants are delivered: {}. Then poll again. If generation fails after the browser flipped to GENERATING, reply --reply {} error 'Short reason' so the bar resets (never live-accept --discard for this).",
         count,
         reply_cmd(self_cmd, &id, "done --file <project-root-relative path you wrote>"),
         id
@@ -520,10 +522,19 @@ mod tests {
             let mut event = generate_event(None);
             event.insert("element".into(), element);
             let instructions = generate_instructions(&event, "impeccable");
-            assert!(instructions.contains("live-wrap --id ab12cd34 --count 3 --tag \"h1\""), "{instructions}");
-            assert!(!instructions.contains("--element-id \"\""), "{instructions}");
-            assert!(!instructions.contains("--classes \"\""), "{instructions}");
+            assert!(instructions.contains("live-wrap --id ab12cd34 --count 3 --tag h1"), "{instructions}");
+            assert!(!instructions.contains("--element-id ''"), "{instructions}");
+            assert!(!instructions.contains("--classes ''"), "{instructions}");
         }
+    }
+
+    #[test]
+    fn element_locators_are_printed_as_shell_literals() {
+        let mut event = generate_event(None);
+        event.insert("element".into(), json!({ "tagName": "h1", "id": "a $MARK", "classes": ["b", "c$MARK"] }));
+        let instructions = generate_instructions(&event, "impeccable");
+        let locator = if cfg!(windows) { "--tag h1" } else { "--element-id 'a $MARK' --classes 'b,c$MARK' --tag h1" };
+        assert!(instructions.contains(&format!("--count 3 {locator} --text '")), "{instructions}");
     }
 
     #[test]

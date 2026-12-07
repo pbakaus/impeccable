@@ -209,6 +209,7 @@ pub fn build_manual_edit_evidence_value(cwd: &str, env: &Env, page_url: &Value) 
     } else {
         buffer.entries.clone()
     };
+    let entries = keep_project_source_hints(entries, cwd);
     let op_count = count_ops(&entries);
 
     if op_count == 0 {
@@ -246,6 +247,30 @@ pub fn build_manual_edit_evidence_value(cwd: &str, env: &Env, page_url: &Value) 
     m.insert("context".into(), Value::Object(ctx));
     m.insert("candidates".into(), Value::Array(candidates));
     Value::Object(m)
+}
+
+/// A `sourceHint` comes from the page. It is kept only when its file exists
+/// and really sits inside the project, symlinks resolved, and is rebuilt from
+/// its location fields; anything else becomes null for every later stage.
+fn keep_project_source_hints(mut entries: Vec<Value>, cwd: &str) -> Vec<Value> {
+    let root = std::fs::canonicalize(cwd).ok();
+    for entry in &mut entries {
+        let Some(ops) = entry.get_mut("ops").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for op in ops.iter_mut().filter(|op| truthy(op.get("sourceHint"))) {
+            let (file, _, line, column) = normalize_source_hint(op.get("sourceHint"));
+            let inside = !file.is_empty()
+                && std::fs::canonicalize(jsp::resolve(cwd, &[&file]))
+                    .is_ok_and(|path| root.as_ref().is_some_and(|root| path.starts_with(root)));
+            op["sourceHint"] = if inside {
+                json!({ "file": file, "line": line, "column": column })
+            } else {
+                Value::Null
+            };
+        }
+    }
+    entries
 }
 
 pub(crate) fn count_ops(entries: &[Value]) -> usize {
@@ -511,18 +536,6 @@ fn analyze_source_hint(op: &Value, cwd: &str) -> Value {
     }
     let file = jsp::resolve(cwd, &[&file_s]);
     let relative_file = jsp::relative("/", cwd, &file);
-    if !is_path_inside_or_equal(cwd, &file) {
-        let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
-        m.insert("status".into(), json!("outside_cwd"));
-        m.insert("relativeFile".into(), json!(file_s));
-        return Value::Object(m);
-    }
-    if !exists(&file) {
-        let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
-        m.insert("status".into(), json!("file_missing"));
-        m.insert("relativeFile".into(), json!(relative_file));
-        return Value::Object(m);
-    }
     if is_generated_file(&file, cwd) {
         let mut m = hint_map(&file_s, &loc_s, &line_v, &column_v);
         m.insert("status".into(), json!("generated"));
