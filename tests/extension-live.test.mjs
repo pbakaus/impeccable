@@ -279,7 +279,7 @@ describe('Live fixed code', () => {
   it('roots a version\'s rules for the element\'s own classes, keeps rooted ones as written, and counts what it drops', async () => {
     const out = await page.evaluate(() => {
       const host = document.createElement('div');
-      host.innerHTML = '<style>.card { padding: 3px } .card .title { margin: 0 }</style><section class="card" id="agent-card"><h2 class="title">Plans</h2></section>';
+      host.innerHTML = '<style>.card { padding: 3px } .card .title { margin: 0 } .card { .title { letter-spacing: 1px } }</style><section class="card" id="agent-card"><h2 class="title">Plans</h2></section>';
       document.body.append(host);
       const card = document.getElementById('agent-card');
       const shown = (css) => {
@@ -299,6 +299,8 @@ describe('Live fixed code', () => {
         // What can't be rooted (the page's body, a load, an at-rule that never runs) is dropped and counted.
         dropped: shown('.card { background: #2f9e6e } body { background: rgb(9, 9, 9) } .card .title { background: url(https://evil.test/x.png) } @font-face { font-family: x }'),
         whole: shown('.card .title { color: rgb(1, 2, 3) }'),
+        // Nested rules are dropped from a preview, and counted: never a version shown whole without them.
+        nested: shown('.card { background: #2f9e6e; .title { color: rgb(1, 2, 3) } }'),
         // What the draw sends as the element's CSS is already rooted: an agent that echoes it keeps it.
         sent: ImpeccableLive.capture.capture(card).css,
       };
@@ -309,6 +311,9 @@ describe('Live fixed code', () => {
     assert.deepEqual([out.rooted.root, out.rooted.note], ['rgb(4, 5, 6)', 'rgb(7, 8, 9)'], 'rooted rules keep their meaning');
     assert.deepEqual([out.dropped.root, out.dropped.outside === 'rgb(9, 9, 9)', out.dropped.dropped], ['rgb(47, 158, 110)', false, 3]);
     assert.equal(out.whole.dropped, 0);
+    assert.deepEqual([out.nested.root, out.nested.dropped], ['rgb(47, 158, 110)', 1]);
+    // A nested rule the element's look depends on is sent too, under its rooted selector.
+    assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{\s*(?:& )?\.title \{ letter-spacing: 1px; \}\s*\}$/m);
     assert.match(out.sent, /^\.v-root:is\(\.card\), \.v-root :is\(\.card\) \{ padding: 3px; \}$/m);
     assert.match(out.sent, /^\.v-root:is\(\.card \.title\), \.v-root :is\(\.card \.title\) \{ margin: 0px; \}$/m);
   });

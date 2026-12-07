@@ -705,7 +705,9 @@
   function loopVersions({ drawId, variants }) {
     if (drawId !== LP.drawId || S.mode !== 'working') return;
     const sorted = [...variants].sort((a, b) => a.n - b.n);
-    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
+    // Each version's dropped count now, not only when it's shown: Loop's line hears about every version at once.
+    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' },
+      dropped: L.sanitize.scoped(v.css ?? '', `count-${i}`, S.pick.urls).dropped }));
     LP.ids = sorted.map((v) => v.id);
     S.streaming = false;
     S.mode = 'ready'; S.cur = 1;

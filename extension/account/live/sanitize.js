@@ -201,7 +201,8 @@
         if (rule.style.animationName) {
           rule.style.animationName = rule.style.animationName.split(',').map((n) => names.get(n.trim()) ?? n.trim()).join(', ');
         }
-        // Nested rules (CSS nesting) are dropped; only the rule's own declarations survive.
+        // Nested rules (CSS nesting) are dropped, and counted; only the rule's own declarations survive.
+        dropped.n += rule.cssRules?.length ?? 0;
         const body = rule.style.cssText;
         if (body) out.push(`${sels.map((s) => `:scope > ${s}`).join(', ')} { ${body} }`);
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule)) {
