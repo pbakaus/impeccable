@@ -14,6 +14,7 @@ use super::values::{
     css_prop_to_camel, extract_static_color, normalize_static_css_value, parse_static_color,
     split_css_list, split_css_tokens, static_color_to_css, StyleValues,
 };
+use impeccable_core::checks::measures::ROOT_FONT_SIZE_PX;
 use impeccable_core::color::Rgba;
 use impeccable_core::js;
 use impeccable_core::vectors::{decode, encode, Js};
@@ -234,6 +235,7 @@ pub fn call(module: &str, fn_name: &str, args: &[Value]) -> Option<Value> {
                 &custom,
                 parent.as_ref(),
                 current.as_ref(),
+                ROOT_FONT_SIZE_PX,
             ))
         }
         "parseStaticAnimation" => {

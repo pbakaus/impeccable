@@ -1,8 +1,9 @@
-// Live (REN-2536): the worker's half. The side panel's Live button opens a port named `live` and says `start`: the
-// worker puts Live's fixed scripts and its pill into that tab's isolated content world. The pill then opens its own
-// `live` port and asks for variants; only the worker holds the account's token, so every request to the server goes
-// from here and the pill hears only what the server drew. Live is there when the browser is signed in with Pro, the
-// server offers Live, and the grant holds `live:generate`.
+// Live (REN-2536): the worker's half. Loop asks for Live on the person's app (account/live/loop.js `start`): the worker
+// puts Live's fixed scripts and its pill into that tab's isolated content world. The pill then opens its own `live` port
+// and asks for variants; only the worker holds the account's token, so every request to the server goes from here and
+// the pill hears only what the server drew. Live is there when the browser is signed in with Pro, the server offers
+// Live, and the grant holds `live:generate`. Live has no button in the side panel (Paul, Loop 01a24ee6): without Loop the
+// pill only says what's missing (`notice`, REN-3110).
 import { isLocalApp } from '../../walks/guard.js';
 
 const FILES = ['sanitize', 'edits', 'capture', 'render', 'outbound', 'pill'].map((f) => `account/live/${f}.js`);
@@ -10,10 +11,10 @@ const SCOPE = 'live:generate';
 /** How a stream may end, as the server says it; anything else (or no end at all) is a failed draw. */
 const WHYS = ['not-started', 'too-many', 'budget', 'timeout'];
 
-/** Whether Live can start: `ready`, `scope` (a sign-in would add `live:generate`), or null. `me`: who is signed in, when just read. */
-export async function liveState(session, me = undefined) {
+/** Whether Live can start: `ready`, `scope` (a sign-in would add `live:generate`), or null. */
+export async function liveState(session) {
   if (!(await session.signedIn().catch(() => false))) return null;
-  if ((me === undefined ? await session.me().catch(() => null) : me)?.pro !== true) return null;
+  if ((await session.me().catch(() => null))?.pro !== true) return null;
   if (!(await session.liveOffered())) return null;
   if (await session.holds(SCOPE)) return 'ready';
   return (await session.asks(SCOPE)) ? 'scope' : null;
@@ -94,9 +95,10 @@ export const contextOf = ({ action, ask, pick }) => ({ action: action || 'freefo
 /**
  * Puts Live into the top document of tab `tabId`, once: a second start only shows the pill again, so a shown variant is
  * never stranded. Only on the person's own app as they develop it (guard.js `isLocalApp`), and only into the document
- * that was checked. Resolves to that document's id, or null.
+ * that was checked. `quiet`: the pill is put there but doesn't start picking (a notice). Resolves to that document's id,
+ * or null.
  */
-async function inject(tabId, expected = null) {
+async function inject(tabId, expected = null, quiet = false) {
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
   if (!frame || !isLocalApp(frame.url)) return null;
   // Only into the document it was asked for (Loop's own): a tab that navigated since gets nothing.
@@ -111,16 +113,19 @@ async function inject(tabId, expected = null) {
     if (!now || now.documentId !== id || !isLocalApp(now.url)) return null;
   }
   const into = { tabId, documentIds: [id] };
-  if (there) await chrome.scripting.executeScript({ target: into, func: () => globalThis.ImpeccableLive.pill.start() });
-  else await chrome.scripting.executeScript({ target: into, files: FILES });
+  if (there) { if (!quiet) await chrome.scripting.executeScript({ target: into, func: () => globalThis.ImpeccableLive.pill.start() }); return id; }
+  // The pill reads `quiet` once, as it loads (pill.js), and starts picking only without it.
+  if (quiet) await chrome.scripting.executeScript({ target: into, func: () => { (globalThis.ImpeccableLive ??= {}).quiet = true; } });
+  await chrome.scripting.executeScript({ target: into, files: FILES });
   return id;
 }
 
 /**
- * Answers Live's two ports: the side panel's start, and the pill's draws. A pill is heard only from the very document
- * Live was put into, while it is still a local app; a tab that navigates loses it.
+ * Answers the pill's port: its draws, and its notice's presses. A pill is heard only from the very document Live was put
+ * into, while it is still a local app; a tab that navigates loses it. `signIn()`: the account's sign-in, for a notice
+ * that asks for Live's scope.
  */
-export function serveLive({ session, chosen, panel }) {
+export function serveLive({ session, chosen, signIn }) {
   // The document Live was put into, one key per tab (so two tabs never write over each other), kept for the browser
   // session so a worker Chrome restarts still knows them.
   const docs = {
@@ -141,14 +146,22 @@ export function serveLive({ session, chosen, panel }) {
   const request = (path, body, signal) => session.live(path, body, signal);
   const state = async () => { await chosen; return liveState(session); };
 
-  function fromPanel(port) {
-    port.onMessage.addListener(async (message) => {
-      const tabId = message?.start;
-      // A grant without Live's scope still opens the pill, which says to sign in again when asked to draw.
-      const id = Number.isInteger(tabId) && Boolean(await state()) ? await injectOnce(tabId) : null;
-      if (id) await docs.set(tabId, id);
-      try { port.postMessage({ started: Boolean(id) }); } catch { /* the panel closed */ }
-    });
+  /** Notices the person closed, as `<origin> <reason>`, for the browser session: one closed stays closed on that app. */
+  const OFF = 'liveNoticeOff';
+  const originOf = (url) => { try { return new URL(url).origin; } catch { return null; } };
+  const offKey = (url, key) => (originOf(url) ? `${originOf(url)} ${key}` : null);
+  const offList = async () => (await chrome.storage.session.get(OFF).catch(() => ({})))[OFF] ?? [];
+  const keyOf = (why) => (why?.designer ?? (why?.found ? 'found' : why?.loop));
+
+  /** A press on the notice: its Copy is the pill's own; these need the worker. */
+  async function noticePress(press, sender) {
+    if (press.notice === 'settings') await chrome.tabs.create({ url: chrome.runtime.getURL('popup/settings.html') }).catch(() => undefined);
+    else if (press.notice === 'sign-in') await signIn?.();
+    else if (press.notice === 'closed' && ['absent', 'found', 'closed', 'account', 'update', 'scope', 'none'].includes(press.key)) {
+      const key = offKey(sender.url, press.key);
+      const off = await offList();
+      if (key && !off.includes(key)) await chrome.storage.session.set({ [OFF]: [...off, key] }).catch(() => undefined);
+    }
   }
 
   function fromPill(port, sender) {
@@ -185,6 +198,7 @@ export function serveLive({ session, chosen, panel }) {
       const at = generation;
       const still = () => generation === at;
       const ours = isLocalApp(sender.url) && (await docs.is(tabId, sender.documentId));
+      if (typeof message?.notice === 'string') { if (ours) await noticePress(message, sender); return; }
       const now = ours ? await state() : 'gone';
       if (!still()) return;
       const refused = now === 'ready' ? null : now === 'scope' ? 'scope' : now === 'gone' ? 'failed' : 'not-pro';
@@ -211,16 +225,16 @@ export function serveLive({ session, chosen, panel }) {
     port.onDisconnect.addListener(() => { stop(); cancels.delete(stop); });
   }
 
-  /** One injection a tab at a time, whoever asks (the panel's start or Loop's): a second waits for the first. */
+  /** One injection a tab at a time, whoever asks (Loop's start or a notice): a second waits for the first. */
   const injecting = new Map();
-  const injectOnce = (tabId, expected = null) => {
+  const injectOnce = (tabId, expected = null, quiet = false) => {
     // In turn: the second finds Live already there and only shows the pill again.
-    const run = (injecting.get(tabId) ?? Promise.resolve()).then(() => inject(tabId, expected).catch(() => null));
+    const run = (injecting.get(tabId) ?? Promise.resolve()).then(() => inject(tabId, expected, quiet).catch(() => null));
     injecting.set(tabId, run);
     void run.finally(() => { if (injecting.get(tabId) === run) injecting.delete(tabId); });
     return run;
   };
-  /** Live into tab `tabId` and remembered as that tab's document, as the panel's start does: for Loop (account/live/loop.js). */
+  /** Live into tab `tabId` and remembered as that tab's document: for Loop (account/live/loop.js). */
   async function start(tabId, expected) {
     if ((await state()) !== 'ready') return null;
     const id = await injectOnce(tabId, expected);
@@ -228,13 +242,36 @@ export function serveLive({ session, chosen, panel }) {
     return id;
   }
 
+  /**
+   * Why Live stays quiet, said by the pill in document `docId` of tab `tabId` (loop.js `notice`), unless the person closed
+   * that notice on this app; null takes it away. A notice never starts the picker, and never covers a pill in use. Only
+   * the latest word for a document is said: one still on its way when a newer comes is dropped.
+   */
+  const latest = new Map();
+  async function notice({ tabId, docId }, why) {
+    const turn = (latest.get(docId) ?? 0) + 1;
+    latest.set(docId, turn);
+    const tell = async () => {
+      if (latest.get(docId) !== turn) return;
+      await chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => undefined);
+    };
+    if (!why) { await tell(); return; }
+    if (!(await state())) return;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+    if (frame?.documentId !== docId || (await offList()).includes(offKey(frame.url, keyOf(why)))) return;
+    // Loop's word on the designer is for one origin: another app's page isn't told it.
+    if (why.designer && originOf(frame.url) !== why.origin) return;
+    const id = await injectOnce(tabId, docId, true);
+    if (id !== docId) return;
+    await docs.set(tabId, id);
+    await tell();
+  }
+
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'live') return;
     const sender = port.sender;
-    if (sender?.id !== chrome.runtime.id) { port.disconnect(); return; }
-    if (!sender.tab && typeof sender.url === 'string' && sender.url.startsWith(panel)) fromPanel(port);
-    else if (Number.isInteger(sender.tab?.id) && sender.frameId === 0 && typeof sender.documentId === 'string') fromPill(port, sender);
+    if (sender?.id === chrome.runtime.id && Number.isInteger(sender.tab?.id) && sender.frameId === 0 && typeof sender.documentId === 'string') fromPill(port, sender);
     else port.disconnect();
   });
-  return { start };
+  return { start, notice };
 }

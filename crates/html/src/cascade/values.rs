@@ -319,6 +319,17 @@ fn is_unitless_number(value: &str) -> bool {
     js::trim(value).parse::<f64>().is_ok_and(f64::is_finite)
 }
 
+fn resolve_font_relative_px(value: &str, em_px: f64, root_font_px: f64) -> Option<f64> {
+    if let Some(num) = js::trim(value).strip_suffix("rem") {
+        if let Ok(n) = num.parse::<f64>() {
+            if n.is_finite() {
+                return Some(n * root_font_px);
+            }
+        }
+    }
+    resolve_length_px(value, em_px)
+}
+
 /// JS: css-cascade.mjs#normalizeStaticCssValue(prop, value, customProps, parentStyle, currentStyle = null)
 pub fn normalize_static_css_value(
     prop: &str,
@@ -326,6 +337,7 @@ pub fn normalize_static_css_value(
     custom_props: &CustomProps,
     parent_style: Option<&StyleValues>,
     current_style: Option<&StyleValues>,
+    root_font_px: f64,
 ) -> String {
     let mut resolved = resolve_var_refs(js::trim(value), custom_props);
     if resolved == "inherit" {
@@ -352,20 +364,20 @@ pub fn normalize_static_css_value(
     }
     if prop == "fontSize" {
         let base = font_size_base(parent_style);
-        if let Some(px) = resolve_length_px(&resolved, base) {
+        if let Some(px) = resolve_font_relative_px(&resolved, base, root_font_px) {
             resolved = format!("{}px", js::number_to_string(px));
         }
     }
     if prop == "letterSpacing" {
         let base = font_size_base2(current_style, parent_style);
-        if let Some(px) = resolve_length_px(&resolved, base) {
+        if let Some(px) = resolve_font_relative_px(&resolved, base, root_font_px) {
             resolved = format!("{}px", js::number_to_string(px));
         }
     }
     // A child element inherits a unitless line-height as a number.
     if prop == "lineHeight" && resolved != "normal" && !is_unitless_number(&resolved) {
         let base = font_size_base2(current_style, parent_style);
-        if let Some(px) = resolve_length_px(&resolved, base) {
+        if let Some(px) = resolve_font_relative_px(&resolved, base, root_font_px) {
             resolved = format!("{}px", js::number_to_string(px));
         }
     }
