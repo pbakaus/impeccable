@@ -536,7 +536,11 @@ b { font-weight: 500; }
    the quiet row, and the findings grouped like the home's groups, each group's rules on one card with the tiles' edge. */
 /* Every state: the tool's name above says what this is, and the old headline says AI. */
 .out-slop .scan .scan-hd { display: none !important; }
-.out-slop .scan[data-state="blocked"] .scan-line { margin-top: 0; }
+.out-slop .scan[data-state="loading"] .scan-line { margin-top: 0; }
+/* A page it can't read: the block starts under the tool's name, its own headline small and bold below that one. */
+.out-slop .scan[data-state="blocked"] { grid-template-rows: 28px; }
+.out-slop .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
+.out-slop .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
 .out-slop .count { margin: 0 0 14px; gap: 10px; }
 .out-slop .count-number { font-size: 72px; line-height: .8; }
 .out-slop .count-label { font-family: var(--font); font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--muted); }
