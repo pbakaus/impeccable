@@ -1713,8 +1713,10 @@ mod tests {
             for args in rolls {
                 let (code, out, err) = roll(args, &[]);
                 assert_eq!((code, err.as_str()), (crate::usage_question::EXIT_ASK_PERSON, ""), "{args:?}: {out}");
-                let rerun = std::iter::once("impeccable concept-seed".to_string()).chain(args.iter().map(|a| if *a == "k 1" { "'k 1'".to_string() } else { a.to_string() })).collect::<Vec<_>>().join(" ");
+                let rerun = std::iter::once("impeccable concept-seed".to_string()).chain(args.iter().map(|a| crate::context_cli::shell_word(a))).collect::<Vec<_>>().join(" ");
                 assert_eq!(out, crate::usage_question::world_builder_ask(&rerun, "impeccable telemetry"), "{args:?}");
+                // A value with a space is quoted for the platform's shell.
+                assert_eq!(rerun.contains(if cfg!(windows) { "\"k 1\"" } else { "'k 1'" }), args.contains(&"k 1"), "{rerun}");
                 assert!(!out.contains("No challengers") && !out.contains("CONCEPT SEED"), "{out}");
             }
         }
