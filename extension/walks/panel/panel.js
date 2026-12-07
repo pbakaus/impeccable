@@ -11,7 +11,7 @@ import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
-import { isLocalApp, isLoopback, isLoopLiveOrigin } from '../guard.js';
+import { isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const app = document.getElementById('app');
@@ -234,58 +234,9 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
       const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
       if (tab?.id != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id })).catch(() => undefined);
     }) : null,
-    // Live (REN-2536): signed in with Pro where the server offers it. Its grant without Live's scope signs in again first.
-    // Only on the person's own app as they develop it: anywhere else the button says where it works.
-    tools && BUILD.account && account?.live ? el('button', { class: 'btn btn-sec sm', type: 'button', 'data-act': 'live', text: COPY.top.live,
-      disabled: !isLocalApp(url), title: isLocalApp(url) ? undefined : COPY.top.liveLocal, onclick: startLive }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     tools ? cog() : null,
   );
-}
-
-/**
- * Puts Live's picker on the front tab (account/live/worker.js), after the sign-in that adds Live's scope when it is
- * missing. A sign-in closed or refused keeps the grant as it was, and the pill says to sign in again.
- */
-async function startLive() {
-  if (account?.live === 'scope') {
-    const was = account.email;
-    await chrome.runtime.sendMessage({ account: 'sign-in' }).catch(() => null);
-    // The window may have signed in another account: its Pro and scope are read again before Live starts, and its
-    // personas and History replace the last one's.
-    await knowAccount();
-    if (account?.signedIn === true && account.email !== was) { void loadPersonas(); void loadHistory(); }
-    render();
-    if (!account?.live) return;
-  }
-  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
-  if (tab?.id == null) return;
-  const port = chrome.runtime.connect({ name: 'live' });
-  port.onMessage.addListener(() => port.disconnect());
-  port.postMessage({ start: tab.id });
-}
-
-/**
- * Why Live in Loop stays quiet on the person's local app, as the worker last heard it (account/live/loop.js `onWhy`):
- * what's missing and the one thing to do. Nothing while Live isn't theirs, off their local app, or for another app's designer.
- */
-let loopWhy = null;
-function loopNote(url = hereUrl) {
-  const why = loopWhy;
-  // Only where Loop would take the page (loop.js uses the same check): another local app can't be fixed by these words.
-  if (!why || !BUILD.account || account?.live !== 'ready' || !isLoopLiveOrigin(url)) return null;
-  if (why.designer && why.origin !== siteOf(url)) return null;
-  const words = why.designer ? COPY.loopWhy[why.designer] : why.found ? COPY.loopWhy.found(why.found) : COPY.loopWhy[why.loop];
-  if (!words) return null;
-  const copy = words.code ? button('loop-why-copy', COPY.loopWhy.copy, 'sec sm', async () => {
-    try { await navigator.clipboard.writeText(words.code); } catch { return; }
-    copy.textContent = COPY.loopWhy.copied;
-    setTimeout(() => { copy.textContent = COPY.loopWhy.copy; }, 1600);
-  }) : null;
-  return el('div', { class: 'loop-why', role: 'status', 'data-why': why.designer ?? why.loop },
-    el('p', { text: words.line }),
-    words.code ? el('div', { class: 'loop-why-code' }, el('code', { text: words.code }), copy) : null,
-    words.act ? button('loop-why-settings', words.act, 'sec sm', () => { void Promise.resolve(chrome.tabs.create({ url: chrome.runtime.getURL('popup/settings.html') })).catch(() => undefined); }) : null);
 }
 
 /** The cog, and the account popover under it while open. */
@@ -910,7 +861,6 @@ function home() {
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
   return [
     top(hereUrl, { tools: true }),
-    loopNote(),
     el('div', { class: 'middle' },
       el('div', { class: 'hero', 'data-slug': person.mine ? person.slug : undefined }, face(person, 112), el('span', { class: 'name', text: person.name }), el('p', { class: 'about', text: person.about || person.role })),
       cast()),
@@ -1592,7 +1542,7 @@ function render() {
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
   if (shown === 'connected' && !connectedFor && !stubbed) connectedFor = setTimeout(() => { pre.connected = false; connectedFor = null; render(); }, CONNECTED_MS);
   const focused = document.activeElement?.getAttribute?.('data-act');
-  // The task box keeps its caret across a redraw (a Live note coming or going, REN-3110).
+  // The task box keeps its caret across a redraw, as anything else focused keeps its focus.
   const caret = focused === 'task' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const body = document.body;
   body.dataset.state = view.state;
@@ -1665,8 +1615,7 @@ async function start() {
     if (PRE[stub]?.levels) { voice = { stop() { voice = null; pre.levels = null; render(); }, drop() {}, retype() {} }; voiceAt = PRE[stub].screen ?? 'home'; }
     view = STUBS[stub] ?? STUBS.idle;
     Object.assign(pre, { history: HISTORY }, PRE[stub] ?? PRE.home);
-    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com', ...(PRE[stub]?.live ? { live: PRE[stub].live } : {}) };
-    loopWhy = PRE[stub]?.loopWhy ?? null;
+    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com' };
     if (pre.personas?.length) choose(pre.pick);
     walker = picked();
     walkUrl = 'https://impeccable.reviews/app/tidy/outings/o-7f3a';
@@ -1697,12 +1646,6 @@ async function start() {
     };
     chrome.storage.session.onChanged.addListener((changes) => {
       if (changes.walker || changes.walkUrl) void knowWalk().then(render);
-      // Why Live stays quiet: the home says it, drawn again only there, as it holds the task box.
-      if (changes.loopWhy) {
-        const was = loopNote()?.textContent ?? '';
-        loopWhy = changes.loopWhy.newValue ?? null;
-        if (screen() === 'home' && (loopNote()?.textContent ?? '') !== was) render();
-      }
       // Signed in from the popup while the panel is open.
       if (changes.connected?.newValue === true) { connect(); void knowAccount().then(render); }
       if (!changes.view) return;
@@ -1727,9 +1670,8 @@ async function start() {
     // the page before: the Views lens draws it again once it has loaded.
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
-    const [{ view: kept }, { connected: just } = {}, { loopWhy: why } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), Promise.resolve(chrome.storage.session.get('loopWhy')).catch(() => ({})), look(), knowWalk()]);
+    const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
-    loopWhy = why ?? null;
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';
     // Asked again whenever the panel is looked at: a sign-in in the popup shows here.
