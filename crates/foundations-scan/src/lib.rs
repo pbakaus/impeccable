@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod checks;
 mod listing;
 pub use listing::{scan_listing, ListingOptions, ListingScan, Outcome};
 
@@ -250,10 +251,57 @@ pub struct FileFacts {
     ci_test: bool,
     ci_trigger: bool,
     ci_unknown: bool,
+    ci_linter: bool,
+    ci_formatter: bool,
+    ci_uses_external: bool,
+    ci_uses_unpinned: bool,
+    ci_least_privilege: bool,
+    ci_preview_deploy: bool,
+    gitignore_ignores_env: bool,
+    client_exposed_secret: bool,
+    has_csp_header: bool,
+    has_dark_mode: bool,
+    has_html_tag: bool,
+    has_html_lang: bool,
+    has_viewport_meta: bool,
+    viewport_disables_zoom: bool,
+    has_skip_link: bool,
+    has_good_font_loading: bool,
+    has_raw_custom_font: bool,
+    generates_robots_txt: bool,
+    has_canonical_url: bool,
+    has_structured_data: bool,
+    has_page_title: bool,
+    has_meta_description: bool,
+    has_image_opt: bool,
+    has_raw_img: bool,
+    has_account_deletion: bool,
+    has_raw_card_input: bool,
+    has_db_backup_config: bool,
+    has_health_endpoint: bool,
+    has_structured_logging: bool,
+    has_tax_handling: bool,
+    has_img_tag: bool,
+    img_total: u32,
+    img_missing_alt: u32,
+    form_input_total: u32,
+    form_input_unlabelled: u32,
+    manifest_formatter: bool,
+    tsconfig_strict: Option<bool>,
+    tsconfig_extends: Option<String>,
     deps: BTreeSet<String>,
     package_valid: bool,
     package_library: bool,
+    package_has_bin: bool,
+    is_webext_manifest: bool,
+    gitignore_ignores_env_local: bool,
+    compose_has_persistent_db: bool,
+    has_inline_rust_tests: bool,
     package_renovate: bool,
+    manifest_license: bool,
+    manifest_linter: bool,
+    manifest_runtime_pin: bool,
+    go_mod_has_require: bool,
     scripts: BTreeSet<String>,
     package_dependencies: BTreeSet<String>,
     icon_links: Vec<(String, String)>,
@@ -275,6 +323,8 @@ pub struct FileFacts {
     migration_seen: bool,
     migration_missing: bool,
     rails_api_only: bool,
+    routes_privacy: bool,
+    routes_terms: bool,
     astro_src_dir: Option<String>,
     astro_public_dir: Option<String>,
 }
@@ -310,6 +360,7 @@ impl FileFacts {
                 .sum::<usize>()
             + self.astro_src_dir.as_ref().map_or(0, String::capacity)
             + self.astro_public_dir.as_ref().map_or(0, String::capacity)
+            + self.tsconfig_extends.as_ref().map_or(0, String::capacity)
     }
 
     fn from_text(path: &str, text: &str, stylesheet_unresolved: bool) -> Self {
@@ -378,16 +429,409 @@ impl FileFacts {
                         facts.package_dependencies.extend(object.keys().cloned());
                     }
                 }
-                if path == "package.json" {
-                    if let Some(scripts) = value.get("scripts").and_then(Value::as_object) {
-                        facts.scripts.extend(scripts.keys().cloned());
-                    }
+                if let Some(scripts) = value.get("scripts").and_then(Value::as_object) {
+                    facts.scripts.extend(scripts.keys().cloned());
                 }
-                facts.package_library = ["main", "exports", "bin"]
+                facts.package_has_bin = value.get("bin").is_some();
+                facts.package_library = ["main", "exports", "module", "bin"]
                     .iter()
                     .any(|k| value.get(*k).is_some());
                 facts.package_renovate = value.get("renovate").is_some();
+                facts.manifest_linter = value.get("eslintConfig").is_some()
+                    || value.get("xo").is_some()
+                    || value.get("biome").is_some();
+                let root_dev_fmt = path == "package.json"
+                    && value
+                        .get("devDependencies")
+                        .and_then(Value::as_object)
+                        .is_some_and(|d| {
+                            [
+                                "prettier",
+                                "@biomejs/biome",
+                                "oxfmt",
+                                "dprint",
+                                "@antfu/eslint-config",
+                            ]
+                            .iter()
+                            .any(|k| d.contains_key(*k))
+                        });
+                facts.manifest_formatter = value.get("prettier").is_some()
+                    || value.get("biome").is_some()
+                    || root_dev_fmt;
+                facts.manifest_runtime_pin = value
+                    .get("engines")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty())
+                    || value
+                        .get("packageManager")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || value
+                        .get("volta")
+                        .and_then(Value::as_object)
+                        .is_some_and(|m| !m.is_empty());
+                facts.manifest_license = value
+                    .get("license")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || value
+                        .get("licenses")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
                 facts.package_valid = true;
+            }
+        }
+        if matches!(n, "Cargo.toml" | "pyproject.toml") && path.matches('/').count() <= 2 {
+            if !path.contains('/') {
+                static TOML_LIC: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_license =
+                    re(&TOML_LIC, r#"(?m)^\s*license(?:-file)?\s*="#).is_match(text);
+            }
+            if n == "pyproject.toml" {
+                facts.manifest_linter = text.contains("[tool.ruff")
+                    || text.contains("[tool.flake8")
+                    || text.contains("[tool.pylint");
+                facts.manifest_formatter = text.contains("[tool.black")
+                    || text.contains("[tool.ruff")
+                    || text.contains("\"black")
+                    || text.contains("'black");
+                facts.manifest_runtime_pin = text.contains("requires-python");
+            } else if n == "Cargo.toml" {
+                facts.manifest_linter = text.contains("[lints.clippy]")
+                    || text.contains("[workspace.lints.clippy]");
+                facts.manifest_runtime_pin = text.contains("rust-version");
+            }
+        }
+        if (n.starts_with("tsconfig") || path.to_ascii_lowercase().contains("tsconfig"))
+            && ext(path) == "json"
+        {
+            // Strip only standalone // comment lines, never /* ... */ which collides with globs like "@/*" and "**/*".
+            let clean: String = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            static STRICT_TRUE: OnceLock<Regex> = OnceLock::new();
+            static STRICT_FALSE: OnceLock<Regex> = OnceLock::new();
+            static EXTENDS: OnceLock<Regex> = OnceLock::new();
+            if re(&STRICT_TRUE, r#""strict"\s*:\s*true\b"#).is_match(&clean) {
+                facts.tsconfig_strict = Some(true);
+            } else if re(&STRICT_FALSE, r#""strict"\s*:\s*false\b"#).is_match(&clean) {
+                facts.tsconfig_strict = Some(false);
+            }
+            if let Some(cap) = re(&EXTENDS, r#""extends"\s*:\s*"([^"]+)""#).captures(&clean) {
+                facts.tsconfig_extends = Some(cap[1].to_string());
+            }
+        }
+        let check_client_env = matches!(
+            ext(path),
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "astro"
+        ) || ((n.starts_with(".env")
+            || n.starts_with("env-example")
+            || n.starts_with("example.env"))
+            && !is_env_file(n));
+        if check_client_env && !is_test_path(path) && !is_minified(path) {
+            static CLIENT_SECRET: OnceLock<Regex> = OnceLock::new();
+            let pat = re(
+                &CLIENT_SECRET,
+                r"(?-u:\b)(?:NEXT_PUBLIC|VITE|NUXT_PUBLIC|PUBLIC|EXPO_PUBLIC|REACT_APP|GATSBY|PLASMO_PUBLIC)_(?:[A-Z0-9_]*_)?(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|DATABASE_URL|DB_PASSWORD|POSTGRES_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GROQ_API_KEY|REPLICATE_API_TOKEN|SOURCE_TOKEN|WEBHOOK_SECRET|SIGNING_KEY|ADMIN_KEY|MASTER_KEY)(?:_[A-Z0-9_]*)?(?-u:\b)",
+            );
+            facts.client_exposed_secret = pat.find_iter(&evidence).any(|m| {
+                let s = m.as_str();
+                !s.contains("PUBLISHABLE")
+                    && !s.contains("ANON")
+                    && !s.contains("PUBLIC_KEY")
+                    && !s.contains("SITE_KEY")
+            });
+        }
+        if (UI_EXTS.contains(&ext(path))
+            || TEMPLATE_EXTS.contains(&ext(path))
+            || matches!(ext(path), "ts" | "js" | "mjs" | "mdx"))
+            && !is_test_path(path)
+            && !is_minified(path)
+        {
+            static HTML_TAG: OnceLock<Regex> = OnceLock::new();
+            static HTML_LANG: OnceLock<Regex> = OnceLock::new();
+            if re(&HTML_TAG, r"(?i)<html(?:\s|>|/)").is_match(&evidence) {
+                facts.has_html_tag = true;
+                facts.has_html_lang = re(
+                    &HTML_LANG,
+                    r"(?is)<html\b[^>]*(\blang\s*=|\{\.\.\.|htmlattributes|data-htmlattr)",
+                )
+                .is_match(&evidence);
+            }
+            static VIEWPORT_META: OnceLock<Regex> = OnceLock::new();
+            static VIEWPORT_ZOOM_BAN: OnceLock<Regex> = OnceLock::new();
+            static NEXT_VIEWPORT_BAN: OnceLock<Regex> = OnceLock::new();
+            if let Some(m) = re(
+                &VIEWPORT_META,
+                r#"(?is)<meta\b[^>]*\bname\s*=\s*["']viewport["'][^>]*>|<meta\b[^>]*\bcontent\s*=\s*["'][^"']*width\s*=\s*device-width[^"']*["'][^>]*>"#,
+            )
+            .find(&evidence)
+            {
+                facts.has_viewport_meta = true;
+                if re(
+                    &VIEWPORT_ZOOM_BAN,
+                    r"(?i)(?:user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?(?:\D|$))",
+                )
+                .is_match(m.as_str())
+                {
+                    facts.viewport_disables_zoom = true;
+                }
+            }
+            if re(
+                &NEXT_VIEWPORT_BAN,
+                r"(?is)\bviewport\b[^;]{0,200}(?:maximumScale\s*:\s*1(?:\.0+)?(?:\D|$)|userScalable\s*:\s*false)",
+            )
+            .is_match(&evidence)
+            {
+                facts.has_viewport_meta = true;
+                facts.viewport_disables_zoom = true;
+            }
+            static SKIP_LINK: OnceLock<Regex> = OnceLock::new();
+            facts.has_skip_link = re(
+                &SKIP_LINK,
+                r#"(?is)(?:skip\s+to\s+(?:main\s+)?content|skip\s+navigation|skip[-_]?to[-_]?(?:main[-_]?)?content|skip[-_]?link|skipToMain(?:Content)?|SkipNavLink|<a\b[^>]*\bhref\s*=\s*["']#(?:skip|main[-_]?content|maincontent|main)["'])"#,
+            )
+            .is_match(&evidence);
+            static GOOD_FONT: OnceLock<Regex> = OnceLock::new();
+            facts.has_good_font_loading = re(
+                &GOOD_FONT,
+                r#"(?is)(?:next/font/|geist/font/|@fontsource(?:-variable)?/|font-display\s*:\s*(?:swap|fallback|optional)|fonts\.googleapis\.com/[^"'\s)]*display=(?:swap|fallback|optional)|<link\b[^>]*rel\s*=\s*["']preload["'][^>]*as\s*=\s*["']font["']|<link\b[^>]*as\s*=\s*["']font["'][^>]*rel\s*=\s*["']preload["']|\bfontProviders\.)"#,
+            )
+            .is_match(&evidence);
+            facts.has_raw_custom_font = evidence.contains("@font-face")
+                || evidence.contains("fonts.googleapis.com");
+            static CANONICAL: OnceLock<Regex> = OnceLock::new();
+            facts.has_canonical_url = re(
+                &CANONICAL,
+                r#"(?i)(?:rel\s*=\s*["']canonical["']|(?-u:\b)alternates(?-u:\b)[^}]{0,200}(?-u:\b)canonical(?-u:\b)|(?-u:\b)alternates\.canonical(?-u:\b)|(?-u:\b)canonical\s*=\s*\{|(?-u:\b)canonicalUrl(?-u:\b)|(?-u:\b)canonicalURL(?-u:\b))"#,
+            )
+            .is_match(&evidence)
+                || (evidence.contains("astro-seo") && evidence.contains("canonical:"));
+            facts.has_structured_data = evidence.contains("application/ld+json")
+                || (evidence.contains("schema.org") && evidence.contains("@context"));
+            static PAGE_TITLE_TAG: OnceLock<Regex> = OnceLock::new();
+            static META_DESC_TAG: OnceLock<Regex> = OnceLock::new();
+            static OBJ_TITLE: OnceLock<Regex> = OnceLock::new();
+            static OBJ_DESC: OnceLock<Regex> = OnceLock::new();
+            let has_meta_obj = evidence.contains("metadata")
+                || evidence.contains("generateMetadata")
+                || evidence.contains("useSeoMeta")
+                || evidence.contains("seoProps")
+                || evidence.contains("SEOProps");
+            facts.has_page_title = re(
+                &PAGE_TITLE_TAG,
+                r"(?i)<title(?-u:\b)|<SEO(?-u:\b)[^>]{0,200}(?-u:\b)title\s*=",
+            )
+            .is_match(&evidence)
+                || (has_meta_obj && re(&OBJ_TITLE, r"(?-u:\b)title\s*:").is_match(&evidence));
+            facts.has_meta_description = re(
+                &META_DESC_TAG,
+                r#"(?i)<meta(?-u:\b)[^>]{0,200}(?-u:\b)name\s*=\s*["']description["']|(?-u:\b)name\s*:\s*["']description["']|<SEO(?-u:\b)[^>]{0,200}(?-u:\b)description\s*="#,
+            )
+            .is_match(&evidence)
+                || (has_meta_obj && re(&OBJ_DESC, r"(?-u:\b)description\s*:").is_match(&evidence));
+            static IMG_OPT: OnceLock<Regex> = OnceLock::new();
+            static RAW_IMG: OnceLock<Regex> = OnceLock::new();
+            facts.has_image_opt = re(
+                &IMG_OPT,
+                r#"(?is)(?:["']next/image["']|["']astro:assets["']|["']@nuxt/image["']|["']gatsby-plugin-image["']|["']@unpic/|\bImage\b[^;\n]*from\s+["']@shopify/hydrogen["']|<img\b[^>]*\bsrcset\s*=|\bsrcSet\s*[:=]|<picture\b)"#,
+            )
+            .is_match(&evidence);
+            facts.has_raw_img = re(&RAW_IMG, r"(?i)<img\b").is_match(&evidence);
+            static RAW_CARD: OnceLock<Regex> = OnceLock::new();
+            facts.has_raw_card_input = re(
+                &RAW_CARD,
+                r#"(?is)<input\b[^>]*\b(?:autocomplete\s*=\s*["']cc-(?:number|csc)["']|name\s*=\s*["'](?:card_?number|credit_?card_?number|cc_?number|card_?cvv|card_?cvc)["'])"#,
+            )
+            .is_match(&evidence);
+            if matches!(
+                ext(path),
+                "html" | "htm" | "tsx" | "jsx" | "js" | "astro" | "vue" | "svelte" | "erb" | "mdx"
+            ) {
+                let (img_total, img_missing) = scan_img_alt(&evidence);
+                facts.has_img_tag = img_total > 0;
+                facts.img_total = img_total;
+                facts.img_missing_alt = img_missing;
+                if ext(path) != "mdx" {
+                    let (input_total, input_unlabelled) = scan_form_inputs(path, &evidence);
+                    facts.form_input_total = input_total;
+                    facts.form_input_unlabelled = input_unlabelled;
+                }
+            }
+        }
+        if !is_test_path(path)
+            && !is_minified(path)
+            && matches!(
+                ext(path),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php" | "erb" | "html" | "vue" | "svelte" | "dart"
+            )
+        {
+            static ACCT_DEL: OnceLock<Regex> = OnceLock::new();
+            let lp = path.to_ascii_lowercase();
+            if checks::is_account_area_path(&lp) {
+                facts.has_account_deletion = re(
+                    &ACCT_DEL,
+                    r#"(?i)(?:(?-u:\b)deleteAccount(?:Mutation)?(?-u:\b)|(?-u:\b)deleteOwnUser(?-u:\b)|(?-u:\b)delete_user_me(?-u:\b)|(?-u:\b)delete_account(?-u:\b)|@Delete\(\s*['"]me['"]\s*\)|\.delete\(\s*['"]/(?:users/)?me['"]|deleteUser\s*:\s*\{[^}]{0,120}enabled\s*:\s*true|Delete account|Delete Account)"#,
+                )
+                .is_match(&evidence);
+            }
+            static HEALTH_EP: OnceLock<Regex> = OnceLock::new();
+            facts.has_health_endpoint = re(
+                &HEALTH_EP,
+                r#"(?i)(?:["'`]/(?:api/(?:v\d+/)?(?:utils/)?)?health(?:z|-?check)?/?["'`]|rails/health#show|@Get\(\s*["']/?health(?:z|-?check)?["']\s*\))"#,
+            )
+            .is_match(&evidence);
+            facts.has_structured_logging = evidence.contains("\"log/slog\"")
+                || evidence.contains("from 'pino'")
+                || evidence.contains("from \"pino\"")
+                || evidence.contains("from 'winston'")
+                || evidence.contains("from \"winston\"")
+                || evidence.contains("from 'bunyan'")
+                || evidence.contains("from \"bunyan\"")
+                || (evidence.contains("@nestjs/common") && evidence.contains("Logger"));
+            static TAX_HANDLING: OnceLock<Regex> = OnceLock::new();
+            facts.has_tax_handling = re(
+                &TAX_HANDLING,
+                r"(?i)(?:automatic_tax\s*[:=]\s*\{?\s*enabled\s*[:=]\s*true|\bautomatic_taxes\b|\btax_total\b|\btotalTax(?:Amount)?\b|\bcalculateTax\b)",
+            )
+            .is_match(&evidence);
+        }
+        if (STYLE_EXTS.contains(&ext(path)) || TEMPLATE_EXTS.contains(&ext(path)))
+            && !is_test_path(path)
+            && !is_minified(path)
+        {
+            static DARK_MODE: OnceLock<Regex> = OnceLock::new();
+            // Exclude `<link ... media="(prefers-color-scheme: dark)">` favicon-only hints.
+            let is_css = matches!(ext(path), "css" | "scss" | "sass" | "less");
+            let dark_css = is_css
+                && (evidence.contains("prefers-color-scheme: dark")
+                    || evidence.contains("prefers-color-scheme:dark")
+                    || evidence.contains("light-dark(")
+                    || re(
+                        &DARK_MODE,
+                        r#"(?i)(?:^|[\s,{])(?:body\.dark(?-u:\b)|\.dark(?-u:\b)|\.dark-theme(?-u:\b)|\.theme-dark(?-u:\b)|\[data-theme\s*=\s*["']dark["']\]|\[data-mode\s*=\s*["']dark["']\]|color-scheme\s*:\s*(?:light\s+dark|dark\s+light)|@custom-variant\s+dark(?-u:\b))"#,
+                    )
+                    .is_match(&evidence));
+            static DARK_TW: OnceLock<Regex> = OnceLock::new();
+            let dark_ui = re(
+                &DARK_TW,
+                r#"(?:[\s"'`])dark:(?:bg|text|border|from|to|via|ring|fill|stroke|prose|divide|placeholder|hover|focus)-[a-z0-9]|\bmatchMedia\(\s*['"]\(prefers-color-scheme:\s*dark\)['"]\s*\)|\bdarkMode\s*:\s*(?:\[\s*)?["'](?:class|media|selector)["']|\b(?:theme|colorScheme|colorMode)\s*===?\s*["']dark["']|\btheme\s*===?\s*["']light["']\s*\?\s*["']dark["']"#,
+            )
+            .is_match(&evidence);
+            facts.has_dark_mode = dark_css || dark_ui;
+        }
+        if !is_test_path(path)
+            && !is_minified(path)
+            && (matches!(
+                ext(path),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rb" | "py" | "go" | "php" | "html" | "htm" | "json" | "toml" | "yml" | "yaml"
+            ) || n == "_headers")
+        {
+            static CSP_HDR: OnceLock<Regex> = OnceLock::new();
+            let has_header = re(
+                &CSP_HDR,
+                r#"(?i)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{)"#,
+            )
+            .is_match(&evidence);
+            let helmet_call = evidence.contains("helmet(")
+                && !evidence.contains("contentSecurityPolicy: false")
+                && !evidence.contains("contentSecurityPolicy:false");
+            // MV3 browser extensions enforce a strict default CSP automatically unless
+            // the manifest explicitly weakens it with unsafe-eval or unsafe-inline.
+            let is_ext_manifest_file = matches!(n, "manifest.json" | "manifest.ts" | "manifest.js");
+            facts.is_webext_manifest = is_ext_manifest_file && evidence.contains("manifest_version");
+            let is_mv3_manifest = is_ext_manifest_file
+                && (evidence.contains("\"manifest_version\": 3")
+                    || evidence.contains("\"manifest_version\":3")
+                    || evidence.contains("manifest_version: 3"))
+                && !evidence.contains("unsafe-eval")
+                && !evidence.contains("unsafe-inline");
+            let ext_manifest_csp = is_mv3_manifest
+                || (is_ext_manifest_file
+                    && evidence.contains("content_security_policy")
+                    && !evidence.contains("unsafe-eval"));
+            let headers_file = n == "_headers"
+                && evidence.to_ascii_lowercase().contains("content-security-policy");
+            facts.has_csp_header = has_header || helmet_call || ext_manifest_csp || headers_file;
+        }
+        if n == ".gitignore" {
+            for raw_line in text.lines() {
+                let l = raw_line.trim();
+                if l.starts_with('#') || l.starts_with('!') || l.is_empty() {
+                    continue;
+                }
+                if l == ".env"
+                    || l == "/.env"
+                    || l == "**/.env"
+                    || l == ".env*"
+                    || l == ".env.*"
+                    || l == "*.env"
+                    || l.starts_with(".env.")
+                    || l.ends_with("/.env")
+                {
+                    facts.gitignore_ignores_env = true;
+                }
+                if l == ".env.local"
+                    || l == "/.env.local"
+                    || l == "*.local"
+                    || l == ".env*.local"
+                    || l == ".env.*.local"
+                    || l == ".env*"
+                    || l == ".env.*"
+                {
+                    facts.gitignore_ignores_env_local = true;
+                }
+            }
+        }
+        if matches!(
+            n.to_ascii_lowercase().as_str(),
+            "compose.yml"
+                | "compose.yaml"
+                | "compose.example.yml"
+                | "docker-compose.yml"
+                | "docker-compose.yaml"
+        ) {
+            let low = text.to_ascii_lowercase();
+            facts.compose_has_persistent_db = [
+                "postgres",
+                "postgis",
+                "timescaledb",
+                "mysql",
+                "mariadb",
+                "mongo",
+                "cockroach",
+                "clickhouse",
+                "mssql",
+            ]
+            .iter()
+            .any(|db| low.contains(db));
+        }
+        if ext(path) == "rs" && !is_test_path(path) {
+            facts.has_inline_rust_tests =
+                text.contains("#[cfg(test)]") || text.contains("#[test]");
+        }
+        if matches!(n, ".golangci.yml" | ".golangci.yaml" | ".golangci.toml") {
+            facts.manifest_formatter = text.contains("gofmt")
+                || text.contains("gofumpt")
+                || text.contains("goimports");
+        }
+        if path.matches('/').count() <= 2 {
+            if n == "go.mod" {
+                static GO_VER: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_runtime_pin =
+                    re(&GO_VER, r"(?m)^(?:go\s+\d+\.\d+|toolchain\s+go)").is_match(text);
+                facts.go_mod_has_require = text.contains("require");
+            } else if n == "pubspec.yaml" {
+                facts.manifest_runtime_pin =
+                    text.contains("environment:") && text.contains("sdk:");
+            } else if n == "Gemfile" {
+                static RB_VER: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_runtime_pin =
+                    re(&RB_VER, r#"(?m)^\s*ruby\s+["']"#).is_match(text);
+            } else if n == "composer.json" {
+                facts.manifest_runtime_pin = text.contains("\"php\"");
             }
         }
         if matches!(
@@ -399,6 +843,7 @@ impl FileFacts {
                 | "go.mod"
                 | "Cargo.toml"
                 | "composer.json"
+                | "pubspec.yaml"
         ) {
             for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_/@.".contains(c))) {
                 if !word.is_empty() {
@@ -422,11 +867,14 @@ impl FileFacts {
                 .filter_map(|i| i.get("src").and_then(Value::as_str).map(str::to_string))
                 .collect();
         }
-        facts.error_boundary = text.contains("ErrorBoundary");
+        facts.error_boundary = text.contains("ErrorBoundary")
+            || text.contains("errorComponent")
+            || text.contains("componentDidCatch")
+            || text.contains("getDerivedStateFromError");
         static CATCH_ALL: OnceLock<Regex> = OnceLock::new();
         facts.catch_all = re(
             &CATCH_ALL,
-            r#"path\s*[=:]\s*\{?\s*["'`](\*|/\*)["'`]|/:pathMatch\(\.\*\)\*|/:catchAll\(\.\*\)"#,
+            r#"path\s*[=:]\s*\{?\s*["'`](\*|/\*|\*\*)["'`]|/:pathMatch\(\.\*\)\*|/:catchAll\(\.\*\)|\bnotFoundComponent\s*[:=]"#,
         )
         .is_match(text);
         facts.social_preview = {
@@ -434,7 +882,7 @@ impl FileFacts {
             t.contains("og:image")
                 || t.contains("twitter:image")
                 || (t.contains("useSeoMeta") && t.contains("ogImage"))
-                || (t.contains("openGraph") && t.contains("images"))
+                || (t.contains("openGraph") && (t.contains("images") || t.contains("image")))
         };
         static CAPTURE: OnceLock<Regex> = OnceLock::new();
         let capture = re(
@@ -509,6 +957,17 @@ impl FileFacts {
         static API_ONLY: OnceLock<Regex> = OnceLock::new();
         facts.rails_api_only =
             re(&API_ONLY, r"\bconfig\.api_only\s*=\s*true\b").is_match(&evidence);
+        if path == "config/routes.rb" {
+            static R_PRIV: OnceLock<Regex> = OnceLock::new();
+            static R_TERMS: OnceLock<Regex> = OnceLock::new();
+            facts.routes_privacy =
+                re(&R_PRIV, r#"(?i)\bget\s+["']/?privacy(?:[-_]policy)?["']"#).is_match(&evidence);
+            facts.routes_terms = re(
+                &R_TERMS,
+                r#"(?i)\bget\s+["']/?(?:terms(?:[-_]of[-_](?:service|use))?|tos)["']"#,
+            )
+            .is_match(&evidence);
+        }
         let lower_path = path.to_ascii_lowercase();
         if lower_path.ends_with(".up.sql") {
             facts.migration_seen = true;
@@ -520,7 +979,14 @@ impl FileFacts {
         }
         if ext(path) == "rb" && lower_path.contains("db/migrate/") {
             facts.migration_seen = true;
-            facts.migration_missing = !(text.contains("def change") || text.contains("def down"));
+            facts.migration_missing = !(text.contains("def change")
+                || text.contains("def down")
+                || text.contains("def self.down"));
+        } else if ext(path) == "py" && lower_path.contains("alembic/versions/") {
+            if text.contains("def upgrade") {
+                facts.migration_seen = true;
+                facts.migration_missing = !text.contains("def downgrade");
+            }
         } else if ext(path) == "php"
             && lower_path.contains("migrations/")
             && text.contains("function up")
@@ -563,6 +1029,11 @@ impl FileFacts {
             }
         }
 
+        if n.starts_with("next-sitemap") {
+            facts.generates_robots_txt = evidence.contains("generateRobotsTxt")
+                && !evidence.contains("generateRobotsTxt: false")
+                && !evidence.contains("generateRobotsTxt:false");
+        }
         if n.starts_with("astro.config.") {
             static DIR: OnceLock<Regex> = OnceLock::new();
             let dir = re(
@@ -607,6 +1078,46 @@ impl FileFacts {
             facts.ci_trigger = !path.starts_with(".github/")
                 || trigger.is_match(ci.split("\njobs:").next().unwrap_or(&ci));
             facts.ci_unknown = unknown;
+            static CI_LINT: OnceLock<Regex> = OnceLock::new();
+            facts.ci_linter = re(
+                &CI_LINT,
+                r"\b(cargo\s+clippy|golangci-lint|ruff\s+check|flake8|pylint|rubocop|eslint|oxlint|biome\s+(check|lint)|stylelint)\b",
+            )
+            .is_match(&commands);
+            static CI_FMT: OnceLock<Regex> = OnceLock::new();
+            facts.ci_formatter = re(
+                &CI_FMT,
+                r"\b(cargo\s+fmt|rustfmt|gofmt|gofumpt|prettier|biome\s+(format|check)|oxfmt|ruff\s+format|black\b|dart\s+format)\b",
+            )
+            .is_match(&commands);
+            if path.starts_with(".github/workflows/") {
+                let (ext_uses, unpinned) = check_workflow_action_pins(text);
+                facts.ci_uses_external = ext_uses;
+                facts.ci_uses_unpinned = unpinned;
+                facts.ci_least_privilege = check_workflow_permissions(text);
+                static PR_DEPLOY: OnceLock<Regex> = OnceLock::new();
+                let trigger_header = ci.split("\njobs:").next().unwrap_or(&ci);
+                let triggers_pr = trigger_header.contains("pull_request")
+                    || trigger_header.contains("deployment_status");
+                facts.ci_preview_deploy = triggers_pr
+                    && re(
+                        &PR_DEPLOY,
+                        r"(?i)(?:vercel-action|actions-netlify|wrangler-action|pages-action|flyctl-actions|vercel\s+deploy|netlify\s+deploy|wrangler\s+(?:pages\s+)?deploy|deploy[-_ ]?preview|preview[-_ ]?deploy|deployment_status)",
+                    )
+                    .is_match(&ci);
+                static DB_BAK: OnceLock<Regex> = OnceLock::new();
+                facts.has_db_backup_config = trigger_header.contains("schedule")
+                    && re(
+                        &DB_BAK,
+                        r"(?i)\b(?:pg_dump|mysqldump|mongodump|pgbackrest|wal-g|litestream|backup[-_]?db|db[-_]?backup)\b",
+                    )
+                    .is_match(&ci);
+            }
+        }
+        if matches!(ext(path), "tf" | "hcl") && !is_test_path(path) {
+            facts.has_db_backup_config = evidence.contains("backup_retention_period")
+                || evidence.contains("backup_configuration")
+                || evidence.contains("automated_backup");
         }
 
         // Already cut to MAX_BYTES above; a cut through a character decodes a
@@ -628,17 +1139,259 @@ fn whole_candidate(path: &str) -> bool {
         )
 }
 
+/// Finds the exclusive byte end of a JSX/HTML tag starting at `start`, tracking quotes and
+/// `{...}` brace expressions so arrow functions like `onLoad={() => ...}` do not terminate early.
+/// Returns `Some(end)` when closed within 2048 bytes, or `None` (caller advances past `start`).
+fn find_tag_end(bytes: &[u8], start: usize, after_name: usize) -> Option<usize> {
+    let len = bytes.len();
+    let limit = len.min(start + 2048);
+    let mut j = after_name;
+    let mut brace_depth = 0u32;
+    let mut quote: Option<u8> = None;
+    while j < limit {
+        let b = bytes[j];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                j += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' | b'`' => quote = Some(b),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                b'>' if brace_depth == 0 => return Some(j + 1),
+                _ => {}
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Returns `(total_imgs, missing_alt_imgs)` in a single linear O(n) pass over `text`.
+fn scan_img_alt(text: &str) -> (u32, u32) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut total = 0u32;
+    let mut missing = 0u32;
+    while i + 5 < len {
+        if bytes[i] == b'<' {
+            let is_lower_img = bytes[i + 1..].starts_with(b"img")
+                && bytes.get(i + 4).is_some_and(|b| b.is_ascii_whitespace());
+            let is_upper_img = (bytes[i + 1..].starts_with(b"Image")
+                && bytes.get(i + 6).is_some_and(|b| b.is_ascii_whitespace()))
+                || (bytes[i + 1..].starts_with(b"Picture")
+                    && bytes.get(i + 8).is_some_and(|b| b.is_ascii_whitespace()));
+            if is_lower_img || is_upper_img {
+                let after = i + if is_lower_img { 4 } else { 6 };
+                if let Some(end) = find_tag_end(bytes, i, after) {
+                    let lower_tag = text[i..end].to_ascii_lowercase();
+                    if lower_tag.contains("src")
+                        || lower_tag.contains("data=")
+                        || lower_tag.contains("{...")
+                    {
+                        total = total.saturating_add(1);
+                        let has_alt = lower_tag.contains("alt=")
+                            || lower_tag.contains("alt =")
+                            || lower_tag.contains("{alt}")
+                            || lower_tag.contains("[alt]")
+                            || lower_tag.contains(":alt")
+                            || lower_tag.contains("alt:")
+                            || lower_tag.contains("{...")
+                            || lower_tag.contains("aria-hidden=\"true\"")
+                            || lower_tag.contains("aria-hidden='true'")
+                            || lower_tag.contains("aria-hidden={true}")
+                            || lower_tag.contains("role=\"presentation\"")
+                            || lower_tag.contains("role=\"none\"");
+                        if !has_alt && is_lower_img {
+                            missing = missing.saturating_add(1);
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+                i = (i + 2048).min(len);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (total, missing)
+}
+
+/// Checks if `bytes[pos..]` starts with an ASCII case-insensitive tag name followed by a boundary.
+fn match_tag_ci(bytes: &[u8], pos: usize, tag: &[u8]) -> Option<usize> {
+    let end = pos + tag.len();
+    if end > bytes.len() || !bytes[pos..end].eq_ignore_ascii_case(tag) {
+        return None;
+    }
+    let next = bytes.get(end).copied();
+    if next.is_some_and(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/') {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+/// Returns `(total_inputs, unlabelled_inputs)` in a single linear O(n) pass over `text`.
+/// Tracks `<label>`/`<Label>`/`<FormLabel>`/`<FormField>` nesting in O(1) without backward scans.
+fn scan_form_inputs(path: &str, text: &str) -> (u32, u32) {
+    let lower_path = path.to_ascii_lowercase();
+    let n = name(&lower_path);
+    // Skip reusable low-level UI input primitive wrappers (labels are passed by callers).
+    if (lower_path.contains("/ui/")
+        || lower_path.contains("/primitives/")
+        || lower_path.contains("/components/input"))
+        && matches!(
+            n,
+            "input.tsx"
+                | "input.jsx"
+                | "input.js"
+                | "textarea.tsx"
+                | "textarea.jsx"
+                | "textarea.js"
+                | "index.tsx"
+        )
+        && text.contains("forwardRef")
+    {
+        return (0, 0);
+    }
+    let file_has_label = text.contains("<label")
+        || text.contains("<Label")
+        || text.contains("<FormLabel")
+        || text.contains("<InputLabel")
+        || text.contains("<FormControl")
+        || text.contains("<FormField")
+        || text.contains("mat-label")
+        || text.contains("<mat-form-field")
+        || text.contains("label_tag")
+        || text.contains(".label ");
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut total = 0u32;
+    let mut unlabelled = 0u32;
+    let mut label_depth = 0usize;
+    while i + 5 < len {
+        if bytes[i] == b'<' {
+            // Track enclosing `<label>` / `<Label>` / `<FormLabel>` / `<Field>` / `<FormField>` linearly.
+            if bytes.get(i + 1) == Some(&b'/') {
+                if match_tag_ci(bytes, i + 2, b"label").is_some()
+                    || match_tag_ci(bytes, i + 2, b"formlabel").is_some()
+                    || match_tag_ci(bytes, i + 2, b"formfield").is_some()
+                    || match_tag_ci(bytes, i + 2, b"field").is_some()
+                {
+                    label_depth = label_depth.saturating_sub(1);
+                }
+                i += 2;
+                continue;
+            }
+            if let Some(after_lbl) = match_tag_ci(bytes, i + 1, b"label")
+                .or_else(|| match_tag_ci(bytes, i + 1, b"formlabel"))
+                .or_else(|| match_tag_ci(bytes, i + 1, b"formfield"))
+                .or_else(|| match_tag_ci(bytes, i + 1, b"field"))
+            {
+                if let Some(end) = find_tag_end(bytes, i, after_lbl) {
+                    let self_closing = end >= 2 && bytes[end - 2] == b'/';
+                    if !self_closing {
+                        label_depth += 1;
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+
+            let tag_match = if let Some(after) = match_tag_ci(bytes, i + 1, b"input") {
+                let is_comp = bytes[i + 1] == b'I';
+                Some((after, is_comp))
+            } else if let Some(after) = match_tag_ci(bytes, i + 1, b"textarea") {
+                let is_comp = bytes[i + 1] == b'T';
+                Some((after, is_comp))
+            } else {
+                None
+            };
+            if let Some((after, is_component)) = tag_match {
+                if let Some(end) = find_tag_end(bytes, i, after) {
+                    let lower_tag = text[i..end].to_ascii_lowercase();
+                    // Non-interactive, hidden, or file-picker inputs (usually driven by custom triggers)
+                    let non_interactive = [
+                        "hidden", "file", "submit", "button", "reset", "image",
+                    ]
+                    .iter()
+                    .any(|ty| {
+                        lower_tag.contains(&format!("type=\"{ty}\""))
+                            || lower_tag.contains(&format!("type='{ty}'"))
+                            || lower_tag.contains(&format!("type={{\"{ty}\"}}"))
+                            || lower_tag.contains(&format!("type={{'{ty}'}}"))
+                    }) || lower_tag.contains("aria-hidden=\"true\"")
+                        || lower_tag.contains("aria-hidden='true'")
+                        || lower_tag.contains("aria-hidden={true}");
+                    if !non_interactive {
+                        total = total.saturating_add(1);
+                        let has_direct_label = lower_tag.contains("aria-label")
+                            || lower_tag.contains("aria-labelledby")
+                            || lower_tag.contains("title=")
+                            || lower_tag.contains("label=")
+                            || lower_tag.contains("{...");
+                        let wrapped_in_label = label_depth > 0;
+                        let has_id = lower_tag.contains(" id=")
+                            || lower_tag.contains("\nid=")
+                            || lower_tag.contains("\tid=")
+                            || lower_tag.contains("[id]=")
+                            || lower_tag.contains(":id=");
+                        let id_labelled = has_id && file_has_label;
+                        let is_unlabelled = if is_component {
+                            lower_tag.contains("placeholder")
+                                && !has_direct_label
+                                && !wrapped_in_label
+                                && !file_has_label
+                        } else {
+                            !has_direct_label && !wrapped_in_label && !id_labelled
+                        };
+                        if is_unlabelled {
+                            unlabelled = unlabelled.saturating_add(1);
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+                i = (i + 2048).min(len);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (total, unlabelled)
+}
+
 fn extract_icon_links(text: &str) -> Vec<(String, String)> {
     static LINK: OnceLock<Regex> = OnceLock::new();
     static REL: OnceLock<Regex> = OnceLock::new();
     static HREF: OnceLock<Regex> = OnceLock::new();
+    static DYN_HREF: OnceLock<Regex> = OnceLock::new();
     re(&LINK, r"(?is)<link\b[^>]*>")
         .find_iter(text)
         .filter_map(|link| {
             let tag = link.as_str();
             let rel = re(&REL, r#"(?i)\brel\s*=\s*["']([^"']+)["']"#).captures(tag)?;
-            let href = re(&HREF, r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).captures(tag)?;
-            Some((rel[1].to_ascii_lowercase(), href[1].to_string()))
+            if let Some(href) = re(&HREF, r#"(?i)\bhref\s*=\s*["']([^"']+)["']"#).captures(tag) {
+                let val = href[1].to_string();
+                let mapped = if val.contains("{{") || val.contains("${") {
+                    "{dynamic}".to_string()
+                } else {
+                    val
+                };
+                return Some((rel[1].to_ascii_lowercase(), mapped));
+            }
+            if re(&DYN_HREF, r"(?i)\bhref\s*=\s*\{\{?").is_match(tag) {
+                return Some((rel[1].to_ascii_lowercase(), "{dynamic}".to_string()));
+            }
+            None
         })
         .collect()
 }
@@ -665,8 +1418,8 @@ pub enum Kind {
     Other,
 }
 
-/// The CI and dependency-update config read at a repository's top when the
-/// root is a folder inside it, besides `.github/workflows/*`.
+/// The repository-root CI, dependency, governance, lockfile, runtime, linter and formatter
+/// configs read at a repository's top when scanning a subfolder inside it, besides `.github/workflows/*`.
 pub const TOP_CONFIG: &[&str] = &[
     ".gitlab-ci.yml",
     ".circleci/config.yml",
@@ -682,6 +1435,65 @@ pub const TOP_CONFIG: &[&str] = &[
     ".github/renovate.json5",
     ".gitlab/renovate.json",
     ".snyk",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    "LICENSE",
+    "LICENSE.md",
+    "LICENSE.txt",
+    "LICENCE",
+    "COPYING",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.toml",
+    "Cargo.lock",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "Gemfile",
+    "Gemfile.lock",
+    "go.mod",
+    "go.sum",
+    "composer.json",
+    "composer.lock",
+    "pubspec.yaml",
+    "pubspec.lock",
+    ".nvmrc",
+    ".node-version",
+    ".bun-version",
+    ".python-version",
+    ".ruby-version",
+    ".go-version",
+    ".tool-versions",
+    ".mise.toml",
+    "mise.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.ts",
+    "biome.json",
+    "biome.jsonc",
+    "ruff.toml",
+    ".ruff.toml",
+    ".rubocop.yml",
+    ".golangci.yml",
+    ".prettierrc",
+    ".prettierrc.json",
+    ".prettierrc.js",
+    ".prettierrc.cjs",
+    "prettier.config.js",
+    "prettier.config.mjs",
+    "rustfmt.toml",
+    ".rustfmt.toml",
 ];
 
 /// The bounded walk every source lists through: depth first in name order,
@@ -820,7 +1632,11 @@ pub fn scan(src: &dyn Source) -> Report {
     // A folder inside a repository: CI and dependency config live at the
     // repository's top.
     let top = src.top();
-    let top_config = top.as_deref().map(|t| Project::new(t, t.files().0, false));
+    let top_config = top.as_deref().map(|t| {
+        let mut tc = Project::new(t, t.files().0, false);
+        tc.load_manifests();
+        tc
+    });
     let mut put = |id: &'static str, s: Option<State>| {
         if let Some(s) = s {
             r.items.insert(id, s);
@@ -877,6 +1693,8 @@ pub fn scan(src: &dyn Source) -> Report {
             "error-tracking",
             Some(either(w.error_tracking(), &|| p.error_tracking())),
         );
+    } else if checks::is_deployable_app(&p) && p.has_manifest && !p.notes_only() {
+        put("error-tracking", Some(p.error_tracking()));
     }
     let (ignores, unresolved) = p.page_hints();
     r.inline_ignores = ignores;
@@ -886,29 +1704,79 @@ pub fn scan(src: &dyn Source) -> Report {
     let (giant, giant_state) = p.giant_files();
     put("no-giant-files", giant_state);
     r.giant_files = giant;
+    let top_ref = top_config.as_ref();
+    put("codeowners", checks::code::codeowners(&p, top_ref));
+    put("license-present", checks::code::license_present(&p, top_ref));
+    put("tests-exist", checks::code::tests_exist(&p));
+    put(
+        "linter-configured",
+        checks::code::linter_configured(&p, top_ref),
+    );
+    put(
+        "formatter-configured",
+        checks::code::formatter_configured(&p, top_ref),
+    );
+    put("typescript-strict", checks::code::typescript_strict(&p));
+    put(
+        "runtime-version-pinned",
+        checks::code::runtime_version_pinned(&p, top_ref),
+    );
+    put("status-or-changelog", checks::code::status_or_changelog(&p));
+    put(
+        "lockfile-committed",
+        checks::security::lockfile_committed(&p, top_ref),
+    );
+    put(
+        "actions-pinned-to-shas",
+        checks::security::actions_pinned_to_shas(&p, top_ref),
+    );
+    put(
+        "workflow-least-privilege",
+        checks::security::workflow_least_privilege(&p, top_ref),
+    );
+    put("env-safety", checks::security::env_safety(&p));
+    put(
+        "no-client-exposed-secrets",
+        checks::security::no_client_exposed_secrets(&p),
+    );
+    put("csp-header", checks::security::csp_header(&p));
+    put("dark-mode-respected", checks::web::dark_mode_respected(&p));
+    put(
+        "accessibility-statement",
+        checks::web::accessibility_statement(&p),
+    );
+    put("preview-deployments", checks::ops::preview_deployments(&p));
+    put("html-lang", checks::web::html_lang(&p));
+    put("viewport-meta", checks::web::viewport_meta(&p));
+    put("skip-link", checks::web::skip_link(&p));
+    put("error-page", checks::web::error_page(&p));
+    put("font-loading", checks::web::font_loading(&p));
+    put("sitemap", checks::seo::sitemap(&p));
+    put("robots-txt", checks::seo::robots_txt(&p));
+    put("canonical-urls", checks::seo::canonical_urls(&p));
+    put("structured-data", checks::seo::structured_data(&p));
+    put(
+        "page-titles-and-descriptions",
+        checks::seo::page_titles_and_descriptions(&p),
+    );
+    put("image-optimisation", checks::seo::image_optimisation(&p));
+    put("account-deletion", checks::ops::account_deletion(&p));
+    put("auth-library", checks::security::auth_library(&p));
+    put("billing-provider", checks::commerce::billing_provider(&p));
+    put("rate-limiting", checks::security::rate_limiting(&p));
+    put("hosted-checkout", checks::commerce::hosted_checkout(&p));
+    put("database-backups", checks::ops::database_backups(&p));
+    put("health-endpoint", checks::ops::health_endpoint(&p));
+    put("structured-logging", checks::ops::structured_logging(&p));
+    put("order-emails", checks::commerce::order_emails(&p));
+    put("tax-handling", checks::commerce::tax_handling(&p));
+    put("image-alt-text", checks::web::image_alt_text(&p));
+    put("form-inputs-labelled", checks::web::form_inputs_labelled(&p));
+    put("openapi-spec", checks::ops::openapi_spec(&p));
     // Past a cap some file went unread: only states a found file proves
     // stand then, never one that rests on not having found something.
     if p.read_capped.get() || p.truncated {
-        const FOUND_PASS: &[&str] = &[
-            "ci-runs-tests",
-            "dependency-scanning",
-            "infrastructure-as-code",
-            "design-tokens",
-            "app-icons",
-            "not-found-page",
-            "social-previews",
-            "legal-pages",
-            "error-tracking",
-        ];
-        const FOUND_FAIL: &[&str] = &[
-            "secrets-out-of-repo",
-            "no-giant-files",
-            "reversible-migrations",
-        ];
-        r.items.retain(|id, s| match s {
-            State::Checked => FOUND_PASS.contains(id),
-            State::Failing => FOUND_FAIL.contains(id),
-        });
+        r.items.retain(|id, s| cap_keeps(id, *s));
     }
     // Git's file list and its own budget: the walk's caps don't touch it,
     // unless the walk stood in for git.
@@ -920,6 +1788,71 @@ pub fn scan(src: &dyn Source) -> Report {
     r.secrets = secrets;
     r.incomplete = p.read_capped.get() || p.truncated;
     r
+}
+
+/// When a scan hits a read or tree cap, only verdicts proven by a file that was actually seen
+/// may survive — never a verdict that depends on not having found something.
+fn cap_keeps(id: &str, state: State) -> bool {
+    match (id, state) {
+        (
+            "ci-runs-tests"
+            | "dependency-scanning"
+            | "infrastructure-as-code"
+            | "design-tokens"
+            | "app-icons"
+            | "not-found-page"
+            | "social-previews"
+            | "legal-pages"
+            | "error-tracking"
+            | "codeowners"
+            | "license-present"
+            | "tests-exist"
+            | "linter-configured"
+            | "formatter-configured"
+            | "runtime-version-pinned"
+            | "status-or-changelog"
+            | "lockfile-committed"
+            | "csp-header"
+            | "dark-mode-respected"
+            | "accessibility-statement"
+            | "preview-deployments"
+            | "skip-link"
+            | "error-page"
+            | "font-loading"
+            | "sitemap"
+            | "robots-txt"
+            | "canonical-urls"
+            | "structured-data"
+            | "page-titles-and-descriptions"
+            | "image-optimisation"
+            | "account-deletion"
+            | "auth-library"
+            | "billing-provider"
+            | "rate-limiting"
+            | "database-backups"
+            | "health-endpoint"
+            | "structured-logging"
+            | "order-emails"
+            | "tax-handling"
+            | "openapi-spec",
+            State::Checked,
+        ) => true,
+        (
+            "secrets-out-of-repo"
+            | "no-giant-files"
+            | "reversible-migrations"
+            | "actions-pinned-to-shas"
+            | "workflow-least-privilege"
+            | "no-client-exposed-secrets"
+            | "html-lang"
+            | "viewport-meta"
+            | "hosted-checkout"
+            | "image-alt-text"
+            | "form-inputs-labelled",
+            State::Failing,
+        ) => true,
+        _ => false,
+    }
 }
 
 fn ext(path: &str) -> &str {
@@ -1190,9 +2123,21 @@ impl<'a> Project<'a> {
             "build.gradle",
             "build.gradle.kts",
             "mix.exs",
+            "pubspec.yaml",
             "package.json",
         ];
+        let other_manifests = [
+            "requirements.txt",
+            "pyproject.toml",
+            "Pipfile",
+            "Gemfile",
+            "go.mod",
+            "Cargo.toml",
+            "composer.json",
+            "pubspec.yaml",
+        ];
         let mut pkgs = Vec::new();
+        let mut others = Vec::new();
         for f in &self.files {
             let depth = f.matches('/').count();
             if depth > 2 {
@@ -1203,15 +2148,17 @@ impl<'a> Project<'a> {
             }
             if name(f) == "package.json" {
                 pkgs.push(f.clone());
+            } else if other_manifests.contains(&name(f)) {
+                others.push(f.clone());
             }
         }
         for f in pkgs {
             let Some(facts) = self.fact(&f) else { continue };
             self.deps.extend(facts.deps.iter().cloned());
+            self.scripts.extend(facts.scripts.iter().cloned());
             if f == "package.json" {
                 self.root_deps
                     .extend(facts.package_dependencies.iter().cloned());
-                self.scripts.extend(facts.scripts.iter().cloned());
             }
             if facts.package_valid {
                 self.has_package_json = true;
@@ -1219,19 +2166,9 @@ impl<'a> Project<'a> {
             }
         }
         // Other ecosystems' dependency names, coarse: for SDK lookups only.
-        for f in [
-            "requirements.txt",
-            "pyproject.toml",
-            "Pipfile",
-            "Gemfile",
-            "go.mod",
-            "Cargo.toml",
-            "composer.json",
-        ] {
-            if self.has(f) {
-                if let Some(facts) = self.fact(f) {
-                    self.deps.extend(facts.deps.iter().cloned());
-                }
+        for f in others {
+            if let Some(facts) = self.fact(&f) {
+                self.deps.extend(facts.deps.iter().cloned());
             }
         }
     }
@@ -1432,6 +2369,10 @@ impl<'a> Project<'a> {
         if self.notes_only() {
             return None;
         }
+        // Reusable static-site themes (e.g. a Hugo theme with theme.toml and no deployable site) are n/a.
+        if self.has("theme.toml") && !self.has("hugo.toml") && !self.has("hugo.yaml") {
+            return None;
+        }
         // Expo builds and ships through EAS, set up in `eas.json`. A bare
         // React Native app has no one place for it, so nothing is claimed.
         if self.dep("expo") || self.dep("react-native") {
@@ -1523,49 +2464,85 @@ impl<'a> Project<'a> {
         let Some(readme) = self.readme() else {
             return State::Failing;
         };
-        let Some(text) = self.read(readme) else {
+        let Some(raw_readme) = self.read(readme) else {
             return State::Failing;
         };
-        let text = readme_commands(&evidence_text(readme, &text));
+        let text = readme_commands(&evidence_text(readme, &raw_readme));
         static INSTALL: OnceLock<Regex> = OnceLock::new();
         static RUN: OnceLock<Regex> = OnceLock::new();
         static NO_INSTALL: OnceLock<Regex> = OnceLock::new();
         static SCRIPT: OnceLock<Regex> = OnceLock::new();
         let install = re(
             &INSTALL,
-            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+sync\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+mod\s+download\b|\bdeno\s+install\b|\bmake\s+(install|setup|deps)\b|\bbin/setup\b",
+            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci|create)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+sync\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+(mod\s+download|install)\b|\bcargo\s+install\b|\bbrew\s+install\b|\bdeno\s+install\b|\bmake\s+(install|setup|deps)\b|\bbin/setup\b",
         );
         let run = re(
             &RUN,
-            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\brails\s+s(erver)?\b|\bbin/dev\b|\bdocker[\s-]compose\s+up\b|\bmake\s+(run|dev|start|serve)\b|\bdeno\s+(task|run)\b|\bhugo\s+server\b|\bjekyll\s+serve\b|\bartisan\s+serve\b|\bmix\s+phx\.server\b|\bnpx\s+[\w@/.-]+",
+            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)(?:[:\w-]*)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\brails\s+s(erver)?\b|\bbin/dev\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bmake\s+(run|dev|start|serve)\b|\bdeno\s+(task|run)\b|\bhugo\s+server\b|\bjekyll\s+serve\b|\bartisan\s+serve\b|\bmix\s+phx\.server\b|\bnpx\s+[\w@/.-]+",
         );
         // Tools that fetch their own dependencies on first run.
         let no_install = re(
             &NO_INSTALL,
-            r"\bcargo\s+run\b|\bgo\s+run\b|\bdocker[\s-]compose\s+up\b|\bdeno\s+(task|run)\b|\bnpx\s+[\w@/.-]+",
+            r"\bcargo\s+run\b|\bgo\s+run\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bdeno\s+(task|run)\b|\bnpx\s+[\w@/.-]+",
         );
-        if !run.is_match(&text) || !(install.is_match(&text) || no_install.is_match(&text)) {
+        let has_known_script_run = self.has_package_json
+            && re(&SCRIPT, r"\b(?:pnpm|yarn|bun)\s+([\w:.-]+)")
+                .captures_iter(&text)
+                .any(|c| self.scripts.contains(&c[1]));
+        let has_install = install.is_match(&text);
+        let has_run = run.is_match(&text) || has_known_script_run;
+        // Libraries pass with install + usage/import snippets (no server/CLI run command).
+        let is_library = self
+            .files
+            .iter()
+            .filter(|f| f.matches('/').count() <= 2 && name(f) == "package.json")
+            .any(|f| self.fact(f).is_some_and(|ft| ft.package_library))
+            || (self.has("Cargo.toml") && self.has("src/lib.rs") && !self.has("src/main.rs"))
+            || (self.has("go.mod") && !self.files.iter().any(|f| name(f) == "main.go"))
+            || (self.has("pyproject.toml") && !crate::checks::ops::has_backend_server(self));
+        static LIB_INSTALL: OnceLock<Regex> = OnceLock::new();
+        let lib_installed = has_install
+            || re(
+                &LIB_INSTALL,
+                r"(?m)\b(?:npm|pnpm|yarn|bun)\s+add\b|\bgo\s+get\b|\bcargo\s+add\b|\[dependencies\]",
+            )
+            .is_match(&raw_readme);
+        // CLI packages installed via brew/go/cargo install show install + usage blocks in the README.
+        static CLI_INSTALL: OnceLock<Regex> = OnceLock::new();
+        let cli_installed = re(&CLI_INSTALL, r"\b(brew|go|cargo)\s+install\b").is_match(&text);
+        let raw_code_blocks = raw_readme.matches("```").count() / 2;
+        if !(has_run && (has_install || no_install.is_match(&text)))
+            && !(cli_installed && raw_code_blocks >= 2)
+            && !(is_library && lib_installed && raw_code_blocks >= 2)
+        {
             return State::Failing;
         }
-        // Every named script exists.
+        // When the README names npm/pnpm/yarn/bun scripts, at least one named script must exist.
+        static NAMED_SCRIPT: OnceLock<Regex> = OnceLock::new();
         let script = re(
-            &SCRIPT,
-            r"\b(npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)|\b(npm)\s+(start|test)\b|\b(pnpm|yarn)\s+(dev|start|build|preview|serve|lint)\b",
+            &NAMED_SCRIPT,
+            r"\b(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)|\bnpm\s+(start|test)(?:$|[\s`'&|;])|\b(?:pnpm|yarn|bun)\s+(dev|start|build|preview|serve|lint)(?:$|[\s`'&|;])",
         );
         if self.has_package_json {
+            let mut named_count = 0usize;
+            let mut valid_count = 0usize;
             for c in script.captures_iter(&text) {
                 let s = c
-                    .get(2)
-                    .or(c.get(4))
-                    .or(c.get(6))
+                    .get(1)
+                    .or(c.get(2))
+                    .or(c.get(3))
                     .map(|m| m.as_str())
                     .unwrap_or("");
-                if !s.is_empty() && !self.scripts.contains(s) {
-                    if s == "start" && self.has("server.js") {
-                        continue;
-                    }
-                    return State::Failing;
+                if s.is_empty() {
+                    continue;
                 }
+                named_count += 1;
+                if self.scripts.contains(s) || (s == "start" && self.has("server.js")) {
+                    valid_count += 1;
+                }
+            }
+            if named_count > 0 && valid_count == 0 && !has_known_script_run {
+                return State::Failing;
             }
         }
         State::Checked
@@ -1576,15 +2553,25 @@ impl<'a> Project<'a> {
         let mut missing = 0usize;
         let in_migrations = |f: &str| {
             f.split('/')
-                .any(|s| s == "migrations" || s == "migrate" || s == "db")
+                .any(|s| matches!(s, "migrations" | "migration" | "migrate" | "db" | "drizzle" | "alembic"))
         };
         for f in &self.files {
-            if !in_migrations(f) {
+            if !in_migrations(f) || is_test_path(f) {
                 continue;
             }
             let n = name(f);
             match ext(f) {
                 "rb" if f.contains("db/migrate/") => {
+                    let Some(facts) = self.fact(f) else { continue };
+                    if !facts.migration_seen {
+                        continue;
+                    }
+                    seen += 1;
+                    if facts.migration_missing {
+                        missing += 1;
+                    }
+                }
+                "py" if f.contains("alembic/versions/") => {
                     let Some(facts) = self.fact(f) else { continue };
                     if !facts.migration_seen {
                         continue;
@@ -1646,23 +2633,20 @@ impl<'a> Project<'a> {
     }
 
     fn app_icons(&self) -> State {
-        let dirs = [
-            "",
-            "public/",
-            "static/",
-            "app/",
-            "src/app/",
-            "src/",
-            "assets/",
-            "src/assets/",
-            "web/",
-            "public/icons/",
-            "static/icons/",
-            "public/images/",
-        ];
         let in_dirs = |f: &str| {
-            dirs.iter()
-                .any(|d| f.starts_with(d) && !f[d.len()..].contains('/'))
+            if is_test_path(f) || f.starts_with("docs/") {
+                return false;
+            }
+            if !f.contains('/') {
+                return true;
+            }
+            let dir = &f[..f.rfind('/').unwrap_or(0)];
+            dir.split('/').any(|seg| {
+                matches!(
+                    seg,
+                    "public" | "static" | "assets" | "icons" | "favicons" | "images" | "app" | "web"
+                )
+            }) || dir == "src"
         };
         let image = |f: &str| {
             matches!(
@@ -1720,9 +2704,12 @@ impl<'a> Project<'a> {
         }) {
             let Some(facts) = self.fact(f) else { continue };
             for (rel, href) in &facts.icon_links {
-                // An icon written into the page itself is still an icon.
-                if href.starts_with("data:image/") {
+                // An icon written into the page itself or bound via a template expression.
+                if href.starts_with("data:image/") || href == "{dynamic}" {
                     favicon |= rel.split_whitespace().any(|r| r == "icon");
+                    if href == "{dynamic}" {
+                        large |= rel == "apple-touch-icon";
+                    }
                     continue;
                 }
                 let Some(target) = self.icon_target(f, href) else {
@@ -1827,7 +2814,7 @@ impl<'a> Project<'a> {
             root_boundary || self.any(|f| f.starts_with("app/routes/") && name(f).starts_with("$."))
         } else if self.dep("gatsby") {
             self.any(|f| page_404("src/pages/", f))
-        } else if self.hugo() {
+        } else if self.hugo() || self.any(|f| f.starts_with("layouts/")) {
             self.any(|f| {
                 f == "layouts/404.html"
                     || (f.starts_with("themes/") && f.ends_with("/layouts/404.html"))
@@ -1868,7 +2855,7 @@ impl<'a> Project<'a> {
         }) {
             return State::Checked;
         }
-        let found = self
+        let mut iter = self
             .files
             .iter()
             .filter(|f| {
@@ -1879,13 +2866,17 @@ impl<'a> Project<'a> {
                         "html" | "htm" | "astro" | "svelte" | "vue" | "tsx" | "jsx" | "ts" | "js"
                     )
             })
-            .filter(|f| !is_test_path(f))
-            .any(|f| self.fact(f).is_some_and(|facts| facts.social_preview));
-        if found {
-            State::Checked
-        } else {
-            State::Failing
+            .filter(|f| !is_test_path(f));
+        while let Some(f) = iter.next() {
+            let Some(facts) = self.fact(f) else {
+                self.prefetch_after(f, iter);
+                return State::Failing;
+            };
+            if facts.social_preview {
+                return State::Checked;
+            }
         }
+        State::Failing
     }
 
     /// Pages, routes or content named privacy and terms, at the root or in
@@ -1900,6 +2891,7 @@ impl<'a> Project<'a> {
             "src/routes/",
             "src/views/",
             "src/screens/",
+            "src/containers/",
             "content/",
             "src/content/",
             "public/",
@@ -1924,34 +2916,40 @@ impl<'a> Project<'a> {
                     names.contains(&stem.trim_start_matches('(').trim_end_matches(')'))
                 })
         };
-        let privacy = self.any(|f| {
-            named(
-                f,
-                &[
-                    "privacy",
-                    "privacy-policy",
-                    "privacy_policy",
-                    "privacypolicy",
-                    "datenschutz",
-                ],
-            )
-        });
-        let terms = self.any(|f| {
-            named(
-                f,
-                &[
-                    "terms",
-                    "tos",
-                    "terms-of-service",
-                    "terms_of_service",
-                    "terms-of-use",
-                    "terms_of_use",
-                    "terms-and-conditions",
-                    "terms_and_conditions",
-                    "termsofservice",
-                ],
-            )
-        });
+        let routes_facts = self
+            .has("config/routes.rb")
+            .then(|| self.fact("config/routes.rb"))
+            .flatten();
+        let privacy = routes_facts.as_ref().is_some_and(|f| f.routes_privacy)
+            || self.any(|f| {
+                named(
+                    f,
+                    &[
+                        "privacy",
+                        "privacy-policy",
+                        "privacy_policy",
+                        "privacypolicy",
+                        "datenschutz",
+                    ],
+                )
+            });
+        let terms = routes_facts.as_ref().is_some_and(|f| f.routes_terms)
+            || self.any(|f| {
+                named(
+                    f,
+                    &[
+                        "terms",
+                        "tos",
+                        "terms-of-service",
+                        "terms_of_service",
+                        "terms-of-use",
+                        "terms_of_use",
+                        "terms-and-conditions",
+                        "terms_and_conditions",
+                        "termsofservice",
+                    ],
+                )
+            });
         if privacy && terms {
             State::Checked
         } else {
@@ -1968,6 +2966,8 @@ impl<'a> Project<'a> {
             "@datadog/browser-rum",
             "trackjs",
             "airbrake-js",
+            "sentry-expo",
+            "@react-native-firebase/crashlytics",
         ];
         let js_prefixes = [
             "@sentry/",
@@ -1998,6 +2998,9 @@ impl<'a> Project<'a> {
             ("composer.json", "sentry/sentry-laravel"),
             ("composer.json", "sentry/sentry"),
             ("composer.json", "bugsnag/bugsnag-laravel"),
+            ("pubspec.yaml", "sentry_flutter"),
+            ("pubspec.yaml", "firebase_crashlytics"),
+            ("pubspec.yaml", "bugsnag_flutter"),
         ];
         let found = js.iter().any(|d| self.any_dep(d))
             || js_prefixes.iter().any(|p| self.dep_prefix(p))
@@ -2019,14 +3022,21 @@ impl<'a> Project<'a> {
             "js", "jsx", "ts", "tsx", "mjs", "cjs", "svelte", "vue", "astro", "html", "htm", "py",
             "rb", "go", "php", "erb", "ex", "exs", "rs",
         ];
-        self.files
-            .iter()
-            .filter(|f| {
-                (CODE.contains(&ext(f)) || TEMPLATE_EXTS.contains(&ext(f)))
-                    && !is_test_path(f)
-                    && !is_minified(f)
-            })
-            .any(|f| self.fact(f).is_some_and(|facts| facts.captures_errors))
+        let mut iter = self.files.iter().filter(|f| {
+            (CODE.contains(&ext(f)) || TEMPLATE_EXTS.contains(&ext(f)))
+                && !is_test_path(f)
+                && !is_minified(f)
+        });
+        while let Some(f) = iter.next() {
+            let Some(facts) = self.fact(f) else {
+                self.prefetch_after(f, iter);
+                return false;
+            };
+            if facts.captures_errors {
+                return true;
+            }
+        }
+        false
     }
 
     fn reduced_motion(&self) -> Option<State> {
@@ -2144,6 +3154,10 @@ impl<'a> Project<'a> {
                 || lower.contains("_pb.")
                 || lower.contains(".pb.")
                 || lower.contains("bundle")
+                || lower.ends_with("supabase/types.ts")
+                || lower.ends_with("database.types.ts")
+                || lower.ends_with("types/supabase.ts")
+                || matches!(name(&lower), "svg.html" | "icons.html" | "sprites.html")
             {
                 continue;
             }
@@ -2282,6 +3296,7 @@ fn is_test_path(f: &str) -> bool {
                 | "fixtures"
                 | "__fixtures__"
                 | "__mocks__"
+                | "testdata"
         )
     }) || lower.contains(".test.")
         || lower.contains(".spec.")
@@ -2694,6 +3709,131 @@ fn ci_known_non_test_commands(text: &str) -> bool {
         .all(|command| known.is_match(command))
 }
 
+/// Inspect `uses:` directives in a GitHub Actions workflow, supporting quotes,
+/// trailing `# v4` comments, and in-file YAML anchors (`&anchor` / `*anchor`).
+fn check_workflow_action_pins(text: &str) -> (bool, bool) {
+    static USES: OnceLock<Regex> = OnceLock::new();
+    static PINNED_SHA: OnceLock<Regex> = OnceLock::new();
+    static DOCKER_DIGEST: OnceLock<Regex> = OnceLock::new();
+    let uses_re = re(&USES, r#"^\s*(?:-\s*)?uses\s*:\s*(.+)$"#);
+    let sha_re = re(&PINNED_SHA, r"@[0-9a-fA-F]{40}$");
+    let docker_re = re(&DOCKER_DIGEST, r"@sha256:[0-9a-fA-F]{64}$");
+    let mut anchors: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut external = false;
+    let mut unpinned = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        // Strip inline YAML comment preceded by whitespace.
+        let line = match raw_line.find(" #") {
+            Some(i) => &raw_line[..i],
+            None => raw_line,
+        };
+        let Some(cap) = uses_re.captures(line) else {
+            continue;
+        };
+        let mut val = cap[1].trim();
+        // Handle YAML anchor definition `&name value` or alias `*name`.
+        if let Some(rest) = val.strip_prefix('&') {
+            if let Some((anchor, actual)) = rest.split_once(char::is_whitespace) {
+                let cleaned = actual.trim().trim_matches(|c| c == '"' || c == '\'');
+                anchors.insert(anchor.to_string(), cleaned.to_string());
+                val = cleaned;
+            }
+        } else if let Some(alias) = val.strip_prefix('*') {
+            if let Some(resolved) = anchors.get(alias.trim()) {
+                val = resolved.as_str();
+            } else {
+                continue;
+            }
+        } else {
+            val = val.trim_matches(|c| c == '"' || c == '\'');
+        }
+        if val.is_empty() || val.starts_with("./") || val.starts_with("../") {
+            continue;
+        }
+        external = true;
+        let is_pinned = if val.starts_with("docker://") {
+            docker_re.is_match(val)
+        } else {
+            sha_re.is_match(val)
+        };
+        if !is_pinned {
+            unpinned = true;
+        }
+    }
+    (external, unpinned)
+}
+
+/// Verify a GitHub Actions workflow declares explicit least-privilege `permissions:`
+/// (either top-level or on jobs) and never grants `write-all`.
+fn check_workflow_permissions(text: &str) -> bool {
+    static WRITE_ALL: OnceLock<Regex> = OnceLock::new();
+    static JOB_KEY: OnceLock<Regex> = OnceLock::new();
+    let job_key_re = re(&JOB_KEY, r"^[A-Za-z0-9_-]+:$");
+    let mut top_level = false;
+    let mut reusable_call = false;
+    let mut in_jobs = false;
+    let mut job_indent: Option<usize> = None;
+    let mut job_count = 0usize;
+    let mut jobs_with_perm = 0usize;
+    let mut current_job_has_perm = false;
+
+    for raw in text.lines() {
+        let stripped = match raw.find(" #") {
+            Some(i) => &raw[..i],
+            None => raw,
+        };
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if re(&WRITE_ALL, r"\bpermissions\s*:\s*write-all\b").is_match(trimmed) {
+            return false;
+        }
+        if !in_jobs && trimmed.starts_with("workflow_call:") {
+            reusable_call = true;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if indent == 0 {
+            if trimmed.starts_with("permissions:") {
+                top_level = true;
+            }
+            if trimmed.starts_with("jobs:") {
+                in_jobs = true;
+            } else if in_jobs && !trimmed.starts_with('-') {
+                in_jobs = false;
+            }
+            continue;
+        }
+        if in_jobs {
+            if job_indent.is_none() && job_key_re.is_match(trimmed) {
+                job_indent = Some(indent);
+            }
+            if Some(indent) == job_indent && job_key_re.is_match(trimmed) {
+                if job_count > 0 && current_job_has_perm {
+                    jobs_with_perm += 1;
+                }
+                job_count += 1;
+                current_job_has_perm = false;
+            } else if job_indent.is_some_and(|ji| indent > ji)
+                && trimmed.starts_with("permissions:")
+            {
+                current_job_has_perm = true;
+            }
+        }
+    }
+    if job_count > 0 && current_job_has_perm {
+        jobs_with_perm += 1;
+    }
+    top_level
+        || (job_count > 0
+            && (jobs_with_perm * 2 >= job_count
+                || (reusable_call && jobs_with_perm > 0)))
+}
+
 fn ci_commands(text: &str) -> String {
     static STEP: OnceLock<Regex> = OnceLock::new();
     let step = re(
@@ -2763,7 +3903,7 @@ fn readme_commands(text: &str) -> String {
     static COMMAND: OnceLock<Regex> = OnceLock::new();
     let command = re(
         &COMMAND,
-        r"^\s*(?:\$\s*)?(?:npx|npm|pnpm|yarn|bun|pip3?|poetry|uv|bundle|composer|mix|go|deno|make|bin/setup|bin/dev|cargo|python3?|flask|uvicorn|rails|docker|hugo|jekyll|artisan)\b",
+        r"^\s*(?:\$\s*)?(?:npx|npm|pnpm|yarn|bun|pip3?|poetry|uv|bundle|composer|mix|go|deno|make|bin/setup|bin/dev|cargo|python3?|flask|uvicorn|rails|docker|hugo|jekyll|artisan|brew|stripe)\b",
     );
     let project_command = |line: &str| {
         let words: Vec<_> = line
