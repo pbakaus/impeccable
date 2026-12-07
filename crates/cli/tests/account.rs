@@ -1321,10 +1321,10 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none() {
-    // Catches (REN-2509, Greptile on #1700): `loop connect --agent antigravity` writes the Loop line into
-    // ~/.gemini/GEMINI.md, and the next switches refresh, reading that file as Gemini CLI's alone, took it out.
-    // And (REN-3045): without Antigravity connected, the page's set gives that file no Loop line.
+fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
+    // Catches (REN-3045, REN-3139): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity both read,
+    // before Antigravity is connected (even with the page's Loop switch on), and none once it is: a refresh keeps the
+    // line there exactly while Antigravity is connected (`switch_sync::keeps_loop_line`, REN-2509).
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -1344,7 +1344,8 @@ fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none
     let read = || std::fs::read_to_string(&gemini).unwrap_or_default();
     let loop_line = "Ask the person through Loop: loop.post (Impeccable)";
     let refresh = || assert!(impeccable(&env, &["switches-refresh", "--now"]).current_dir(&project).status().unwrap().success());
-    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
+    // The page holds the Loop switch: still no line before Antigravity is connected, since Gemini CLI has no Loop.
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste","loop"]}"#);
     refresh();
     assert!(read().contains("Before UI work: taste.get") && !read().contains(loop_line), "Gemini CLI alone has no Loop: {}", read());
 
