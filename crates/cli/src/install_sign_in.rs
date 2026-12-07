@@ -68,7 +68,6 @@ pub(crate) fn after_install(
 }
 
 const TELEMETRY_QUESTION: &str = "Help improve Impeccable?";
-const OPT_OUT_COST: &str = "turns off world building and auto updates";
 
 /// Asks a person at the terminal, once, whether to share usage data after
 /// install or update, with yes preselected. `-y`, CI and a run with no terminal ask
@@ -83,12 +82,11 @@ pub(crate) fn telemetry_notice(args: &[String], io: &mut Io) {
     io.err(&format!("\n{}", telemetry::notice()));
     let on = match impeccable_common::steps::Steps::new(io) {
         Some(mut steps) => {
-            let options = [("Yes", Some("recommended")), ("No, opt out", Some(OPT_OUT_COST))];
+            let options = [("Yes", Some("recommended")), ("No, opt out", None)];
             let Ok(choice) = steps.choose(io, TELEMETRY_QUESTION, &options, 0) else { return };
             choice == 0
         }
         None => {
-            io.err(&format!("Saying no {OPT_OUT_COST}.\n"));
             let Some(on) = answer(io, TELEMETRY_QUESTION) else { return };
             on
         }
