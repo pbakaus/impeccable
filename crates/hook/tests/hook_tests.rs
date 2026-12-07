@@ -1484,10 +1484,9 @@ fn render_template_dedupes_descriptions_and_quotes_hints() {
         &c,
         &opts("/x"),
     );
-    assert!(hostile.contains(&format!(
-        "ignore-value overused-font {}",
-        impeccable_common::launcher::literal_arg("$(touch pwned)", false).unwrap()
-    )));
+    // Windows has no spelling for `$` that every shell keeps literal, so the hint is left out.
+    assert_eq!(hostile.contains("ignore-value overused-font '$(touch pwned)'"), !cfg!(windows));
+    assert_eq!(hostile.contains("ignore-value overused-font"), !cfg!(windows));
     let no_hint = {
         let mut x = f("side-tab", 1.0, "Side tab", "d", "s");
         x.extras.insert("ignoreValue".into(), json!("Inter"));

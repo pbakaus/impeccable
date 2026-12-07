@@ -533,7 +533,8 @@ mod tests {
         let mut event = generate_event(None);
         event.insert("element".into(), json!({ "tagName": "h1", "id": "a $MARK", "classes": ["b", "c$MARK"] }));
         let instructions = generate_instructions(&event, "impeccable");
-        assert!(instructions.contains("--element-id 'a $MARK' --classes 'b,c$MARK' --tag h1 --text '"), "{instructions}");
+        let locator = if cfg!(windows) { "--tag h1" } else { "--element-id 'a $MARK' --classes 'b,c$MARK' --tag h1" };
+        assert!(instructions.contains(&format!("--count 3 {locator} --text '")), "{instructions}");
     }
 
     #[test]

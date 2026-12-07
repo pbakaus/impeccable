@@ -79,22 +79,25 @@ pub fn printed_self(value: &str, is_file: bool) -> String {
 }
 
 /// How a printed command spells a page or repository value as one shell word.
-/// Plain values stay bare; anything else is a single-quoted literal. On Windows
-/// the agent's shell may be Git Bash or PowerShell and `impeccable.cmd` parses
-/// the line again, so a value either of them would read differently has no
-/// safe spelling and comes back as `None`.
+/// Plain values stay bare, and on POSIX anything else is a single-quoted
+/// literal. On Windows the agent's shell may be cmd, PowerShell or Git Bash, and
+/// `impeccable.cmd` parses the line again. Only double quotes make one word in
+/// all of them, so a value that any of them would still read there has no safe
+/// spelling and comes back as `None`.
 pub fn literal_arg(value: &str, win32: bool) -> Option<String> {
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-')) {
         return Some(value.to_string());
     }
-    if win32
-        && value
-            .chars()
-            .any(|c| matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^' | '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\r' | '\n'))
-    {
+    if !win32 {
+        return Some(format!("'{}'", value.replace('\'', "'\\''")));
+    }
+    // PowerShell also ends a double-quoted string at a typographic double quote;
+    // Git Bash folds `\\`, and a final `\` escapes the closing quote.
+    let live = |c| matches!(c, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}' | '$' | '`' | '%' | '&' | '|' | '<' | '>' | '^' | '\r' | '\n');
+    if value.contains(live) || value.contains("\\\\") || value.ends_with('\\') {
         return None;
     }
-    Some(format!("'{}'", value.replace('\'', "'\\''")))
+    Some(format!("\"{value}\""))
 }
 
 /// [`literal_arg`] for a path in a printed command, or the placeholder `<path>`
@@ -165,9 +168,10 @@ mod tests {
         assert_eq!(literal_arg("a $MARK b", false).as_deref(), Some("'a $MARK b'"));
         assert_eq!(literal_arg("it's", false).as_deref(), Some("'it'\\''s'"));
         assert_eq!(literal_arg("", false).as_deref(), Some("''"));
-        assert_eq!(literal_arg("a $MARK b", true).as_deref(), Some("'a $MARK b'"));
         assert_eq!(literal_arg("src/a-b.html", true).as_deref(), Some("src/a-b.html"));
-        for bad in ["it's", "a\"b", "50%", "a&b", "a|b", "a<b", "a>b", "a^b", "a\u{2019}b", "a\nb", "a\rb"] {
+        assert_eq!(literal_arg(r"C:\My Project\it's", true).as_deref(), Some(r#""C:\My Project\it's""#));
+        assert_eq!(literal_arg("a\u{2019}; b", true).as_deref(), Some("\"a\u{2019}; b\""));
+        for bad in ["a $MARK b", "a`b", "a\"b", "a\u{201D}b", "50%", "a&b", "a|b", "a<b", "a>b", "a^b", "a\nb", "a\rb", r"\\host\a", r"C:\a b\"] {
             assert_eq!(literal_arg(bad, true), None, "{bad}");
         }
     }

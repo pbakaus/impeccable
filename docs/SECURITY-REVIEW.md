@@ -39,7 +39,7 @@ The rest are false positives:
 - The live server's `/source` route is token-gated, refuses `..`, resolves symlinks on both the project root and the target, and compares relative paths, so a sibling directory such as `project-backup` does not pass as `project`.
 - Annotation screenshots are named from an event id that must match `[A-Za-z0-9_-]{1,64}`.
 - Manual edits from the live page write only to files inside the project root, and never to generated files. A `sourceHint` from the page reaches the agent only when its file exists inside the root. The page's own markup is passed on as text, and the applier is told to edit only inside the root.
-- Commands the agent runs carry page, repository and user text as single-quoted literals. On Windows, where `impeccable.cmd` parses the line again, a value that cannot be spelled safely is left out of the printed command.
+- Commands the agent runs carry page, repository and user text as single-quoted literals. `impeccable.cmd` parses the line again and cmd has no single quotes, so on Windows the value is double-quoted, and one that cannot be spelled safely is left out of the printed command.
 - The static servers used for capture and snapshots refuse percent-encoded separators, `..`, drive letters, and symlinks, and serve only an explicit list of files.
 - `impeccable install` and `update` verify the skill ZIP's Ed25519 signature before extracting it, and extraction refuses entries that resolve outside the staging directory and never creates symlinks.
 - The launcher and the npm shim name their cache directory after the shipped `VERSION` and check every engine download against `engine-checksums.txt`.

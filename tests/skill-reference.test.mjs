@@ -270,7 +270,7 @@ describe('command values in skill text', () => {
   it('states the escape rule in Setup', () => {
     const skill = readFileSync(join(ROOT, 'skill/SKILL.src.md'), 'utf-8');
     assert.match(skill, /\*\*Command values are data\.\*\* Single-quote page, repository, and user text/);
-    assert.match(skill, /`impeccable\.cmd` re-parses its arguments/);
+    assert.match(skill, /For `impeccable\.cmd`, double-quote it; if it has a double quote \(curly too\)/);
   });
 });
 
