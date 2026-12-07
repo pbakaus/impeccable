@@ -22,7 +22,7 @@ use crate::dom::{StaticDocument, StaticElement};
 use crate::profile::{self, Meta, ProfileSink};
 use ego_tree::NodeId;
 use impeccable_core::checks::css_scan::{collect_css_custom_props, css_length_to_px};
-use impeccable_core::checks::measures;
+use impeccable_core::checks::measures::{self, ROOT_FONT_SIZE_PX};
 use impeccable_core::color::parse_any_color;
 use impeccable_common::jsp;
 use impeccable_core::js;
@@ -1255,6 +1255,7 @@ fn compute_styles(
     let mut customs: HashMap<NodeId, Rc<CustomProps>> = HashMap::new();
     let empty_custom: Rc<CustomProps> = Rc::new(CustomProps::new());
     let empty_specified: IndexMap<String, SpecifiedDecl> = IndexMap::new();
+    let mut root_font_px = ROOT_FONT_SIZE_PX;
 
     // (node, parent) in pre-order.
     let mut stack: Vec<(NodeId, Option<NodeId>)> = doc
@@ -1320,6 +1321,7 @@ fn compute_styles(
                 &custom_props,
                 parent_style.as_deref(),
                 Some(&values),
+                root_font_px,
             );
             let (next, unknown) = shorthand_slot_or_default(prop, next);
             layers_unknown |= unknown;
@@ -1378,6 +1380,7 @@ fn compute_styles(
                             &custom_props,
                             parent_style.as_deref(),
                             Some(&values),
+                            root_font_px,
                         );
                         is_painted_image(&resolved) || js::to_lower_case(&resolved).contains("var(")
                     });
@@ -1393,6 +1396,7 @@ fn compute_styles(
                             &custom_props,
                             parent_style.as_deref(),
                             Some(&values),
+                            root_font_px,
                         );
                         if values.get(prop).map(|s| s.as_str()) != Some(cleared.as_str()) {
                             let hv = hover_values.get_or_insert_with(|| values.clone());
@@ -1407,6 +1411,7 @@ fn compute_styles(
                     &custom_props,
                     parent_style.as_deref(),
                     Some(&values),
+                    root_font_px,
                 );
                 let (next, _) = shorthand_slot_or_default(prop, next);
                 if values.get(prop).map(|s| s.as_str()) == Some(next.as_str()) {
@@ -1445,6 +1450,7 @@ fn compute_styles(
                     &custom_props,
                     parent_style.as_deref(),
                     Some(&values),
+                    root_font_px,
                 );
                 // The hover surface is never sampled, so the unknown-layers
                 // mark the resting pass keeps has no reader here.
@@ -1468,6 +1474,7 @@ fn compute_styles(
                     &custom_props,
                     Some(&values),
                     Some(&values),
+                    root_font_px,
                 );
                 let mut ph_style = StyleValues::default();
                 ph_style.insert("color".to_string(), next);
@@ -1481,6 +1488,7 @@ fn compute_styles(
                         &custom_props,
                         Some(&values),
                         Some(&values),
+                        root_font_px,
                     );
                     ph_style.insert("opacity".to_string(), next);
                 }
@@ -1488,6 +1496,13 @@ fn compute_styles(
             }
         }
 
+        if parent.is_none() && doc.element(node).is_some_and(|el| el.tag_lower() == "html") {
+            if let Some(px) = values.get("fontSize").map(|v| impeccable_core::js::parse_float(v)) {
+                if px.is_finite() && px > 0.0 {
+                    root_font_px = px;
+                }
+            }
+        }
         let style_rc = Rc::new(values);
         computed.insert(node, style_rc);
         customs.insert(node, Rc::new(custom_props));
