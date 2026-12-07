@@ -1434,3 +1434,76 @@ for (const [label, status] of [['no account', { ok: true, available: false }], [
     assert.equal(where(h), 'other.example');
   });
 }
+
+// The Options page of a build loaded unpacked, with the worker's answers stubbed: `answer(msg)` answers each message,
+// and every message is kept in order.
+async function optionsPage(answer) {
+  const els = {};
+  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
+  const sent = [];
+  const context = {
+    document: { getElementById: el, body: { dataset: {} }, createElement: () => el(Math.random().toString()) },
+    chrome: {
+      runtime: { lastError: null, sendMessage: (msg, done) => { sent.push(msg); Promise.resolve(answer(msg)).then(done); } },
+      storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
+    },
+    URL,
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  for (const file of ['popup/words.js', 'popup/settings.js']) vm.runInContext(readFileSync(path.join(SOURCE, file), 'utf8'), context);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { el, sent };
+}
+const PRODUCTION_STATUS = { ok: true, available: true, signedIn: false, server: 'https://api.impeccable.style', unpacked: true };
+
+// Paul's report (7 Dec): typing staging into Server and pressing Sign in signed in to production.
+test('Options signs in to the server typed in its field, even when Sign in is pressed before the field commits', async () => {
+  let server = PRODUCTION_STATUS.server;
+  const page = await optionsPage(async (msg) => {
+    if (msg.account === 'server') { await new Promise((r) => setTimeout(r, 20)); server = msg.server; }
+    return { ...PRODUCTION_STATUS, server, ...(msg.account === 'sign-in' ? { signedIn: true, signedInTo: server } : {}) };
+  });
+  page.el('account-server').value = 'https://api.impeccable-staging.style/';
+  await page.el('btn-account').listeners.click();
+  assert.deepEqual(page.sent.map((m) => m.account), ['status', 'server', 'sign-in']);
+  assert.equal(page.sent[1].server, 'https://api.impeccable-staging.style');
+  assert.equal(page.el('account-server').value, 'https://api.impeccable-staging.style');
+});
+
+test('Options says so when the worker refuses a server, shows the one it keeps, and signs in to nothing', async () => {
+  const page = await optionsPage((msg) => (msg.account === 'server' ? { ok: false, why: 'server' } : PRODUCTION_STATUS));
+  page.el('account-server').value = 'https://evil.example';
+  await page.el('account-server').listeners.change({ target: page.el('account-server') });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(page.el('account-error').textContent, /isn’t an Impeccable server/);
+  assert.equal(page.el('account-server').value, PRODUCTION_STATUS.server);
+  page.el('account-server').value = 'https://evil.example';
+  await page.el('btn-account').listeners.click();
+  assert.equal(page.sent.some((m) => m.account === 'sign-in'), false);
+});
+
+test('Options keeps a sign-in the typed server already has: Sign in never signs out', async () => {
+  let server = PRODUCTION_STATUS.server;
+  const page = await optionsPage((msg) => {
+    if (msg.account === 'server') server = msg.server;
+    // Staging already holds a sign-in from an earlier visit.
+    return { ...PRODUCTION_STATUS, server, signedIn: server !== PRODUCTION_STATUS.server, email: 'paul@example.test' };
+  });
+  page.el('account-server').value = 'https://api.impeccable-staging.style';
+  await page.el('btn-account').listeners.click();
+  assert.deepEqual(page.sent.map((m) => m.account), ['status', 'server']);
+});
+
+test('Options signs in to the server the field ends on when it changes twice before Sign in', async () => {
+  let server = PRODUCTION_STATUS.server;
+  const page = await optionsPage(async (msg) => {
+    if (msg.account === 'server') { await new Promise((r) => setTimeout(r, msg.server.includes('staging') ? 30 : 5)); server = msg.server; }
+    return { ...PRODUCTION_STATUS, server };
+  });
+  void page.el('account-server').listeners.change({ target: { value: 'https://api.impeccable-staging.style' } });
+  page.el('account-server').value = PRODUCTION_STATUS.server;
+  await page.el('btn-account').listeners.click();
+  assert.deepEqual(page.sent.map((m) => [m.account, m.server]), [['status', undefined], ['server', 'https://api.impeccable-staging.style'], ['server', PRODUCTION_STATUS.server], ['sign-in', undefined]]);
+  assert.equal(server, PRODUCTION_STATUS.server);
+});

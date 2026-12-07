@@ -274,10 +274,14 @@ const ANSWERS = {
   },
   async server({ server }) {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
-    if (server !== issuer) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+    // The new server takes effect at once: a sign-in that lands while the old server's state is cleared uses it.
+    const moved = server !== issuer;
     const resume = loop?.accountChanging();
     issuer = server;
-    try { await chrome.storage.local.set({ accountServer: server }); } finally { resume?.(); }
+    try {
+      await chrome.storage.local.set({ accountServer: server });
+      if (moved) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+    } finally { resume?.(); }
     return status().then(checkedIn);
   },
 };
