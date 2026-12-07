@@ -275,8 +275,9 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
-  it('names itself npx impeccable@beta when the package publishes to the beta tag, npx impeccable otherwise', async () => {
-    for (const [publishConfig, want] of [[{ tag: 'beta' }, 'npx impeccable@beta'], [undefined, 'npx impeccable']]) {
+  it('names itself npx impeccable@<its version> when the package publishes to the beta tag, npx impeccable otherwise', async () => {
+    const version = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')).version;
+    for (const [publishConfig, want] of [[{ tag: 'beta' }, `npx impeccable@${version}`], [undefined, 'npx impeccable']]) {
       const { dir, shim } = stageShim();
       const pkgFile = path.join(dir, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
