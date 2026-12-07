@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, playJourneys, sizeTags, journeysRunning } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -1515,6 +1515,63 @@ function outScreen() {
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
 
+/**
+ * Slop check while it scans: a line reading down a page, over the detector (hidden by panel.css), from the press of Scan
+ * until the detector has anything else to say. Nothing shows for the first half second, so a quick scan goes straight to
+ * its results. How long a scan takes isn't known: the line only goes round. One element, moved by script and put back
+ * after a redraw, so a redraw restarts neither the line nor the wait.
+ */
+const reading = { box: null, on: false, moves: [], back: null };
+const EASE_OUT = 'cubic-bezier(.333, 1, .667, 1)';
+function read() {
+  const at = app.querySelector('.out-slop');
+  const scan = document.getElementById('panel-scan');
+  if (typeof scan?.animate !== 'function') return;
+  const stop = () => { for (const move of reading.moves) move.cancel(); reading.moves = []; };
+  const rest = () => { reading.box.classList.remove('on'); reading.box.querySelector('p').textContent = ''; };
+  if (!at) {
+    if (reading.box) { stop(); rest(); reading.box.remove(); }
+    reading.on = false;
+    return;
+  }
+  if (!reading.box) {
+    reading.box = el('div', { class: 'reading' }, el('p', { role: 'status' }));
+    reading.box.insertAdjacentHTML('afterbegin', READING);
+  }
+  const { box } = reading;
+  if (box.parentElement !== at) at.append(box);
+  const on = scan.dataset.state === 'scanning' || 'asking' in scan.dataset;
+  if (on === reading.on) return;
+  reading.on = on;
+  if (on) {
+    stop();
+    reading.back?.cancel();
+    box.classList.add('on');
+    box.querySelector('p').textContent = COPY.out.scanning;
+    reading.moves = [box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still() ? 1 : 350, delay: 500, easing: EASE_OUT, fill: 'both' })];
+    if (still()) return;
+    // Down in 2.6 s, and the ink runs on out of the page before the next pass, at 3.1 s.
+    const down = 2600 / 3100;
+    const y = (px) => `translateY(${px}px)`;
+    const round = { duration: 3100, delay: 500, iterations: Infinity, fill: 'backwards' };
+    reading.moves.push(
+      box.querySelector('.line').animate([{ transform: y(0), opacity: 0 }, { transform: y(14.4), opacity: 1, offset: .06 * down }, { transform: y(225.6), opacity: 1, offset: .94 * down }, { transform: y(240), opacity: 0, offset: down }, { transform: y(240), opacity: 0 }], round),
+      box.querySelector('.ink').animate([{ transform: y(0) }, { transform: y(240), offset: down }, { transform: y(332.3) }], round));
+    return;
+  }
+  const seen = Number(getComputedStyle(box).opacity);
+  if (still() || seen === 0) { stop(); rest(); } else {
+    // It leaves first, so its word and the count are never read through each other.
+    const gone = box.animate([{ opacity: seen }, { opacity: 0 }], { duration: 90, fill: 'forwards' });
+    gone.onfinish = () => { stop(); rest(); };
+    reading.moves.push(gone);
+  }
+  // Not one of `moves`: the picture's end would cut it short.
+  if (!still()) reading.back = scan.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: seen ? 70 : 0, easing: EASE_OUT, fill: 'backwards' });
+}
+// The detector says what it is doing in its own attributes (popup/popup.js).
+if (globalThis.MutationObserver && document.getElementById('panel-scan')) new MutationObserver(read).observe(document.getElementById('panel-scan'), { attributes: true, attributeFilter: ['data-state', 'data-asking'] });
+
 /** Signed out from the panel: the account as the worker then says it, else simply signed out. */
 async function signOut() {
   const answer = await chrome.runtime.sendMessage({ account: 'sign-out' }).catch(() => null);
@@ -1657,6 +1714,7 @@ function render() {
   if (steps >= 0) drawn[steps] = keepSteps(list, drawn[steps]);
   app.replaceChildren(...drawn);
   wait(drawn.length === 0);
+  read();
   const now = kept && app.querySelector('.sofar');
   if (now) now.scrollTop = kept.top + (now.scrollHeight - kept.height);
   if (steps >= 0) ease(drawn[steps], was);

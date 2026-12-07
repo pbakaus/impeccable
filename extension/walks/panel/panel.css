@@ -551,6 +551,15 @@ b { font-weight: 500; }
 .out-slop .scan[data-state="blocked"] { grid-template-rows: 28px; }
 .out-slop .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
 .out-slop .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
+/* Scanning: a page being read (panel.js `read`) over the detector, which is there but not seen: its button keeps the focus. */
+.out-slop { position: relative; }
+.out-slop .scan:is([data-state="scanning"], [data-asking]) { opacity: 0; pointer-events: none; }
+.out-slop .scan[data-state="scanning"] .rule-chips { display: none; }
+.reading { position: absolute; inset: 0 0 auto; height: clamp(390px, 100vh - 140px, 560px); display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }
+.reading:not(.on) { height: 0; overflow: hidden; }
+.reading svg { grid-row: 2; display: block; width: min(250px, 78%); margin-bottom: 30px; overflow: visible; }
+.reading :is(.line, .ink) { transform: translateY(134.4px); }
+.reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
 .out-slop .count { margin: 0 0 14px; gap: 10px; }
 .out-slop .count-number { font-size: 72px; line-height: .8; }
 .out-slop .count-label { font-family: var(--font); font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--muted); }

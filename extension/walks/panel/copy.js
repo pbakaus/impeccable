@@ -30,6 +30,8 @@ export const COPY = {
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
+    /** Slop check, under its picture while it scans. */
+    scanning: 'Scanning',
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },

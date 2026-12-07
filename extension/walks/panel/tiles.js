@@ -61,6 +61,18 @@ const JOURNEYS = `<rect class="w" x="18" y="14" width="234" height="180" rx="10"
   ${[{ n: 3, x: 22, y: 128, dx: 78, dy: -84, name: 'Robert' }, { n: 2, x: 128, y: 174, dx: -68, dy: -16, name: 'Maya' },
     { n: 1, x: 176, y: 62, dx: -84, dy: 50, name: 'Milo', say: 'Where does this go?' }].map(cursor).join('')}`;
 
+/* Slop check while it scans: a long page in pale line; what the gold line has just passed is in ink, then pale again.
+   `read` in panel.js moves the line and the ink; where they are here is the still version. */
+const LONG = `<rect x="1" y="1" width="178" height="238" rx="9"/><path d="M1 22h178"/><path d="M14 12h22M122 12h12M142 12h24"/>
+  <rect x="14" y="36" width="92" height="11" rx="2" fill="currentColor" stroke="none"/><path d="M14 58h106M14 67h80"/><rect x="14" y="78" width="42" height="13" rx="6.5"/>
+  <rect x="14" y="106" width="152" height="54" rx="4"/><circle cx="146" cy="119" r="4.5"/><path d="M14 152l34-28 22 18 16-11 46 29"/>
+  <path d="M14 176h44M14 186h34M14 196h40M68 176h44M68 186h36M68 196h26M122 176h44M122 186h30M122 196h38"/><path d="M1 214h178M14 227h30M136 227h30"/>`;
+export const READING = `<svg viewBox="0 0 180 240" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <linearGradient id="out-fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000"/><stop offset=".75" stop-color="#fff"/></linearGradient>
+  <mask id="out-read" maskUnits="userSpaceOnUse" x="-10" y="-10" width="200" height="260"><rect class="ink" x="-10" y="-90" width="200" height="90" fill="url(#out-fade)" stroke="none"/></mask>
+  <g style="color:var(--gray-2)">${LONG}</g><g style="color:${I}" mask="url(#out-read)">${LONG}</g>
+  <path class="line" d="M-12 0h204" stroke="var(--gold)" stroke-width="2"/></svg>`;
+
 export const PICTURES = {
   slop: svg('pic', '22 14 160 96', SLOP),
   focus: svg('pic', '0 0 170 100', FOCUS),

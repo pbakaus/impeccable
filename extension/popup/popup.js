@@ -267,7 +267,9 @@ chrome.tabs.onActivated?.addListener(() => {
 });
 
 btnScan.addEventListener('click', async () => {
-  const tab = await getActiveTab();
+  // Pressed, and the tab in front not known yet: Slop check already shows this as scanning (walks/panel/panel.js `read`).
+  root.dataset.asking = 'yes';
+  const tab = await getActiveTab().finally(() => { delete root.dataset.asking; });
   if (!tab) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
