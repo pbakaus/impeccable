@@ -17,6 +17,7 @@ pub mod health;
 pub mod http;
 pub mod journeys;
 pub mod oauth;
+pub mod plan_hint;
 pub mod plans;
 pub mod prototypes;
 pub mod receipt;
@@ -25,7 +26,7 @@ pub mod session;
 pub mod setup;
 pub mod setup_status;
 mod sign_in_offer;
-pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
+pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
 pub use next_step::login_command;
 mod stale_grant;
@@ -145,6 +146,7 @@ pub fn login(
         // once the new sign-in is saved: a failed save leaves the previous
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
+        plan_hint::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
@@ -471,10 +473,8 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
     // What the plan includes, from the public catalog; optional.
     let plan = result.as_ref().ok().and_then(|e| {
-        let id = e
-            .plan
-            .as_deref()
-            .unwrap_or(if e.pro { "pro" } else { "free" });
+        // No plan named and no Pro: there is no free account to describe (REN-3034).
+        let id = e.plan.as_deref().or(e.pro.then_some("pro"))?;
         plans::fetch(&account, id)
     });
     if json {
@@ -538,8 +538,9 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
 
 const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
 
-Sign in to your Impeccable account in the browser. Already signed in, it says so
-and opens nothing.
+Set up Impeccable: installs the skills for your coding tools first if they aren't
+there yet (as `impeccable install -y` does), then signs in to your Impeccable
+account in the browser. Already signed in, it says so and opens nothing.
 
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser

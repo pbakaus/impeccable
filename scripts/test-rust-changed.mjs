@@ -94,7 +94,8 @@ fs.mkdirSync(path.dirname(logPath), { recursive: true });
 const log = fs.createWriteStream(logPath);
 console.log(`Log: ${logPath}`);
 const started = Date.now();
-const child = spawn('cargo', cargoArgs, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+const env = { IMPECCABLE_MAX_CONCURRENT_BROWSERS: '2', ...process.env };
+const child = spawn('cargo', cargoArgs, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 for (const stream of [child.stdout, child.stderr]) {
   stream.on('data', (chunk) => {

@@ -534,9 +534,9 @@ b { font-weight: 500; }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
    the quiet row, and the findings grouped like the home's groups, each group's rules on one card with the tiles' edge. */
-/* Every state: the tool's name above says what this is, and the old headline says AI. */
+/* Every state: the tool's name above says what this is, so the detector's own headline goes. */
 .out-slop .scan .scan-hd { display: none !important; }
-.out-slop .scan[data-state="loading"] .scan-line { margin-top: 0; }
+.out-slop .scan:is([data-state="loading"], [data-state="too-big"]) .scan-line { margin-top: 0; }
 /* A page it can't read: the block starts under the tool's name, its own headline small and bold below that one. */
 .out-slop .scan[data-state="blocked"] { grid-template-rows: 28px; }
 .out-slop .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }

@@ -305,6 +305,7 @@ pub fn browser_config(
         },
         line_length_max: None,
         unreported_rules: unreported_rules.to_vec(),
+        page_url: None,
         rule_pack,
     }
 }

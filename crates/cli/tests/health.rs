@@ -102,6 +102,45 @@ fn run(env: &HashMap<String, String>, cwd: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn health_next_is_carried_verbatim_in_detect_json_without_a_second_receipt() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.health = true;
+        k.foundations = true;
+    }
+    let env = fake.env("health-next");
+    login(&env);
+    let root = repo(&env, Some("https://github.com/acme/site"));
+    let next = serde_json::json!([
+        {"id": "side-tab", "name": "Side tab", "findings": 3,
+         "ask": "Fix the 3 issues impeccable detect finds for \"Side tab\". Keep this text."},
+        {"id": "cream-palette", "name": "Cream palette", "findings": 1, "ask": "Fix the palette."}
+    ]);
+    fake.route("POST", "/cli/v1/foundations", 200, vec![], serde_json::json!({
+        "outcome": "recorded", "next": [{"id": "contrast", "name": "Contrast", "ask": "Fix contrast."}]
+    }).to_string());
+    for returned in [Some(next.clone()), None, Some(serde_json::json!("invalid")), Some(serde_json::json!([]))] {
+        let mut answer = serde_json::json!({"outcome": "recorded", "new": 1, "fixed": 0});
+        if let Some(value) = &returned { answer["next"] = value.clone(); }
+        fake.route("POST", "/cli/v1/health/scans", 200, vec![], answer.to_string());
+        for flag in ["--json", "-json"] {
+            let out = run(&env, &root, &["detect", flag, "."]);
+            let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(printed.get("healthNext"), returned.as_ref().filter(|v| v.is_array()));
+            assert!(printed["findings"].is_array());
+            assert_eq!(printed["nextToFix"]["id"], "contrast");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Next to fix"));
+        }
+        let out = run(&env, &root, &["detect", "."]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.matches("Next to fix").count(), 1, "{stderr}");
+        assert!(stderr.contains("Next to fix: Contrast. For your agent: Fix contrast."));
+        assert!(!stderr.contains("Side tab"));
+    }
+}
+
+#[test]
 fn sign_in_asks_for_health_write_only_where_the_service_offers_it() {
     // Catches: production sign-in failing with invalid_scope while design health is off there.
     let fake = Fake::start();
@@ -1509,4 +1548,17 @@ fn a_sign_in_from_a_subdirectory_scans_with_the_root_config() {
     assert_eq!(all.len(), 2);
     assert_eq!(all[0]["rules"], all[1]["rules"]);
     assert_eq!(all[0]["rulesetId"], all[1]["rulesetId"]);
+}
+
+#[test]
+fn a_sign_in_with_no_plan_scans_without_a_word_about_saving() {
+    // Catches (REN-3034): a lapsed trial or abandoned Checkout printing "Not saved" on every
+    // detect. Every CLI route answers a signed-in person with no plan 403 not_entitled.
+    let (fake, env) = signed_in("health-no-plan");
+    let root = repo(&env, None);
+    fake.route("POST", "/cli/v1/health/scans", 403, vec![], r#"{"error":"not_entitled"}"#);
+    let out = run(&env, &root, &["detect", "."]);
+    assert!(fake.hits("/cli/v1/health/scans") > 0, "the upload was tried");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Impeccable"), "{err}");
 }

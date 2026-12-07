@@ -152,13 +152,15 @@ pub fn can_record(io: &Io) -> bool {
 }
 
 /// What [`after_scan`] got the service to record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Synced {
     /// The foundations states landed, which also founds a Pro or Team
     /// city and records the repository.
     pub foundations: bool,
     /// The health counts landed, which records the repository too.
     pub health: bool,
+    /// The health page's next findings to fix, in the service's order.
+    pub health_next: Option<Vec<Value>>,
     /// The repository's name went with them; it has one only from a remote.
     pub named: bool,
 }
@@ -313,6 +315,7 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
     match Client::with_deadline(&account, DEADLINE).post_json(&url, &token, body) {
         Ok(answer) => {
             synced.health = true;
+            synced.health_next = answer["next"].as_array().cloned();
             Was::settled(repo.was.as_ref());
             crate::receipt::saved(io, crate::receipt::landed(&answer, crate::receipt::page(&account, "design-health", None)), quiet);
             let fresh = Local::read(&io.env).unwrap_or_default();
@@ -325,6 +328,8 @@ fn upload_inner(io: &mut Io, scan: &Scan, kind: crate::uploads::Kind, quiet: boo
                 let _ = Local::update(&io.env, |l| l.noticed = Some(marker));
             }
         }
+        // No plan: nothing to save to, and nothing to say on every detect (REN-3034).
+        Err(error) if error.not_entitled() => {}
         Err(ApiError::Status { status: 403, .. }) => {
             crate::stale_grant::note_health_denied(&account, session.state.login);
             if !quiet { io.err("Not saved to Impeccable: this sign-in can't save scans. Run npx impeccable login.\n"); }
@@ -764,7 +769,11 @@ pub(crate) fn critique_repo_at(
     root: &str,
     env: &std::collections::HashMap<String, String>,
 ) -> Option<CritiqueRepo> {
-    let short = critique_git_deadline();
+    let short = env
+        .get("IMPECCABLE_TEST_GIT_DEADLINE_MS")
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_else(critique_git_deadline);
     // One question answers the top, HEAD's commit and the branch. It fails
     // only before the first commit, which then asks for the top alone; a git
     // that ran out of time ends the lookup, as it always has.
@@ -1391,6 +1400,43 @@ mod tests {
             let key = (0..5).find_map(|_| critique_repo(&dir.to_string_lossy(), &std::collections::HashMap::new())).map(|(key, _)| key);
             assert_eq!(key.as_deref(), Some("589c2f960e539d4adf1f5100f4b185bf4e5f972a8f9ee47b948ad732d788f7e6"), "{raw}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_key_matches_with_and_without_dot_git_suffix() {
+        // Catches (REN-3029): a clone with `.git` and one without hashing to different
+        // `Impeccable-Project` keys so the service can't match the repository's workspace.
+        assert_eq!(
+            normalize_remote("https://github.com/acme/crewline.git").as_deref(),
+            Some("https://github.com/acme/crewline")
+        );
+        assert_eq!(
+            normalize_remote("https://github.com/acme/crewline.git"),
+            normalize_remote("https://github.com/acme/crewline")
+        );
+        let dir = std::env::temp_dir().join(format!("impeccable-health-dotgit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").args(["-c", "core.fsmonitor=false", "-C"]).arg(&dir).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        let env = std::collections::HashMap::from([(
+            "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
+            "15000".to_string(),
+        )]);
+        let key_for = |raw: &str| {
+            git(&["config", "remote.origin.url", raw]);
+            (0..5)
+                .find_map(|_| repo_key(&dir.to_string_lossy(), &env))
+                .map(|(key, _)| key)
+                .expect("repo_key")
+        };
+        let with_git = key_for("https://github.com/acme/crewline.git");
+        let without_git = key_for("https://github.com/acme/crewline");
+        assert_eq!(with_git, without_git);
+        assert_eq!(with_git.len(), 64);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

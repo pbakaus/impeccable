@@ -2,7 +2,12 @@
 // Tags and publishes a GitHub release for one of the independently versioned
 // components: skill, cli, extension, engine.
 //
-// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--channel beta] [--dry-run]
+// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--dry-run]
+//
+// --allow-prelaunch-copy: ship a changelog entry that names Pro, an account,
+// signing in or a subscription while the account server still says sign-in is
+// off. Without it those words stop the release: notes are public on tagging,
+// prerelease included (cli-v4.13.3 named Pro before launch).
 //
 // --channel beta (skill and cli): release from the unmerged release/… branch as
 // a GitHub prerelease, for the beta pointer and npm's beta tag (REN-2897).
@@ -23,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
 import { readEngineVersion } from './fetch-engine.mjs';
 import { signReleaseBundle } from './sign-bundle.mjs';
-import { lockGate, proKeyringGate } from './release-gates.mjs';
+import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered } from './release-gates.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -90,6 +95,7 @@ const TWEET_LIMIT = 280;
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
+const allowPrelaunchCopy = args.includes('--allow-prelaunch-copy');
 // --channel beta|stable (also --channel=beta). Its value is not the component.
 let channel = 'stable';
 const channelAt = args.findIndex((a) => a === '--channel' || a.startsWith('--channel='));
@@ -100,7 +106,7 @@ if (channelAt !== -1) {
 const component = args.find((a) => !a.startsWith('--'));
 
 if (!component || !COMPONENTS[component]) {
-  console.error('usage: release.mjs <skill|cli|extension|engine> [--channel beta] [--dry-run]');
+  console.error('usage: release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--dry-run]');
   process.exit(1);
 }
 if (channel !== 'stable' && channel !== 'beta') {
@@ -359,6 +365,28 @@ const entryHtml = lists.join('\n');
 
 const notes = htmlToMarkdown(entryHtml);
 ok('extracted');
+
+// The whole entry, lead included: the site shows it and the tweet draws on it.
+step('Checking the entry for pre-launch words (Pro, account, sign-in, subscription)');
+{
+  // One line per rendered item, the way a reader sees it: tags dropped,
+  // entities and &nbsp; decoded, whitespace (source line breaks included)
+  // collapsed, so "sign\n in", "sign <em>in</em>" and "sign&nbsp;in" all read
+  // as "sign in". Items are numbered in the refusal.
+  const entryText = entryScope
+    .split(/<\/(?:li|p|h\d|figcaption|div)>/i)
+    .map((block) => block
+      .replace(/<[^>]+>/g, '')
+      .replace(/&(?:nbsp|#160|#x[aA]0);/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim())
+    .filter(Boolean)
+    .join('\n');
+  const gate = prelaunchCopyGate(entryText, { offered: await signInOffered(), allow: allowPrelaunchCopy });
+  if (!gate.ok) fail(gate.detail);
+  ok(gate.detail);
+}
 
 step('Verifying release artifacts exist');
 for (const artifact of cfg.artifacts) {

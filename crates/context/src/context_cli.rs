@@ -1100,7 +1100,7 @@ pub fn run_with_hook_repair(
         if let Some(t) = telemetry_directive {
             parts.push(t);
         }
-        append_taste(&mut parts, &env, crate::taste::focus(args, &ctx));
+        append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
         io.out(&parts.render());
         return 0;
     }
@@ -1149,7 +1149,7 @@ pub fn run_with_hook_repair(
     if let Some(t) = telemetry_directive {
         parts.push(t);
     }
-    append_taste(&mut parts, &env, crate::taste::focus(args, &ctx));
+    append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
     io.out(&parts.render());
     0
 }
@@ -1244,13 +1244,23 @@ fn append_product(parts: &mut Parts, ctx: &Ctx) {
     parts.push(format!("# PRODUCT.md (sections; full file: {path})\n\n{text}\nFull: {path} (read a section when you need its detail)"));
 }
 
-fn append_taste(parts: &mut Parts, env: &Env, focus: Option<&str>) {
+/// Set by the CLI router alone, from the account's files, when the person is signed in on
+/// Pro or Team and sign-in is offered. Context loads no account state itself.
+pub const PLAN_ENV: &str = "IMPECCABLE_CONTEXT_PLAN";
+
+/// What the account adds, after directives and before documents: the plan, then taste.
+fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
+    // A hint for skill text only: nothing paid unlocks from it, and the service decides
+    // every Pro call. No price, no upsell, and no line at all on Free.
+    if let Some(plan) = env.get(PLAN_ENV).filter(|p| matches!(p.as_str(), "pro" | "team")) {
+        insert_before_documents(parts, format!("PLAN: {plan}"));
+    }
     if let Some(block) = crate::taste::block_for(env, focus) {
-        insert_taste(parts, block);
+        insert_before_documents(parts, block);
     }
 }
 
-fn insert_taste(parts: &mut Parts, block: String) {
+fn insert_before_documents(parts: &mut Parts, block: String) {
     let index = parts.0.iter().position(|p| {
         let text = p.text();
         text.starts_with("# PRODUCT.md") || text.starts_with("# DESIGN.md")
@@ -1321,7 +1331,50 @@ impl Parts {
 #[cfg(test)]
 mod skill_version_tests {
     use super::parse_skill_frontmatter_version as v;
-    use super::{insert_taste, Part, Parts};
+    use super::{insert_before_documents, Part, Parts};
+
+    #[test]
+    fn the_plan_line_is_its_own_part_before_taste_and_documents_and_only_for_pro_or_team() {
+        // Catches: a plan line glued to a document, after it, or printed for a word the router never sends.
+        let home = std::env::temp_dir().join(format!("context-plan-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        // A web project reads the web copy of taste.
+        for name in ["taste.json", "taste-web.json"] {
+            std::fs::write(home.join(name), serde_json::json!({"version": 1, "issuer": crate::taste::expected_issuer(&env),
+                "fetchedAt": now, "state": "ready", "rules": [{"id": "one", "text": "Keep corners square.", "direction": "prefer"}]}).to_string()).unwrap();
+        }
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        for product in [false, true] {
+            if product { std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap(); }
+            for word in [None, Some(""), Some("free"), Some("gold"), Some("pro\nPLAN: team")] {
+                match word { Some(w) => env.insert(super::PLAN_ENV.into(), w.into()), None => env.remove(super::PLAN_ENV) };
+                assert!(!out(&env).contains("PLAN:"), "{word:?}");
+            }
+            for word in ["pro", "team"] {
+                env.insert(super::PLAN_ENV.into(), word.into());
+                let text = out(&env);
+                let part = format!("PLAN: {word}\n\n---\n\n{}", crate::taste::INTRO);
+                assert_eq!(text.matches("PLAN:").count(), 1, "{text}");
+                assert!(text.starts_with(&part) || text.contains(&format!("\n\n---\n\n{part}")), "{text}");
+                if product { assert!(text.find("PLAN:").unwrap() < text.find("# PRODUCT.md").unwrap()); }
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn taste_preserves_sized_directives_and_document_order() {
@@ -1331,18 +1384,18 @@ mod skill_version_tests {
         parts.sized("SURFACE_CONTEXT_AVAILABLE: full".into(), "SURFACE_CONTEXT_AVAILABLE: compact".into());
         parts.doc("# PRODUCT.md".into(), "PRODUCT.md", "product");
         parts.push("TAIL".into());
-        insert_taste(&mut parts, "TASTE".into());
+        insert_before_documents(&mut parts, "TASTE".into());
         assert_eq!(parts.0.iter().map(Part::text).collect::<Vec<_>>(), vec![
             "FIRST", "RESOLVED_CONTEXT: full", "SURFACE_CONTEXT_AVAILABLE: full",
             "TASTE", "# PRODUCT.md\n\nproduct", "TAIL",
         ]);
         let mut parts = Parts::default();
         parts.sized("DIRECTIVE".into(), "compact".into());
-        insert_taste(&mut parts, "TASTE".into());
+        insert_before_documents(&mut parts, "TASTE".into());
         assert_eq!(parts.0.iter().map(Part::text).collect::<Vec<_>>(), vec!["DIRECTIVE", "TASTE"]);
         let mut parts = Parts::default();
         parts.push("# DESIGN.md (map; full file: DESIGN.md)\n\nmap".into());
-        insert_taste(&mut parts, "TASTE".into());
+        insert_before_documents(&mut parts, "TASTE".into());
         assert_eq!(parts.0[0].text(), "TASTE");
     }
 

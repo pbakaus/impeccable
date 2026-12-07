@@ -766,7 +766,7 @@ fn signed_out_saves_suggest_signing_in_once_a_day_per_project() {
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
-    let nudge = "Keep this critique's history: npx impeccable login";
+    let nudge = "With Impeccable Pro, keep this critique's history: npx impeccable login";
     assert_eq!(said(&write(&env, root)), nudge);
     assert_eq!(said(&write(&env, root)), "");
     // Another project gets its own line the same day.

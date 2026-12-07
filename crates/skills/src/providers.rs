@@ -81,6 +81,12 @@ pub const PROVIDER_INPUT_ORDER: &[&str] = &[
 ];
 
 pub const DEFAULT_TARGETS: &[&str] = &[".claude", ".agents"];
+
+/// Every harness the skill installs into, as (provider dir, label, input name): the `PROVIDER_DISPLAY` rows, then
+/// the harnesses that read another provider's dir. For `impeccable harnesses --catalog` (REN-3043).
+pub fn skill_harnesses() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    PROVIDER_DISPLAY.iter().copied().chain(SHARED_DIR_HARNESSES.iter().map(|(input, label, dir)| (*dir, *label, *input)))
+}
 const IGNORED_SKILL_DIR_NAMES: &[&str] = &["codex-primary-runtime"];
 
 /// JS: opencodeGlobalConfigDir(home)

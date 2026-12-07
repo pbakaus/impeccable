@@ -15,12 +15,13 @@
  *   { "pick": "assigned" }                    click the assigned card
  *   { "pick": "challenger-*" }                click the first matching card
  *   { "pickIndex": 1 }                        click the Nth choose button
- *   { "reroll": true, "steer": "warmer" }     type the steer, click Re-roll
- *   { "canon": true }                         click Play it straight
+ *   { "reroll": true, "steer": "warmer" }     type the words, click Show me three more
+ *   { "canon": true }                         click Build the usual instead
  *   { "close": true }                         close the tab (stops heartbeats)
  *
- * A `steer` on any action is typed into `#steer` first when the field exists.
- * After a re-roll the bot waits for the page to reload into the next hand
+ * A `steer` on any action is typed into `#steer` first when the field exists;
+ * the page sends those words with three more, never with a build.
+ * After a re-roll the bot waits for the page to reload into the next round
  * (delivered out of band by `serve-question --update`) before the next action.
  */
 

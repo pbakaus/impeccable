@@ -1223,6 +1223,9 @@ fn reset(rt: &Runtime, cwd: &str) -> String {
             removed.push(rel_or(rt, cwd, &file_path));
         }
     }
+    if crate::hook_sessions::clear_project_state(rt, cwd) > 0 {
+        removed.push("session state".to_string());
+    }
     // JS #668: `on` writes three things: config, consent, and hook entries in
     // the provider manifests. Reset must undo all three (issue #512), or a
     // leftover manifest entry keeps invoking the hook after the config was

@@ -24,6 +24,10 @@
  *   signed-out   no shipped skill text offers sign-in, an account or Pro to a
  *                signed-out user unless an engine line gates it (CLAUDE.md
  *                "Launch flags")
+ *
+ * scripts/release.mjs also runs prelaunchCopyGate on the release notes it is
+ * about to publish: no Pro, account, sign-in or subscription while the
+ * account server's launch flag is off, unless --allow-prelaunch-copy.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -264,6 +268,62 @@ export function signedOutGate(root) {
   return findings.length
     ? refuse(`shipped text offers sign-in, an account or Pro with no engine line gating it: ${findings.join(', ')}. Key it on a directive the engine prints only when sign-in is open, or add "<file>: <phrase>" with a reason to scripts/release-signed-out-allowlist.json.`)
     : pass(`${files.length} files scanned`);
+}
+
+// Release notes and the changelog entry go out the moment a release is tagged,
+// beta included: a GitHub prerelease is public. cli-v4.13.3's first bullet
+// named Pro before launch, and someone saw it. So while the account server
+// says sign-in is off, notes that name Pro, an account, signing in or a
+// subscription stop the release unless --allow-prelaunch-copy says the words
+// were meant. "Pro" is matched with its capital so "pro tip" does not trip it.
+const PRELAUNCH_WORDS = [
+  /\bPro\b/g,
+  /\baccounts?\b/gi,
+  /\bsign(?:s|ed|ing)?[\s\u00a0-]*(?:in|up)\b/gi,
+  /\blog(?:s|ged|ging)?[\s\u00a0-]*in\b/gi,
+  /\bsubscri(?:be[sd]?|bing|ptions?)\b/gi,
+];
+
+export const PRODUCTION_ACCOUNT_URL = 'https://api.impeccable.style';
+
+/**
+ * The launch flag: true only when the account server's metadata says
+ * `impeccable_sign_in_offered: true`. A missing field, no network or any
+ * error counts as off (CLAUDE.md "Launch flags"), which here means the check
+ * runs. IMPECCABLE_ACCOUNT_URL points it at another server, as the engine does.
+ */
+export async function signInOffered(base = process.env.IMPECCABLE_ACCOUNT_URL || PRODUCTION_ACCOUNT_URL, { timeoutMs = 10000 } = {}) {
+  try {
+    const res = await fetch(`${base.replace(/\/+$/, '')}/.well-known/oauth-authorization-server`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return false;
+    return (await res.json())?.impeccable_sign_in_offered === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Each pre-launch word in `text`, with the 1-based line (one rendered item per line) it is on. */
+export function prelaunchWords(text) {
+  const found = [];
+  text.split('\n').forEach((line, i) => {
+    const hits = PRELAUNCH_WORDS.flatMap((re) => [...line.matchAll(re)]).sort((a, b) => a.index - b.index);
+    for (const m of hits) found.push({ line: i + 1, word: m[0] });
+  });
+  return found;
+}
+
+/**
+ * Release notes (and the changelog entry they come from) name no pre-launch
+ * feature while sign-in is off. `offered` is signInOffered()'s answer;
+ * `allow` is --allow-prelaunch-copy.
+ */
+export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
+  if (offered) return pass('sign-in is open, so the notes may name Pro and accounts');
+  const found = prelaunchWords(text);
+  if (!found.length) return pass('the changelog entry names no Pro, account, sign-in or subscription');
+  const list = found.map(({ line, word }) => `item ${line} "${word}"`).join(', ');
+  if (allow) return pass(`--allow-prelaunch-copy: shipping pre-launch words on purpose (${list})`);
+  return refuse(`sign-in is not open yet, and the changelog entry these release notes come from names ${list}. Release notes and the changelog entry are public the moment the release is tagged, prerelease or not. Reword the entry, or pass --allow-prelaunch-copy if the words are meant to ship before launch.`);
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */

@@ -134,7 +134,7 @@ test('popup distinguishes a clean scan from no scan or a failed scan', async () 
   assert.equal(h.node('scan-error').textContent, 'Scan blocked');
 });
 
-const STATES = ['rest', 'scanning', 'found', 'clean', 'loading', 'blocked', 'failed'];
+const STATES = ['rest', 'scanning', 'found', 'clean', 'loading', 'blocked', 'too-big', 'failed'];
 // Which detector states scan.css shows a part in: a rule showing it either names the state or excludes others.
 function shownIn(part) {
   const css = readFileSync(path.join(SOURCE, 'shared/scan.css'), 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -143,8 +143,9 @@ function shownIn(part) {
     .flatMap(([, selectors]) => selectors.split(/,(?![^(]*\))/).map((s) => s.trim()))
     .filter((s) => part.test(s));
   const covers = (selector, shown) => {
-    const named = [...selector.matchAll(/(?<!:not\()\[data-state="(\w+)"\]/g)].map((m) => m[1]);
-    const unnamed = [...selector.matchAll(/:not\(\[data-state="(\w+)"\]\)/g)].map((m) => m[1]);
+    const states = (text) => [...text.matchAll(/\[data-state="([\w-]+)"\]/g)].map((m) => m[1]);
+    const unnamed = [...selector.matchAll(/:not\(([^)]*)\)/g)].flatMap((m) => states(m[1]));
+    const named = states(selector.replace(/:not\([^)]*\)/g, ''));
     return (named.length === 0 || named.includes(shown)) && !unnamed.includes(shown);
   };
   return STATES.filter((shown) => shows.some((s) => covers(s, shown)));
@@ -306,6 +307,28 @@ test('reopening restores scan progress and a failed scan message without old fin
   assert.equal(failed.node('scan-error').textContent, '');
 });
 
+// Catches REN-2936: a page past the capture's caps offered Scan again, which can't succeed. It is a web page, so Open a
+// web page is not for it either: the headline and its one line, and nothing asks again by itself.
+test('a page too big to scan says so in one line under the headline, with no Scan again and no Open a web page', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const line = 'This page is too big to scan. Try a smaller page.';
+  const told = await popup({ initial: { findings: [] } });
+  told.broadcast({ action: 'scan-failed', tabId: 7, message: line, tooBig: true });
+  const reopened = await popup({ initial: { findings: [], url: '', scanComplete: false, scanning: false, scanError: line, scanTooBig: true } });
+  for (const h of [told, reopened]) {
+    assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['too-big', line]);
+    const asked = h.messages.length;
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.equal(h.messages.length, asked, 'only a page still loading is looked at again');
+  }
+  assert.deepEqual(shownIn(/\.scan-hd$/), STATES.filter((each) => !['found', 'blocked'].includes(each)));
+  assert.deepEqual(shownIn(/\.scan-go$/), STATES.filter((each) => !['loading', 'blocked', 'too-big'].includes(each)));
+  told.navigate({ status: 'loading' });
+  told.navigate({ status: 'complete' });
+  assert.equal(told.node('panel-scan').dataset.state, 'rest', 'the page loaded again can be scanned');
+});
+
 const signedIn = { ok: true, available: true, signedIn: true, email: 'mira@example.com' };
 
 const stages = [];
@@ -332,7 +355,8 @@ const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' } } = {}) {
+// `pressScan`: what a press of the detector's own Scan does (popup/popup.js drives that button, not the panel).
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, pressScan = () => {} } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -357,7 +381,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   scanBox.attributes.id = 'panel-scan';
   const body = make('body');
   body.append(app, scanBox);
-  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : app, createElement: make, createElementNS: (_, tag) => make(tag) };
+  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : id === 'btn-scan' ? { click: pressScan } : app, createElement: make, createElementNS: (_, tag) => make(tag) };
   const sent = [];
   const opened = [];
   const local = { firstRunSeen, appForSite };
@@ -365,7 +389,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const changed = [];
   const activated = [];
   const updated = [];
-  let front = tab, at = url;
+  let front = tab, at = url, load = 'complete';
   const area = (kept) => ({ async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); }, async remove(key) { delete kept[key]; } });
   // The panel page's own events (`pagehide` as the panel closes), fired by `close`.
   const pageListeners = {};
@@ -374,10 +398,10 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.action === 'views') return views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
-      tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
+      tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
     },
   });
   // `mic`: a browser that hears (speech recognition, the microphone given) and whose mic level can be read; it counts
@@ -395,15 +419,18 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const acts = () => app.querySelectorAll('[data-act]').map((node) => node.attributes['data-act']);
   const show = async (next) => { for (const listener of changed) listener({ view: { newValue: next } }); await tick(); };
   const press = async (act) => { for (const listener of app.querySelector(`[data-act="${act}"]`).listeners.click) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  const switchTo = async (id, next = at) => { front = id; at = next; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
-  // The tab in front commits another address.
-  const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
-  const reload = async () => { for (const listener of updated) listener(front, { status: 'complete' }); await tick(); };
+  const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
+  // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
+  // address if it is another, then { status: 'complete' }. A move of the #fragment is sent the same way.
+  const change = async (said) => { at = said.url ?? at; load = said.status ?? load; for (const listener of updated) listener(front, said); for (let n = 0; n < 5; n += 1) await tick(); };
+  const navigate = (next) => change({ status: 'loading', url: next });
+  const loaded = () => change({ status: 'complete' });
+  const reload = async () => { await change({ status: 'loading' }); await loaded(); };
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
   const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close, focus };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -641,7 +668,7 @@ for (const reduced of ['never', 'from the start', 'partway']) {
 test('the side panel asks for the personas again until each of the person’s own has its face, swaps it in where the letter was, and stops', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const photo = 'data:image/jpeg;base64,/9j/AAAA';
-  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true };
+  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true, face: photo };
   const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
   const asks = (h) => h.sent.filter((m) => m.account === 'personas').length;
   const faces = (h, slug) => h.app.querySelectorAll('span.face').filter((node) => node.attributes['data-face'] === slug).map((node) => [String(node.attributes.style).includes(`url("${photo}")`), node.children.length]);
@@ -680,6 +707,26 @@ test('the side panel asks for the personas again until each of the person’s ow
     for (const ms of [3000, 6000, 12000, 20000, 60_000]) await wait(ms);
     assert.equal(asks(home) - loaded, expected, label);
   }
+});
+
+// Catches production's first read (4 Dec, alpha): the defaults came before the server had drawn them, and their letters
+// stayed for good, as only the person's own were asked for again.
+test('the side panel asks again for the defaults’ faces the server hadn’t drawn yet, and swaps them in', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const photo = 'data:image/jpeg;base64,/9j/BBBB';
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  // Mira is an app's persona: slugs repeat across apps, so hers is never asked for again (nor painted from another list).
+  const personas = [{ name: 'Maya', role: '', slug: 'default:maya', default: true }, { name: 'Daniel', role: '', slug: 'default:daniel', default: true }, { name: 'Mira', role: '', slug: 'mira' }];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas });
+  const asked = () => h.sent.filter((m) => m.account === 'personas');
+  const painted = (slug) => h.app.querySelectorAll('span.face').some((node) => node.attributes['data-face'] === slug && String(node.attributes.style).includes(photo));
+  const loaded = asked().length;
+  personas[0] = { ...personas[0], face: photo };
+  personas[1] = { ...personas[1], face: photo };
+  await wait(3000);
+  assert.deepEqual([asked().length - loaded, asked().at(-1).faceless, 'url' in asked().at(-1), painted('default:maya'), painted('default:daniel')], [1, ['default:maya', 'default:daniel'], false, true, true], 'asked once, with no address, for the defaults alone');
+  for (const ms of [6000, 12000, 20000, 60_000]) await wait(ms);
+  assert.equal(asked().length - loaded, 1, 'every face in: no more asks');
 });
 
 // Six personas or fewer (+ the seventh tile): four to a row, larger. More: five to a row.
@@ -995,20 +1042,36 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
 });
 
+// The signed-in home beside the detector it opens, each with its own script, the home's Scan pressing the detector's.
+async function homeWithDetector() {
+  const detector = await popup({ initial: unscanned });
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], pressScan: () => detector.click('btn-scan') });
+  return { h, detector, scans: () => [...h.sent, ...detector.messages].filter((m) => m.action === 'scan').map((m) => m.tabId) };
+}
+
 // Catches Scan only opening the detector, as it did until 28 Nov: Paul pressed Scan and nothing was scanned.
 test('Scan scans: pressing it on the home starts a scan of the front tab', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [], 'nothing scans before the press');
+  const { h, detector, scans } = await homeWithDetector();
+  assert.deepEqual(scans(), [], 'nothing scans before the press');
   await h.press('scan');
-  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'scan')], ['scan', [{ action: 'scan', tabId: 1 }]]);
+  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', ['scanning', ''], [7]]);
 });
 
 // Catches Scan scanning the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
 test('Scan scans the tab in front at the press, even before the panel has caught up with a switch', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const { h, detector, scans } = await homeWithDetector();
   h.moveFront(2, 'https://other.example/');
+  detector.tab = { id: 2, url: 'https://other.example/', status: 'complete' };
   await h.press('scan');
-  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [{ action: 'scan', tabId: 2 }]);
+  assert.deepEqual(scans(), [2]);
+});
+
+// Catches the home's Scan skipping the detector's own check: the worker tried, and its failure showed instead.
+test('Scan pressed on the home over a page no extension can read shows Open a web page, and scans nothing', async () => {
+  const { h, detector, scans } = await homeWithDetector();
+  detector.tab = browserPage;
+  await h.press('scan');
+  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', cantScan, []]);
 });
 
 test('Scan opens again after going back: its box stays in the page between visits', async () => {
@@ -1085,6 +1148,27 @@ test('Scan’s Views lens draws the three views of the front tab, lays one over 
   assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
 });
 
+// Catches the panel flickering as a page that marks its section in the address scrolls: the home drawn again at each
+// section, and the Views lens with it. Chromium sends that move with a status (its own test, internalAnchorNavigated).
+test('a page moving its own #fragment draws nothing again: the home, or the Views lens', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
+  const drawn = () => [h.app.children[0], h.sent.filter((m) => m.action === 'views').length];
+  const scroll = async (section) => { await h.navigate(`https://tidy.example/#${section}`); await h.loaded(); };
+  const home = drawn();
+  await scroll('one');
+  await h.change({ url: 'https://tidy.example/#two' });
+  assert.ok(drawn()[0] === home[0], 'the home stays as it was');
+  await h.navigate('https://tidy.example/pricing');
+  assert.ok(drawn()[0] !== home[0], 'another page is drawn');
+  await h.loaded();
+  await h.press('scan');
+  await h.press('lens-views');
+  const views = drawn();
+  await h.navigate('https://tidy.example/pricing#faq');
+  await h.loaded();
+  assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
+});
+
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
 test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
   const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
@@ -1095,6 +1179,60 @@ test('Scan’s Views lens draws again when the page loads again at the same addr
   for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
   assert.deepEqual(h.sent.filter((m) => m.action === 'views').length, 2);
 });
+
+// A lens tries as a new address commits, when the page may not answer yet. Catches that failure staying on the screen
+// until the person pressed the again button. `answers`: what the page says to each try, the last one from then on.
+for (const [lens, ask, good, said] of [
+  ['alignment', 'align', { ok: true, measurement: { findings: [] } }, { failed: 'Couldn’t check this page.', good: 'Every edge lines up.' }],
+  ['views', 'views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, { failed: 'Couldn’t draw this page.', good: 'See the page three ways.' }],
+]) {
+  const bad = { ok: false, why: 'page' };
+  const open = async (...answers) => {
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], [ask]: () => (answers.length > 1 ? answers.shift() : answers[0]) });
+    await h.press('scan');
+    await h.press(`lens-${lens}`);
+    h.now = () => [h.app.querySelector('.scan-hd').textContent, h.sent.filter((m) => m.action === ask).length];
+    return h;
+  };
+
+  test(`Scan’s ${lens} lens that fails on a page just arrived tries once more when it has loaded`, async () => {
+    const h = await open(good, bad, good);
+    await h.navigate('https://tidy.example/pricing');
+    assert.deepEqual(h.now(), [said.failed, 2]);
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.good, 3]);
+  });
+
+  test(`Scan’s ${lens} lens tries once more when its try fails after the page has loaded, and on a tab it found loading`, async () => {
+    let fail;
+    const h = await open(good, new Promise((done) => { fail = () => done(bad); }), good, bad, good);
+    await h.navigate('https://tidy.example/pricing');
+    await h.loaded();
+    assert.equal(h.now()[1], 2, 'the first try is still out');
+    fail();
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.deepEqual(h.now(), [said.good, 3]);
+    await h.switchTo(2, 'https://other.example/', 'loading');
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.deepEqual(h.now(), [said.failed, 4]);
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.good, 5]);
+  });
+
+  test(`Scan’s ${lens} lens that keeps failing tries once a load, not as the page moves its #fragment, and not once left`, async () => {
+    const h = await open(good, bad);
+    await h.navigate('https://tidy.example/pricing');
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.failed, 3]);
+    for (const section of ['one', 'two', 'three']) { await h.navigate(`https://tidy.example/pricing#${section}`); await h.loaded(); }
+    assert.deepEqual(h.now(), [said.failed, 3]);
+    await h.reload();
+    assert.deepEqual(h.now(), [said.failed, 4]);
+    await h.press('lens-design');
+    await h.reload();
+    assert.equal(h.sent.filter((m) => m.action === ask).length, 4);
+  });
+}
 
 test('Scan’s Views lens says so when the page could not be drawn', async () => {
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: false, why: 'capture' } });
@@ -1326,6 +1464,62 @@ test('a loaded page is not taken back to loading by a look at the tab from befor
   await tick();
   assert.deepEqual(shown(h), ready);
 });
+
+// Catches Scan pressed as the page loads saying so, then going back to ready with nothing scanned. The worker says
+// `navigated` before or after the panel hears `complete`; a late frame's load ends with neither.
+const scansOf = (h) => h.messages.filter((m) => m.action === 'scan').map((m) => m.tabId);
+async function pressedAsItLoads(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await popup({ initial: unscanned });
+  h.later = async () => { t.mock.timers.tick(1000); await tick(); };
+  h.tab = { id: 7, url: site, status: 'loading' };
+  h.navigate({ status: 'loading', url: site });
+  await h.click('btn-scan');
+  await h.later();
+  assert.deepEqual([shown(h), scansOf(h)], [stillLoading, []]);
+  return h;
+}
+const complete = (h) => { h.tab = { ...h.tab, status: 'complete' }; h.navigate({ status: 'complete' }); };
+const navigated = (h) => h.broadcast({ action: 'navigated', tabId: 7 });
+for (const [label, ends] of [
+  ['', [complete]],
+  [', the worker’s word after', [complete, navigated]],
+  [', the worker’s word before', [navigated, complete]],
+  [', loaded again first', [(h) => h.navigate({ status: 'loading' }), complete]],
+  [', its #fragment moving', [(h) => h.navigate({ status: 'loading', url: `${site}#top` }), complete]],
+  [', with no event to say so', [(h) => { h.tab = { ...h.tab, status: 'complete' }; return h.later(); }]],
+]) {
+  test(`Scan pressed as the page loads scans it once, when it has loaded${label}`, async (t) => {
+    const h = await pressedAsItLoads(t);
+    for (const end of ends) await end(h);
+    h.broadcast({ action: 'scan-started', tabId: 7 });
+    assert.deepEqual([shown(h), scansOf(h)], [['scanning', ''], [7]]);
+    h.broadcast({ action: 'findings-updated', tabId: 7, findings: [finding], url: site, scanComplete: true });
+    await h.later();
+    assert.deepEqual([shown(h), scansOf(h)], [['found', ''], [7]]);
+    h.navigate({ status: 'loading' });
+    complete(h);
+    assert.deepEqual([shown(h), scansOf(h)], [ready, [7]], 'the next load scans nothing by itself');
+  });
+}
+
+const loadingTab = { id: 7, url: site, status: 'loading' };
+const go = (h, url) => { h.tab = { id: 7, url, status: 'loading' }; h.navigate({ status: 'loading', url }); };
+for (const [label, leave, after] of [
+  ['to another tab and at once back', async (h) => { void h.activate({ id: 8, url: site, status: 'complete' }); await h.activate(loadingTab); }, ready],
+  ['to another tab the panel hasn’t heard of yet', (h) => { h.tab = { id: 8, url: site, status: 'loading' }; return h.later(); }, ready],
+  ['to another page', (h) => go(h, 'https://site.test/next'), ready],
+  ['to another page and back', (h) => { go(h, 'https://site.test/next'); go(h, site); }, ready],
+  ['to a browser page', (h) => go(h, browserPage.url), cantScan],
+]) {
+  test(`Scan pressed as the page loads is forgotten when the person moves ${label}`, async (t) => {
+    const h = await pressedAsItLoads(t);
+    await leave(h);
+    complete(h);
+    await h.later();
+    assert.deepEqual([shown(h), scansOf(h)], [after, []]);
+  });
+}
 
 test('from a website to a browser page, the detector says it can’t scan it, in another tab and in the same one', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

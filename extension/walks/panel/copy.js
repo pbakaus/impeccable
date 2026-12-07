@@ -18,7 +18,7 @@ export const COPY = {
     start: 'Start',
     later: 'Not now',
   },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'personas try your app and say where they got stuck, and your agents can use this browser.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   /** The signed-out home (locked 4 December 2026, build/extension-captures/uiux/COPY-DECISION.md) and its tools' screens. */
   out: {
     headline: 'Before you ship',
@@ -164,6 +164,13 @@ export const COPY = {
     plan: 'That plan ran out. Send the task again.',
     'too-many': 'That’s a lot of journeys for now. Try again later.',
     'no-plan': 'Couldn’t make a plan. Try again.',
+    'not-team': 'Journeys in this workspace need Impeccable Team.',
+    'not-enabled': 'Journeys aren’t on for this workspace yet.',
+    'no-persona': 'This persona isn’t in an app you can reach. Pick another.',
+    busy: 'A journey is already running. Wait for it to finish.',
+    'not-started': 'Couldn’t start it on our side. Try again in a minute.',
+    'bad-url': 'A journey can’t open this page. Try a public web page.',
+    'no-repo': 'This persona’s repository isn’t connected any more. Pick another.',
     failed: 'Couldn’t do that. Try again.',
   },
   plan: {
