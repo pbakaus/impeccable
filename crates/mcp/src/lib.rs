@@ -443,8 +443,14 @@ fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<Strin
             content.push(json!({ "type": "text", "text": note }));
         }
     }
+    handed(request, reply)
+}
+
+/// The deliveries a reply hands the agent: a `loop.answer`'s, and those of a round posted with `wait_seconds`, whose
+/// reply carries its card's answer and is receipted like any answer.
+fn handed(request: &Value, reply: &Value) -> Vec<String> {
     match reply.get("result") {
-        Some(result) if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
+        Some(result) if is_round(request) || request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
         _ => Vec::new(),
     }
 }
@@ -790,6 +796,10 @@ fn rounded(
             if let (Some(more), Some(content)) = (waited.pointer("/result/content").and_then(Value::as_array), done["content"].as_array_mut()) {
                 if waited.pointer("/result/isError") != Some(&Value::Bool(true)) {
                     content.extend(more.iter().cloned());
+                    // The answer's items ride along in either form, so their deliveries are receipted (`handed`).
+                    if let Some(items) = waited.pointer("/result/structuredContent/items") {
+                        done["structuredContent"] = json!({ "items": items });
+                    }
                 }
             }
         }
