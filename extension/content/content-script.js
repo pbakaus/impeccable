@@ -313,7 +313,7 @@
   const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-live'];
   const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
 
-  // The align instrument: one capture and its geometry facts, read in one
+  // The instruments (align, optical): one capture and its geometry facts, read in one
   // synchronous run so nothing scrolls between them, measured by the
   // offscreen core. Its own capture: a running scan's stays untouched.
   // The capture's caps (30,000 elements, 48 MB: snapshot.js) hold for both.
@@ -324,7 +324,7 @@
     if (facts.error) throw new Error(facts.error);
     return { json: cap.json, facts };
   }
-  async function runAlign() {
+  async function runInstrument(instrument, selector) {
     const { json, facts } = captureLayout();
     const root = document.documentElement;
     const page = {
@@ -332,7 +332,7 @@
       viewport: { w: window.innerWidth, h: window.innerHeight },
       document: { w: root.scrollWidth, h: root.scrollHeight },
     };
-    const r = await send({ action: 'align', snapshot: json, facts, page });
+    const r = await send({ action: 'measure', instrument, ...(typeof selector === 'string' && selector ? { selector } : {}), snapshot: json, facts, page });
     if (!r) throw new Error('the rule core did not answer');
     if (r.error) throw new Error(r.error);
     return { measurement: r.measurement };
@@ -350,8 +350,8 @@
 
   // Listen for commands from the service worker
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.action === 'align') {
-      runAlign().then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
+    if (msg.action === 'measure') {
+      runInstrument(msg.instrument, msg.selector).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
     } else if (msg.action === 'layout') {
       parkLayout(String(msg.id)).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
     } else if (msg.action === 'scan') {

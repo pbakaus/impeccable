@@ -241,9 +241,11 @@ async function sendScanToTab(tabId) {
 const fromExtensionPage = (sender) => sender?.id === chrome.runtime.id && !sender.tab && typeof sender.url === 'string'
   && [chrome.runtime.getURL('popup/'), chrome.runtime.getURL('walks/panel/')].some((page) => sender.url.startsWith(page));
 
-// The align instrument on one tab: inject and start the core as a scan does,
-// then the tab measures and answers the Measurement. Leaves the tab's scan alone.
-async function alignTab(tabId) {
+// An instrument (`align` or `optical`) on one tab: inject and start the core as a scan does, then the tab measures and
+// answers the Measurement. `selector`: inside a pick alone. Leaves the tab's scan alone.
+const INSTRUMENTS = ['align', 'optical'];
+async function measureTab(tabId, instrument = 'align', selector = '') {
+  if (!INSTRUMENTS.includes(instrument)) return { ok: false, why: 'instrument' };
   const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
   if (!ok) return { ok: false, why: `Couldn’t measure this page${error ? `: ${error}` : '.'}` };
   try {
@@ -252,7 +254,7 @@ async function alignTab(tabId) {
     return { ok: false, why: `Couldn’t start the rule core: ${err?.message || err}` };
   }
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { action: 'align' });
+    const r = await chrome.tabs.sendMessage(tabId, { action: 'measure', instrument, ...(selector ? { selector } : {}) });
     if (!r || r.error) return { ok: false, why: r?.error || 'The page did not answer.' };
     return { ok: true, measurement: r.measurement };
   } catch (err) {
@@ -291,7 +293,7 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: alignTab, view: viewTab };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab };
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
 // One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
@@ -391,9 +393,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
   }
 
-  else if (msg.action === 'align') {
+  else if (msg.action === 'align' || msg.action === 'optical') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else alignTab(msg.tabId).then(sendResponse);
+    else measureTab(msg.tabId, msg.action).then(sendResponse);
   }
 
   else if (msg.action === 'scan' && tabId) {

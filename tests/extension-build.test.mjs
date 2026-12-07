@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, align } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -46,7 +46,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         tabMessages.push({ tabId, ...message });
         if (failScanDelivery && message.action === 'scan') throw new Error('Receiving end does not exist');
         if (deliverScan && message.action === 'scan') return deliverScan(message);
-        if (align && message.action === 'align') return align(message);
+        if (measure && message.action === 'measure') return measure(message);
         if (message.action === 'get-scan-id') return { scanId: recoverScan ? await recoverScan() : null };
       },
     },
@@ -804,21 +804,22 @@ describe('extension findings list on the page', () => {
   });
 });
 
-// The align instrument: the panel or popup asks the worker, the tab measures,
+// The instruments (align, optical): the panel or popup asks the worker, the tab measures,
 // the offscreen core runs the instrument over the tab's capture.
-describe('extension align instrument', () => {
+describe('extension instruments', () => {
   const measurement = { schema: 1, instrument: 'align', findings: [{ check: 'align.left' }] };
   // Objects made in a vm context have that context's prototypes.
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const ask = (h, msg, sender) => new Promise(resolve => h.listeners.message(msg, sender, resolve)).then(plain);
 
   it('answers the panel with the tab\'s measurement and refuses a page', async () => {
-    const h = scannerHarness({ existingHost: true, align: () => ({ measurement }) });
+    const h = scannerHarness({ existingHost: true, measure: (m) => ({ measurement: { ...measurement, instrument: m.instrument } }) });
     const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, panel), { ok: true, measurement });
+    assert.deepEqual(await ask(h, { action: 'optical', tabId: 7 }, panel), { ok: true, measurement: { ...measurement, instrument: 'optical' } });
     const page = { id: 'test', url: 'https://example.test/', tab: { id: 7 } };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, page), { ok: false, why: 'origin' });
-    assert.equal(h.tabMessages.filter(m => m.action === 'align').length, 1);
+    assert.deepEqual(h.tabMessages.filter(m => m.action === 'measure').map(m => m.instrument), ['align', 'optical']);
     assert.equal(h.tabMessages.some(m => m.action === 'scan'), false, 'measuring starts no scan');
   });
 
@@ -849,10 +850,10 @@ describe('extension align instrument', () => {
       } },
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
-    const answer = await new Promise(resolve => listener({ action: 'align' }, {}, resolve));
+    const answer = await new Promise(resolve => listener({ action: 'measure', instrument: 'optical' }, {}, resolve));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(plain(sent), [{
-      target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}',
+      target: 'impeccable-offscreen', action: 'measure', instrument: 'optical', snapshot: '{"v":1}',
       facts: { dpr: 2, glyphs: [], drawn: [], centred_x: [] },
       page: { url: 'https://example.test/docs', viewport: { w: 1280, h: 800 }, document: { w: 1280, h: 3000 } },
     }]);
@@ -863,7 +864,7 @@ describe('extension align instrument', () => {
     const calls = [];
     const wasm = {
       snapshot_load: (json) => { calls.push(['load', json]); return 1; },
-      measure_align_json: (facts, target) => { calls.push(['align', JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
+      measure_instrument_json: (name, facts, target) => { calls.push([name, JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
       snapshot_clear: () => calls.push(['clear']),
     };
     const context = vm.createContext({
@@ -872,7 +873,7 @@ describe('extension align instrument', () => {
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
     const answer = await new Promise(resolve => listener(
-      { target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
+      { target: 'impeccable-offscreen', action: 'measure', instrument: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
     ));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(calls, [['load', '{"v":1}'], ['align', 2, 'https://example.test/'], ['clear']]);
