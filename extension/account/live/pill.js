@@ -620,7 +620,8 @@
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
-      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      // `dropped`: how many of a version's style rules didn't make it onto the page; Loop's line says some didn't apply.
+      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1, ...(S.versions[i]?.dropped ? { dropped: S.versions[i].dropped } : {}) })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
       // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
       ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),

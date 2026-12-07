@@ -339,7 +339,9 @@ describe('Live via Loop: the extension’s end', () => {
     await w.say({ type: 'versions', drawId: draw.drawId, variants: [...variants, { id: 'big', n: 3, html: 'x'.repeat(70 * 1024) }] });
     assert.deepEqual(w.toPill.find(([, , m]) => m.versions)[2].versions.variants, [{ id: 'v1', n: 1, html: '<p>1</p>', css: '' }, { id: 'v2', n: 2, html: '<p>2</p>', css: '' }]);
     // Keep: acknowledged by the pill for the current draw, then one keep to the designer.
-    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 2, pick: { name: 'Hero' }, versions: [{ id: 'v1', n: 1 }, { id: 'v2', n: 2 }] } });
+    // A version some of whose styles didn't apply says how many (sanitize.js `scoped`), for Loop's line to say so.
+    await w.fromPill({ ownerGen: 1, state: { selGen: 1, rev: 2, pick: { name: 'Hero' }, versions: [{ id: 'v1', n: 1, dropped: 'all' }, { id: 'v2', n: 2, dropped: 2 }] } });
+    assert.deepEqual(w.lastState().versions, [{ id: 'v1', n: 1 }, { id: 'v2', n: 2, dropped: 2 }]);
     await w.say({ type: 'cmd', cmdId: 'k1', ownerGen: 1, docId: 'doc-7', selGen: 1, rev: w.lastState().rev, kind: 'keep', variantId: 'v2' });
     const keeps = w.toLoop.filter((m) => m.type === 'keep');
     assert.equal(keeps.length, 1);
