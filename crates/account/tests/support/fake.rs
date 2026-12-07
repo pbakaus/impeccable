@@ -100,6 +100,8 @@ pub struct Record {
     pub setups: Vec<serde_json::Value>,
     /// The `Impeccable-Project` header of each setup read (`GET /cli/v1/setup`).
     pub setup_projects: Vec<Option<String>>,
+    /// The `Impeccable-Project` header of each MCP call (`POST /mcp`).
+    pub mcp_projects: Vec<Option<String>>,
     pub designs: Vec<serde_json::Value>,
     /// The query of each browser landing on Your setup.
     pub setup_landings: Vec<String>,
@@ -231,6 +233,10 @@ impl Fake {
     /// An env for one test: a fresh IMPECCABLE_HOME, this service, the file backend.
     pub fn env(&self, name: &str) -> HashMap<String, String> {
         let home = temp_home(name);
+        // Someone who installed the skill already, globally: `login` only signs them in.
+        let skill = home.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
         HashMap::from([
             (
                 "IMPECCABLE_HOME".to_string(),
@@ -242,6 +248,8 @@ impl Fake {
                 "file".to_string(),
             ),
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            // The binary refuses any agent configuration under the real home (its test guard).
+            ("IMPECCABLE_TEST_REAL_HOME".to_string(), std::env::var("HOME").unwrap_or_default()),
             // A loaded Windows runner has taken over git's 2 s to answer (REN-2117).
             (
                 "IMPECCABLE_TEST_GIT_DEADLINE_MS".to_string(),
@@ -321,6 +329,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         record.lock().unwrap().setup_landings.push(query.to_string());
     }
     if path == "/cli/v1/agents" {
+        assert_eq!(headers.get("user-agent").map(String::as_str), Some(concat!("impeccable/", env!("CARGO_PKG_VERSION"))));
         record.lock().unwrap().agents_reads.push(query.to_string());
     }
     if path == "/cli/v1/taste" {
@@ -348,6 +357,9 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
     };
     if method == "GET" && path == "/cli/v1/setup" {
         record.lock().unwrap().setup_projects.push(headers.get("impeccable-project").cloned());
+    }
+    if method == "POST" && path == "/mcp" {
+        record.lock().unwrap().mcp_projects.push(headers.get("impeccable-project").cloned());
     }
     let (status, extra, out): (u16, Vec<(String, String)>, Vec<u8>) = if let Some(c) = custom {
         let authorized = bearer

@@ -160,6 +160,7 @@ pub enum Recorded {
 }
 
 /// Why `record_choice` changed nothing.
+#[derive(Debug)]
 pub enum RecordError {
     /// The user config does not parse to an object: the user's to fix, never overwritten.
     Unreadable(String),
@@ -179,6 +180,20 @@ impl std::fmt::Display for RecordError {
 /// an opt-out another process saved. The read and the write share the config's lock,
 /// and the file is replaced whole, so a concurrent `telemetry off` is never lost.
 pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, RecordError> {
+    update_user_config(env, |m| {
+        if !overwrite && m.get("telemetry").is_some_and(Value::is_boolean) {
+            return false;
+        }
+        m.insert("telemetry".into(), Value::Bool(on));
+        true
+    })
+}
+
+/// The one read-modify-write of the user config: `change` edits the parsed object and
+/// returns whether to write it (`Recorded::Kept` when it returns false). The read and
+/// the write share the config's lock and the file is replaced whole, so concurrent
+/// writers of different keys (`telemetry`, `channel`) never lose each other's change.
+pub fn update_user_config(env: &Env, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<Recorded, RecordError> {
     let path = user_config_path(env);
     let dir = jsp::join(&[&crate::util::homedir(env), ".impeccable"]);
     let write_err = |e: std::io::Error| RecordError::Write(format!("{}: {}", path, e));
@@ -196,10 +211,9 @@ pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, R
             Err(e) => return Err(RecordError::Unreadable(format!("{} is not valid JSON ({})", impeccable_common::jsp::to_posix(&path), e))),
         },
     };
-    if !overwrite && m.get("telemetry").is_some_and(Value::is_boolean) {
+    if !change(&mut m) {
         return Ok(Recorded::Kept);
     }
-    m.insert("telemetry".into(), Value::Bool(on));
     replace_file(&target, &format!("{}\n", crate::util::json_pretty(&Value::Object(m)))).map_err(write_err)?;
     Ok(Recorded::Written)
 }
@@ -260,13 +274,16 @@ fn version_token(v: &str) -> bool {
 /// installed skill's (SKILL.md frontmatter, what `/api/version` compares)
 /// when the engine can read it, else the engine's own as `<engine>+engine`.
 /// The channel is `IMPECCABLE_TELEMETRY_CHANNEL` when it is 1 to 16 lowercase
-/// letters (`test` in this repo's tests and CI), else absent.
+/// letters (`test` in this repo's tests and CI), else `beta` for a beta-channel
+/// install (`crate::channel`), else absent: a stable install's header is unchanged.
 pub fn client_header(env: &Env, cwd: &str) -> String {
     let skill = crate::context_cli::installed_skill_version(env, cwd).filter(|v| version_token(v));
     let version = skill.unwrap_or_else(|| format!("{}+engine", env!("CARGO_PKG_VERSION")));
     let channel = env
         .get("IMPECCABLE_TELEMETRY_CHANNEL")
         .filter(|c| !c.is_empty() && c.len() <= 16 && c.bytes().all(|b| b.is_ascii_lowercase()))
+        .map(|c| c.to_string())
+        .or_else(|| (crate::channel::resolve(env) == crate::channel::Channel::Beta).then(|| "beta".to_string()))
         .map(|c| format!(" {}", c))
         .unwrap_or_default();
     format!("impeccable/{}{}", version, channel)
@@ -906,24 +923,48 @@ mod tests {
         let dir = temp_dir("header");
         let skill = format!("{}/skill", dir);
         std::fs::create_dir_all(&skill).unwrap();
-        let e = env(&[("IMPECCABLE_SKILL_DIR", &skill)]);
+        let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]);
         let h = client_header(&e, &dir);
         assert_eq!(h, format!("impeccable/{}+engine", env!("CARGO_PKG_VERSION")));
         assert!(header_ok(&h), "{h}");
         std::fs::write(format!("{}/SKILL.md", skill), "---\nname: impeccable\nversion: 4.5.2\n---\n# x\n").unwrap();
         assert_eq!(client_header(&e, &dir), "impeccable/4.5.2");
-        let e = env(&[("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]);
+        let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]);
         let h = client_header(&e, &dir);
         assert_eq!(h, "impeccable/4.5.2 test");
         assert!(header_ok(&h), "{h}");
         // A channel that does not fit the format is dropped, never sent malformed.
         for bad in ["Test", "te st", "abcdefghijklmnopq", "t3st"] {
-            let e = env(&[("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", bad)]);
+            let e = env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill), ("IMPECCABLE_TELEMETRY_CHANNEL", bad)]);
             assert_eq!(client_header(&e, &dir), "impeccable/4.5.2", "{bad}");
         }
         // A frontmatter version outside the token alphabet falls back to the engine.
         std::fs::write(format!("{}/SKILL.md", skill), "---\nversion: 4.5 beta\n---\n").unwrap();
-        assert!(client_header(&env(&[("IMPECCABLE_SKILL_DIR", &skill)]), &dir).ends_with("+engine"));
+        assert!(client_header(&env(&[("HOME", &dir), ("USERPROFILE", &dir), ("IMPECCABLE_SKILL_DIR", &skill)]), &dir).ends_with("+engine"));
+    }
+
+    #[test]
+    fn client_header_names_beta_but_the_test_channel_wins() {
+        let dir = temp_dir("header-beta");
+        let skill = format!("{}/skill", dir);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(format!("{}/SKILL.md", skill), "---\nname: impeccable\nversion: 4.14.2\n---\n").unwrap();
+        // The home is the temp dir, so a channel saved on the machine running the tests never leaks in.
+        let base = [("IMPECCABLE_SKILL_DIR", skill.as_str()), ("HOME", dir.as_str()), ("USERPROFILE", dir.as_str())];
+        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14.2");
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut e = env(&base);
+            e.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            client_header(&e, &dir)
+        };
+        let h = with(&[("IMPECCABLE_CHANNEL", "beta")]);
+        assert_eq!(h, "impeccable/4.14.2 beta");
+        assert!(header_ok(&h), "{h}");
+        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "beta"), ("IMPECCABLE_TELEMETRY_CHANNEL", "test")]), "impeccable/4.14.2 test");
+        assert_eq!(with(&[("IMPECCABLE_CHANNEL", "nightly")]), "impeccable/4.14.2");
+        // A saved beta channel counts the same as the variable.
+        crate::channel::save(&env(&base), crate::channel::Channel::Beta).ok().unwrap();
+        assert_eq!(client_header(&env(&base), &dir), "impeccable/4.14.2 beta");
     }
 
     pub(crate) fn test_ledger(cwd: &str) -> Ledger {

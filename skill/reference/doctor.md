@@ -55,4 +55,4 @@ On `design-md-sprawl`, run `{{scripts_path}}/impeccable design-compact` (with St
 
 ## Opting out of the boot check
 
-`impeccable context` reports the cheap subset of these findings at session start, throttled to once a week per project. Set `"stalenessCheck": false` in `.impeccable/config.json` to silence that, or `IMPECCABLE_NO_STALENESS_CHECK=1` for one session. This command still works with the check disabled, and that is the combination to suggest for a user who wants the report only when they ask for it.
+`impeccable context` reports the cheap subset of these findings at boot (throttled once a week per project). Set `"stalenessCheck": false` in `.impeccable/config.json` or `IMPECCABLE_NO_STALENESS_CHECK=1` for one session to silence it; `doctor` still works on demand. The launcher runs a self-contained binary beside it or downloads once on first run; no Node or other runtime is required.

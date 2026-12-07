@@ -3503,6 +3503,102 @@ mod tests {
     }
 
     #[test]
+    fn marquee_keyframes_skip_diagonal_ambient_drift() {
+        // Pristine's flying gulls: 80% horizontal travel and 80% vertical travel.
+        assert!(collect_marquee_keyframes(
+            "@keyframes cp-fly { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }"
+        )
+        .is_empty());
+        // translate3d diagonal drift (60% vertical >= 50% of 100% horizontal).
+        assert!(collect_marquee_keyframes(
+            "@keyframes diag3d { from { transform: translate3d(0%, 0%, 0); } to { transform: translate3d(100%, -60%, 0); } }"
+        )
+        .is_empty());
+        // Separate translateX + translateY diagonal drift (50% vertical == half of 100% horizontal).
+        assert!(collect_marquee_keyframes(
+            "@keyframes diagxy { from { transform: translateX(0%) translateY(0%); } to { transform: translateX(100%) translateY(-50%); } }"
+        )
+        .is_empty());
+        // Zero-offset origin to diagonal target, and single-step diagonal to.
+        assert!(collect_marquee_keyframes(
+            "@keyframes from-zero { from { transform: translate(0, 0); } to { transform: translate(100%, -60%); } }"
+        )
+        .is_empty());
+        assert!(collect_marquee_keyframes(
+            "@keyframes to-only { to { transform: translate(100%, -60%); } }"
+        )
+        .is_empty());
+        // Diagonal drift inside calc().
+        assert!(collect_marquee_keyframes(
+            "@keyframes diag-calc { from { transform: translate(calc(20% + 4px), calc(70% - 2px)); } to { transform: translate(calc(100% + 4px), calc(-10% - 2px)); } }"
+        )
+        .is_empty());
+
+        // True horizontal marquees still fire:
+        // 1. Vertically centred horizontal loop (constant Y = -50%, travel_y = 0).
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes centred { from { transform: translate(0%, -50%); } to { transform: translate(-50%, -50%); } }"
+            ),
+            vec!["centred".to_string()]
+        );
+        // 2. Constant non-zero Y offset (travel_y = 0).
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes const-y { from { transform: translate(28%, 72%); } to { transform: translate(108%, 72%); } }"
+            ),
+            vec!["const-y".to_string()]
+        );
+        // 3. Horizontal loop with a small vertical bob (15% < half of 100%).
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes bob { 0% { transform: translate(0%, 0%); } 50% { transform: translate(-50%, -15%); } 100% { transform: translate(-100%, 0%); } }"
+            ),
+            vec!["bob".to_string()]
+        );
+        // 4. Chained transforms within a step keeping combined Y constant at -50%.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes chained { from { transform: translateY(-50%) translate(0%, 0%); } to { transform: translateY(-50%) translate(-100%, 0%); } }"
+            ),
+            vec!["chained".to_string()]
+        );
+        // 5. Vendor-prefixed duplicate declaration does not double-count a small nudge.
+        assert!(collect_marquee_keyframes(
+            "@keyframes prefixed-nudge { from { -webkit-transform: translateX(0); transform: translateX(0); } to { -webkit-transform: translateX(-12%); transform: translateX(-12%); } }"
+        )
+        .is_empty());
+        // 6. Unrelated custom properties after/before `transform` do not overwrite its reading.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes with-custom-prop { from { transform: translateX(0%); --child-transform: translateY(0%); } to { transform: translateX(-100%); --child-transform: translateY(-80%); } }"
+            ),
+            vec!["with-custom-prop".to_string()]
+        );
+        // 7. Leading CSS comments containing colons or semicolons do not hide `transform`.
+        assert_eq!(
+            collect_marquee_keyframes(
+                "@keyframes with-comment { from { transform: translateX(0%); } to { /* loop: repeat; dir: ltr */ transform: translateX(-100%); } }"
+            ),
+            vec!["with-comment".to_string()]
+        );
+        // 8. Quoted strings containing `/*`, escaped quotes, or `;` do not hide `transform`.
+        assert_eq!(
+            collect_marquee_keyframes(
+                r#"@keyframes with-quoted-marker { from { transform: translateX(0%); } to { content: "/*; \"/*\""; transform: translateX(-100%); } }"#
+            ),
+            vec!["with-quoted-marker".to_string()]
+        );
+        // 9. Escaped quotes outside strings (e.g. `don\'t`) do not open a string.
+        assert_eq!(
+            collect_marquee_keyframes(
+                r#"@keyframes with-escaped-quote { from { transform: translateX(0%); } to { --label: don\'t; transform: translateX(-100%); } }"#
+            ),
+            vec!["with-escaped-quote".to_string()]
+        );
+    }
+
+    #[test]
     fn zero_offset_matches_node() {
         for v in ["0", "-0", "0px", "0%", "0rem", "0em", " 0 "] {
             assert!(is_zero_offset(Some(v)), "{v}");

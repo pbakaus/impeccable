@@ -1,0 +1,32 @@
+.brand-wordmark {
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.section-heading {
+  font-size: 42px;
+  color: #f8fafc;
+  background: linear-gradient(90deg, #60a5fa, #c084fc);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.feature-box {
+  background: #111827;
+  border: 1px solid #1f2937;
+  border-left: 4px solid #6366f1;
+  border-radius: 10px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35), 0 0 24px rgba(99, 102, 241, 0.5);
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.alert-danger {
+  border-left: 4px solid #ef4444;
+  border-radius: 8px;
+}
+
+input:focus-visible {
+  box-shadow: 0 0 12px rgba(99, 102, 241, 0.65);
+}

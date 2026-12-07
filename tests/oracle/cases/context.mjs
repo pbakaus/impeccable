@@ -25,6 +25,7 @@
  * per case through BASE_ENV.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -67,6 +68,9 @@ const BASE_ENV = {
   SSH_CONNECTION: null,
 };
 const env = (extra = {}) => ({ ...BASE_ENV, ...extra });
+
+// A loopback account service nothing listens on: the plan cases read files only.
+const PLAN_ISSUER = 'http://127.0.0.1:9';
 
 const IMPECCABLE_FILES = ['.impeccable/**', 'PRODUCT.md', 'DESIGN.md', 'DESIGN.json', '.impeccable-live.json'];
 
@@ -250,8 +254,116 @@ const cases = [
       ],
     })),
   },
+  // REN-3035: `PLAN:` for a signed-in Pro or Team person while sign-in is offered, from files alone.
+  ...[['pro', 'pro', true], ['team', 'team', true], ['free', 'free', true], ['sign-in-closed', 'pro', false]].map(([name, plan, offered]) => ({
+    id: `context-plan-${name}`, verb: 'context', workspace: 'ctx-empty',
+    // Nothing detached starts: sign-in and plan are fresh on file, and the switch read is off.
+    env: env({ IMPECCABLE_HOME: '<WS>/.oracle-plan', IMPECCABLE_ACCOUNT_URL: PLAN_ISSUER, IMPECCABLE_NO_SIGN_IN_OFFER: null, IMPECCABLE_NO_SWITCH_SYNC: '1' }),
+    setup: (ws) => {
+      const dir = `.oracle-plan/account/${crypto.createHash('sha256').update(PLAN_ISSUER).digest('hex').slice(0, 16)}`;
+      write(ws, `${dir}/sign-in-offered`, `${offered ? 1 : 0} 99999999999\n`);
+      write(ws, `${dir}/plan`, `${plan} 99999999999\n`);
+      // The sign-in as recorded, with no credential beside it; the store reads only a private file.
+      fs.chmodSync(write(ws, `${dir}/state.json`, JSON.stringify({
+        schema: 1, issuer: PLAN_ISSUER, generation: 1, signed_in: true, backend: 'file',
+        token_endpoint: `${PLAN_ISSUER}/oauth/token`, login: 1,
+      })), 0o600);
+    },
+  })),
   { id: 'context-empty', verb: 'context', workspace: 'ctx-empty', env: env(), files: IMPECCABLE_FILES },
   { id: 'context-telemetry-notice', verb: 'context', workspace: 'ctx-empty', env: env({ DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, CI: null, IMPECCABLE_NO_STALENESS_CHECK: '1' }), files: IMPECCABLE_FILES },
+  // The stable path for a user who never opts in (REN-2841, recorded against
+  // main's binary before channels): the same UPDATE_AVAILABLE text, and no beta
+  // cache file, directive or request. One case has a newer stable cached; one
+  // has no cache and an unreachable host, so the check runs and writes only the
+  // stable file.
+  ...[
+    ['context-update-stable-unchanged-notice', { lastCheck: 0, latestVersion: '4.14.1' }],
+    ['context-update-stable-unchanged-quiet', null],
+  ].map(([id, cache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      if (cache) write(ws, 'update-check.json', JSON.stringify(cache));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_CHANNEL: null,
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+    }),
+    files: ['update-check-beta.json', '.oracle-home/.impeccable/config.json'],
+  })),
+  // Release channels (REN-2841). The installed skill is 4.14.0 and the update
+  // host is unreachable, so the cached versions decide. Stable reads
+  // update-check.json (shared with engines before channels) and is never told
+  // about a beta. Beta reads its own update-check-beta.json: a version from a
+  // real beta pointer names `npx impeccable@beta update`; one that fell back to
+  // stable (no beta pointer yet) names the plain command.
+  ...[
+    ['context-update-channel-stable', null, { latestVersion: '4.14.0' }, { latestVersion: '4.14.2', viaBeta: true }],
+    ['context-update-channel-beta', 'beta', { latestVersion: '4.14.0' }, { latestVersion: '4.14.2', viaBeta: true }],
+    ['context-update-channel-beta-no-beta-field', 'beta', { latestVersion: '4.14.0' }, { latestVersion: '4.14.1', viaBeta: false }],
+  ].map(([id, channel, stableCache, betaCache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      write(ws, 'update-check.json', JSON.stringify({ lastCheck: 0, ...stableCache }));
+      write(ws, 'update-check-beta.json', JSON.stringify({ lastCheck: 0, ...betaCache }));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+      IMPECCABLE_CHANNEL: channel,
+    }),
+  })),
+  // Quiet promotion (REN-2843). The host is unreachable, so the cache decides:
+  // quietVersion is what /api/version's `quiet` named at the last check. The
+  // quiet version prints no UPDATE_AVAILABLE and leaves no notified mark; a
+  // newer version than the quiet one is announced; a beta install honors it in
+  // its own cache. A cache without quietVersion (a pointer from before the
+  // field) is context-update-stable-unchanged-notice above, unchanged.
+  ...[
+    ['context-update-quiet', null, { latestVersion: '4.14.1', quietVersion: '4.14.1' }],
+    ['context-update-quiet-older-than-latest', null, { latestVersion: '4.14.2', quietVersion: '4.14.1' }],
+    ['context-update-quiet-beta', 'beta', { latestVersion: '4.14.1', viaBeta: true, quietVersion: '4.14.1' }],
+  ].map(([id, channel, cache]) => ({
+    id,
+    verb: 'context',
+    workspace: 'ctx-empty',
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, '.oracle-home/.impeccable/config.json', '{"telemetry": true}\n');
+      write(ws, channel === 'beta' ? 'update-check-beta.json' : 'update-check.json', JSON.stringify({ lastCheck: 0, ...cache }));
+    },
+    env: env({
+      DO_NOT_TRACK: null,
+      IMPECCABLE_NO_TELEMETRY: null,
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_NO_STALENESS_CHECK: '1',
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+      IMPECCABLE_UPDATE_HOST: 'http://127.0.0.1:9',
+      IMPECCABLE_CHANNEL: channel,
+    }),
+    files: [channel === 'beta' ? 'update-check-beta.json' : 'update-check.json'],
+    normalize: [['"notifiedAt":\\d{10,}', 'g', '"notifiedAt":<EPOCH>']],
+  })),
   // The Windows .cmd launcher exports its own path as IMPECCABLE_SELF. A path
   // with spaces is printed with PowerShell's call operator (#744).
   { id: 'context-cmd-launcher-spaced-path', verb: 'context', workspace: 'ctx-empty', env: env({ IMPECCABLE_SELF: 'C:\\Users\\Oracle User\\skill\\scripts\\impeccable.cmd' }) },

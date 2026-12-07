@@ -52,6 +52,8 @@ let shownFindings = [];
 let scanning = false;
 let blocked = null;
 let failed = false;
+/** The last scan failed on a page past the capture's caps: no Scan again, as for a page that can't be scanned. */
+let tooBig = false;
 /** The settings as saved (defaults as background/service-worker.js `getSettings` has them), and each rule's name by id. */
 const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
 let settings = DEFAULTS;
@@ -75,7 +77,7 @@ const whyNot = (tab) => (cantScan(tab?.url) ? CANT_SCAN : tab?.status === 'loadi
 
 function show() {
   const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
-  const shown = blocked ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
+  const shown = blocked || tooBig ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
   root.dataset.state = shown;
   btnScan.setAttribute('aria-busy', scanning ? 'true' : 'false');
   scanLabel.textContent = scanning && count === 0 ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
@@ -118,7 +120,7 @@ function updateFindings(findings) {
   const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
   countNumber.textContent = String(count);
   countDisplay.classList.toggle('has-findings', count > 0);
-  countLabel.textContent = count === 1 ? 'anti-pattern' : 'anti-patterns';
+  countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
   ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
   show();
@@ -129,6 +131,7 @@ function clearScan() {
   currentScan = null;
   scanning = false;
   failed = false;
+  tooBig = false;
   btnCopyAll.disabled = true;
   showCopyStatus('');
   updateFindings([]);
@@ -142,6 +145,7 @@ function updateFromState(state) {
     : null;
   scanning = !currentScan && state.scanning === true;
   failed = !!state.scanError;
+  tooBig = failed && state.scanTooBig === true;
   btnCopyAll.disabled = !currentScan;
   showCopyStatus('');
   btnScan.disabled = false;
@@ -199,6 +203,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.action === 'scan-failed') {
     clearScan();
     failed = true;
+    tooBig = msg.tooBig === true;
     btnScan.disabled = false;
     showLine(msg.message || 'Couldn’t scan this page.');
     show();

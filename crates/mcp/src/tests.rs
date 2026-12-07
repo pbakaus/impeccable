@@ -184,7 +184,8 @@ fn a_hung_service_never_holds_up_the_start() {
     let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
     let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
     let started = Instant::now();
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    // Claude Code, which Loop's tools are listed to (REN-3045).
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "claude-code" } } });
     let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
@@ -227,7 +228,9 @@ impl std::io::Read for OpenFor {
 }
 
 /// Signed out, but slow to say so (a refresh the service then refuses).
-struct SlowlySignedOut;
+/// A sign-in the service has stopped taking (a scope it lacks), answering only after the start's wait, with a kept
+/// list from before as `Service` keeps one.
+struct SlowlySignedOut(Mutex<Option<Value>>);
 impl Upstream for SlowlySignedOut {
     fn call(&self, _: &Value) -> Result<Value, Failure> {
         std::thread::sleep(Duration::from_millis(500));
@@ -235,6 +238,36 @@ impl Upstream for SlowlySignedOut {
     }
     fn sign_in(&self) -> Result<(), String> {
         Ok(())
+    }
+    fn signed_in_as(&self) -> Option<u64> {
+        Some(1)
+    }
+    fn kept(&self, _: &str) -> Option<Value> {
+        self.0.lock().unwrap().clone()
+    }
+    fn keep(&self, _: &str, result: &Value, _: Option<u64>) {
+        *self.0.lock().unwrap() = Some(result.clone());
+    }
+}
+
+/// Lines with a pause before each after the first, then input held open for `hold`.
+struct Paced(Vec<Vec<u8>>, Duration, Duration, bool);
+impl std::io::Read for Paced {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            if !std::mem::replace(&mut self.3, true) {
+                std::thread::sleep(self.2);
+            }
+            return Ok(0);
+        }
+        if self.3 {
+            std::thread::sleep(self.1);
+        }
+        self.3 = true;
+        let line = self.0.remove(0);
+        buf[..line.len()].copy_from_slice(&line);
+        self.3 = !self.0.is_empty();
+        Ok(line.len())
     }
 }
 
@@ -246,10 +279,26 @@ fn a_late_sign_out_still_offers_the_sign_in() {
     let input = std::io::BufReader::new(OpenFor(std::io::Cursor::new(lines.into_bytes()), Duration::from_millis(1500)));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
-    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut), None, None, limits);
+    let old = json!({ "tools": [{ "name": "taste.get" }] });
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut(Mutex::new(Some(old)))), None, None, limits);
     let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(frames[0]["id"], 2);
     assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
+}
+
+// Catches (REN-2878, Greptile on the 4.13.1 release PR) a late "sign in first" thrown away: the agent heard its tools
+// changed, but its next list, slow again, still read the older list and never offered the sign-in tool.
+#[test]
+fn the_next_list_after_a_late_sign_out_offers_the_sign_in() {
+    let list = |id: u64| format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes();
+    let input = std::io::BufReader::new(Paced(vec![list(2), list(3)], Duration::from_millis(900), Duration::from_millis(1500), false));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let limits = Limits { start: Duration::from_millis(100), ..Limits::default() };
+    let old = json!({ "tools": [{ "name": "taste.get" }] });
+    serve_limited(input, &mut out, &mut err, Arc::new(SlowlySignedOut(Mutex::new(Some(old)))), None, None, limits);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let second = frames.iter().find(|f| f["id"] == 3).expect("the second list is answered");
+    assert_eq!(second["result"]["tools"][0]["name"], SIGN_IN_TOOL, "{frames:?}");
 }
 
 /// An upload held for a sign-in: the first call is refused, then the reservation names somewhere to send the bytes,
@@ -305,4 +354,159 @@ fn a_kept_start_answers_in_the_clients_own_version() {
     let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
     let (frames, _) = talk_with(&[init], up, limits);
     assert_eq!((frames[0]["result"]["protocolVersion"].as_str(), frames[0]["result"]["instructions"].as_str()), (Some("2025-03-26"), Some("kept")));
+}
+
+/// The service with a claims door: every claims body is kept, and each `/mcp` call notes the instance it carried.
+struct Inbox {
+    inbox: std::sync::OnceLock<Arc<claims::Claims>>,
+    door: Arc<Door>,
+    home: PathBuf,
+    instances: Mutex<Vec<(String, Option<String>)>>,
+}
+struct Door(Mutex<Vec<Value>>);
+impl claims::Door for Door {
+    fn post(&self, body: &Value, _deadline: Duration) -> Result<Value, lease::Answer> {
+        self.0.lock().unwrap().push(body.clone());
+        Ok(match body["action"].as_str() {
+            // Slow enough that a call not waiting for it would go first.
+            Some("claim") => {
+                std::thread::sleep(Duration::from_millis(200));
+                json!({ "claim": "c1aim-1", "generation": 1, "leaseSeconds": 60 })
+            }
+            _ => json!({ "ok": true }),
+        })
+    }
+    fn issuer(&self) -> Option<String> {
+        None
+    }
+    fn switch(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+impl Upstream for Inbox {
+    fn call(&self, request: &Value) -> Result<Value, Failure> {
+        if request["method"] == "tools/call" {
+            let tool = request.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+            self.instances.lock().unwrap().push((tool, self.inbox.get().and_then(|c| c.instance())));
+        }
+        // Deliveries go only to the instance holding the inbox: an answer waits for the claim, as a later call would.
+        if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| n.ends_with(".answer")) {
+            for _ in 0..300 {
+                if self.inbox.get().and_then(|c| c.instance()).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let delivery = request.pointer("/params/arguments/delivery").cloned().unwrap_or(Value::Null);
+        if request.pointer("/params/arguments/slow").is_some() {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let result = json!({ "content": [{ "type": "text", "text": "ok" }], "structuredContent": { "items": [{ "delivery": delivery }] } });
+        Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+        let place = claims::Place {
+            harness: "claude",
+            session: "0b5c6f4e-2c1d-4a8e-9f3b-7d6e5c4b3a21".into(),
+            project: String::new(),
+            branch: None,
+            folder: None,
+            installation: Some("installation-handle-0001".into()),
+            home: self.home.clone(),
+            proof: self.home.join("loop/claims/p.json"),
+            rebind: self.home.join("claims/r.json"),
+            name: Some("web".into()),
+        };
+        let c = Arc::new(claims::Claims::start(self.door.clone(), move || Some(place))?);
+        self.inbox.set(c.clone()).ok()?;
+        Some(c)
+    }
+}
+
+// Catches a receipt for a reply the agent never got (it timed out first), a Needs-you reply handed over without its
+// receipt, a post racing the claim in flight (a card posted without the instance never joins the inbox), and a session
+// end that never releases the inbox.
+#[cfg(unix)]
+#[test]
+fn receipts_follow_only_replies_the_agent_was_handed() {
+    receipts_under("needs_you");
+}
+
+// Catches (Greptile on #1801) Loop's new `loop.*` names skipping the claim: a `loop.post` racing it, a `loop.answer`
+// with no receipt.
+#[cfg(unix)]
+#[test]
+fn loop_names_wait_for_the_claim_and_are_receipted_too() {
+    receipts_under("loop");
+}
+
+#[cfg(unix)]
+fn receipts_under(prefix: &str) {
+    let home = std::env::temp_dir().join(format!("impeccable-inbox-{prefix}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let door = Arc::new(Door(Mutex::default()));
+    let upstream = Arc::new(Inbox { inbox: Default::default(), door: door.clone(), home: home.clone(), instances: Mutex::default() });
+    let handed = "11111111-2222-4333-8444-555555555555";
+    let late = "99999999-2222-4333-8444-555555555555";
+    let answer = |id: u64, delivery: &str, slow: bool| {
+        let mut args = json!({ "from": "web", "delivery": delivery });
+        if slow {
+            args["slow"] = json!(true);
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": format!("{prefix}.answer"), "arguments": args } })
+    };
+    let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": format!("{prefix}.post"), "arguments": { "from": "web", "title": "t" } } });
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex-mcp-client" } } }),
+        post,
+        answer(3, handed, false),
+        answer(4, late, true),
+    ];
+    let limits = Limits { start: Duration::from_millis(50), call: Duration::from_millis(1000), ..Limits::default() };
+    let (frames, _) = talk_with(&lines, upstream.clone(), limits);
+    assert!(frames.iter().any(|f| f["id"] == 4 && f["result"]["content"][0]["text"] == TIMED_OUT), "{frames:?}");
+    // A receipt posts on its own thread: give it a moment.
+    for _ in 0..100 {
+        if door.0.lock().unwrap().iter().any(|b| b["action"] == "receipt") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bodies = door.0.lock().unwrap().clone();
+    let receipts: Vec<&Value> = bodies.iter().filter(|b| b["action"] == "receipt").collect();
+    assert_eq!(receipts.len(), 1, "{bodies:?}");
+    assert_eq!(receipts[0]["deliveries"], json!([handed]));
+    assert!(bodies.iter().any(|b| b["action"] == "release"), "{bodies:?}");
+    let instance = bodies[0]["instance"].as_str().unwrap();
+    let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| *t == format!("{prefix}.post")).cloned();
+    assert_eq!(posted, Some((format!("{prefix}.post"), Some(instance.to_string()))));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// Catches (REN-2509) an underscore Loop call (`loop_post`, as Antigravity calls it) missing the claim settle, the
+// delivery receipt and the session name, which match Loop's tools by name.
+#[test]
+fn loop_tools_match_in_either_form() {
+    for name in ["loop.post", "loop_post", "needs_you.post", "needs_you_post"] {
+        assert!(is_loop_tool(name), "{name}");
+        assert_eq!(loop_name(name), "loop.post", "{name}");
+    }
+    assert_eq!(loop_name("loop_answer"), "loop.answer");
+    for name in ["taste.get", "apps_list", "looped", "browser_open"] {
+        assert!(!is_loop_tool(name), "{name}");
+    }
+    let mut call = json!({ "method": "tools/call", "params": { "name": "loop_answer", "arguments": {} } });
+    dotted(&mut call, &HashMap::new());
+    assert_eq!(call["params"]["name"], "loop.answer");
+    assert_eq!(named_by(&json!({ "method": "tools/call", "params": { "name": "loop_post", "arguments": { "from": "tab" } } })), Some("tab".into()));
+    for client in ["antigravity-client", "Google Antigravity", "agy"] {
+        assert!(wants_underscores(client), "{client}");
+    }
+    for client in ["claude-code", "codex-mcp-client", "cursor-vscode", "gemini-cli-mcp-client"] {
+        assert!(!wants_underscores(client), "{client}");
+    }
 }

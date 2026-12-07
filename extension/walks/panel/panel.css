@@ -20,6 +20,11 @@ b { font-weight: 500; }
 .cast .face-letter { font-size: 1.5rem; }
 .plan-head .face-letter { font-size: 1.6rem; }
 .hero .face, .walk-head .face, .mid .face, .end .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gold); }
+.agent-face { position: relative; display: inline-block; flex: 0 0 auto; }
+.robot { position: absolute; right: -8%; bottom: -8%; display: block; overflow: hidden; border-radius: 50%; border: 1px solid var(--rule); box-shadow: 0 0 0 2px var(--paper-raised); }
+.robot svg { display: block; width: 100%; height: 100%; }
+.robot svg :is(circle, rect, path) { transition: fill .3s, stroke .3s; }
+@media (prefers-reduced-motion: reduce) { .robot svg :is(circle, rect, path) { transition: none; } }
 .face.is-thinking { animation: ring 1.6s var(--ease) infinite; }
 
 /* ---------- controls ---------- */
@@ -211,7 +216,6 @@ b { font-weight: 500; }
 .end.is-still .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gray-2); }
 .end .hd { font-size: 3rem; }
 .screen-end .btn-big { margin-top: 24px; }
-.command-line { display: block; padding: 10px 12px; border-radius: 10px; background: var(--paper-deep); font-family: var(--mono); font-size: 12px; color: var(--ink); }
 .btn.sm { height: 32px; padding: 0 12px; }
 .btn.full { width: 100%; }
 .stack { width: 100%; max-width: 280px; display: flex; flex-direction: column; gap: 8px; }
@@ -375,7 +379,7 @@ b { font-weight: 500; }
 .seg button[aria-pressed="true"] { background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px oklch(13% 0 0 / .12); }
 
 /* Scan's two lenses, Design and Alignment (REN-2750), and the Alignment lens: the edges that are off, one row each. */
-.seg.lens { grid-template-columns: 1fr 1fr; margin-bottom: 4px; }
+.seg.lens { grid-template-columns: repeat(3, 1fr); margin-bottom: 4px; }
 .align { flex: 1 0 auto; display: flex; flex-direction: column; }
 .align-hd { margin: 40px 0 20px; }
 .align[data-state="checking"] .align-hd { color: var(--muted); }
@@ -387,6 +391,16 @@ b { font-weight: 500; }
 .align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .align-acts { display: flex; margin-top: 12px; }
+/* The Views lens (REN-2750, pick A): the three views of what is on screen, one to a row and wide; one hovered lies over the page. */
+.views { flex: 1 0 auto; display: flex; flex-direction: column; }
+.views-hd { margin: 40px 0 20px; }
+.views[data-state="drawing"] .views-hd { color: var(--muted); }
+.views-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+.views-grid li { border-radius: 8px; outline: none; cursor: default; }
+.views-grid img { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; object-position: left top; border-radius: 6px; outline: 1px solid var(--rule); }
+.views-grid li:hover img, .views-grid li:focus-visible img { outline: 2px solid var(--ink); outline-offset: 2px; }
+.views-grid b { display: block; margin-top: 7px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.views-grid small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted); }
 /* The quiet button's ink, not its padding, meets the gold button's right edge, as Scan's does (shared/scan.css). */
 .align-acts .btn-quiet { margin-right: -10px; }
 .chips { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }

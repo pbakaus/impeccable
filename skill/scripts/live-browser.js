@@ -7864,7 +7864,7 @@
             saveInteractionPrefs();
             updateGlobalBarState();
             showToast('Click anything on the page to restyle it.', 8000);
-          } else if (!hasProjectContext && !liveBarHiddenByHelper && takeContextNotice()) showToast(`No PRODUCT.md found. Variants will be brand-agnostic. Run ${IMPECCABLE_COMMAND} init to generate one.`, 7000);
+          } else if (!hasProjectContext && !liveBarHiddenByHelper && takeContextNotice()) showToast(`No PRODUCT.md yet, so variants follow this page's own styles. ${IMPECCABLE_COMMAND} init can add one later if you like.`, 7000);
           console.log('[impeccable] Live mode connected.');
           syncAgentPollingUi(!!msg.agentPolling);
           startAgentStatusPoll();

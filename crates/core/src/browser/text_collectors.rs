@@ -210,6 +210,13 @@ pub fn collect_kicker_candidates(dom: &dyn Dom) -> Vec<KickerCandidate> {
 /// against the page it named `body`, and a charged row has to have something
 /// to point at (REN-406).
 pub fn collect_kicker_candidates_with_elements(dom: &dyn Dom) -> Vec<(ElId, KickerCandidate)> {
+    collect_kicker_candidates_with_elements_and_url(dom, None)
+}
+
+pub fn collect_kicker_candidates_with_elements_and_url(
+    dom: &dyn Dom,
+    page_url: Option<&str>,
+) -> Vec<(ElId, KickerCandidate)> {
     let mut candidates = Vec::new();
     for heading in dom
         .query_all(None, "h1, h2, h3, h4, [role=\"heading\"]")
@@ -280,13 +287,13 @@ pub fn collect_kicker_candidates_with_elements(dom: &dyn Dom) -> Vec<(ElId, Kick
         }) {
             continue;
         }
-        // The hero rule takes a label over a display h1 only where it
-        // reports it: that rule reads case from text-transform and typed
-        // capitals (not small-caps), stops at 14px and passes over a dated
-        // meta line, so a label it leaves is kept here.
+        // The hero rule takes a label over an h1 wherever it reports it: that
+        // rule reads case from text-transform and typed capitals (not
+        // small-caps), stops at 14px, passes over a dated meta line, and owns
+        // sentence-case icon pills, so a label it leaves is kept here.
         if heading_tag == "h1"
-            && heading_font_size >= 48.0
-            && !super::element_checks::check_element_hero_eyebrow_dom(dom, heading).is_empty()
+            && !super::element_checks::check_element_hero_eyebrow_dom_with_url(dom, heading, page_url)
+                .is_empty()
         {
             continue;
         }
@@ -321,10 +328,19 @@ pub fn check_kicker_above_heading_dom(
     dom: &dyn Dom,
     design_system: Option<&DesignSystemConfig>,
 ) -> Vec<ElFinding> {
-    let pairs: Vec<(ElId, KickerCandidate)> = collect_kicker_candidates_with_elements(dom)
-        .into_iter()
-        .filter(|(el, _)| !is_declared_component(dom, *el, design_system))
-        .collect();
+    check_kicker_above_heading_dom_with_url(dom, design_system, None)
+}
+
+pub fn check_kicker_above_heading_dom_with_url(
+    dom: &dyn Dom,
+    design_system: Option<&DesignSystemConfig>,
+    page_url: Option<&str>,
+) -> Vec<ElFinding> {
+    let pairs: Vec<(ElId, KickerCandidate)> =
+        collect_kicker_candidates_with_elements_and_url(dom, page_url)
+            .into_iter()
+            .filter(|(el, _)| !is_declared_component(dom, *el, design_system))
+            .collect();
     let (els, candidates): (Vec<ElId>, Vec<KickerCandidate>) = pairs.into_iter().unzip();
     check_kicker_above_heading(&candidates)
         .into_iter()

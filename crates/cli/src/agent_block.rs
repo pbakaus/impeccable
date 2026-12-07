@@ -16,7 +16,7 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -41,6 +41,7 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."),
     ("taste", "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."),
 ];
@@ -239,24 +240,9 @@ pub(crate) fn switches_in(path: &Path) -> Result<Vec<&'static str>> {
     switches(&read(path)?.unwrap_or_default())
 }
 
-/// The switches in `path`'s block, or `None` when the file has no Impeccable block (nor
-/// the old taste block) yet; an error for one that can't be read or has broken markers.
-pub(crate) fn block_in(path: &Path) -> Result<Option<Vec<&'static str>>> {
-    let text = read(path)?.unwrap_or_default();
-    let ids = switches(&text)?;
-    let has = span(&text, START, END)?.is_some() || span(&text, OLD_TASTE.0, OLD_TASTE.1)?.is_some();
-    Ok(has.then_some(ids))
-}
-
 /// Whether switch `id` is on in `path`. An unreadable file reads as off.
 pub(crate) fn present(path: &Path, id: &str) -> bool {
     read(path).ok().flatten().is_some_and(|t| switches(&t).is_ok_and(|on| on.contains(&id)))
-}
-
-/// Refresh catalog wording without changing the file's switch set. Read the set
-/// under the same lock as the write, so a concurrent local edit is preserved.
-pub(crate) fn canonicalize(path: &Path) -> Result<bool> {
-    locked(path, || write_switches_unlocked(path, &switches_in(path)?))
 }
 
 /// Put exactly the switches `on` in `path` (lines it doesn't know stay), creating the

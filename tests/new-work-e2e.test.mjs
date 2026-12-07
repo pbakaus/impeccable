@@ -137,7 +137,23 @@ function spawnSyncGen(prompt, out, size = null) {
 // serve-question interactive cycles
 // --------------------------------------------------------------------------
 describe('new-work-e2e: serve-question decision page', () => {
-  it('renders a system-font picker without font or external requests', async () => {
+  const WIDE = { width: 1440, height: 900 };
+  const PHONE = { width: 390, height: 844 };
+  const wireframe = (label) => ({ regions: [{ label, x: 0, y: 0, w: 12, h: 10 }] });
+  const answerOf = (out) => JSON.parse(out.match(/ANSWER: (\{.*\})/)[1]);
+  const text = (page, selector) => page.$eval(selector, (el) => el.textContent);
+  // Where everything a card owns sits, plus the row under the cards: a
+  // control that moves any of it has reflowed the page.
+  const layout = (page) => page.$$eval('.card > .pic, .card h2, .card > .body, #ask', (els) => els.map((el) => {
+    const r = el.getBoundingClientRect();
+    return [r.x + scrollX, r.y + scrollY, r.width, r.height].map(Math.round).join(' ');
+  }));
+  const focused = (page) => page.evaluate(() => {
+    const el = document.activeElement;
+    return (el.closest('.card')?.dataset.id || '') + ' ' + el.className;
+  });
+
+  it('renders a system-font page without font or external requests', async () => {
     const cwd = makeWorkspace();
     const key = 'system-fonts';
     const context = await browser.newContext({ colorScheme: 'light' });
@@ -166,39 +182,23 @@ describe('new-work-e2e: serve-question decision page', () => {
       await page.goto(url);
       const appearance = await page.evaluate(async () => {
         await document.fonts.ready;
-        const tokenColor = (token) => {
-          const probe = document.createElement('span');
-          probe.style.color = `var(${token})`;
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        };
         return {
           fonts: document.fonts.size,
           family: getComputedStyle(document.body).fontFamily,
           scheme: getComputedStyle(document.documentElement).colorScheme,
-          logoPaths: document.querySelectorAll('.brand svg path').length,
-          logoText: document.querySelectorAll('.brand svg text').length,
-          kinpaku: tokenColor('--ks-kinpaku'),
-          rule: tokenColor('--ks-rule'),
-          leadBorder: getComputedStyle(document.querySelector('.face.lead')).borderTopColor,
-          switchBorder: getComputedStyle(document.querySelector('.bp-switch')).borderTopColor,
-          activeDot: getComputedStyle(document.querySelector('.bp-opt.active'), '::before').backgroundColor,
+          logoPaths: document.querySelectorAll('.brand-logo path').length,
+          logoText: document.querySelectorAll('.brand-logo text').length,
+          heading: document.querySelector('h1').textContent,
         };
       });
       assert.equal(appearance.fonts, 0, 'no custom font faces');
       assert.match(appearance.family, /^system-ui,/);
-      assert.equal(appearance.scheme, 'light', 'picker preserves its light appearance under a light OS preference');
+      assert.equal(appearance.scheme, 'light', 'the page keeps its light appearance under a light OS preference');
       assert.ok(appearance.logoPaths > 2, 'the brand mark and wordmark are vector outlines');
       assert.equal(appearance.logoText, 0, 'the logo does not depend on a font');
-      assert.equal(appearance.leadBorder, appearance.kinpaku, 'lead outline uses default Kinpaku');
-      assert.equal(appearance.activeDot, appearance.kinpaku, 'active switch dot uses default Kinpaku');
-      assert.equal(appearance.switchBorder, appearance.rule, 'switch track has a quiet border');
-      await page.locator('.card').first().hover();
-      assert.equal(await page.locator('.face.lead').evaluate((el) => getComputedStyle(el).borderTopColor), appearance.kinpaku, 'hover preserves the default Kinpaku outline');
+      assert.equal(appearance.heading, 'Choose the visual world');
       await page.getByRole('img', { name: 'Impeccable', exact: true }).waitFor();
-      assert.deepEqual(externalRequests, [], 'dialog must not request third-party resources');
+      assert.deepEqual(externalRequests, [], 'the page must not request third-party resources');
       assert.deepEqual(fontResponses, [], 'no bundled or remote font downloads');
     } finally {
       await context.close();
@@ -207,7 +207,7 @@ describe('new-work-e2e: serve-question decision page', () => {
     }
   });
 
-  it('(a) pick assigned returns the option, hero/board fields, and the CHOSEN CARD directive', async () => {
+  it('(a) Build this one returns the option, hero/board fields, and the CHOSEN CARD directive', async () => {
     const cwd = makeWorkspace();
     const key = 'pick';
     const hero = makeFakeImage(cwd, 'Fillmore handbill hero', 'hero.png');
@@ -225,6 +225,7 @@ describe('new-work-e2e: serve-question decision page', () => {
     };
     await startDaemon(cwd, payload, key);
     try {
+      // Words left in the row's box belong to "three more", not to a build.
       const bot = await runUserBot({
         workspaceDir: cwd, key, browser,
         policy: [{ pick: 'assigned', steer: 'warmer palette' }],
@@ -233,9 +234,9 @@ describe('new-work-e2e: serve-question decision page', () => {
       const collected = await waitLoop(cwd, key);
       assert.equal(collected.code, 0, collected.out);
       assert.match(collected.out, /ANSWER: /);
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
+      const answer = answerOf(collected.out);
       assert.equal(answer.optionId, 'assigned');
-      assert.equal(answer.steer, 'warmer palette');
+      assert.equal(answer.steer, '', 'a plain build carries no words');
       assert.ok(answer.hero, 'answer carries the chosen hero path');
       assert.ok(answer.board, 'answer carries the chosen board path');
       assert.match(collected.out, /CHOSEN CARD:/);
@@ -245,7 +246,65 @@ describe('new-work-e2e: serve-question decision page', () => {
     }
   });
 
-  it('(b) re-roll with steer keeps the server alive; --update re-deals; the next pick is terminal', async () => {
+  it('(a2) Change it takes the words in place, moves nothing, and builds that option with them', async () => {
+    const cwd = makeWorkspace();
+    const key = 'change';
+    const payload = {
+      options: [
+        { id: 'tin', label: 'Tin label', thesis: 'Like the label on a tin of good sardines.', wireframe: wireframe('label') },
+        { id: 'zine', label: 'Photocopied zine', thesis: 'Like a homemade zine. Loud, young and a bit messy on purpose.', wireframe: wireframe('cover') },
+        { id: 'usual', label: 'The usual', thesis: 'What most magazine shops look like. Clear, and everyone knows how to use it.', wireframe: wireframe('grid') },
+      ],
+      reroll: true, steer: true,
+    };
+    const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
+    try {
+      const page = await context.newPage();
+      await page.goto(url, { waitUntil: 'load' });
+      assert.equal(await text(page, 'h1'), 'Pick a look', 'a round without a title gets the plain one');
+      const zine = '.card[data-id="zine"]';
+      const before = await layout(page);
+      assert.equal(before.length, 10, 'three cards and the row under them are measured');
+      await page.click(`${zine} .change`);
+      assert.equal(await focused(page), 'zine field what', 'the text box takes the keyboard');
+      assert.equal(await page.getAttribute(`${zine} .what`, 'placeholder'), 'What should change? Like “calmer colors”');
+      assert.ok(!(await page.locator(`${zine} .choose`).isVisible()), 'the box stands where the sentence and buttons were');
+      assert.ok(await page.locator(`${zine} .send`).isVisible());
+      assert.deepEqual(await layout(page), before, 'opening the box moves no card and not the row below');
+      // An empty box builds nothing; Escape goes back to where the person was.
+      await page.keyboard.press('Enter');
+      assert.equal(await focused(page), 'zine field what');
+      await page.keyboard.press('Escape');
+      assert.equal(await focused(page), 'zine btn bare change', 'Escape hands the keyboard back to Change it');
+      assert.ok(await page.locator(`${zine} .choose`).isVisible());
+      assert.deepEqual(await layout(page), before, 'going back moves nothing either');
+      await page.click(`${zine} .change`);
+      await page.click(`${zine} .back`);
+      assert.equal(await focused(page), 'zine btn bare change', 'Back does the same');
+      await page.click(`${zine} .change`);
+      await page.fill(`${zine} .what`, 'calmer colors');
+      await page.click(`${zine} .send`);
+      await page.waitForSelector('body.picked');
+      assert.equal(await text(page, 'h1'), 'Photocopied zine it is.');
+      assert.equal(await text(page, '#sub'), 'Your agent is building it now. You can close this tab.');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'title', 'the keyboard lands on what happened');
+      assert.deepEqual(await page.$$eval('.card', (cards) => cards.map((c) => c.dataset.id)), ['zine'], 'the chosen picture stands alone');
+      assert.ok(await page.locator(`${zine} .pic`).isVisible());
+      assert.equal(await page.locator('button:visible, textarea:visible, input:visible').count(), 0, 'nothing is left to press');
+      const collected = await waitLoop(cwd, key);
+      assert.equal(collected.code, 0, collected.out);
+      const answer = answerOf(collected.out);
+      assert.equal(answer.optionId, 'zine', 'the change builds the option it was typed on');
+      assert.equal(answer.steer, 'calmer colors');
+    } finally {
+      await context.close();
+      await stopDaemon(cwd, key);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('(b) three more with words keeps the server alive; --update draws the next round; the next pick is terminal', async () => {
     const cwd = makeWorkspace();
     const key = 'reroll';
     const payload1 = {
@@ -266,8 +325,8 @@ describe('new-work-e2e: serve-question decision page', () => {
     };
     await startDaemon(cwd, payload1, key);
     try {
-      // Bot drives the whole page: re-roll (with steer) then, after the page
-      // reloads into the next hand, pick the assigned card.
+      // Bot drives the whole page: type the words and ask for three more,
+      // then, after the page reloads into the next round, pick a card.
       const botPromise = runUserBot({
         workspaceDir: cwd, key, browser,
         policy: [{ reroll: true, steer: 'colder, more restraint' }, { pick: 'assigned' }],
@@ -281,20 +340,20 @@ describe('new-work-e2e: serve-question decision page', () => {
       assert.ok(existsSync(path.join(cwd, '.impeccable', 'questions', `${key}.state.json`)),
         'server state file survives a re-roll');
 
-      // Deliver the next hand; the live page reloads itself.
+      // Deliver the next round; the live page reloads itself.
       const nextPayloadPath = path.join(cwd, 'next.json');
       writeFileSync(nextPayloadPath, JSON.stringify(payload2));
       const updated = await run(['--update', '--key', key, '--payload', nextPayloadPath], cwd);
       assert.equal(updated.code, 0, updated.out);
 
-      // Second answer: the terminal pick on the re-dealt hand.
+      // Second answer: the terminal pick on the next round.
       const second = await waitLoop(cwd, key);
       assert.equal(second.code, 0, second.out);
       assert.match(second.out, /"optionId":"assigned"/);
 
       const bot = await botPromise;
       assert.equal(bot.results[0].action, 'reroll');
-      assert.ok(bot.results[0].reloaded, 'page reloaded into the next hand');
+      assert.ok(bot.results[0].reloaded, 'page reloaded into the next round');
       assert.equal(bot.results[1].action, 'pick');
 
       // Terminal pick cleans the state file up.
@@ -306,7 +365,7 @@ describe('new-work-e2e: serve-question decision page', () => {
     }
   });
 
-  it('(c) canon click returns optionId canon and prints the CANON CHOSEN directive', async () => {
+  it('(c) Build the usual instead returns optionId canon and prints the CANON CHOSEN directive', async () => {
     const cwd = makeWorkspace();
     const key = 'canon';
     const payload = {
@@ -314,14 +373,21 @@ describe('new-work-e2e: serve-question decision page', () => {
       options: [{ id: 'assigned', label: 'Fillmore Handbill', kicker: 'THE ROLL' }],
       reroll: true, canon: true, steer: true,
     };
-    await startDaemon(cwd, payload, key);
+    const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      await runUserBot({ workspaceDir: cwd, key, browser, policy: [{ canon: true }] });
+      const page = await context.newPage();
+      await page.goto(url, { waitUntil: 'load' });
+      assert.equal(await text(page, '#canon'), 'Build the usual instead');
+      await page.click('#canon');
+      await page.waitForSelector('body.picked');
+      assert.equal(await text(page, 'h1'), 'The usual it is.');
       const collected = await waitLoop(cwd, key);
       assert.equal(collected.code, 0, collected.out);
       assert.match(collected.out, /"optionId":"canon"/);
       assert.match(collected.out, /CANON CHOSEN:/);
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -350,100 +416,105 @@ describe('new-work-e2e: serve-question decision page', () => {
     }
   });
 
-  it('(e) a text-only assigned card caps every card at thumb imagery (salience parity)', async () => {
+  it('(e) a round written for the older page draws plainly: no declined cards, no spec lines, the usual last', async () => {
     const cwd = makeWorkspace();
-    const key = 'textonly';
-    const hero = makeFakeImage(cwd, 'has a hero', 'hero.png');
+    const key = 'oldstyle';
+    const hero = makeFakeImage(cwd, 'declined hero', 'declined-hero.png');
+    const winnerHero = makeFakeImage(cwd, 'winner hero', 'winner-hero.png');
     const payload = {
       title: 'Choose the visual world',
+      question: 'The roll assigned The Seedsman Catalog. Keep it, take an alternate, or re-roll.',
+      buildPath: { value: 'code', toggle: true },
       options: [
         {
-          id: 'assigned', label: 'Text Only Direction', body: 'a grounded direction, no comp',
-          viewport: 'A full-width ruled manifest with entries.', case: 'Grounded in the audience world.',
+          id: 'assigned', label: 'The Seedsman Catalog', kicker: 'THE ROLL', lineage: 'Mail-order seed catalogs',
+          thesis: 'Every page is a seed packet.', palette: ['#1a3a2e', '#f2ede2'], materials: ['chromolitho'],
+          viewport: 'A full-width packet front.', case: 'Growers know packets.', risk: 'Tips into costume.',
+          raised: [{ from: 'challenger-deepsea', raise: 'The catalog now owns its whole viewport.' }],
         },
-        { id: 'challenger-hero', label: 'Has A Card', hero },
+        // Declined dealt before a competitive card on purpose: payload order
+        // cannot bring a turned-down option onto the page.
+        {
+          id: 'challenger-deepsea', label: 'Deep Sea Survey', verdict: 'declined',
+          case: 'Fuses poorly.', kept: 'Total environmental commitment.', hero,
+          sketch: '.impeccable/sketches/challenger-deepsea.webp',
+        },
+        { id: 'challenger-waxprint', label: 'Wax Print Market', verdict: 'competitive', body: 'Market cloth, repeated and loud.', hero: winnerHero },
       ],
-      reroll: true, steer: true,
+      reroll: { registers: ['safer', 'bolder'] }, steer: true,
+      canon: true,
+      canonCard: { label: 'The category standard', thesis: 'What the category ships.' },
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
       await page.waitForSelector('button.choose');
-      const textOnlyMedia = await page.$('.card[data-id="assigned"] .media');
-      const heroMedia = await page.$('.card[data-id="challenger-hero"] .media');
-      const textOnlyFace = await page.$('.card[data-id="assigned"] .face.text-only');
-      // No media means no back face to hide facts on: the full read renders
-      // on the front, where nothing else would have used the room.
-      const textOnlyBack = await page.$('.card[data-id="assigned"] .face.back');
-      const frontRead = await page.$eval('.card[data-id="assigned"] .face.front', (el) => el.textContent);
-      // Salience parity: with a text-only assigned card, a challenger's
-      // catalog art may not render as a full-bleed face beside it; it demotes
-      // to a labeled thumb in the body, so pretty pixels never outvote the
-      // weighing. The thumb stays labeled as reference, never as the promise
-      // of the build.
-      const heroThumbLabel = await page.$eval('.card[data-id="challenger-hero"] .inspo figcaption', (el) => el.textContent);
-      await context.close();
-      assert.equal(textOnlyMedia, null, 'text-only card has no .media region');
-      assert.ok(textOnlyFace, 'text-only card carries the .text-only face class');
-      assert.equal(heroMedia, null, 'parity demotes the challenger hero from a full-bleed face');
-      assert.equal(textOnlyBack, null, 'text-only card has no unreachable back face');
-      assert.match(frontRead, /First viewport/, 'text-only front carries the first viewport fact');
-      assert.match(frontRead, /The case/, 'text-only front carries the case fact');
-      assert.equal(heroThumbLabel, 'inspired by', 'demoted catalog art is a labeled thumb');
+      const cards = await page.$$eval('article.card', (els) => els.map((c) => ({
+        id: c.dataset.id,
+        canon: c.classList.contains('canon'),
+        name: c.querySelector('h2').textContent,
+        says: c.querySelector('p.thesis').textContent,
+        build: [...c.querySelectorAll('button.choose')].map((b) => b.dataset.id + ':' + b.textContent),
+      })));
+      assert.deepEqual(cards, [
+        { id: 'assigned', canon: false, name: 'The Seedsman Catalog', says: 'Every page is a seed packet.', build: ['assigned:Build this one'] },
+        { id: 'challenger-waxprint', canon: false, name: 'Wax Print Market', says: 'Market cloth, repeated and loud.', build: ['challenger-waxprint:Build this one'] },
+        { id: 'canon', canon: true, name: 'The category standard', says: 'What the category ships.', build: ['canon:Build this one'] },
+      ], 'contenders, then the usual; the declined option is not drawn');
+      const read = await page.evaluate(() => document.body.innerText);
+      for (const gone of ['THE ROLL', 'Mail-order', 'chromolitho', 'Risk', 'First viewport', 'The case', 'Improved by', 'Deep Sea', 'Declined', 'Adopt anyway', 'Play it straight', 'Safer', 'Bolder', 'Re-roll', 'Comp first', 'Code first', 'Details', '—']) {
+        assert.ok(!read.includes(gone), `still on the page: ${gone}`);
+      }
+      assert.equal(await text(page, '#sub'), payload.question);
+      assert.equal(await page.locator('#build-path, .bp-opt, #reroll-safer, #reroll-bolder, .chip, .kicker, .swatches').count(), 0);
+      // Only the build button is filled; everything else stays quiet.
+      const filled = await page.$$eval('.card[data-id="assigned"] button, #ask button', (buttons) => buttons
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' && getComputedStyle(b).color !== getComputedStyle(document.body).color)
+        .map((b) => b.textContent.trim()));
+      assert.deepEqual(filled, ['Build this one'], 'one filled button per card');
+      // Catalog art says what it is under the picture; nothing sits on it.
+      const wax = '.card[data-id="challenger-waxprint"]';
+      assert.equal(await text(page, `${wax} > .pic + .cap`), 'Inspiration, not your page');
+      assert.equal(await page.$$eval(`${wax} > .pic > *`, (els) => els.filter((el) => el.checkVisibility()).map((el) => el.tagName).join()), 'IMG', 'the picture holds the image and nothing over it');
+      assert.equal(await page.locator('.card[data-id="canon"] > .pic').count(), 0, 'no picture, none drawn');
+      assert.ok(!(await page.locator('.card[data-id="canon"] .larger').count()), 'and nothing to enlarge');
+      // Not drawn is not refused: an older page, or an agent's own client,
+      // can still answer with a declined option's id.
+      await page.evaluate(() => fetch('/answer' + keyQ, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ optionId: 'challenger-deepsea', steer: '' }) }));
+      const collected = await waitLoop(cwd, key);
+      assert.equal(collected.code, 0, collected.out);
+      assert.equal(answerOf(collected.out).optionId, 'challenger-deepsea');
+      assert.match(collected.out, /CHOSEN CARD:/, 'and it is collected as the card it is');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(e1) a missing comp without inspiration settles into a complete text-only card', async () => {
+  it('(e1) a comp that never arrives gives way to its inspiration, said under it, or to no picture', async () => {
     const cwd = makeWorkspace();
     const key = 'missing-comp';
     const board = makeFakeImage(cwd, 'board fallback', 'board-fallback.png');
+    const dir = path.join(cwd, '.impeccable', 'mocks', 'decision');
     const payload = {
       title: 'Choose the visual world',
       options: [
         {
           id: 'assigned', label: 'Shotengai Chalkboard', kicker: 'THE ROLL',
           thesis: 'A hand-lettered neighborhood noticeboard.',
-          body: 'Program notes explain how the board changes through the day.',
-          palette: ['#18251d', '#f2e8cb'], materials: ['chalk', 'painted timber'],
-          viewport: 'The daily program fills a ruled community board.',
-          case: 'The audience already reads this visual language.',
-          risk: 'Can become nostalgic if the type loses discipline.',
-          comp: path.join(cwd, '.impeccable', 'mocks', 'decision', 'missing.webp'),
+          comp: path.join(dir, 'missing.webp'),
         },
-        {
-          id: 'kept-only', label: 'Kept Line Only',
-          kept: 'Keep the hand-painted timetable as the organizing device.',
-          comp: path.join(cwd, '.impeccable', 'mocks', 'decision', 'kept-missing.webp'),
-        },
-        {
-          id: 'body-only', label: 'Body Line Only',
-          thesis: 'A compact neighborhood notice.',
-          body: 'Body copy must remain present exactly once.',
-          comp: path.join(cwd, '.impeccable', 'mocks', 'decision', 'body-missing.webp'),
-        },
-        {
-          id: 'plain-body', label: 'Plain Body',
-          body: 'Plain body follows the promoted facts.',
-          viewport: 'A compact neighborhood notice fills the first viewport.',
-          comp: path.join(cwd, '.impeccable', 'mocks', 'decision', 'plain-body-missing.webp'),
-        },
-        {
-          id: 'board-only', label: 'Board Fallback',
-          board,
-          comp: path.join(cwd, '.impeccable', 'mocks', 'decision', 'board-missing.webp'),
-        },
+        { id: 'board-only', label: 'Board Fallback', board, comp: path.join(dir, 'board-missing.webp') },
       ],
       reroll: true,
       steer: true,
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       await context.addInitScript(() => {
         const realNow = Date.now.bind(Date);
         let offset = 0;
@@ -454,106 +525,87 @@ describe('new-work-e2e: serve-question decision page', () => {
       // Missing comps intentionally keep polling; load need not settle while
       // these requests are in flight. Assert the rendered UI instead.
       await page.goto(url, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.card[data-id="assigned"] .media.comp-pending');
+      await page.waitForSelector('.card[data-id="assigned"] > .pic.comp.pending');
+      assert.equal(await text(page, '.card[data-id="assigned"] .pic .wait'), 'Drawing…');
+      assert.ok(!(await page.locator('.card[data-id="assigned"] .larger').isVisible()), 'nothing to enlarge until it is drawn');
+      const motion = await page.$eval('.card[data-id="assigned"] > .pic', (el) => {
+        const fade = getComputedStyle(el, '::after');
+        return { name: fade.animationName, background: getComputedStyle(el).backgroundImage };
+      });
+      assert.deepEqual(motion, { name: 'drawing', background: 'none' }, 'the wait is a soft fade, never a travelling sheen');
 
       await page.evaluate(() => window.__advanceDecisionClock(241000));
-      await page.waitForFunction(() => ['assigned', 'kept-only', 'body-only', 'plain-body'].every((id) =>
-        !document.querySelector(`.card[data-id="${id}"] .media`)), null, { timeout: 6000 });
-      await page.waitForSelector('.card[data-id="board-only"] .media.stand-in');
+      await page.waitForFunction(() => !document.querySelector('.card[data-id="assigned"] > .pic'), null, { timeout: 6000 });
+      await page.waitForSelector('.card[data-id="board-only"] > .pic.stand-in');
+      assert.equal(await text(page, '.card[data-id="assigned"] p.thesis'), 'A hand-lettered neighborhood noticeboard.', 'the card stands on its words');
+      assert.ok(await page.locator('.card[data-id="assigned"] button.choose').isEnabled());
+      assert.equal(await text(page, '.card[data-id="board-only"] > .pic + .cap'), 'Inspiration, not your page');
+      assert.match(await page.getAttribute('.card[data-id="board-only"] img.comp', 'src'), /^\/img\/\d+$/, 'the stand-in is the board');
 
-      const faceClass = await page.getAttribute('.card[data-id="assigned"] .face.front', 'class');
-      const back = await page.$('.card[data-id="assigned"] .face.back');
-      const frontRead = await page.$eval('.card[data-id="assigned"] .face.front', (el) => el.textContent);
-      const keptOnlyRead = await page.$eval('.card[data-id="kept-only"] .face.front', (el) => el.textContent);
-      const bodyOnlyRead = await page.$eval('.card[data-id="body-only"] .face.front', (el) => el.textContent);
-      const plainBodyOrder = await page.$$eval('.card[data-id="plain-body"] .body > .fact, .card[data-id="plain-body"] .body > .detail',
-        (els) => els.map((el) => el.className));
-      const boardFallbackLabel = await page.$eval('.card[data-id="board-only"] .stand-in-label', (el) => el.textContent);
-      await context.close();
-
-      assert.match(faceClass, /text-only/, 'the settled card uses the text-only layout');
-      assert.equal(back, null, 'the settled card has no unreachable back face');
-      assert.match(frontRead, /First viewport/, 'the full first-viewport fact moves to the front');
-      assert.match(frontRead, /The case/, 'the full case moves to the front');
-      assert.match(frontRead, /Risk/, 'the risk remains readable after the media collapses');
-      assert.match(frontRead, /Program notes explain/, 'thesis-linked body prose moves off the removed back face');
-      assert.match(keptOnlyRead, /Keep the hand-painted timetable/, 'kept-only content survives without a back face');
-      assert.equal(bodyOnlyRead.match(/Body copy must remain present exactly once\./g)?.length, 1,
-        'body prose already on a no-back front is not duplicated');
-      assert.deepEqual(plainBodyOrder, ['fact', 'detail'],
-        'thesis-less body prose follows the facts promoted from the missing comp');
-      assert.equal(boardFallbackLabel, 'inspiration · comp pending', 'board-only art remains as the labeled fallback');
+      // The real comp still swaps in whenever it lands, and the caption goes.
+      mkdirSync(dir, { recursive: true });
+      makeFakeImage(dir, 'board comp at last', 'board-missing.webp');
+      await page.waitForSelector('.card[data-id="board-only"] > .pic.comp:not(.stand-in):not(.pending)', { timeout: 15000 });
+      assert.equal(await page.locator('.card[data-id="board-only"] .cap').count(), 0);
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(e2) verdicts route the deck: declined cards demote, reorder to the end, and stay adoptable', async () => {
+  it('(e2) a comp arrives into its placeholder, shows whole, and stands alone after the pick', async () => {
     const cwd = makeWorkspace();
-    const key = 'verdicts';
-    const hero = makeFakeImage(cwd, 'declined hero', 'declined-hero.png');
-    const winnerHero = makeFakeImage(cwd, 'winner hero', 'winner-hero.png');
+    const key = 'comp';
+    const dir = path.join(cwd, '.impeccable', 'mocks', 'decision');
     const payload = {
       title: 'Choose the visual world',
       options: [
-        {
-          id: 'assigned', label: 'The Seedsman Catalog', kicker: 'THE ROLL', hero: winnerHero,
-          raised: [{ from: 'challenger-deepsea', raise: 'The catalog now owns its whole viewport.' }],
-        },
-        // Declined dealt before a competitive card on purpose: the page owns
-        // the reorder, so payload order cannot promote a demoted world.
-        {
-          id: 'challenger-deepsea', label: 'Deep Sea Survey', verdict: 'declined',
-          case: 'Fuses poorly: buyers do not identify with abyssal instrumentation.',
-          kept: 'Total environmental commitment.', hero,
-          // A stray comp on a declined card must not re-promote it to a
-          // full media face; the renderer ignores it outright. Declared with
-          // the legacy `sketch` key, which doubles as alias coverage.
-          sketch: '.impeccable/sketches/challenger-deepsea.webp',
-        },
-        { id: 'challenger-waxprint', label: 'Wax Print Market', verdict: 'competitive', hero: winnerHero },
+        { id: 'assigned', label: 'The Ledger Spine', thesis: 'An alphabetical spine.', comp: '.impeccable/mocks/decision/assigned.svg', html: '.impeccable/mocks/decision/assigned.html' },
+        { id: 'alt', label: 'The Switchboard', comp: '.impeccable/mocks/decision/alt.png' },
       ],
-      reroll: true, steer: true,
-      canon: true,
-      canonCard: { label: 'The category standard', thesis: 'What the category ships.' },
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
-      await page.goto(url, { waitUntil: 'load' });
-      await page.waitForSelector('button.choose');
-      const order = await page.$$eval('.card', (cards) => cards.map((c) => c.dataset.id));
-      const declinedCard = await page.$('.card.declined[data-id="challenger-deepsea"]');
-      const declinedMedia = await page.$('.card[data-id="challenger-deepsea"] .media');
-      const declinedThumb = await page.$('.card[data-id="challenger-deepsea"] .inspo');
-      const declinedFront = await page.$eval('.card[data-id="challenger-deepsea"] .face.front', (el) => el.textContent);
-      const declinedButton = await page.$eval('.card[data-id="challenger-deepsea"] .face.front button.choose', (el) => el.textContent);
-      const competitiveMedia = await page.$('.card[data-id="challenger-waxprint"] .media');
-      const raise = await page.$eval('.card[data-id="assigned"] .raise', (el) => el.textContent);
-      // A demoted card is still a real choice: adopting it must answer.
-      await page.click('.card[data-id="challenger-deepsea"] .face.front button.choose');
-      const collected = await waitLoop(cwd, key);
-      await context.close();
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      const pic = '.card[data-id="assigned"] > .pic';
+      await page.waitForSelector(`${pic}.comp.pending`);
+      assert.equal(await page.locator('.pic.html').count(), 0, 'a comp wins over the sketch');
+      mkdirSync(dir, { recursive: true });
+      assert.equal(spawnSyncGen('ledger spine comp', path.join(dir, 'assigned.svg'), '600x900').status, 0);
+      await page.waitForSelector(`${pic}:not(.pending) img.comp:not([hidden])`, { timeout: 15000 });
+      const shape = await page.$eval(`${pic} img.comp`, (img) => {
+        const box = img.parentElement.getBoundingClientRect();
+        return { natural: img.naturalWidth / img.naturalHeight, drawn: box.width / box.height, portrait: img.parentElement.classList.contains('portrait') };
+      });
+      assert.ok(Math.abs(shape.natural - shape.drawn) < 0.01, `the picture takes the comp's own shape (${shape.natural} vs ${shape.drawn})`);
+      assert.ok(shape.portrait, 'a tall comp stays narrow rather than towering');
+      assert.ok(await page.$('.card[data-id="alt"] > .pic.pending'), 'the other option keeps waiting');
+      // Larger steps only through what is drawn.
+      await page.click(`${pic}`);
+      await page.waitForSelector('#big[open]');
+      assert.equal(await text(page, '#bigname'), 'The Ledger Spine');
+      assert.ok(!(await page.locator('#bignext').isVisible()), 'one picture drawn, nothing to step to');
+      assert.match(await page.getAttribute('#stage .bigitem.on img', 'src'), /\/img\/\d+\?t=\d+$/);
+      await page.click('#bigbuild');
+      await page.waitForSelector('body.picked');
+      assert.equal(await text(page, 'h1'), 'The Ledger Spine it is.');
+      assert.ok(!(await page.locator('#big').isVisible()));
+      assert.ok(await page.locator(`${pic} img.comp`).isVisible(), 'its picture stays');
+      const collected = await waitLoop(cwd, key, { poll: 10 });
       assert.equal(collected.code, 0, collected.out);
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
-      assert.deepEqual(order, ['assigned', 'challenger-waxprint', 'canon', 'challenger-deepsea'], 'contenders, then the canon, then declined dead last');
-      assert.ok(declinedCard, 'declined verdict adds the .declined card class');
-      assert.equal(declinedMedia, null, 'declined catalog art never renders full-bleed');
-      assert.ok(declinedThumb, 'declined catalog art rides as a labeled thumb');
-      assert.match(declinedFront, /Kept/, 'the declined front carries its kept line');
-      assert.equal(declinedButton, 'Adopt anyway', 'the declined action is adopt, not build');
-      assert.ok(competitiveMedia, 'a competitive challenger keeps its full media face');
-      assert.match(raise, /From Deep Sea Survey/, 'the assigned card names its donor');
-      assert.equal(answer.optionId, 'challenger-deepsea', 'adopting a declined card answers with its id');
+      assert.equal(answerOf(collected.out).comp, '.impeccable/mocks/decision/assigned.svg');
+      assert.match(collected.out, /CHOSEN COMP:/);
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(e3) register steers ride the re-roll: the bolder button answers with its register', async () => {
+  it('(e3) words in the row go out as three more; the register buttons are gone and the server still takes a register', async () => {
     const cwd = makeWorkspace();
     const key = 'registers';
     const payload = {
@@ -563,28 +615,43 @@ describe('new-work-e2e: serve-question decision page', () => {
       steer: true,
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
-      await page.waitForSelector('#reroll-bolder');
-      assert.ok(await page.$('#reroll-safer'), 'the safer steer renders');
-      assert.ok(await page.$('#reroll'), 'the plain re-roll stays between the registers');
-      await page.click('#reroll-bolder');
-      const collected = await waitLoop(cwd, key);
-      await context.close();
-      assert.equal(collected.code, 0, collected.out);
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
-      assert.equal(answer.optionId, 'reroll');
-      assert.equal(answer.register, 'bolder', 'the answer names the requested register');
-      assert.match(collected.out, /REGISTER: .*bolder/, 'the register directive tells the agent to re-run the seed');
+      assert.equal(await page.locator('#reroll-safer, #reroll-bolder').count(), 0, 'calmer and bolder are words in the box now');
+      assert.equal(await text(page, '#reroll'), 'Show me three more');
+      assert.equal(await page.getAttribute('#steer', 'placeholder'), 'Or describe three different ones, like “calmer” or “bolder”');
+      // Send with nothing typed asks for nothing.
+      await page.click('#ask .send');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'steer');
+      await page.fill('#steer', 'bolder');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.card.skeleton');
+      assert.equal(await text(page, 'h1'), 'Drawing three more…');
+      assert.equal(await text(page, '#sub'), 'You said: “bolder”');
+      assert.equal(await text(page, '.card.skeleton .pic'), 'Drawing…');
+      const first = await waitLoop(cwd, key);
+      assert.equal(first.code, 0, first.out);
+      assert.deepEqual(answerOf(first.out), { optionId: 'reroll', steer: 'bolder' });
+      // An older page, or an agent's own client, may still name a register.
+      const nextPayloadPath = path.join(cwd, 'next.json');
+      writeFileSync(nextPayloadPath, JSON.stringify(payload));
+      assert.equal((await run(['--update', '--key', key, '--payload', nextPayloadPath], cwd)).code, 0);
+      await page.waitForSelector('button.choose');
+      await page.evaluate(() => fetch('/answer' + keyQ, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ optionId: 'reroll', steer: '', register: 'bolder' }) }));
+      const second = await waitLoop(cwd, key);
+      assert.equal(second.code, 0, second.out);
+      assert.equal(answerOf(second.out).register, 'bolder', 'the answer names the requested register');
+      assert.match(second.out, /REGISTER: .*bolder/, 'the register directive tells the agent to re-run the seed');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(e4) followup keeps the table open: direction pick, then the execution-contract round', async () => {
+  it('(e4) followup keeps the page open: direction pick, then the execution-contract round', async () => {
     const cwd = makeWorkspace();
     const key = 'followup';
     const directionRound = {
@@ -602,25 +669,27 @@ describe('new-work-e2e: serve-question decision page', () => {
       ],
     };
     const { url } = await startDaemon(cwd, directionRound, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
       await page.waitForSelector('button.choose');
-      await page.click('.card[data-id="assigned"] .face.front button.choose');
+      await page.click('.card[data-id="assigned"] button.choose');
 
       // First answer: the direction. Not terminal, and it says so.
       const first = await waitLoop(cwd, key);
       assert.equal(first.code, 0, first.out);
-      const firstAnswer = JSON.parse(first.out.match(/ANSWER: (\{.*\})/)[1]);
+      const firstAnswer = answerOf(first.out);
       assert.equal(firstAnswer.optionId, 'assigned');
-      assert.equal(firstAnswer.followup, true, 'the answer marks the table as still open');
+      assert.equal(firstAnswer.followup, true, 'the answer marks the page as still open');
       assert.match(first.out, /FOLLOWUP OPEN:/, 'the directive tells the agent to send the next round');
       assert.ok(existsSync(path.join(cwd, '.impeccable', 'questions', `${key}.state.json`)),
         'server state file survives a followup pick');
 
-      // The page swapped to the loading hand instead of goodbye.
+      // The page waits for the next round instead of saying goodbye.
       await page.waitForSelector('.card.skeleton');
+      assert.equal(await text(page, 'h1'), 'The Seedsman Catalog it is.');
+      assert.equal(await text(page, '#sub'), 'The next choice is on its way.');
 
       // Deliver the execution-contract round; the page reloads into it.
       const nextPayloadPath = path.join(cwd, 'build-path.json');
@@ -628,24 +697,24 @@ describe('new-work-e2e: serve-question decision page', () => {
       const updated = await run(['--update', '--key', key, '--payload', nextPayloadPath], cwd);
       assert.equal(updated.code, 0, updated.out);
       await page.waitForSelector('.card[data-id="code-led"]');
-      await page.click('.card[data-id="code-led"] .face.front button.choose');
+      await page.click('.card[data-id="code-led"] button.choose');
 
-      // Second answer: terminal, table cleaned up.
+      // Second answer: terminal, state cleaned up.
       const second = await waitLoop(cwd, key);
-      await context.close();
       assert.equal(second.code, 0, second.out);
-      const secondAnswer = JSON.parse(second.out.match(/ANSWER: (\{.*\})/)[1]);
+      const secondAnswer = answerOf(second.out);
       assert.equal(secondAnswer.optionId, 'code-led');
       assert.equal(secondAnswer.followup, undefined, 'the build-path round is terminal');
       assert.ok(!existsSync(path.join(cwd, '.impeccable', 'questions', `${key}.state.json`)),
         'the terminal pick removes the server state file');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(h) the build-path toggle: a code-to-comp flip shimmers the slots, surfaces through --wait, and rides the answer', async () => {
+  it('(h) the build-path switch is not drawn; the server still takes a flip, surfaces it through --wait, and carries it on the answer', async () => {
     const cwd = makeWorkspace();
     const key = 'bptoggle';
     const payload = {
@@ -661,47 +730,41 @@ describe('new-work-e2e: serve-question decision page', () => {
       ],
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
-      assert.equal(await page.$('.media.comp-pending'), null, 'code-led serves no shimmer');
-      assert.ok(await page.$('.media.wire'), 'code-led serves the wireframe');
-      await page.click('.bp-opt[data-bp="comp"]');
-      await page.waitForSelector('#bp-confirm:not([hidden])');
-      assert.equal(await page.$('.media.comp-pending'), null, 'nothing renders before the flip is confirmed');
-      await page.click('#bp-confirm [data-confirm]');
-      await page.waitForSelector('.media.comp-pending');
+      assert.equal(await page.locator('#build-path, .bp-opt, #bp-confirm').count(), 0, 'nobody choosing a look can answer picture-first or code-first');
+      assert.equal(await page.$('.pic.comp'), null, 'a code-led round never waits on its reserve comp');
+      assert.ok(await page.$('.pic.wire'), 'it draws the layout');
+      assert.equal(await page.locator('#steer').count(), 0, 'words with no three-more to carry them are not asked for');
+      await page.evaluate(() => fetch('/build-path' + keyQ, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: 'comp' }) }));
       const flipped = await waitLoop(cwd, key, { poll: 10 });
       assert.equal(flipped.code, 0, flipped.out);
       assert.match(flipped.out, /BUILD PATH FLIPPED: comp/, 'the flip surfaces through --wait');
       assert.doesNotMatch(flipped.out, /ANSWER:/, 'a flip is not an answer');
-      // The agent generates the comp; the shimmer swaps for it.
-      mkdirSync(path.join(cwd, '.impeccable', 'mocks', 'decision'), { recursive: true });
-      makeFakeImage(path.join(cwd, '.impeccable', 'mocks', 'decision'), 'ledger spine comp', 'assigned.webp');
-      await page.waitForSelector('.card[data-id="assigned"] .media img.comp:not([hidden])', { timeout: 15000 });
-      await page.click('.card[data-id="assigned"] .face.front button.choose');
+      await page.click('.card[data-id="assigned"] button.choose');
       const collected = await waitLoop(cwd, key, { poll: 10 });
-      await context.close();
       assert.equal(collected.code, 0, collected.out);
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
+      const answer = answerOf(collected.out);
       assert.equal(answer.buildPath, 'comp', 'the answer carries the flipped path');
       assert.equal(answer.buildPathFlipped, true, 'the answer marks the flip');
       assert.match(collected.out, /BUILD PATH: comp \(flipped/, 'the directive states session-only scope');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  // HTML sketches: the code-led card face. The agent writes one first-viewport
+  // HTML sketches: the code-led picture. The agent writes one first-viewport
   // file per card after serving; the page draws it as a skeleton, shows only
-  // files written for this hand, opens the file as written on expand, and the
-  // picked sketch rides the answer as the composition to build.
+  // files written for this round, shows the file as written in the large
+  // view, and the picked sketch rides the answer as the composition to build.
   const sketchHtml = (headline, copy) => `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;height:900px;overflow:hidden;font-family:system-ui;background:#10161c;color:#edf1f4}h1{font-size:56px;margin:40px}p{font-size:15px;margin:0 40px}</style></head><body><h1>${headline}</h1><p>${copy}</p></body></html>`;
   const decisionDir = (cwd) => { const d = path.join(cwd, '.impeccable', 'mocks', 'decision'); mkdirSync(d, { recursive: true }); return d; };
 
-  it('(s1) sketches land as skeletons, a stale one waits for its rewrite, expand opens the raw file, and the pick carries it', async () => {
+  it('(s1) sketches land as skeletons, a stale one waits for its rewrite, Larger shows the file as written, and the pick carries it', async () => {
     const cwd = makeWorkspace();
     const key = 'sketches';
     const dir = decisionDir(cwd);
@@ -716,181 +779,150 @@ describe('new-work-e2e: serve-question decision page', () => {
       ],
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
-      assert.equal(await page.$$eval('.media.html', (els) => els.length), 2, 'both cards carry a sketch slot');
-      assert.equal(await page.$('.media.wire'), null, 'a sketch replaces the wireframe');
-      assert.ok(await page.$('.card[data-id="phone"] .media.html.portrait'), 'a phone frame turns the slot portrait');
+      assert.equal(await page.$$eval('.pic.html', (els) => els.length), 2, 'both cards carry a sketch');
+      assert.ok(await page.$('.card[data-id="phone"] > .pic.html.portrait'), 'a phone frame turns the picture portrait');
       const waiting = await run(['--wait', '--key', key, '--poll', '1'], cwd);
       assert.equal(waiting.code, 3, waiting.out);
       assert.match(waiting.out, /SKETCH STALE: [^\n]*assigned\.html/, 'the stale sketch is named');
-      assert.ok(await page.$('.card[data-id="assigned"] .media.html-pending'), 'the stale sketch is not shown');
+      assert.ok(await page.$('.card[data-id="assigned"] > .pic.html.pending'), 'the stale sketch is not shown');
+      assert.equal(await text(page, '.card[data-id="assigned"] .pic .wait'), 'Drawing…');
       writeFileSync(path.join(dir, 'assigned.html'), sketchHtml('Fleet overview', 'Body copy that becomes a bar.'));
       writeFileSync(path.join(dir, 'phone.html'), sketchHtml('Ledger', 'Phone copy.'));
-      await page.waitForFunction(() => document.querySelectorAll('.media.html-pending').length === 0, null, { timeout: 20000 });
+      await page.waitForFunction(() => document.querySelectorAll('.pic.html.pending').length === 0, null, { timeout: 20000 });
       const frame = page.frames().find((f) => f.url().endsWith('/sketch/0'));
       assert.ok(frame, 'the sketch loads in its frame');
       const drawn = await frame.evaluate(() => ({ text: document.body.innerText, bars: document.querySelectorAll('span[style*="border-radius"]').length }));
       assert.match(drawn.text, /Fleet overview/, 'display type stays type');
       assert.doesNotMatch(drawn.text, /Body copy/, 'small copy becomes bars');
       assert.ok(drawn.bars > 0, 'the skeleton pass drew bars');
+      // The frame is the whole first screen, scaled to the card.
+      const fit = await page.$eval('.card[data-id="assigned"] > .pic', (pic) => {
+        const f = pic.querySelector('iframe').getBoundingClientRect();
+        const p = pic.getBoundingClientRect();
+        return [Math.round(f.width - p.width), Math.round(f.height - p.height)];
+      });
+      assert.deepEqual(fit, [0, 0], 'the scaled frame fills its picture exactly');
       const raw = await context.request.get(new URL('/sketch/0?raw=1', url).href);
       assert.match(await raw.text(), /Body copy that becomes a bar/, 'raw serves the file as written');
       assert.match(raw.headers()['content-security-policy'], /script-src 'none'/, 'raw runs no script');
-      const popup = context.waitForEvent('page');
-      await page.click('.card[data-id="assigned"] .media.html');
-      assert.match((await popup).url(), /\/sketch\/0\?raw=1$/, 'a click on the sketch opens it as written');
-      await page.click('.card[data-id="assigned"] .face.front button.choose');
+      await page.click('.card[data-id="assigned"] > .pic');
+      await page.waitForSelector('#big[open]');
+      assert.match(await page.getAttribute('#stage .bigitem.on iframe', 'src'), /^\/sketch\/0\?raw=1$/, 'the large view loads the file as written');
+      assert.equal(await page.getAttribute('#stage .bigitem.on iframe', 'sandbox'), '', 'and runs nothing of it');
+      await page.click('#bigclose');
+      await page.click('.card[data-id="assigned"] button.choose');
       const collected = await waitLoop(cwd, key, { poll: 10 });
-      await context.close();
       assert.equal(collected.code, 0, collected.out);
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
+      const answer = answerOf(collected.out);
       assert.equal(answer.html, '.impeccable/mocks/decision/assigned.html', 'the answer carries the picked sketch');
       assert.match(collected.out, /CHOSEN SKETCH:/, 'the sketch is named as the composition to build');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(s2) a flip to comp hides the sketch and leaves it out of the answer', async () => {
+  it('(s2) Larger shows each drawn picture whole with its bar under it; Previous, Next, arrows and Esc work; a phone has no large view', async () => {
     const cwd = makeWorkspace();
-    const key = 'sketchflip';
+    const key = 'larger';
     const dir = decisionDir(cwd);
     const payload = {
-      title: 'Choose the structure',
-      buildPath: { value: 'code', toggle: true },
-      options: [{ id: 'assigned', label: 'Night timetable', kicker: 'THE ROLL', html: '.impeccable/mocks/decision/assigned.html', comp: '.impeccable/mocks/decision/assigned.webp' }],
-    };
-    const { url } = await startDaemon(cwd, payload, key);
-    try {
-      writeFileSync(path.join(dir, 'assigned.html'), sketchHtml('Fleet overview', 'Body copy.'));
-      const context = await browser.newContext();
-      const page = await context.newPage();
-      await page.goto(url, { waitUntil: 'load' });
-      await page.waitForSelector('.media.html:not(.html-pending)', { timeout: 20000 });
-      await page.click('.bp-opt[data-bp="comp"]');
-      await page.waitForSelector('#bp-confirm:not([hidden])');
-      await page.click('#bp-confirm [data-confirm]');
-      await page.waitForSelector('.media.comp-pending');
-      assert.ok(await page.$('.media.html[hidden]'), 'the flip hides the sketch slot');
-      const flipped = await waitLoop(cwd, key, { poll: 10 });
-      assert.match(flipped.out, /BUILD PATH FLIPPED: comp/);
-      makeFakeImage(dir, 'timetable comp', 'assigned.webp');
-      await page.waitForSelector('.card[data-id="assigned"] .media img.comp:not([hidden])', { timeout: 15000 });
-      // Back to code with the comp landed: the sketch is the face again and
-      // the comp leaves the card, so screen and answer agree.
-      await page.click('.bp-opt[data-bp="code"]');
-      await page.waitForSelector('.card[data-id="assigned"] .media.html:not([hidden])');
-      assert.equal(await page.$('.card[data-id="assigned"] .media img.comp'), null, 'the landed comp leaves the face');
-      // And to comp again: the landed comp is back and the sketch hides.
-      await page.click('.bp-opt[data-bp="comp"]');
-      await page.waitForSelector('#bp-confirm:not([hidden])');
-      await page.click('#bp-confirm [data-confirm]');
-      await page.waitForSelector('.card[data-id="assigned"] .media img.comp:not([hidden])', { timeout: 15000 });
-      assert.ok(await page.$('.media.html[hidden]'), 'comp hides the sketch again');
-      await page.click('.card[data-id="assigned"] .face.front button.choose');
-      const collected = await waitLoop(cwd, key, { poll: 10 });
-      await context.close();
-      const answer = JSON.parse(collected.out.match(/ANSWER: (\{.*\})/)[1]);
-      assert.equal(answer.html, undefined, 'a sketch the comp replaced is not the pick');
-      assert.doesNotMatch(collected.out, /CHOSEN SKETCH:/);
-      assert.match(collected.out, /CHOSEN COMP:/);
-    } finally {
-      await stopDaemon(cwd, key);
-      rmSync(cwd, { recursive: true, force: true });
-    }
-  });
-
-  // The flip used to be tested only on a wireframe card, where the schematic
-  // is hidden and a fresh slot inserted. A card carrying catalog art instead
-  // took the other branch: the inspiration stayed the face and the comp slot
-  // was inserted below it, so the card showed two stacked images. Comp-first
-  // demotes the inspiration to the corner, and a flip has to reach the same
-  // shape a comp-first render would have served.
-  it('(f2) flipping to comp demotes an inspiration face to the corner instead of stacking a second slot', async () => {
-    const cwd = makeWorkspace();
-    const key = 'flipinspo';
-    const hero = makeFakeImage(cwd, 'catalog inspiration', 'inspo.png');
-    const payload = {
-      title: 'Choose the visual world',
-      buildPath: { value: 'code', toggle: true },
+      title: 'Pick a look for Cutting Board',
       options: [
-        {
-          id: 'assigned', label: 'The Ledger Spine', kicker: 'THE ROLL', hero,
-          comp: '.impeccable/mocks/decision/assigned.webp',
-          viewport: 'A ruled masthead over a dense grid.', risk: 'Reads editorial.',
-        },
+        { id: 'tin', label: 'Tin label', thesis: 'Like the label on a tin of good sardines.', wireframe: wireframe('label') },
+        { id: 'zine', label: 'Photocopied zine', thesis: 'Like a homemade zine.', html: '.impeccable/mocks/decision/zine.html' },
+        { id: 'words', label: 'Words only', thesis: 'No picture for this one.' },
+        { id: 'usual', label: 'The usual', thesis: 'What most magazine shops look like.', wireframe: wireframe('grid') },
       ],
+      reroll: true, steer: true,
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
+      writeFileSync(path.join(dir, 'zine.html'), sketchHtml('Zine', 'Copy.'));
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
+      await page.waitForSelector('.pic.html:not(.pending)', { timeout: 20000 });
+      // Three across; the fourth wraps under the first; names share a line
+      // whether or not a card has a picture.
+      const at = await page.$$eval('.card', (cards) => cards.map((c) => { const r = c.querySelector('h2').getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; }));
+      assert.ok(at[0][1] === at[1][1] && at[1][1] === at[2][1], `the first three names share a line: ${JSON.stringify(at)}`);
+      assert.ok(at[0][0] < at[1][0] && at[1][0] < at[2][0]);
+      assert.ok(at[3][0] === at[0][0] && at[3][1] > at[0][1], 'the fourth wraps under the first');
+      assert.equal(await page.locator('.card[data-id="words"] .larger').count(), 0, 'no picture, no Larger');
+      const before = await layout(page);
 
-      const front = '.card[data-id="assigned"] .face.front';
-      // Code-led: the catalog art is the face, labeled so it never reads as a promise.
-      assert.equal(await page.$$eval(`${front} .media`, (els) => els.length), 1, 'one media slot before the flip');
-      assert.ok(await page.$(`${front} .media .media-label`), 'the inspiration face is labeled');
-      assert.equal(await page.$(`${front} .pip`), null, 'no corner inspiration while code-led');
+      await page.click('.card[data-id="tin"] .larger');
+      await page.waitForSelector('#big[open]');
+      const name = () => text(page, '#bigname');
+      assert.equal(await name(), 'Tin label');
+      assert.deepEqual(await page.$$eval('#bigbar button', (bs) => bs.map((b) => b.textContent.trim())), ['Previous', 'Next', 'Change it', 'Build this one', 'Close']);
+      // Whole, as large as the window allows, with the bar under it.
+      const fits = () => page.evaluate(() => {
+        const item = document.querySelector('#stage .bigitem.on').getBoundingClientRect();
+        const bar = document.getElementById('bigbar').getBoundingClientRect();
+        return { inside: item.left >= 0 && item.top >= 0 && item.right <= innerWidth, under: bar.top >= item.bottom, onScreen: bar.bottom <= innerHeight, shape: item.width / item.height, tall: item.height };
+      });
+      const tin = await fits();
+      assert.ok(tin.inside && tin.under && tin.onScreen, JSON.stringify(tin));
+      assert.ok(Math.abs(tin.shape - 1.6) < 0.01 && tin.tall > 600, `the layout keeps its shape and uses the window: ${JSON.stringify(tin)}`);
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await name(), 'Photocopied zine');
+      const zine = await fits();
+      assert.ok(zine.inside && zine.under && Math.abs(zine.shape - 1.6) < 0.01, JSON.stringify(zine));
+      await page.click('#bignext');
+      assert.equal(await name(), 'The usual', 'an option with no picture is stepped over');
+      await page.click('#bignext');
+      assert.equal(await name(), 'Tin label', 'Next comes round to the first');
+      await page.click('#bigprev');
+      assert.equal(await name(), 'The usual');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await name(), 'Photocopied zine');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#big:not([open])', { state: 'attached' });
+      // The dialog's close event lands a task after it shuts.
+      const handedBackTo = (id) => page.waitForFunction((want) => document.activeElement.matches('.larger') && document.activeElement.closest('.card').dataset.id === want, id, { timeout: 5000 });
+      await handedBackTo('zine'); // Esc hands the keyboard back to the option that was showing
+      assert.deepEqual(await layout(page), before, 'the large view moved nothing');
 
-      await page.click('.bp-opt[data-bp="comp"]');
-      await page.waitForSelector('#bp-confirm:not([hidden])');
-      await page.click('#bp-confirm [data-confirm]');
-      await page.waitForSelector(`${front} .media.comp-pending`);
+      // Change it from the large view lands in that card's text box.
+      await page.click('.card[data-id="usual"] > .pic');
+      await page.waitForSelector('#big[open]');
+      assert.equal(await name(), 'The usual', 'a click on the picture opens it large');
+      await page.click('#bigchange');
+      await page.waitForSelector('#big:not([open])', { state: 'attached' });
+      assert.equal(await focused(page), 'usual field what');
+      await page.click('.card[data-id="usual"] .back');
+      await page.click('.card[data-id="usual"] .larger');
+      await page.click('#bigclose');
+      await handedBackTo('usual'); // Close does what Esc does
 
-      // The whole point: one slot, not two.
-      assert.equal(await page.$$eval(`${front} .media`, (els) => els.length), 1,
-        'the flip converts the inspiration slot rather than stacking a second one');
-      assert.ok(await page.$(`${front} .media.comp-pending .pip img`), 'the inspiration moved into the corner');
-      assert.equal(await page.$(`${front} .media > .media-label`), null, 'it is no longer presented as the face');
-      assert.ok(await page.$(`${front} .media .chip.expand`), 'the converted slot keeps its expand affordance');
-
-      const flipped = await waitLoop(cwd, key, { poll: 10 });
-      assert.match(flipped.out, /BUILD PATH FLIPPED: comp/);
-
-      // A comp that streams in must be openable. The zoom handlers used to be
-      // bound once at deal time, so anything built by the flip was inert.
-      mkdirSync(path.join(cwd, '.impeccable', 'mocks', 'decision'), { recursive: true });
-      makeFakeImage(path.join(cwd, '.impeccable', 'mocks', 'decision'), 'ledger spine comp', 'assigned.webp');
-      await page.waitForSelector(`${front} .media img.comp:not([hidden])`, { timeout: 15000 });
-      await page.click(`${front} .media .chip.expand`);
-      await page.waitForSelector('#lightbox:not([hidden])');
-      const compSrc = await page.$eval('#lightbox img', (img) => img.getAttribute('src'));
-      assert.ok(compSrc, 'the streamed-in comp opens full screen');
-      await page.click('#lightbox');
-      await page.waitForSelector('#lightbox', { state: 'hidden' });
-
-      // The corner inspiration opens the catalog art, not the comp behind it.
-      // Both zoom targets are delegated to document, where stopPropagation
-      // cannot stop a sibling listener, so split handlers let the media one
-      // overwrite the lightbox the pip had just filled.
-      const cornerSrc = await page.$eval(`${front} .media .pip img`, (img) => img.getAttribute('src'));
-      await page.click(`${front} .media .pip`);
-      await page.waitForSelector('#lightbox:not([hidden])');
-      const pipSrc = await page.$eval('#lightbox img', (img) => img.getAttribute('src'));
-      assert.notEqual(pipSrc, compSrc, 'the corner opens the inspiration, not the comp');
-      assert.equal(pipSrc, cornerSrc, 'and it is exactly the art in the corner');
-      await page.click('#lightbox');
-      await page.waitForSelector('#lightbox', { state: 'hidden' });
-
-      // Flipping back keeps a comp that already landed, by design, and must
-      // still leave exactly one slot. exitComp is synchronous, so there is
-      // nothing to wait for.
-      await page.click('.bp-opt[data-bp="code"]');
-      assert.equal(await page.$$eval(`${front} .media`, (els) => els.length), 1, 'still one slot after flipping back');
-      assert.ok(await page.$(`${front} .media img.comp:not([hidden])`), 'the landed comp survives the flip back');
-      await context.close();
+      // A phone: one column, the picture already fills the width.
+      await page.setViewportSize(PHONE);
+      await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+      const column = await page.$$eval('.card', (cards) => cards.map((c) => Math.round(c.getBoundingClientRect().x)));
+      assert.equal(new Set(column).size, 1, 'one column');
+      assert.equal(await page.locator('.larger:visible').count(), 0, 'no Larger on a phone');
+      await page.click('.card[data-id="tin"] > .pic');
+      assert.ok(!(await page.locator('#big').isVisible()), 'a tap on a picture opens nothing');
+      const wide = await page.$eval('.card[data-id="tin"] > .pic', (el) => el.getBoundingClientRect().width / innerWidth);
+      assert.ok(wide > 0.9, 'the picture fills the width');
+      const phoneBefore = await layout(page);
+      await page.click('.card[data-id="tin"] .change');
+      assert.deepEqual(await layout(page), phoneBefore, 'Change it moves nothing on a phone either');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(g) a wireframe card draws its schematic in the media slot and keeps its full read on the front', async () => {
+  it('(g) a wireframe card draws its layout as the picture, with nothing laid over it', async () => {
     const cwd = makeWorkspace();
     const key = 'wire';
     const payload = {
@@ -911,26 +943,23 @@ describe('new-work-e2e: serve-question decision page', () => {
     };
     await startDaemon(cwd, payload, key);
     const state = JSON.parse(readFileSync(path.join(cwd, '.impeccable', 'questions', `${key}.state.json`), 'utf8'));
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(state.url, { waitUntil: 'load' });
-      const regions = await page.$$eval('.card[data-id="assigned"] .wire-region', (els) => els.length);
-      const accent = await page.$('.card[data-id="assigned"] .wire-region.accent');
-      const back = await page.$('.card[data-id="assigned"] .face.back');
-      const front = await page.$eval('.card[data-id="assigned"] .face.front', (el) => el.textContent);
-      await context.close();
-      assert.equal(regions, 2, 'both wireframe regions render');
-      assert.ok(accent, 'the accent region carries its class');
-      assert.equal(back, null, 'a wireframe card has no back; the full read stays on the front');
-      assert.match(front, /alphabetical spine/, 'the front keeps the full read beside the schematic');
+      const regions = await page.$$eval('.card[data-id="assigned"] .wire-region', (els) => els.map((el) => el.textContent));
+      assert.deepEqual(regions, ['category rail', 'ledger rows'], 'both wireframe regions render');
+      assert.ok(await page.$('.card[data-id="assigned"] .wire-region.accent'), 'the accent region carries its class');
+      assert.equal(await page.$$eval('.card[data-id="assigned"] > .pic > *', (els) => els.map((el) => el.className).join()), 'wire-field', 'no label or badge sits on the layout');
+      assert.equal(await text(page, '.card[data-id="assigned"] p.thesis'), '', 'spec lines are not the sentence');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(f) a hero that never loads collapses to a labeled palette field, not a dark void', async () => {
+  it('(f) catalog art that never loads leaves with its caption, and the card stays buildable', async () => {
     const cwd = makeWorkspace();
     const key = 'brokenart';
     const payload = {
@@ -940,54 +969,38 @@ describe('new-work-e2e: serve-question decision page', () => {
           id: 'assigned', label: 'Broken Art Direction',
           thesis: 'The art is gone but the direction is not.',
           palette: ['#1a3a2e', '#f2ede2', '#c8452a'],
-          risk: 'None.',
-          viewport: 'A ruled manifest.', case: 'Back facts must stay reachable.',
           // Port 1 refuses connections everywhere; the load fails offline
           // and deterministically, like a retired catalog URL in the field.
           hero: 'http://127.0.0.1:1/gone-hero.webp',
         },
-        {
-          id: 'challenger-bare', label: 'No Palette Direction',
-          thesis: 'Broken art and no swatches to paint from.',
-          hero: 'http://127.0.0.1:1/gone-too.webp',
-        },
+        { id: 'alt', label: 'Layout Direction', wireframe: wireframe('page') },
       ],
       reroll: true, steer: true,
     };
     const { url } = await startDaemon(cwd, payload, key);
+    const context = await browser.newContext({ viewport: WIDE });
     try {
-      const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(url, { waitUntil: 'load' });
-      await page.waitForSelector('.card[data-id="assigned"] .media.unavailable');
-      await page.waitForSelector('.card[data-id="challenger-bare"] .media.unavailable');
-      const imgGone = await page.$('.card[data-id="assigned"] .media img');
-      const label = await page.$eval('.card[data-id="assigned"] .media .media-label', (el) => el.textContent);
-      const field = await page.$eval('.card[data-id="assigned"] .media', (el) => el.style.background);
-      // The stale "Inspiration" tooltip goes with the art it described.
-      const title = await page.$eval('.card[data-id="assigned"] .media', (el) => el.getAttribute('title'));
-      // The scrim must not trap the flip controls: Details still flips.
-      await page.click('.card[data-id="assigned"] .chip.flip');
-      const flipped = await page.$('.card[data-id="assigned"].flipped');
-      // A palette-less card keeps the label and leans on the CSS graphite
-      // field instead of an inline gradient.
-      const bareLabel = await page.$eval('.card[data-id="challenger-bare"] .media .media-label', (el) => el.textContent);
-      const bareField = await page.$eval('.card[data-id="challenger-bare"] .media', (el) => el.style.background);
-      await context.close();
-      assert.equal(imgGone, null, 'the broken img is removed');
-      assert.equal(label, 'artwork unavailable', 'the slot says what happened');
-      assert.match(field, /linear-gradient/, 'the slot is painted from the card palette');
-      assert.equal(title, null, 'the inspiration tooltip is removed with the art');
-      assert.ok(flipped, 'the Details chip still flips the card under the scrim');
-      assert.equal(bareLabel, 'artwork unavailable', 'a palette-less slot still says what happened');
-      assert.equal(bareField, '', 'a palette-less slot takes the CSS fallback field, no inline gradient');
+      await page.waitForFunction(() => !document.querySelector('.card[data-id="assigned"] > .pic'));
+      assert.equal(await page.locator('.card[data-id="assigned"] .cap').count(), 0, 'no caption for a picture that is not there');
+      assert.ok(!(await page.locator('.card[data-id="assigned"] .larger').isVisible()), 'and nothing to enlarge');
+      const names = await page.$$eval('.card h2', (els) => els.map((el) => Math.round(el.getBoundingClientRect().y)));
+      assert.equal(names[0], names[1], 'its name still lines up with its neighbor');
+      await page.click('.card[data-id="alt"] .larger');
+      assert.ok(!(await page.locator('#bignext').isVisible()), 'the large view has only the drawn picture to show');
+      await page.click('#bigclose');
+      await page.click('.card[data-id="assigned"] button.choose');
+      const collected = await waitLoop(cwd, key);
+      assert.equal(answerOf(collected.out).optionId, 'assigned');
     } finally {
+      await context.close();
       await stopDaemon(cwd, key);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
 
-  it('(g) a server that dies mid-shuffle stops the poll and names the failure', async () => {
+  it('(g) a server that dies mid-wait stops the poll and names the failure', async () => {
     const cwd = makeWorkspace();
     const key = 'gonemid';
     const payload = {
@@ -1005,16 +1018,18 @@ describe('new-work-e2e: serve-question decision page', () => {
       await page.goto(url, { waitUntil: 'load' });
       await page.click('#reroll');
       await page.waitForSelector('.card.skeleton');
+      assert.equal(await page.locator('.card.skeleton').count(), 2, 'as many empty frames as there were cards');
+      assert.equal(await text(page, '#sub'), '', 'no words were given, so none are quoted');
       // Collect the re-roll answer, then kill the daemon out from under the
-      // still-open page: the poll must stop and say the server is gone
-      // instead of spinning skeletons forever.
+      // still-open page: the poll must stop and say the page lost its
+      // connection instead of waiting forever.
       const first = await waitLoop(cwd, key);
       assert.match(first.out, /"optionId":"reroll"/);
       await run(['--stop', '--key', key], cwd);
       await page.waitForSelector('.stall', { timeout: 30000 });
-      const text = await page.$eval('.stall', (el) => el.textContent);
-      assert.match(text, /The question server went away/);
-      assert.ok(await page.$('.stall .choose'), 'a way out is offered');
+      assert.equal(await text(page, 'h1'), 'This page lost its connection.');
+      assert.equal(await text(page, '.stall p'), 'Ask your agent to open it again, or tell it what you want in the chat.');
+      assert.ok(await page.locator('.stall .reload').isEnabled(), 'a way out is offered');
     } finally {
       await context.close();
       await stopDaemon(cwd, key);
@@ -1044,26 +1059,27 @@ describe('new-work-e2e: serve-question decision page', () => {
       // dispatch the click directly.
       await page.$eval('#reroll', (el) => el.click());
       // The controls must go quiet at the click itself: the POST round-trip
-      // plus the fly-out used to leave them live, and a second click posted
-      // another re-roll that renewed the delivery deadline.
-      assert.ok(await page.$eval('#reroll', (el) => el.disabled), 'the re-roll goes quiet at the click, not after the fly-out');
-      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the canon exit goes quiet at the click too');
-      // Walk the fake clock forward past the fly-out settle and the deadline.
-      // page.$ runs over CDP, not in-page timers, so it stays safe to poll.
+      // used to leave them live, and a second click posted another re-roll
+      // that renewed the delivery deadline.
+      assert.ok(await page.$eval('#reroll', (el) => el.disabled), 'three more goes quiet at the click');
+      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the usual goes quiet at the click too');
+      assert.ok(await page.$$eval('button.choose', (els) => els.every((el) => el.disabled)), 'and no build button is left live');
+      // Walk the fake clock forward past the deadline. page.$ runs over CDP,
+      // not in-page timers, so it stays safe to poll.
       let stalled = null;
       for (let i = 0; i < 40 && !stalled; i++) {
         await page.clock.fastForward(20000);
         await new Promise((r) => setTimeout(r, 100));
         stalled = await page.$('.stall');
       }
-      assert.ok(stalled, 'the poll stops at the deadline instead of spinning forever');
-      const text = await page.$eval('.stall', (el) => el.textContent);
-      assert.match(text, /The next hand never arrived/);
-      assert.ok(await page.$('.stall .choose'), 'a way out is offered');
-      // The canon exit must go quiet with the re-roll buttons: --wait already
-      // consumed the re-roll, so a canon pick posted now could never be
-      // collected, only close the table under the agent.
-      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the canon exit is disabled on the stall screen');
+      assert.ok(stalled, 'the poll stops at the deadline instead of waiting forever');
+      assert.equal(await text(page, 'h1'), 'Nothing new arrived.');
+      assert.equal(await text(page, '.stall p'), 'Check on your agent, then reload this page.');
+      assert.ok(await page.$('.stall .reload'), 'a way out is offered');
+      // The usual must go quiet with the rest: --wait already consumed the
+      // re-roll, so a pick posted now could never be collected, only close
+      // the page under the agent.
+      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the usual is disabled on the stall screen');
       // The stalled page must also stop heartbeating: the beats are what keep
       // the daemon alive, so a stalled tab left open used to hold it past its
       // idle grace forever while --wait spun on WAITING.
@@ -1072,33 +1088,34 @@ describe('new-work-e2e: serve-question decision page', () => {
       await page.clock.fastForward(60000);
       await new Promise((r) => setTimeout(r, 750));
       assert.equal(beats, beatsAtStall, 'no heartbeat fires after the stall, so the idle grace can reclaim the daemon');
-      // Reload must not revive the abandoned flow: with no hand delivered it
+      // Reload must not revive the abandoned flow: with no round delivered it
       // stays on the silent stall screen and says so, rather than re-serving
       // the unresolved round with a fresh heartbeat.
-      await page.$eval('.stall .choose', (el) => el.click());
+      await page.$eval('.stall .reload', (el) => el.click());
       // Poll over CDP, not in-page waiters: the fake clock owns rAF.
       let msg = '';
-      for (let i = 0; i < 50 && !/Still nothing to deal/.test(msg); i++) {
+      for (let i = 0; i < 50 && !/Still nothing new/.test(msg); i++) {
         await new Promise((r) => setTimeout(r, 100));
         msg = await page.$eval('.stall p', (el) => el.textContent);
       }
-      assert.match(msg, /Still nothing to deal/, 'the stall says a reload found nothing');
+      assert.equal(msg, 'Still nothing new. Check on your agent, or tell it what you want in the chat.', 'the stall says a reload found nothing');
       await page.clock.fastForward(30000);
       await new Promise((r) => setTimeout(r, 500));
-      assert.equal(beats, beatsAtStall, 'a reload attempt with nothing to deal leaves the page silent');
+      assert.equal(beats, beatsAtStall, 'a reload attempt with nothing new leaves the page silent');
       // A browser-native refresh bypasses the gated button entirely, so the
       // server serves the page in waiting mode: the refresh re-enters the
-      // bounded shuffle wait (beating while it waits, like any live wait)
-      // rather than resurrecting the answered cards with an unbounded
-      // heartbeat -- and the deadline silences it all over again.
+      // bounded wait (beating while it waits, like any live wait) rather
+      // than resurrecting the answered cards with an unbounded heartbeat --
+      // and the deadline silences it all over again.
       await page.reload({ waitUntil: 'load' });
       let waitingAgain = null;
       for (let i = 0; i < 50 && !waitingAgain; i++) {
         await new Promise((r) => setTimeout(r, 100));
         waitingAgain = await page.$('.card.skeleton');
       }
-      assert.ok(waitingAgain, 'a native refresh mid re-roll re-enters the shuffle wait, not the answered round');
-      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the refreshed waiting page serves the canon exit disabled too');
+      assert.ok(waitingAgain, 'a native refresh mid re-roll re-enters the wait, not the answered round');
+      assert.equal(await text(page, 'h1'), 'More on the way…', 'a refreshed wait does not claim to know what was asked');
+      assert.ok(await page.$eval('#canon', (el) => el.disabled), 'the refreshed waiting page serves the usual disabled too');
       let restalled = null;
       for (let i = 0; i < 40 && !restalled; i++) {
         await page.clock.fastForward(20000);
@@ -1110,7 +1127,7 @@ describe('new-work-e2e: serve-question decision page', () => {
       await page.clock.fastForward(30000);
       await new Promise((r) => setTimeout(r, 500));
       assert.equal(beats, beatsAtSecondStall, 'the refreshed page goes silent again at its own deadline');
-      // Once a hand actually lands, the stalled page's beat-free watch deals
+      // Once a round actually lands, the stalled page's beat-free watch draws
       // it on its own, no click owed, and the heartbeat legitimately resumes:
       // a live round is not an abandoned flow.
       const nextPayloadPath = path.join(cwd, 'next.json');
@@ -1127,11 +1144,10 @@ describe('new-work-e2e: serve-question decision page', () => {
         await new Promise((r) => setTimeout(r, 100));
         dealt = await page.$('button.choose');
       }
-      assert.ok(dealt, 'the stalled page notices the delivered hand on its own and deals it');
-      const label = await page.$eval('.card', (el) => el.textContent);
-      assert.match(label, /Second Hand/, 'reload with a delivered hand serves the new round');
-      assert.ok(beats > beatsAtSecondStall, 'the heartbeat resumes on the re-dealt round');
-      assert.ok(await page.$eval('#canon', (el) => !el.disabled), 'the dealt round serves the canon exit live again');
+      assert.ok(dealt, 'the stalled page notices the delivered round on its own and draws it');
+      assert.equal(await text(page, '.card h2'), 'Second Hand', 'reload with a delivered round serves it');
+      assert.ok(beats > beatsAtSecondStall, 'the heartbeat resumes on the new round');
+      assert.ok(await page.$eval('#canon', (el) => !el.disabled), 'the new round serves the usual live again');
     } finally {
       await context.close();
       await stopDaemon(cwd, key);
@@ -1139,7 +1155,7 @@ describe('new-work-e2e: serve-question decision page', () => {
     }
   });
 
-  it('(i) Build this against a dead server fails loudly instead of confirming', async () => {
+  it('(i) Build this one against a dead server fails loudly instead of confirming', async () => {
     const cwd = makeWorkspace();
     const key = 'deadpick';
     const payload = {
@@ -1155,10 +1171,11 @@ describe('new-work-e2e: serve-question decision page', () => {
       await page.waitForSelector('button.choose');
       await run(['--stop', '--key', key], cwd);
       await page.click('button.choose');
-      await page.waitForSelector('.done', { timeout: 15000 });
-      const text = await page.$eval('.done', (el) => el.textContent);
-      assert.match(text, /went away before this choice could land/);
-      assert.doesNotMatch(text, /Choice recorded/);
+      await page.waitForSelector('body.lost', { timeout: 15000 });
+      assert.equal(await text(page, 'h1'), 'This page lost its connection.');
+      assert.equal(await text(page, '#sub'), 'Nothing was saved. Tell your agent what you want in the chat.');
+      assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /it is\.|building it now/);
+      assert.equal(await page.locator('button:visible').count(), 0, 'no control is left that would post to nobody');
     } finally {
       await context.close();
       await stopDaemon(cwd, key);

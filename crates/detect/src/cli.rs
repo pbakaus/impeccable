@@ -86,6 +86,11 @@ Options:
   --kept              Compare each local .html file with its --before
                       inventory: exit 1 when wiring went missing, 2 when
                       a file has no inventory. New items are listed
+  --fix               Show a unified diff of deterministic fixes for reported
+                      findings without modifying files (local paths only)
+  --write             With --fix: apply the fixes to disk in place
+  --rule <id>         With --fix: restrict fixes to one or more rule ids
+                      (repeatable or comma-separated)
   --help              Show this help message
 
 Advisory findings:
@@ -100,6 +105,8 @@ Output streams:
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
   --list-rules writes the catalog to stdout (no scan).
+  --fix writes unified diffs (or JSON with --json) to stdout and the fix
+  summary to stderr.
 
 Exit status:
   0  Scan completed with no primary findings (advisories may still be listed)
@@ -110,6 +117,13 @@ Exit status:
   --kept: 0 wiring kept, 1 a wiring item is missing, 2 a file could not be
   compared (no --before inventory); 2 takes precedence. --before: 0 saved,
   1 a file could not be recorded.
+  --fix: 0 completed, 1 invalid arguments or target could not be read/written.
+
+Fix mode:
+  --fix rewrites only findings detect itself reports, on the same paths and
+  with the same config, scope, and inline ignores. Default rules:
+  codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
+  radial-halo, radial-spotlight-glow.
 
 Project config:
   Respects .impeccable/config.json and .impeccable/config.local.json detector
@@ -150,6 +164,9 @@ Examples:
   impeccable detect --no-config src/
   impeccable detect --before index.html
   impeccable detect --kept index.html
+  impeccable detect --fix src/
+  impeccable detect --fix --write src/
+  impeccable detect --fix --rule codex-grid-background src/
 ";
 
 /// Remove every `--name <value>` / `--name=<value>` from `args`. `None` when
@@ -866,6 +883,14 @@ fn detect_cli(
     if help_mode {
         io.out(USAGE);
         return Ok(0);
+    }
+    if has(&args, "--write") {
+        io.err("Error: --write requires --fix\n");
+        return Err(Exit(1));
+    }
+    if args.iter().any(|a| a == "--rule" || a.starts_with("--rule=")) {
+        io.err("Error: --rule requires --fix\n");
+        return Err(Exit(1));
     }
     let before_mode = has(&args, "--before");
     let kept_mode = has(&args, "--kept");

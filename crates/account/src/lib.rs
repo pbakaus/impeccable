@@ -17,6 +17,7 @@ pub mod health;
 pub mod http;
 pub mod journeys;
 pub mod oauth;
+pub mod plan_hint;
 pub mod plans;
 pub mod prototypes;
 pub mod receipt;
@@ -25,7 +26,7 @@ pub mod session;
 pub mod setup;
 pub mod setup_status;
 mod sign_in_offer;
-pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, NEVER_OFFER_SIGN_IN};
+pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
 pub use next_step::login_command;
 mod stale_grant;
@@ -83,7 +84,13 @@ pub fn login(
         .wait(&account.issuer, timeout)
         .map_err(|e| e.to_string())?;
     let tokens = oauth::exchange(&client, &account, &meta.token_endpoint, &pending, &code)
-        .map_err(|e| format!("the account service did not accept the sign-in: {e}"))?;
+        .map_err(|e| match e {
+            http::ApiError::Status { code: Some(c), .. } if c == "invalid_grant" => {
+                "this sign-in expired or was already used".to_string()
+            }
+            // No answer, a refusal, or an answer it couldn't use: one plain line for all of them.
+            _ => "Impeccable couldn't finish this sign-in".to_string(),
+        })?;
     let (replaced, heir, login) = {
         let lock = store.lock()?;
         // As recorded: a keychain sign-in this build can't use is still signed in, so
@@ -139,6 +146,7 @@ pub fn login(
         // once the new sign-in is saved: a failed save leaves the previous
         // sign-in current, with its Pro state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
+        plan_hint::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
@@ -465,10 +473,8 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     }
     // What the plan includes, from the public catalog; optional.
     let plan = result.as_ref().ok().and_then(|e| {
-        let id = e
-            .plan
-            .as_deref()
-            .unwrap_or(if e.pro { "pro" } else { "free" });
+        // No plan named and no Pro: there is no free account to describe (REN-3034).
+        let id = e.plan.as_deref().or(e.pro.then_some("pro"))?;
         plans::fetch(&account, id)
     });
     if json {
@@ -532,8 +538,9 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
 
 const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force]
 
-Sign in to your Impeccable account in the browser. Already signed in, it says so
-and opens nothing.
+Set up Impeccable: installs the skills for your coding tools first if they aren't
+there yet (as `impeccable install -y` does), then signs in to your Impeccable
+account in the browser. Already signed in, it says so and opens nothing.
 
 Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser

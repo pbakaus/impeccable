@@ -166,7 +166,7 @@ describe('skill reference authoring contracts', () => {
   it('sizes the hand by the verdicts, never by a requested count', () => {
     const newWork = newWorkFlow();
     const handComposition = newWork.match(
-      /A hand holds at most three full-card challengers[\s\S]*?Add one card for your own top-ranked grounded candidate/,
+      /The decision page shows three cards[\s\S]*?Add one card for your own top-ranked grounded candidate/,
     )?.[0] ?? '';
 
     assert.match(handComposition, /follows the verdicts, never a number the user named/);

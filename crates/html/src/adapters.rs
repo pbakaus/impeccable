@@ -13,7 +13,7 @@ use crate::background::{
 };
 use crate::cascade::StyleValues;
 use crate::layer::picture_under_text;
-use crate::dom::{StaticDocument, StaticElement};
+use crate::dom::{ChildNode, StaticDocument, StaticElement};
 use crate::image_sampling::{ground_label, layer_url, ImageSampler, ImageSource};
 use crate::quality::{
     collapse_ws, is_in_non_rendered_markup, is_visually_hidden, pf0, resolve_font_size_px,
@@ -279,12 +279,11 @@ pub fn collect_kicker_candidates(doc: &StaticDocument) -> Vec<KickerCandidate> {
         }) {
             continue;
         }
-        // The hero rule takes a label over a display h1 only where it
-        // reports it: that rule reads case from text-transform and typed
-        // capitals (not small-caps), stops at 14px and passes over a dated
-        // meta line, so a label it leaves is kept here.
+        // The hero rule takes a label over an h1 wherever it reports it: that
+        // rule reads case from text-transform and typed capitals (not
+        // small-caps), stops at 14px, passes over a dated meta line, and owns
+        // sentence-case icon pills, so a label it leaves is kept here.
         if heading_tag == "h1"
-            && heading_font_size >= 48.0
             && !check_element_hero_eyebrow(&heading, heading_style, "h1").is_empty()
         {
             continue;
@@ -1842,6 +1841,393 @@ pub fn check_element_italic_serif(
     Vec::new()
 }
 
+const STATIC_HERO_PILL_SKIP_SELECTOR: &str = "nav,form,table,thead,tbody,tfoot,figure,figcaption,ol,ul,li,header,footer,aside,article,a,button,[role=\"navigation\"],[role=\"button\"],[role=\"link\"],[role=\"listitem\"],[role=\"option\"],[aria-label*=\"breadcrumb\" i],[class*=\"breadcrumb\" i],[aria-hidden=\"true\"],[data-impeccable-allow-kickers]";
+const STATIC_HERO_PILL_FORBIDDEN_DESCENDANTS: &str = "a,button,[role=\"button\"],[role=\"link\"],img,picture,video,canvas";
+
+fn static_known_box_length_px(raw: Option<&str>, font_size: f64) -> Option<f64> {
+    let s = js::trim(raw?);
+    if s.is_empty() {
+        return None;
+    }
+    let unit_start = s.find(|c: char| c.is_ascii_alphabetic() || c == '%')?;
+    let (num_part, unit_part) = s.split_at(unit_start);
+    let num: f64 = num_part.trim().parse().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let px = match unit_part.to_ascii_lowercase().as_str() {
+        "px" => num,
+        "rem" => num * 16.0,
+        "em" => num * font_size,
+        "pt" => num * (96.0 / 72.0),
+        "pc" => num * 16.0,
+        "in" => num * 96.0,
+        "cm" => num * (96.0 / 2.54),
+        "mm" => num * (96.0 / 25.4),
+        "q" => num * (96.0 / 101.6),
+        _ => return None,
+    };
+    (px.is_finite() && px > 0.0).then_some(px)
+}
+
+fn static_has_pill_chrome(el: &StaticElement<'_>) -> bool {
+    let style = el.style();
+    let fs = resolve_font_size_px(el).unwrap_or(16.0);
+    let decl_h = static_known_box_length_px(sv_opt(style, "height"), fs);
+    let decl_min_h = static_known_box_length_px(sv_opt(style, "minHeight"), fs);
+    let decl_w = static_known_box_length_px(sv_opt(style, "width"), fs);
+    let decl_min_w = static_known_box_length_px(sv_opt(style, "minWidth"), fs);
+    if decl_h.is_some_and(|h| !(14.0..=48.0).contains(&h)) {
+        return false;
+    }
+    if decl_min_h.is_some_and(|mh| mh > 48.0) {
+        return false;
+    }
+    if decl_w.is_some_and(|w| w > 560.0) || decl_min_w.is_some_and(|mw| mw > 560.0) {
+        return false;
+    }
+    if let (Some(w), Some(h)) = (decl_w, decl_h) {
+        if w <= h * 1.4 {
+            return false;
+        }
+    }
+    let ref_h = decl_h.or(decl_min_h).unwrap_or(28.0);
+    let min_radius = decl_h
+        .or(decl_min_h)
+        .map(|h| (h * 0.4).max(10.0))
+        .unwrap_or(11.0);
+    if resolve_border_radius_px(style, ref_h) < min_radius {
+        return false;
+    }
+    let bg = sv(style, "backgroundColor");
+    let bg_shorthand = sv(style, "background");
+    let has_bg = (!bg.is_empty() && (!is_no_paint_color_value(Some(bg)) || bg.contains("var(")))
+        || (!bg_shorthand.is_empty()
+            && (!is_no_paint_color_value(Some(bg_shorthand)) || bg_shorthand.contains("var(")));
+    if has_bg {
+        return true;
+    }
+    let bw = pf0(sv(style, "borderTopWidth"));
+    let bc = sv(style, "borderTopColor");
+    let border = sv(style, "border");
+    (bw >= 0.5 && (!is_no_paint_color_value(Some(bc)) || bc.contains("var(")))
+        || (!border.is_empty() && !border.eq_ignore_ascii_case("none") && !border.starts_with('0'))
+}
+
+fn static_is_hidden_in_tree(el: &StaticElement<'_>) -> bool {
+    let mut cur = Some(*el);
+    while let Some(node) = cur {
+        if node.get_attribute("hidden").is_some()
+            || node
+                .get_attribute("aria-hidden")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            return true;
+        }
+        let s = node.style();
+        if sv(s, "display").eq_ignore_ascii_case("none") {
+            return true;
+        }
+        let vis = sv(s, "visibility");
+        if vis.eq_ignore_ascii_case("hidden") || vis.eq_ignore_ascii_case("collapse") {
+            return true;
+        }
+        let op = sv(s, "opacity");
+        if !op.is_empty() {
+            let n = parse_float(op);
+            if n.is_finite() && n <= 0.05 {
+                return true;
+            }
+        }
+        if is_visually_hidden(&node, s) {
+            return true;
+        }
+        cur = node.parent_element();
+    }
+    false
+}
+
+fn static_resolve_hero_pill<'a>(sibling: StaticElement<'a>) -> Option<StaticElement<'a>> {
+    if static_has_pill_chrome(&sibling) {
+        return Some(sibling);
+    }
+    if js::trim(&sibling.direct_text()).is_empty() {
+        let children = sibling.children();
+        if children.len() == 1 && static_has_pill_chrome(&children[0]) {
+            return Some(children.into_iter().next().unwrap());
+        }
+    }
+    None
+}
+
+fn static_label_type_element<'a>(el: StaticElement<'a>) -> StaticElement<'a> {
+    let mut cur = el;
+    for _ in 0..3 {
+        if !js::trim(&cur.direct_text()).is_empty() {
+            return cur;
+        }
+        let children = cur.children();
+        let mut with_text = children
+            .into_iter()
+            .filter(|c| !js::trim(&c.text_content()).is_empty());
+        let (Some(only), None) = (with_text.next(), with_text.next()) else {
+            return cur;
+        };
+        cur = only;
+    }
+    cur
+}
+
+fn static_is_dot_element(el: &StaticElement<'_>) -> bool {
+    if !matches!(el.tag_lower().as_str(), "span" | "i" | "div") {
+        return false;
+    }
+    if !js::trim(&el.text_content()).is_empty() {
+        return false;
+    }
+    let style = el.style();
+    let w = pf0(sv(style, "width"));
+    let h = pf0(sv(style, "height"));
+    if w > 0.0 && !(3.0..=16.0).contains(&w) {
+        return false;
+    }
+    if h > 0.0 && !(3.0..=16.0).contains(&h) {
+        return false;
+    }
+    if w <= 0.0 && h <= 0.0 {
+        return false;
+    }
+    let bg = sv(style, "backgroundColor");
+    let bg_short = sv(style, "background");
+    (!bg.is_empty() && (!is_no_paint_color_value(Some(bg)) || bg.contains("var(")))
+        || (!bg_short.is_empty() && (!is_no_paint_color_value(Some(bg_short)) || bg_short.contains("var(")))
+}
+
+fn static_is_svg_icon(el: &StaticElement<'_>) -> bool {
+    if el.tag_lower() != "svg" {
+        return false;
+    }
+    let w = el
+        .get_attribute("width")
+        .map(pf0)
+        .filter(|&n| n > 0.0)
+        .unwrap_or_else(|| pf0(sv(el.style(), "width")));
+    let h = el
+        .get_attribute("height")
+        .map(pf0)
+        .filter(|&n| n > 0.0)
+        .unwrap_or_else(|| pf0(sv(el.style(), "height")));
+    (w <= 0.0 || w <= 28.0) && (h <= 0.0 || h <= 28.0)
+}
+
+fn static_has_leading_icon_or_dot(pill: &StaticElement<'_>) -> bool {
+    let text_children = pill
+        .children()
+        .into_iter()
+        .filter(|c| !js::trim(&c.text_content()).is_empty())
+        .count();
+    if text_children > 1 {
+        return false;
+    }
+    for node in pill.child_nodes() {
+        match node {
+            ChildNode::Text(t) => {
+                if !js::trim(t).is_empty() {
+                    return false;
+                }
+            }
+            ChildNode::Element(child) => {
+                if static_is_svg_icon(&child) || static_is_dot_element(&child) {
+                    return true;
+                }
+                if child.query_selector("svg").is_some_and(|s| static_is_svg_icon(&s))
+                    && js::trim(&child.text_content()).is_empty()
+                {
+                    return true;
+                }
+                if !js::trim(&child.text_content()).is_empty() {
+                    return false;
+                }
+            }
+            ChildNode::Other => {}
+        }
+    }
+    false
+}
+
+const STATIC_HERO_PILL_BREADCRUMB_SELECTOR: &str = "[aria-label*=\"breadcrumb\" i],[class*=\"breadcrumb\" i],[itemtype*=\"BreadcrumbList\" i]";
+
+fn static_is_breadcrumb_el(el: &StaticElement<'_>) -> bool {
+    if el.closest(STATIC_HERO_PILL_BREADCRUMB_SELECTOR).is_some()
+        || el.query_selector(STATIC_HERO_PILL_BREADCRUMB_SELECTOR).is_some()
+    {
+        return true;
+    }
+    let tag = el.tag_lower();
+    if !matches!(tag.as_str(), "nav" | "ol" | "div" | "p") {
+        return false;
+    }
+    let text = el.text_content();
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.len() > 140 {
+        return false;
+    }
+    let has_sep = collapsed.contains(" / ")
+        || collapsed.contains(" › ")
+        || collapsed.contains(" » ")
+        || collapsed.contains(" > ")
+        || collapsed.contains('/');
+    has_sep && el.query_selector("a").is_some()
+}
+
+fn static_has_breadcrumb_above(sibling: &StaticElement<'_>) -> bool {
+    let mut cur = Some(sibling.clone());
+    for _ in 0..2 {
+        let Some(node) = cur else { break };
+        let mut prev = node.previous_element_sibling();
+        let mut steps = 0;
+        while let Some(p) = prev {
+            if static_is_breadcrumb_el(&p) {
+                return true;
+            }
+            steps += 1;
+            if steps >= 4 {
+                break;
+            }
+            prev = p.previous_element_sibling();
+        }
+        cur = node.parent_element();
+        if cur.as_ref().is_some_and(|p| matches!(p.tag_lower().as_str(), "body" | "html")) {
+            break;
+        }
+    }
+    false
+}
+
+fn static_has_byline_or_date_below(heading: &StaticElement<'_>) -> bool {
+    let check_el = |el: &StaticElement<'_>| -> bool {
+        if el.tag_lower() == "time" || el.query_selector("time").is_some() {
+            return true;
+        }
+        let text = el.text_content();
+        let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        impeccable_core::checks::rules::is_byline_or_date_line(&collapsed)
+    };
+    let mut next = heading.next_element_sibling();
+    let mut steps = 0;
+    while let Some(n) = next {
+        if check_el(&n) {
+            return true;
+        }
+        steps += 1;
+        if steps >= 3 {
+            break;
+        }
+        next = n.next_element_sibling();
+    }
+    if steps == 0 {
+        if let Some(parent) = heading.parent_element() {
+            if parent.children().len() == 1 {
+                if let Some(n) = parent.next_element_sibling() {
+                    if check_el(&n) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn static_is_inner_content_page(doc: &StaticDocument) -> bool {
+    if let Some(canon) = doc.query_selector("link[rel=\"canonical\"]") {
+        if canon
+            .get_attribute("href")
+            .is_some_and(impeccable_core::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    if let Some(og) = doc.query_selector("meta[property=\"og:url\"]") {
+        if og
+            .get_attribute("content")
+            .is_some_and(impeccable_core::checks::rules::is_inner_content_url_path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn static_pill_matches_name_label(
+    doc: &StaticDocument,
+    pill: &StaticElement<'_>,
+    heading: &StaticElement<'_>,
+) -> bool {
+    let pill_text = pill.text_content();
+    let heading_text = heading.text_content();
+    let page_title = doc.query_selector("title").map(|t| t.text_content());
+    let nav_texts: Vec<String> = doc
+        .query_selector_all("nav a, [role=\"navigation\"] a, header a")
+        .into_iter()
+        .take(64)
+        .map(|a| a.text_content())
+        .filter(|t| !js::trim(t).is_empty())
+        .collect();
+    impeccable_core::checks::rules::is_pill_name_label(
+        &pill_text,
+        &heading_text,
+        page_title.as_deref(),
+        &nav_texts,
+    )
+}
+
+fn static_is_icon_pill_eyebrow(
+    heading: &StaticElement<'_>,
+    sibling: &StaticElement<'_>,
+    pill: &StaticElement<'_>,
+) -> bool {
+    if !matches!(pill.tag_lower().as_str(), "div" | "span" | "p" | "small") {
+        return false;
+    }
+    if pill.closest(STATIC_HERO_PILL_SKIP_SELECTOR).is_some()
+        || heading.closest(STATIC_HERO_PILL_SKIP_SELECTOR).is_some()
+        || static_is_hidden_in_tree(pill)
+        || static_is_hidden_in_tree(heading)
+    {
+        return false;
+    }
+    // A horizontal flex row parent places the chip beside the heading, not above it.
+    if let Some(parent) = heading.parent_element() {
+        let disp = sv(parent.style(), "display");
+        if disp.eq_ignore_ascii_case("flex") || disp.eq_ignore_ascii_case("inline-flex") {
+            let dir = sv(parent.style(), "flexDirection");
+            if !dir.eq_ignore_ascii_case("column") && !dir.eq_ignore_ascii_case("column-reverse") {
+                return false;
+            }
+        }
+    }
+    if sv(pill.style(), "cursor").eq_ignore_ascii_case("pointer")
+        || sv(sibling.style(), "cursor").eq_ignore_ascii_case("pointer")
+    {
+        return false;
+    }
+    if pill.query_selector(STATIC_HERO_PILL_FORBIDDEN_DESCENDANTS).is_some() {
+        return false;
+    }
+    if !static_has_leading_icon_or_dot(pill) {
+        return false;
+    }
+    if static_is_inner_content_page(heading.doc)
+        || static_has_breadcrumb_above(sibling)
+        || static_has_byline_or_date_below(heading)
+        || static_pill_matches_name_label(heading.doc, pill, heading)
+    {
+        return false;
+    }
+    true
+}
+
 /// JS: checks.mjs#checkElementHeroEyebrow(el, style, tag, window, customPropMap)
 pub fn check_element_hero_eyebrow(
     el: &StaticElement<'_>,
@@ -1854,7 +2240,21 @@ pub fn check_element_hero_eyebrow(
     let Some(sibling) = el.previous_element_sibling() else {
         return Vec::new();
     };
-    let sib_style = sibling.style();
+    let pill = static_resolve_hero_pill(sibling.clone());
+    let sibling_is_icon_pill = pill
+        .as_ref()
+        .is_some_and(|p| static_is_icon_pill_eyebrow(el, &sibling, p));
+    let target = if sibling_is_icon_pill {
+        pill.unwrap_or_else(|| sibling.clone())
+    } else {
+        sibling.clone()
+    };
+    let ty = if sibling_is_icon_pill {
+        static_label_type_element(target.clone())
+    } else {
+        target.clone()
+    };
+    let sib_style = ty.style();
     // customPropMap is null in the static engine: raw values pass through.
     let font_size_raw = sv(sib_style, "fontSize");
     let font_weight_raw = sv(sib_style, "fontWeight");
@@ -1869,8 +2269,8 @@ pub fn check_element_hero_eyebrow(
         heading_in_application_context: el
             .closest("[role=\"tabpanel\"], [role=\"dialog\"], [role=\"application\"], dialog")
             .is_some(),
-        sibling_tag: Some(sibling.tag_lower()),
-        sibling_text: Some(sibling.text_content()),
+        sibling_tag: Some(target.tag_lower()),
+        sibling_text: Some(target.text_content()),
         sibling_text_transform: Some(sv(sib_style, "textTransform").to_string()),
         sibling_font_size,
         sibling_letter_spacing: match resolve_length_px(letter_spacing_raw, sibling_font_size) {
@@ -1881,8 +2281,9 @@ pub fn check_element_hero_eyebrow(
         sibling_color: Some(color_raw.to_string()),
         sibling_has_accent_dash_pseudo: el.doc.has_accent_dash_pseudo(sibling.id()),
         sibling_tracking_floor_em: Some(impeccable_core::checks::rules::HERO_EYEBROW_TRACKING_EM),
-        sibling_holds_time: sibling.tag_lower() == "time"
-            || sibling.query_selector("time").is_some(),
+        sibling_holds_time: target.tag_lower() == "time"
+            || target.query_selector("time").is_some(),
+        sibling_is_icon_pill,
     })
 }
 

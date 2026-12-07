@@ -182,12 +182,19 @@ async function ensureContentScriptInjected(tabId, scanId) {
   }
 }
 
-function reportScanFailure(tabId, message, scanId) {
+/** The capture's caps (30,000 elements, 48 MB: browser-bundle/15-snapshot.js), as it words them. */
+const TOO_BIG = /^page has more than \d+ elements$|^snapshot is \d+ bytes \(limit \d+\)$/;
+const TOO_BIG_LINE = 'This page is too big to scan. Try a smaller page.';
+
+function reportScanFailure(tabId, raw, scanId) {
   const state = tabState.get(tabId);
   if (!scanId || state?.scanId !== scanId) return;
-  Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message });
+  // A page past the caps can't be scanned again as it is: said in words, with no Scan again (REN-2936).
+  const tooBig = TOO_BIG.test(raw);
+  const message = tooBig ? TOO_BIG_LINE : raw;
+  Object.assign(state, { findings: [], url: '', scanComplete: false, scanning: false, scanError: message, scanTooBig: tooBig });
   updateBadge(tabId);
-  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message }).catch(() => {});
+  chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
 async function sendScanToTab(tabId) {
@@ -253,18 +260,53 @@ async function alignTab(tabId) {
   }
 }
 
+// One view of a picture of the tab (`dataUrl`, taken by its caller) drawn by the core: a pixel view from the picture
+// alone, a layout view (guides, boxes, gaps) over a capture the tab parks in the offscreen core under a fresh id.
+const LAYOUT_VIEWS = ['guides', 'boxes', 'gaps'];
+async function viewTab(tabId, kind, dataUrl) {
+  let id = null;
+  let at;
+  if (LAYOUT_VIEWS.includes(kind)) {
+    const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
+    if (!ok) return { ok: false, why: error || 'inject' };
+    try {
+      await ensureOffscreenDocument();
+      id = crypto.randomUUID();
+      const r = await chrome.tabs.sendMessage(tabId, { action: 'layout', id });
+      if (!r?.ok) return { ok: false, why: r?.error || 'The page did not answer.' };
+      at = r.at;
+    } catch (err) {
+      return { ok: false, why: err?.message || String(err) };
+    }
+  }
+  try {
+    await ensureOffscreenDocument();
+    const r = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'view', kind, dataUrl, id });
+    // `at`: where the page's capture was taken, for its caller to hold against its picture.
+    return r?.data ? { ok: true, data: r.data, ...(at ? { at } : {}) } : { ok: false, why: r?.error || 'draw' };
+  } catch (err) {
+    return { ok: false, why: err?.message || String(err) };
+  }
+}
+
+// What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
+// through a message any page or panel could send.
+globalThis.impeccableLooks = { align: alignTab, view: viewTab };
+
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
 // One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
 // still injecting (which would bring the marks back after the lens was left).
-const alignLanes = new Map();
-function alignMarks(msg) {
+// The Views lens's steps share the lane.
+const lenses = new Map();
+function inLane(tabId, work, most = 3000) {
   // A step holds the lane 3 s at most (a hidden tab, a page that stopped answering), so a clear always gets through.
-  const step = () => Promise.race([alignStep(msg), new Promise((r) => { setTimeout(r, 3000); })]);
-  const next = (alignLanes.get(msg.tabId) ?? Promise.resolve()).then(step).catch(() => null);
-  alignLanes.set(msg.tabId, next);
-  void next.finally(() => { if (alignLanes.get(msg.tabId) === next) alignLanes.delete(msg.tabId); });
+  const step = () => Promise.race([work(), new Promise((r) => { setTimeout(r, most); })]);
+  const next = (lenses.get(tabId) ?? Promise.resolve()).then(step).catch(() => null);
+  lenses.set(tabId, next);
+  void next.finally(() => { if (lenses.get(tabId) === next) lenses.delete(tabId); });
   return next;
 }
+const alignMarks = (msg) => inLane(msg.tabId, () => alignStep(msg));
 /** The tab, if it is still the one showing in its window: a capture of anything else is never taken or passed on. */
 const stillShowing = (tabId) => chrome.tabs.get(tabId).then((tab) => (tab.active ? tab : null), () => null);
 async function alignStep(msg) {
@@ -282,6 +324,30 @@ async function alignStep(msg) {
   return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
 }
 
+// The Views lens (REN-2750): the three pixel views of what the tab shows, drawn by the core in the offscreen document
+// from a capture taken with the detector's outlines stepped aside; then one view at a time over the page on a hover.
+async function viewsOf(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/views-overlay.js'] });
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'views-prepare' });
+    const tab = size && (await stillShowing(tabId));
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    if (!dataUrl || !(await stillShowing(tabId))) return { ok: false, why: 'capture' };
+    await ensureOffscreenDocument();
+    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, ...size });
+    return drawn?.views ? { ok: true, views: drawn.views } : { ok: false, why: 'draw' };
+  } catch {
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    return { ok: false, why: 'page' };
+  }
+}
+function viewsStep(msg) {
+  const { tabId, action } = msg;
+  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl } : { action });
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -291,6 +357,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
     alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg?.action === 'views' || ['views-show', 'views-hide', 'views-clear'].includes(msg?.action)) {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    // Drawing the views takes longer than a mark: its lane step may hold 15 s.
+    const work = msg.action === 'views' ? inLane(msg.tabId, () => viewsOf(msg.tabId), 15000) : inLane(msg.tabId, () => viewsStep(msg));
+    work.then((answer) => sendResponse(msg.action === 'views' ? (answer ?? { ok: false, why: 'slow' }) : { ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 

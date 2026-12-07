@@ -310,33 +310,50 @@
   // the scan's outlines and spotlight backdrop (overlay.js), and the root of
   // the align marks. Not every `impeccable-*` class: overlay.js marks the
   // page's own <body> `impeccable-hidden`.
-  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-live'];
+  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-live'];
   const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
 
   // The align instrument: one capture and its geometry facts, read in one
   // synchronous run so nothing scrolls between them, measured by the
   // offscreen core. Its own capture: a running scan's stays untouched.
-  async function runAlign() {
+  // The capture's caps (30,000 elements, 48 MB: snapshot.js) hold for both.
+  function captureLayout() {
     const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     const facts = snapshot.instrumentFacts(cap);
     if (facts.error) throw new Error(facts.error);
+    return { json: cap.json, facts };
+  }
+  async function runAlign() {
+    const { json, facts } = captureLayout();
     const root = document.documentElement;
     const page = {
       url: location.href.split(/[?#]/)[0],
       viewport: { w: window.innerWidth, h: window.innerHeight },
       document: { w: root.scrollWidth, h: root.scrollHeight },
     };
-    const r = await send({ action: 'align', snapshot: cap.json, facts, page });
+    const r = await send({ action: 'align', snapshot: json, facts, page });
     if (!r) throw new Error('the rule core did not answer');
     if (r.error) throw new Error(r.error);
     return { measurement: r.measurement };
+  }
+  // The layout views' capture (the agent's `browser_look view`), parked in the offscreen core under the worker's
+  // `id` for the picture the worker took: the picture never comes to the page, nor the snapshot to the worker.
+  async function parkLayout(id) {
+    const { json, facts } = captureLayout();
+    // Where the capture was taken: the worker draws it only over a picture of the same screen.
+    const at = { x: window.scrollX, y: window.scrollY, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight };
+    const r = await send({ action: 'layout-park', id, snapshot: json, facts });
+    if (!r?.ok) throw new Error(r?.error || 'the rule core did not answer');
+    return { ok: true, at };
   }
 
   // Listen for commands from the service worker
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'align') {
       runAlign().then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
+    } else if (msg.action === 'layout') {
+      parkLayout(String(msg.id)).then(sendResponse, (err) => sendResponse({ error: err?.message || String(err) }));
     } else if (msg.action === 'scan') {
       const generation = scanGeneration + 1;
       runScan(msg.config || null, msg.scanId).catch((err) => {

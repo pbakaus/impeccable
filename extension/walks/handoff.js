@@ -19,8 +19,8 @@ const HANDOFF_VERSION = 1;
 const SOCKET_HOST = {
   'impeccable.reviews': 'impeccable.reviews',
   'app.impeccable.style': 'impeccable.reviews',
-  'staging.impeccable.reviews': 'staging.impeccable.reviews',
-  'app.staging.impeccable.style': 'staging.impeccable.reviews',
+  'impeccable-staging.style': 'impeccable-staging.style',
+  'app.impeccable-staging.style': 'impeccable-staging.style',
 };
 const LOCAL_SOCKET_HOST = { localhost: 'localhost', 'app.localhost': 'localhost' };
 const OUTING_PATH = /^\/app\/[^/]+\/outings\/[^/]+\/?$/;
@@ -42,7 +42,7 @@ export const CARD_SIGHTS = ['older-eyes', 'colour-blind'];
 const MAX = { name: 120, role: 200, errand: 120, goal: 2000, check: 300 };
 
 /** Our staging hosts, which only a development build (shared/build.js) takes a walk from, as it does this machine's. */
-const STAGING = /^(app\.)?staging\./;
+const STAGING = /^(app\.)?impeccable-staging\.style$/;
 
 /**
  * The socket's origin for a page of ours, or null for any other page: `wss:` on the paired host, `ws:` on this machine

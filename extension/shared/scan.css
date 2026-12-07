@@ -83,6 +83,8 @@ button.fl-el:hover, button.fl-el:focus-visible { background: var(--gold-wash); }
 /* Turn this rule off: the last line of an opened rule, quiet, at the elements' edge. */
 .fl-mute { margin-top: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .fl-mute:hover, .fl-mute:focus-visible { background: var(--paper-deep); color: var(--ink); }
+.fl-learn { display: inline-block; margin-top: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.fl-learn:hover, .fl-learn:focus-visible { background: var(--paper-deep); color: var(--ink); }
 
 /* Settings: a row a setting, its words at the list's edge, its control at the right. */
 .scan-prefs { grid-area: prefs; margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--rule); }

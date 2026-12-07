@@ -1,5 +1,5 @@
 {
-  "stdout": "WAITING: no answer yet after 2s; run --wait --key k1 again\n",
+  "stdout": "WAITING: no answer yet after 2s; the user is still deciding. Run --wait --key k1 again without messaging them.\n",
   "stderr": "",
   "exit": 3,
   "signal": null,
