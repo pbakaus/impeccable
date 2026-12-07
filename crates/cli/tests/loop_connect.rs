@@ -43,7 +43,7 @@ impl Box {
         );
         // The connection kept for the harnesses Loop isn't offered in yet (REN-3045) stays under test: these tests
         // see them as before, and the ones about full or nothing take this out.
-        env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "cursor,copilot,opencode,antigravity".into());
+        env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "cursor,copilot,opencode".into());
         // This Mac's own Antigravity app stays out of every test that doesn't ask for it.
         env.insert("IMPECCABLE_ANTIGRAVITY_BIN".into(), root.join("no-antigravity").display().to_string());
         // Fakes in the image of the real CLIs: Claude 2.1.x prints text on `get` and takes no
@@ -2149,12 +2149,12 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_and_codex_only() {
+fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Cursor, Copilot, opencode, Antigravity), and status or connect silent
-    // about why. Claude Code and Codex connect as before.
-    let b = every_agent("full-or-nothing", "0.2.4");
-    let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode"), ("antigravity", "Antigravity")];
+    // harness whose lifecycle doesn't work (Cursor, Copilot, opencode), and status or connect silent about why.
+    // Claude Code, Codex and Antigravity (back under REN-3139) connect.
+    let b = every_agent("full-or-nothing", "0.2.6");
+    let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2166,13 +2166,15 @@ fn loop_is_full_or_nothing_claude_code_and_codex_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected."), "{said}");
+    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected."), "{said}");
+    // The hook file itself, not the install record: 0.2.6 is the first Loop that wakes Antigravity.
+    assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(!read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
     assert!(!read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {
@@ -2180,7 +2182,7 @@ fn loop_is_full_or_nothing_claude_code_and_codex_only() {
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = row["agent"] == "claude" || row["agent"] == "codex";
+        let full = row["agent"] == "claude" || row["agent"] == "codex" || row["agent"] == "antigravity";
         assert_eq!(row["supported"], full, "{row}");
     }
     // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
@@ -2254,13 +2256,12 @@ fn a_refresh_takes_loop_out_of_an_earlier_unsupported_connect_and_keeps_its_serv
     assert!(b.run(&["switches-refresh", "--now"]).status.success());
 }
 
-// The connection kept for Antigravity, for when Loop is offered there again (REN-2509): these run with
-// IMPECCABLE_TEST_LOOP_AS_BEFORE, as Box sets it, and keep its connect and disconnect under test.
+// Antigravity's connection (REN-2509, offered again under REN-3139).
 #[test]
 fn antigravity_connects_through_the_local_server_and_a_named_hook() {
     // Catches (REN-2509): Antigravity had no Loop connection at all.
-    // 0.2.3 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
-    for (name, app_only, loop_version) in [("agy", false, "0.2.3"), ("agy-app-only", true, "26.1204.2143")] {
+    // 0.2.6 is the first Loop whose helper knows Antigravity (connect's gate); a station build sorts above it.
+    for (name, app_only, loop_version) in [("agy", false, "0.2.6"), ("agy-app-only", true, "26.1204.2143")] {
         let mut b = Box::new(name);
         b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
         b.install_loop_version(loop_version);
@@ -2293,7 +2294,12 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert_eq!(post["matcher"], "call_mcp_tool|mcp_.*");
         let register = post["hooks"][0]["command"].as_str().unwrap();
         assert!(register.ends_with(&format!("exec '{}' antigravity register", helper.display())), "{register}");
-        assert_eq!(loop_hooks["Stop"][0]["timeout"], 3600);
+        let pre = &loop_hooks["PreToolUse"][0];
+        assert_eq!(pre["matcher"], "run_command");
+        assert_eq!(pre["hooks"][0]["timeout"], 10);
+        assert!(pre["hooks"][0]["command"].as_str().unwrap().ends_with("antigravity permit"), "{pre}");
+        // The wait runs in the background, so Stop never holds agy's TUI (REN-3139).
+        assert_eq!(loop_hooks["Stop"][0]["timeout"], 30);
         assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
         assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
         assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
@@ -2320,7 +2326,7 @@ fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
     let mut b = Box::new("agy-old-loop");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
     // The last Loop before the helper knew Antigravity.
-    b.install_loop_version("0.2.2");
+    b.install_loop_version("0.2.5");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
     let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));

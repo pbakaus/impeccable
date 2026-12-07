@@ -7638,3 +7638,9 @@ Decision (Loop answers 01a25207 and 01a25209): an opt-out still gets catalog wor
 ## Recorded 2026-12-07: the free CLI never pitches Pro (REN-3177)
 
 Product decision (Paul, 7 Dec, intent-20261207T193941Z-5ebb7326): Impeccable must never feel freemium, so the free CLI names no plan and asks for no sign-in it doesn't need. Re-recorded from the binary. `cli-help` gains the `foundations` row, which is a free local command no longer hidden as Pro. The Pro commands leave help for good; `impeccable pro` lists them once sign-in is open. `status-signed-out-*` say `Not signed in. Detection and the skill work without an account.` on one line, with no login push and no Pro line. `setup-status-default` and the three `critiques-*` status cases say `on; nothing is sent while you're signed out.` instead of claiming this machine reports. Exit codes, stdout elsewhere and files are unchanged.
+
+## Recorded 2026-12-07: Loop is offered in Antigravity again (REN-3139)
+
+Loop answer 01a24f0a: Loop comes back to Antigravity with a background wait. Loop's helper waits without holding agy's TUI, and it wakes agy through its permission prompt (a new `PreToolUse` `run_command` → `permit` hook). Stop drops to 30 s, because it never holds now. Antigravity rejoins `FULL_LIFECYCLE`. Re-recorded from the binary and read by hand: `harnesses-catalog` (Antigravity's `loop.offered` turns `true`; nothing else moves), and `loop-help` and `loop-unknown-verb` (the connect usage line names `claude|codex|antigravity`; nothing else moves).
+
+`harnesses-catalog` re-recorded once loop-mac named the first Loop with the background wait: Antigravity's `wakes.since` is `0.2.6` (it was the `0.2.3` placeholder). Nothing else in the golden moved.

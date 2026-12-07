@@ -238,11 +238,10 @@ const STOP_HOLD: semver::Version = semver::Version::new(0, 1, 4);
 // Loop 0.2.0 is the first release with the Cursor, Copilot and opencode wake helpers (REN-2057).
 const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
-// The first Loop whose helper knows the `antigravity` agent (REN-2509): 0.2.3, built from pristine eac64df0e12 on.
-// Station builds (`26.MMDD.HHMM`, read by `loop_version`) all sort above it, and every one still in use carries the
-// agent. No presence hook yet: Loop's helper maps Antigravity's events to SessionStart, PostToolUse and Stop only,
-// so a prompt-submit hook would only ever answer `{}` (loop-mac adds it under REN-2509 and names the build).
-const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 3);
+// The first Loop whose helper waits for Antigravity in the background and answers its `permit` hook (REN-3139):
+// 0.2.6, the first release containing pristine #10621 (loop-mac). No presence hook yet: Loop's helper maps
+// Antigravity's events to SessionStart, PreToolUse, PostToolUse and Stop only.
+const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
@@ -394,8 +393,12 @@ const AGENTS: &[AgentDescription] = &[
         plugin: None, hooks: &[
             hook("SessionStart", None, "lifecycle", 10, false, Some(ANTIGRAVITY_WAKE)),
             hook("SessionStart", None, "context", 5, false, Some(ANTIGRAVITY_WAKE)),
+            // Loop's helper answers agy's own permission prompt for its shell tool, so an answer can wake the
+            // session from the background instead of a Stop that holds the TUI (REN-3139).
+            hook("PreToolUse", Some("run_command"), "permit", 10, false, Some(ANTIGRAVITY_WAKE)),
             hook("PostToolUse", Some("call_mcp_tool|mcp_.*"), "register", 10, false, Some(ANTIGRAVITY_WAKE)),
-            hook("Stop", None, "lifecycle", 3600, false, Some(ANTIGRAVITY_WAKE)),
+            // Never holds now: the wait runs in the background (REN-3139).
+            hook("Stop", None, "lifecycle", 30, false, Some(ANTIGRAVITY_WAKE)),
         ],
     },
 ];
@@ -458,9 +461,10 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
 /// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
 /// - Cursor, GitHub Copilot CLI and opencode: no lifecycle walk has passed.
-/// - Antigravity (REN-2509): Loop's held Stop leaves agy's TUI saying "Working…" with the person's typing queued for
-///   up to an hour, and a resume through `agy --conversation` never reaches the open TUI.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex"];
+///
+/// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
+/// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
@@ -619,7 +623,7 @@ pub(crate) fn connect(io: &Io) -> Result<String> {
     connect_only(io, None)
 }
 
-/// `loop connect [--agent claude|codex]`: the full text report, sign-in and follow-up
+/// `loop connect [--agent claude|codex|antigravity]`: the full text report, sign-in and follow-up
 /// steps included, for every agent or just the one named.
 pub(crate) fn connect_only(io: &Io, only: Option<&str>) -> Result<String> {
     connect_text(io, only).0
@@ -657,7 +661,7 @@ fn connect_report(out: String, only: Option<&str>, connected: usize, failed: usi
     Ok(out)
 }
 
-/// `loop connect [--agent claude|codex] --json`, for Loop's own Settings and first-run
+/// `loop connect [--agent claude|codex|antigravity] --json`, for Loop's own Settings and first-run
 /// panel: never asks anything, and always answers one JSON object on stdout. The bool
 /// is whether every agent asked for connected.
 pub(crate) fn connect_json(io: &Io, only: Option<&str>) -> (Value, bool) {

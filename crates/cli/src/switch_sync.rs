@@ -121,9 +121,10 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         let harness = rule_file_harness(agent);
         let root = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let hook = source(io, harness, &root) == Source::Hook;
-        let mut on = file_set(&refs, hook, keeps_loop_line(agent, &loop_agents));
+        let keeps = keeps_loop_line(agent, &loop_agents);
+        let mut on = file_set(&refs, hook, keeps);
         // No Loop line where Loop isn't offered, whatever the page holds (REN-3045).
-        if !loop_offered_in(agent) || rule_read_by_unoffered(io, harness, &root) {
+        if !loop_line_allowed(agent, keeps) || rule_read_by_unoffered(io, harness, &root) {
             on.retain(|id| *id != "loop");
         }
         match agent_block::write_switches(&file, &on) {
@@ -292,11 +293,12 @@ mod tests {
     }
 }
 
-/// Whether some harness reading the rule file listed as `agent` is one Loop is offered for. GEMINI.md's readers
-/// (Gemini CLI, Antigravity) and Copilot's and opencode's aren't.
-fn loop_offered_in(agent: &str) -> bool {
+/// Whether the rule file listed as `agent` may hold the Loop line, the page's switch included. GEMINI.md's only Loop
+/// reader is Antigravity, so it may exactly while Antigravity is connected (`keeps`): Gemini CLI reads it too and has
+/// no Loop. Any other file may where its harness is offered Loop; Copilot's and opencode's aren't.
+fn loop_line_allowed(agent: &str, keeps: bool) -> bool {
     match agent {
-        "Gemini CLI" => crate::loop_connect::offered("antigravity"),
+        "Gemini CLI" => keeps,
         _ => crate::loop_connect::offered(rule_file_harness(agent)),
     }
 }
