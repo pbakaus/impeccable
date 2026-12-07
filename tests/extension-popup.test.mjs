@@ -355,7 +355,8 @@ const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' } } = {}) {
+// `pressScan`: what a press of the detector's own Scan does (popup/popup.js drives that button, not the panel).
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, pressScan = () => {} } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -380,7 +381,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   scanBox.attributes.id = 'panel-scan';
   const body = make('body');
   body.append(app, scanBox);
-  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : app, createElement: make, createElementNS: (_, tag) => make(tag) };
+  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : id === 'btn-scan' ? { click: pressScan } : app, createElement: make, createElementNS: (_, tag) => make(tag) };
   const sent = [];
   const opened = [];
   const local = { firstRunSeen, appForSite };
@@ -1035,20 +1036,36 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
 });
 
+// The signed-in home beside the detector it opens, each with its own script, the home's Scan pressing the detector's.
+async function homeWithDetector() {
+  const detector = await popup({ initial: unscanned });
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], pressScan: () => detector.click('btn-scan') });
+  return { h, detector, scans: () => [...h.sent, ...detector.messages].filter((m) => m.action === 'scan').map((m) => m.tabId) };
+}
+
 // Catches Scan only opening the detector, as it did until 28 Nov: Paul pressed Scan and nothing was scanned.
 test('Scan scans: pressing it on the home starts a scan of the front tab', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
-  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [], 'nothing scans before the press');
+  const { h, detector, scans } = await homeWithDetector();
+  assert.deepEqual(scans(), [], 'nothing scans before the press');
   await h.press('scan');
-  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'scan')], ['scan', [{ action: 'scan', tabId: 1 }]]);
+  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', ['scanning', ''], [7]]);
 });
 
 // Catches Scan scanning the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
 test('Scan scans the tab in front at the press, even before the panel has caught up with a switch', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+  const { h, detector, scans } = await homeWithDetector();
   h.moveFront(2, 'https://other.example/');
+  detector.tab = { id: 2, url: 'https://other.example/', status: 'complete' };
   await h.press('scan');
-  assert.deepEqual(h.sent.filter((m) => m.action === 'scan'), [{ action: 'scan', tabId: 2 }]);
+  assert.deepEqual(scans(), [2]);
+});
+
+// Catches the home's Scan skipping the detector's own check: the worker tried, and its failure showed instead.
+test('Scan pressed on the home over a page no extension can read shows Open a web page, and scans nothing', async () => {
+  const { h, detector, scans } = await homeWithDetector();
+  detector.tab = browserPage;
+  await h.press('scan');
+  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', cantScan, []]);
 });
 
 test('Scan opens again after going back: its box stays in the page between visits', async () => {
