@@ -13,7 +13,8 @@
 //! - **Provider id**: `IMPECCABLE_PROVIDER_ID` when set; otherwise derived from
 //!   the skill dir's harness folder (`<root>/.codex/skills/impeccable` ->
 //!   `codex`); otherwise `source`, exactly what the JS reads in a source
-//!   checkout. The command prefix is `$` for `codex`, `/` for everything else.
+//!   checkout. The command prefix is `$` for `codex`, `/skill:` for
+//!   `pi` and `omp`, `/` for everything else.
 //! - **Self command**: the text a directive prints where the JS printed
 //!   `node <scripts>/<script>.mjs`. `IMPECCABLE_SELF` when set (the launcher
 //!   exports it), else the executable path. Printed as `<self> <verb>`.
@@ -55,7 +56,7 @@ fn find_skill_dir_from(start: &str) -> Option<String> {
     }
 }
 
-fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+pub(crate) fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
     // Muse keeps custom skills at <home>/workspace/custom-skills/impeccable:
     // the folder is named `custom-skills`, not `skills`, and its parent is the
     // Muse workspace folder.
@@ -70,7 +71,8 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
     }
     let harness_dir = jsp::dirname(&skills);
     let harness = jsp::basename(&harness_dir);
-    if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
+    let above = jsp::basename(&jsp::dirname(&harness_dir));
+    if harness == "config" && above == ".gemini" {
         return Some("antigravity");
     }
     Some(match harness.as_str() {
@@ -86,6 +88,9 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
         ".opencode" => "opencode",
         ".pi" => "pi",
         ".omp" => "omp",
+        // Their global skills: ~/.pi/agent/skills and ~/.omp/agent/skills.
+        "agent" if above == ".pi" => "pi",
+        "agent" if above == ".omp" => "omp",
         ".qoder" => "qoder",
         ".trae" => "trae",
         ".trae-cn" => "trae-cn",
@@ -96,6 +101,15 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
         ".hermes" => "hermes",
         _ => return None,
     })
+}
+
+/// What a person types before a skill's name in this provider's chat.
+pub(crate) fn command_prefix(id: &str) -> &'static str {
+    match id {
+        "codex" => "$",
+        "pi" | "omp" => "/skill:",
+        _ => "/",
+    }
 }
 
 pub fn detect(env: &Env, cwd: &str) -> Provider {
@@ -111,7 +125,7 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
             .unwrap_or(SOURCE_PROVIDER)
             .to_string(),
     };
-    let command_prefix = if id == "codex" { "$" } else { "/" }.to_string();
+    let command_prefix = command_prefix(&id).to_string();
     let command = format!("{}impeccable", command_prefix);
     let self_raw = match env.get("IMPECCABLE_SELF").filter(|v| !v.trim().is_empty()) {
         Some(v) => v.trim().to_string(),
@@ -149,6 +163,24 @@ mod tests {
         // A `custom-skills` folder outside a Muse workspace is not Muse.
         let other = jsp::join(&[base, "custom-skills", "impeccable"]);
         assert_eq!(provider_from_skill_dir(&other), None);
+    }
+
+    #[test]
+    fn pi_and_omp_commands_use_the_skill_prefix() {
+        // Both register a skill as `/skill:<name>` and have no `/<name>` (#1888).
+        for (dir, id, command) in [
+            (".pi/skills", "pi", "/skill:impeccable"),
+            (".pi/agent/skills", "pi", "/skill:impeccable"),
+            (".omp/skills", "omp", "/skill:impeccable"),
+            (".omp/agent/skills", "omp", "/skill:impeccable"),
+            (".other/agent/skills", "source", "/impeccable"),
+            (".codex/skills", "codex", "$impeccable"),
+            (".claude/skills", "claude-code", "/impeccable"),
+        ] {
+            let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), format!("{dir}/impeccable"))].into_iter().collect();
+            let p = detect(&env, if cfg!(windows) { r"C:\project" } else { "/project" });
+            assert_eq!((p.id.as_str(), p.command.as_str()), (id, command), "{dir}");
+        }
     }
 
     fn with_self(value: &str) -> Provider {

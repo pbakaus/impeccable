@@ -250,8 +250,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
             let design = relative(&design_root.join("DESIGN.md"));
             let sidecar = relative(&root.join(".impeccable/design.json"));
+            let command = impeccable_context::provider::detect(&io.env, &io.cwd.to_string_lossy()).command;
             out.push_str(&format!(
-                "Wrote {design} and {sidecar}.\nNext: ask your agent for your next page, like /impeccable craft a pricing page. It builds in {name}.\n"
+                "Wrote {design} and {sidecar}.\nNext: ask your agent for your next page, like {command} craft a pricing page. It builds in {name}.\n"
             ));
             io.out(&out);
             0
