@@ -869,9 +869,9 @@ for (const [label, outcome, mood] of [['got through', { finished: true, issues: 
 }
 
 // No walk running: never a dead end. Scan leads, as the popup's did (the panel is the whole extension in Chrome).
-// Signed out, the panel signs in and then shows the personas; with no account, the detector alone.
+// Signed out, the panel signs in and then shows the personas; with no account, the detector alone. The cog is on each.
 for (const [label, status, offers] of [
-  ['signed out', { ok: true, available: true, signedIn: false }, ['settings', 'sign-in']],
+  ['signed out', { ok: true, available: true, signedIn: false }, ['sign-in']],
   // Before launch (the server's impeccable_sign_in_offered off, missing or unread): no sign-in prompt and no Pro line.
   ['a server not offering sign-in', { ok: true, available: false }, []],
   // The server says who has Impeccable Pro: without it, Get Pro or another account, and no personas asked for.
@@ -883,7 +883,7 @@ for (const [label, status, offers] of [
     // Signed out, the home of tools (locked 4 December 2026): its four tools, Journeys' Sign in with Pro, and no Scan
     // until Slop check is opened.
     const tools = h.body.dataset.screen === 'signed-out' ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
-    assert.deepEqual(h.acts(), offers[0] === 'settings' ? ['settings', ...tools, ...offers.slice(1)] : offers);
+    assert.deepEqual(h.acts(), ['settings', ...tools, ...offers]);
     if (!tools.length) assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
     if (offers[0] === 'get-pro') {
       assert.deepEqual([h.body.dataset.screen, h.sent.some((m) => m.account === 'personas')], ['not-pro', false]);
@@ -977,12 +977,36 @@ test('the side panel’s cog opens the account in the panel: the email, a way to
   await h.press('settings');
   await h.press('sign-out');
   assert.deepEqual([h.sent.filter((m) => m.account === 'sign-out'), h.body.dataset.screen, h.opened], [[{ account: 'sign-out' }], 'signed-out', []]);
-  // Signed out, the same cog: the way to report a problem alone, for someone who can't sign in.
+  // Signed out, the same cog: Report an issue alone, for someone who can't sign in.
   await h.press('settings');
   assert.deepEqual([h.body.dataset.screen, h.acts().filter((act) => ['your-personas', 'help', 'sign-out', 'scan', 'history'].includes(act)), h.app.querySelector('b[data-email]')], ['signed-out', ['help'], null]);
   await h.press('help');
   assert.deepEqual([issue(), cog().attributes['aria-expanded']], [['https://github.com/pbakaus/impeccable/issues/new', ['body'], true, false], 'false']);
 });
+
+// Before Pro too, in every state of Scan: a page no extension can read has no other way to report it.
+for (const [label, status, shown, called] of [
+  // What people see before launch: the cog may not say there is an account.
+  ['no account', { ok: true, available: false }, 'terminal', 'Help'],
+  ['no Pro', { ...signedIn, pro: false }, 'not-pro', 'Account'],
+]) {
+  test(`with ${label}, the side panel’s cog holds Report an issue alone`, async () => {
+    const h = await sidePanel({ view: STUBS['signed-out'], status, url: 'chrome://extensions/' });
+    const cog = () => h.app.querySelector('[data-act="settings"]');
+    const before = h.acts();
+    assert.deepEqual([h.body.dataset.screen, cog().attributes.title, cog().attributes['aria-label'], cog().attributes['aria-expanded']], [shown, called, called, 'false']);
+    await h.press('settings');
+    const menu = h.app.querySelector('div[id="account-menu"]');
+    assert.deepEqual([cog().attributes['aria-expanded'], menu.attributes['aria-label'], menu.children.map((each) => words(each))], ['true', called, ['Report an issue']]);
+    if (shown === 'terminal') assert.doesNotMatch(words(h.app), /account|\bPro\b|sign.?in/i);
+    await h.navigate('https://other.example/');
+    assert.equal(cog().attributes['aria-expanded'], 'true', 'the page going elsewhere leaves it open');
+    await h.press('help');
+    const at = new URL(h.opened.at(-1).url);
+    assert.deepEqual([`${at.origin}${at.pathname}`, [...at.searchParams], h.opened.length], ['https://github.com/pbakaus/impeccable/issues/new', [['body', 'Extension version: 9.9.9\n\n']], 1]);
+    assert.deepEqual([cog().attributes['aria-expanded'], h.acts()], ['false', before], 'and it closes');
+  });
+}
 
 // Your personas, from the cog: their own with Remove, the six without (the owner hasn't decided). Remove asks in its own
 // row; No or Escape puts the row back, Yes removes it, here and from the home's grid.
@@ -990,7 +1014,7 @@ test('the side panel’s Your personas removes only their own, after Are you sur
   const own = [{ name: 'Rosa', role: 'A nurse', slug: 'rosa', mine: true }, { name: 'Theo', role: 'A shift lead', slug: 'theo', mine: true }];
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [...own, { name: 'Maya', role: 'A student', slug: 'default:maya', default: true }] });
   await h.press('settings');
-  assert.deepEqual(h.acts().filter((act) => ['your-personas', 'help', 'sign-out'].includes(act)), ['your-personas', 'help', 'sign-out'], 'above Having problems?');
+  assert.deepEqual(h.acts().filter((act) => ['your-personas', 'help', 'sign-out'].includes(act)), ['your-personas', 'help', 'sign-out'], 'above Report an issue');
   await h.press('your-personas');
   const rows = () => h.app.querySelectorAll('li.yours-row').map((row) => `${row.attributes['data-slug']}:${row.attributes['data-state']}`);
   const removes = () => h.acts().filter((act) => act.startsWith('remove-'));
@@ -1279,9 +1303,9 @@ test('the side panel’s first run shows once: Before you start, then the tab gr
   assert.equal(next.body.dataset.screen, 'home');
 });
 
-test('the store build’s side panel asks nothing of an account and offers only the detector', async () => {
+test('the store build’s side panel asks nothing of an account and offers only the detector and the cog', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: signedIn, root: stagedStore() });
-  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], [], 'off']);
+  assert.deepEqual([h.sent.filter((m) => m.account), h.acts(), h.body.dataset.account], [[], ['settings'], 'off']);
 });
 
 /* ------------------------------ the detector: "Scan is the welcome" (REN-2575) ------------------------------ */
@@ -1297,9 +1321,10 @@ const RULES = [
 const slop = { selector: '.hero h1', findings: [{ name: 'Gradient text', type: 'gradient-text', category: 'slop', detail: 'linear-gradient on text' }] };
 const pageWide = { selector: 'body', isPageLevel: true, findings: [{ name: 'Gradient text', type: 'gradient-text', category: 'slop', detail: 'twice on the page' }] };
 
-// Catches a missing id killing the detector silently: popup.js reads every one at load, with no guard.
-test('every id popup.js reads is in the Firefox popup and in the side panel', () => {
-  const ids = [...readFileSync(path.join(SOURCE, 'popup/popup.js'), 'utf8').matchAll(/getElementById\('([\w-]+)'\)/g)].map(([, id]) => id);
+// Catches a missing id killing the detector silently: popup.js reads these at load, with no guard. Firefox's popup
+// alone has the one it guards (`scan-issue`).
+test('every id popup.js reads unguarded is in the Firefox popup and in the side panel', () => {
+  const ids = [...readFileSync(path.join(SOURCE, 'popup/popup.js'), 'utf8').matchAll(/getElementById\('([\w-]+)'\)(?!\?)/g)].map(([, id]) => id);
   assert.ok(ids.length >= 12);
   for (const page of ['popup/popup.html', 'walks/panel/panel.html']) {
     const html = readFileSync(path.join(SOURCE, page), 'utf8');
@@ -1350,12 +1375,12 @@ for (const [label, tab, shown, line] of [
 }
 
 // The drawing on a page that is only loading would flash on every load.
-test('Open a web page, its drawing and Report an issue show on a page no extension can read, and nowhere else', async () => {
+test('Open a web page and its drawing show on a page no extension can read, and nowhere else; Report an issue with them in Firefox’s popup, which has no cog', async () => {
   for (const part of [/\.scan-pic/, /\.scan-open/, /\.scan-issue/]) assert.deepEqual(shownIn(part), ['blocked'], String(part));
-  for (const page of ['popup/popup.html', 'walks/panel/panel.html']) {
-    const html = readFileSync(path.join(SOURCE, page), 'utf8');
-    assert.match(html, /<svg class="scan-pic"[^>]* aria-hidden="true">.*<\/svg>\s*<h2 class="scan-open">Open a web page<\/h2>\s*<p class="scan-line" id="scan-error" role="status"[^>]*><\/p>\s*<a class="btn scan-issue" id="scan-issue" target="_blank"[^>]*>Report an issue<\/a>/, page);
-  }
+  const [firefox, panel] = ['popup/popup.html', 'walks/panel/panel.html'].map((page) => readFileSync(path.join(SOURCE, page), 'utf8'));
+  for (const html of [firefox, panel]) assert.match(html, /<svg class="scan-pic"[^>]* aria-hidden="true">.*<\/svg>\s*<h2 class="scan-open">Open a web page<\/h2>\s*<p class="scan-line" id="scan-error" role="status"[^>]*><\/p>/);
+  assert.match(firefox, /id="scan-error"[^>]*><\/p>\s*<a class="btn scan-issue" id="scan-issue" target="_blank"[^>]*>Report an issue<\/a>/);
+  assert.doesNotMatch(panel, /scan-issue|Report an issue/, 'the panel has it in the cog');
   // A new issue on the public repository: the extension's version, nothing of the person or the page, as the cog's way to report a problem has it.
   const h = await popup();
   const at = new URL(h.node('scan-issue').attributes.href);

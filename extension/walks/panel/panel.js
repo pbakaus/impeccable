@@ -242,36 +242,36 @@ function top(url = hereUrl, { tools = false, back = null } = {}) {
   );
 }
 
+/** The cog's name: nothing says Account where there is none. */
+const cogName = () => (account === null ? COPY.account.noAccount : COPY.account.title);
 /** The cog, and the account popover under it while open. */
 const cog = () => [
-  el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'settings', title: COPY.account.title, 'aria-label': COPY.account.title, 'aria-haspopup': 'dialog', 'aria-expanded': pre.menu ? 'true' : 'false', 'aria-controls': pre.menu ? 'account-menu' : undefined, onclick: () => { if (pre.menu) closeMenu(); else openMenu(); } }, icon('cog')),
+  el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'settings', title: cogName(), 'aria-label': cogName(), 'aria-haspopup': 'dialog', 'aria-expanded': pre.menu ? 'true' : 'false', 'aria-controls': pre.menu ? 'account-menu' : undefined, onclick: () => { if (pre.menu) closeMenu(); else openMenu(); } }, icon('cog')),
   ...(pre.menu ? accountMenu() : []),
 ];
 
 /**
- * Where "Having problems?" sends the person: a new issue on the extension's own repository, which is public: it
+ * Where "Report an issue" sends the person: a new issue on the extension's own repository, which is public: it
  * carries the extension's version and nothing else of the person or their journeys.
  */
 const helpUrl = () => `https://github.com/pbakaus/impeccable/issues/new?${new URLSearchParams({ body: `Extension version: ${chrome.runtime.getManifest?.()?.version ?? 'unknown'}\n\n` })}`;
 /**
- * The account, in a popover under the cog: who is signed in, the way to report a problem, and Sign out last; signed
- * out, the way to report a problem alone. A click outside it, Esc, or the cog again closes it.
+ * The account, in a popover under the cog: who is signed in, Report an issue, and Sign out last; on every screen
+ * before Pro, Report an issue alone. A click outside it, Esc, or the cog again closes it.
  */
 function accountMenu() {
-  const signedIn = account?.signedIn === true;
+  const signedIn = account?.signedIn === true && account.pro !== false;
   return [
     el('div', { class: 'acct-scrim', 'aria-hidden': true, onclick: () => closeMenu() }),
-    el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': COPY.account.title },
+    el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': cogName() },
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
-      el('button', { class: 'btn btn-sec full', type: 'button', 'data-act': 'help',
-        onclick: () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); } },
-      COPY.account.help),
+      button('help', COPY.account.help, 'sec full', () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); }),
       signedIn ? button('sign-out', COPY.account.signOut, 'sec full', () => { void signOut(); }) : null),
   ];
 }
-/** Opens the account popover, focus on its first button (Your personas, signed in; else Having problems?). */
+/** Opens the account popover, focus on its first button (Your personas, signed in; else Report an issue). */
 function openMenu() {
   pre.menu = true;
   render();
@@ -290,10 +290,10 @@ function scanBox() {
   box.hidden = false;
   return el('div', { class: 'scan-wrap' }, box);
 }
-/** Above Scan on the screens before Pro: the page it is on, and (signed out) the cog for a way to report a problem. */
-const scanTop = ({ withCog = false } = {}) => el('div', { class: 'top' },
+/** The top row on the screens before Pro: the page it is on, and the cog for Report an issue. */
+const scanTop = () => el('div', { class: 'top' },
   hostOf(hereUrl) ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: hostOf(hereUrl) })) : null,
-  el('span', { class: 'grow' }), withCog ? cog() : null);
+  el('span', { class: 'grow' }), cog());
 /** The screens that show Scan: its own, and every one before Pro, where it leads as the popup's did. */
 const SCANS = new Set(['scan', 'signed-out', 'not-pro', 'terminal']);
 
@@ -1493,7 +1493,7 @@ function signedOut() {
   // The cursor tags fit their names once the tile is in the panel and its font is in.
   queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
   playJourneys(() => app.querySelector('.t-journeys'));
-  return [scanTop({ withCog: true }), el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
+  return [scanTop(), el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
     group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'wide'), tile('focus', 'half'), tile('align', 'half')),
     group(COPY.out.feel), el('div', { class: 'out-feel' }, tile('heat', 'tall'), journeys),
     signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: COPY.signedOut.failed }) : null,
@@ -1608,8 +1608,8 @@ function render() {
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
   if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
-  // The account popover belongs to the home, and signed out to that screen: another screen closes it.
-  if (shown !== 'home' && shown !== 'loading' && shown !== 'signed-out') pre.menu = false;
+  // The account popover belongs to the home and the screens before Pro, which have the cog: another screen closes it.
+  if (!['home', 'loading', 'signed-out', 'not-pro', 'terminal'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();

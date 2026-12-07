@@ -60,8 +60,11 @@ export const COPY = {
     /** What the agent gets: the page, then each fix, one per line. */
     forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
   },
-  /** The cog's popover: who is signed in, and Sign out. */
-  account: { title: 'Account', signedIn: 'Signed in as', help: 'Having problems?', signOut: 'Sign out' },
+  /**
+   * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
+   * account (the store build, or a server not yet offering sign-in).
+   */
+  account: { title: 'Account', noAccount: 'Help', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',

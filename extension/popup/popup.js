@@ -8,7 +8,7 @@
  *   found     the count, the findings list (shared/findings-list.js), Copy for your agent, Hide outlines, Settings
  *   clean     nothing found, in one line, Scan again, and Settings
  *   loading   the page is still loading: one line saying so
- *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page, and Report an issue
+ *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page
  *   too-big   the page is past the capture's caps: one line saying so, as `loading` has it
  *   failed    the scan failed: one line why, and Scan again
  * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
@@ -393,9 +393,10 @@ async function loadRules() {
   } catch { /* no rules file: the button alone */ }
 }
 
-// A new issue on the public repository, the address "Having problems?" opens (walks/panel/panel.js `helpUrl`, which
-// Firefox's popup doesn't load): the extension's version, and nothing of the person or the page.
-document.getElementById('scan-issue').setAttribute('href', `https://github.com/pbakaus/impeccable/issues/new?${new URLSearchParams({ body: `Extension version: ${chrome.runtime.getManifest?.()?.version ?? 'unknown'}\n\n` })}`);
+// Firefox's popup alone has this link; in Chrome's panel Report an issue is in the cog. The same address as there
+// (walks/panel/panel.js `helpUrl`): a new issue on the public repository, with the extension's version and nothing of
+// the person or the page.
+document.getElementById('scan-issue')?.setAttribute('href', `https://github.com/pbakaus/impeccable/issues/new?${new URLSearchParams({ body: `Extension version: ${chrome.runtime.getManifest?.()?.version ?? 'unknown'}\n\n` })}`);
 
 prefs.hidden = true;
 show();

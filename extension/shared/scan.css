@@ -5,7 +5,7 @@
  *   found            the count, Copy for your agent, Hide outlines, Settings and Scan again (quiet), the list
  *   clean            the headline, Nothing found, Copy for your agent, Settings and Scan again (quiet)
  *   loading, too-big the headline, one line why
- *   blocked          a drawing of a page, Open a web page, one line why, Report an issue, centred
+ *   blocked          a drawing of a page, Open a web page, one line why, centred; in Firefox's popup, Report an issue
  *   failed           the headline, one line why, Scan again (quiet)
  * Settings opens its section under the rest (found and clean only).
  */
@@ -51,6 +51,7 @@
 @media (max-width: 440px) { .scan-open { font-size: 46px; } }
 /* Its height stays while the line is emptied for a moment, from one such tab to another. */
 .scan[data-state="blocked"] .scan-line { min-height: 1.45em; margin-top: 12px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+/* Firefox's popup alone: the panel has it in the cog. */
 .scan-issue { grid-area: issue; margin-top: 22px; background: var(--paper-deep); text-decoration: none; }
 .scan-issue:hover { background: var(--gray); }
 
