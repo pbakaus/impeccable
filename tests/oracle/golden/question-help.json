@@ -1,0 +1,7 @@
+{
+  "stdout": "Usage: impeccable serve-question --start --payload <file> [--key <key>] [--open]\n           [--timeout <sec>] [--idle-grace <sec>]\n       impeccable serve-question --wait --key <key> [--poll <sec>]\n       impeccable serve-question --update --key <key> --payload <file>\n       impeccable serve-question --stop --key <key>\n       impeccable serve-question --schema\n\nServe a decision round as a page in the browser and collect the user's answer.\n--start serves it in the background and prints the page URL and a key; --wait\ncollects the answer; --schema prints the payload shape. Without a mode it serves\nin the foreground, reading the payload from --payload or stdin.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
