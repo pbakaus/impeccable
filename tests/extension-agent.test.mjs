@@ -278,11 +278,11 @@ describe('agent session', () => {
       anchor: { selector: '.a', label: 'Pricing', kind: 'text', rect: { x: 100, y: 60, w: 220, h: 40 }, at: 100, measured_by: 'glyph ink' },
     });
     const findings = [...Array.from({ length: 22 }, (_, n) => finding(n, 'align.left')), finding(22, 'align.top'), finding(23, 'align.top')];
-    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, instrument: 'align', target: {}, devicePixelRatio: 2, findings, stats: { considered: [] } } } : undefined);
+    page.answer = (msg) => (msg.action === 'measure' && msg.instrument === 'align' ? { measurement: { schema: 1, instrument: 'align', target: {}, devicePixelRatio: 2, findings, stats: { considered: [] } } } : undefined);
     const at = page.asked.length;
     const result = await call('browser_look', { kind: 'align' });
     assert.equal(result.isError, undefined, said(result));
-    assert.deepEqual(page.asked.slice(at).map(([tab, msg]) => [tab, msg.action]), [[11, 'align']], 'the agent’s tab, no other');
+    assert.deepEqual(page.asked.slice(at).map(([tab, msg]) => [tab, msg.action]), [[11, 'measure']], 'the agent’s tab, no other');
     const answer = JSON.parse(said(result));
     assert.equal(answer.findings.length, 20);
     assert.deepEqual(answer.more, { 'align.left': 2, 'align.top': 2 });
@@ -295,7 +295,7 @@ describe('agent session', () => {
 
   it('measures nothing on a page it can’t check, as it pictures nothing there', async () => {
     const { driver } = await loaded;
-    page.answer = (msg) => (msg.action === 'align' ? { measurement: { schema: 1, findings: [] } } : undefined);
+    page.answer = (msg) => (msg.action === 'measure' ? { measurement: { schema: 1, findings: [] } } : undefined);
     const at = page.asked.length;
     driver.walk.lost = true;
     try {
@@ -325,7 +325,7 @@ describe('agent session', () => {
   // Edge 2 of the approved design (Loop answer 01a234ac): a page past the capture's caps is a plain refusal.
   it('refuses plainly a page it couldn’t capture', async () => {
     for (const error of ['page has more than 30000 elements', 'snapshot is 50331649 bytes (limit 50331648)']) {
-      page.answer = (msg) => (msg.action === 'align' || msg.action === 'layout' ? { error } : undefined);
+      page.answer = (msg) => (msg.action === 'measure' || msg.action === 'layout' ? { error } : undefined);
       for (const args of [{ kind: 'align' }, { kind: 'view', view: 'boxes' }]) {
         const result = await call('browser_look', args);
         assert.deepEqual([result.isError, said(result)], [true, 'Couldn’t measure this page.'], `${args.kind}: ${error}`);
