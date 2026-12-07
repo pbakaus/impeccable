@@ -546,8 +546,8 @@ b { font-weight: 500; }
 .out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
 .out-body .views[data-state="drawn"] .views-hd { display: none; }
 
-/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, the two looks as tiles, the one
-   on the page in gold with an ink edge, and what to do next. */
+/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, and the two looks as tiles, the
+   one on the page in gold with an ink edge. */
 .fc { display: flex; flex-direction: column; align-items: center; }
 .fc > div { width: 100%; }
 .fc-one { display: grid; }
@@ -557,7 +557,7 @@ b { font-weight: 500; }
 @keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
 .fc-goal { margin: 6px 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-align: center; text-wrap: balance; }
 .fc-line { justify-self: center; max-width: 400px; font-size: 15px; line-height: 22px; color: var(--text); text-align: center; text-wrap: balance; }
-.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 24px 0; }
+.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; }
 .fc .out-tile { height: 196px; padding: 16px 10px; }
 .fc .out-tile b { font-size: 16px; text-wrap: balance; }
 .fc .out-tile[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); box-shadow: inset 0 0 0 2px var(--ink); }
@@ -567,10 +567,9 @@ b { font-weight: 500; }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c2 { transform: translate(-72px, 40px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
-.fc-next { padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } }
+@media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-line { font-size: 14.5px; } }
 @media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on { animation: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,

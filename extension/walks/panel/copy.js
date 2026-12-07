@@ -35,19 +35,17 @@ export const COPY = {
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
-  /** Focus check: each look's goal, what the page shows now, its tile and the look's own name, and what to do next. */
+  /** Focus check: each look's goal, what to look for, its tile and the look's own name ("fresh eyes", picked 7 December 2026). */
   focus: {
     squint: {
-      heading: 'Get your main message noticed',
-      line: 'The blur works like a quick first glance. What you can still make out is what visitors notice first.',
-      tile: 'Get noticed', name: 'Squint',
-      next: 'Want them to notice something else? Make it bigger or bolder.',
+      heading: 'See your page with fresh eyes',
+      line: 'What stands out here is what visitors notice first.',
+      tile: 'First look', name: 'Squint',
     },
     notan: {
-      heading: 'Make your main button easy to find',
-      line: 'Your page is down to black, white and gray. A button that stands out here doesn’t need its color to be found.',
-      tile: 'Easy to find', name: 'Notan',
-      next: 'If it blends in, make it lighter or darker than what’s behind it.',
+      heading: 'See if your button stands out',
+      line: 'It should be easy to spot, even without color.',
+      tile: 'Main button', name: 'Notan',
     },
     /** With neither on: in place of the look's line. */
     off: 'This is your page as visitors see it.',
