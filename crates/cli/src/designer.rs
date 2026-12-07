@@ -811,11 +811,20 @@ mod imp {
             return fail("Couldn't write the designer's token.");
         }
         let session_gen = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let register = json!({
+        // `agent`: the session's key exactly as `agents running` lists it (and `--url` names as `agent`), so
+        // Loop ties this designer to the session it matched for a page, even with two sessions in one checkout
+        // (REN-2916). Read again at each registration: a session's MCP may connect after the designer starts.
+        let env = io.env.clone();
+        let fixed = json!({
             "t": "register", "proto": 1, "sessionId": secret[..16], "sessionGen": session_gen,
             "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
             "agentName": agent_name, "pid": parent,
         });
+        let register = move || {
+            let mut frame = fixed.clone();
+            frame["agent"] = json!(impeccable_mcp::presence::key_for_harness(&env, parent));
+            frame
+        };
         let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(None), tree: tree.clone() });
         let loop_path = loop_socket(io);
 
@@ -836,7 +845,7 @@ mod imp {
                         continue;
                     };
                     let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
-                    if send_line(&mut conn, &register).is_err() {
+                    if send_line(&mut conn, &register()).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
