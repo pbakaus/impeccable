@@ -78,7 +78,14 @@ function cantScan(url) {
 }
 const whyNot = (tab) => (cantScan(tab?.url) ? CANT_SCAN : tab?.status === 'loading' ? LOADING : null);
 
+/**
+ * Chrome says once that a page has loaded. A frame the page adds after that has its tab `loading` again, and no event
+ * says when that ends: a tab found loading is looked at again each second until it isn't.
+ */
+let lookAgain = null;
 function show() {
+  clearTimeout(lookAgain);
+  if (blocked === LOADING) lookAgain = setTimeout(loadState, 1000);
   const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
   const shown = blocked === LOADING ? 'loading' : blocked ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
   root.dataset.state = shown;
@@ -96,7 +103,8 @@ function showCopyStatus(message, copied = false) {
 }
 
 function showLine(message, from = 'scan') {
-  scanError.textContent = message || '';
+  // Written only when it changes: a screen reader reads the line out each time it is written.
+  if (scanError.textContent !== (message || '')) scanError.textContent = message || '';
   scanError.dataset.from = message ? from : '';
 }
 
@@ -165,14 +173,17 @@ function rest(tab) {
 }
 
 async function loadState() {
+  const requestedAt = revision;
   const tab = await getActiveTab();
-  if (!tab) return;
+  // A scan or navigation broadcast may arrive before this answer, and before the worker's.
+  if (!tab || requestedAt !== revision) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
   blocked = whyNot(tab);
-  const requestedAt = revision;
+  // At once: the worker may have to wake before it answers, and the last tab's `blocked` is still drawn.
+  showLine(blocked);
+  show();
   chrome.runtime.sendMessage({ action: 'get-state', tabId: tab.id }, state => {
-    // A scan or navigation broadcast may arrive before this callback.
     if (requestedAt !== revision) return;
     // Overlay visibility belongs to the tab, independent of scan validity.
     const validScan = tab.status !== 'loading' && samePage(state?.url, tab.url);
@@ -197,11 +208,8 @@ chrome.runtime.onMessage.addListener((msg) => {
     btnScan.disabled = false;
     show();
   }
-  if (msg.action === 'navigated') {
-    clearScan();
-    showLine(blocked);
-    btnScan.disabled = false;
-  }
+  // The page has loaded: only its address can be in the way now.
+  if (msg.action === 'navigated') rest({ url: tabUrl });
   if (msg.action === 'scan-failed') {
     clearScan();
     failed = true;
@@ -217,16 +225,16 @@ chrome.runtime.onMessage.addListener((msg) => {
 });
 
 // Clear at the start of navigation, including a reload with the same URL; once loaded, the page can be scanned.
-chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+// `tab` is the tab as it was at the event: asked for afterwards, a page just loaded can be `loading` again (`lookAgain`).
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (tabId !== activeTabId) return;
   // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, its scan stands.
-  if (change.url && !change.status && samePage(change.url, tabUrl)) { tabUrl = change.url; return; }
+  // Chrome sends it with a status, as it does a load.
+  const within = change.url && change.url !== tabUrl && samePage(change.url, tabUrl);
   if (change.url) tabUrl = change.url;
-  if (change.status === 'loading' || change.url) rest({ url: change.url, status: change.status });
-  if (change.status === 'complete' && !currentScan && !scanning && !failed) {
-    const tab = await getActiveTab();
-    if (tab?.id === activeTabId && !currentScan && !scanning && !failed) rest(tab);
-  }
+  const left = !within && (change.status === 'loading' || change.url);
+  const loaded = change.status === 'complete' && (blocked || (!currentScan && !scanning && !failed));
+  if (left || loaded) rest(tab);
 });
 
 // The side panel stays open as the person moves from tab to tab (walks/panel/panel.html): it shows the front tab's scan.

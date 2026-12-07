@@ -97,7 +97,8 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   }
   await tick();
   h.broadcast = message => listeners.message(message);
-  h.navigate = change => listeners.updated(h.tab?.id ?? 7, change);
+  // The tab as it was at the event comes with it.
+  h.navigate = change => listeners.updated(h.tab?.id ?? 7, change, { ...h.tab, ...change });
   h.activate = async tab => { h.tab = tab; listeners.activated({ tabId: tab.id, windowId: 1 }); await tick(); };
   h.click = id => node(id).listeners.click();
   h.body = body;
@@ -1230,6 +1231,143 @@ test('an address change without a load leaves the detector ready to scan', async
   await tick();
   assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['rest', '']);
 });
+
+// The side panel stays open from a page no extension can read to one it can: the detector is ready there by itself.
+// Events as Chromium sends them (tabs_event_router.cc): a commit is { status: 'loading', url } (no url if the address is
+// the same), then one { status: 'complete' }. A frame the page adds after that has the tab `loading` again, silently.
+const browserPage = { id: 7, url: 'chrome://extensions/', status: 'complete' };
+const site = 'https://site.test/';
+const shown = (h) => [h.node('panel-scan').dataset.state, h.node('scan-error').textContent];
+const cantScan = ['blocked', 'Impeccable can’t read this page.'];
+const stillLoading = ['loading', 'The page is still loading.'];
+const ready = ['rest', ''];
+const unscanned = { findings: [], url: '', scanComplete: false };
+async function onBrowserPage(t, options) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await popup({ initial: unscanned, ...options });
+  await h.activate(browserPage);
+  h.deliverState?.(unscanned);
+  assert.deepEqual(shown(h), cantScan);
+  h.later = async () => { t.mock.timers.tick(1000); await tick(); };
+  return h;
+}
+
+for (const [label, status] of [['', 'complete'], [', a frame it added still loading', 'loading']]) {
+  test(`from a browser page to a website in the same tab, the detector is ready once it has loaded${label}`, async (t) => {
+    const h = await onBrowserPage(t);
+    h.tab = { id: 7, url: site, status: 'loading' };
+    h.navigate({ status: 'loading', url: site });
+    assert.deepEqual(shown(h), stillLoading);
+    h.navigate({ status: 'complete' });
+    h.tab.status = status;
+    await tick();
+    assert.deepEqual(shown(h), ready);
+    h.broadcast({ action: 'navigated', tabId: 7 });
+    assert.deepEqual(shown(h), ready);
+  });
+}
+
+test('from a browser page to a loaded tab, the detector is ready before the worker answers, then shows the tab’s scan', async (t) => {
+  const h = await onBrowserPage(t, { deferState: true });
+  await h.activate({ id: 8, url: site, status: 'complete' });
+  assert.deepEqual(shown(h), ready);
+  h.deliverState({ findings: [finding], url: site, scanComplete: true });
+  assert.deepEqual(shown(h), ['found', '']);
+});
+
+for (const [label, tab, changes, left] of [
+  ['a tab still loading', { url: site, status: 'loading' }, [{ status: 'complete' }]],
+  ['a tab still loading, its last scan failed', { url: site, status: 'loading' }, [{ status: 'complete' }], { ...unscanned, scanError: 'Snapshot failed' }],
+  ['a tab still loading, left as it scanned', { url: site, status: 'loading' }, [{ status: 'complete' }], { ...unscanned, scanning: true }],
+  ['a tab still loading, its #fragment moving as it ends', { url: site, status: 'loading' }, [{ status: 'complete', url: `${site}#top` }]],
+  ['a tab not yet at its address', { url: '', status: 'loading' }, [{ status: 'loading', url: site }, { status: 'complete' }]],
+  ['a tab Chrome had unloaded', { url: site, status: 'unloaded' }, [{ status: 'loading', url: site }, { status: 'complete' }]],
+]) {
+  test(`from a browser page to ${label}, the detector is ready once it has loaded`, async (t) => {
+    const h = await onBrowserPage(t, { initial: (tabId) => (tabId === 8 && left) || unscanned });
+    await h.activate({ id: 8, ...tab });
+    for (const change of changes) {
+      h.tab = { ...h.tab, ...change };
+      h.navigate(change);
+      if (change.status === 'loading') assert.deepEqual(shown(h), stillLoading);
+    }
+    await tick();
+    assert.deepEqual(shown(h), ready);
+  });
+}
+
+// No event says that a late frame has loaded, and one that comes while the tab is being looked up isn't heard.
+for (const [label, saved, after] of [['', unscanned, ready], [', and shows its scan', { findings: [finding], url: site, scanComplete: true }, ['found', '']]]) {
+  test(`a tab found loading is asked again until it has loaded, with no event to say so${label}`, async (t) => {
+    const h = await onBrowserPage(t, { initial: (tabId) => (tabId === 8 ? saved : unscanned) });
+    await h.activate({ id: 8, url: site, status: 'loading' });
+    await h.later();
+    assert.deepEqual(shown(h), stillLoading);
+    h.tab = { ...h.tab, status: 'complete' };
+    await h.later();
+    assert.deepEqual(shown(h), after);
+    const asked = h.messages.length;
+    await h.later();
+    assert.equal(h.messages.length, asked, 'not once it has loaded');
+  });
+}
+
+test('a loaded page is not taken back to loading by a look at the tab from before', async (t) => {
+  const h = await onBrowserPage(t);
+  await h.activate({ id: 8, url: site, status: 'loading' });
+  let release;
+  h.queryGate = new Promise((resolve) => { release = resolve; });
+  await h.later();
+  h.navigate({ status: 'complete' });
+  release();
+  await tick();
+  assert.deepEqual(shown(h), ready);
+});
+
+test('from a website to a browser page, the detector says it can’t scan it, in another tab and in the same one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await popup();
+  await h.activate({ ...browserPage, id: 8 });
+  assert.deepEqual(shown(h), cantScan);
+  await h.activate({ id: 7, url: pageUrl, status: 'complete' });
+  assert.deepEqual(shown(h), ['found', ''], 'back on the website, its own scan');
+  h.tab = browserPage;
+  h.navigate({ status: 'loading', url: browserPage.url });
+  assert.deepEqual(shown(h), cantScan);
+  h.navigate({ status: 'complete' });
+  h.broadcast({ action: 'navigated', tabId: 7 });
+  await tick();
+  assert.deepEqual(shown(h), cantScan);
+});
+
+// Catches the last findings of the page just left, still on their way, leaving Scan this page on a browser page.
+test('findings that come late from the page left don’t make a browser page look ready to scan', async () => {
+  const h = await popup();
+  h.tab = browserPage;
+  h.navigate({ status: 'loading', url: browserPage.url });
+  h.broadcast({ action: 'findings-updated', tabId: 7, ...state() });
+  h.navigate({ status: 'complete' });
+  h.broadcast({ action: 'navigated', tabId: 7 });
+  await tick();
+  assert.deepEqual(shown(h), cantScan);
+});
+
+// Chromium sends a move of the #fragment as it sends a load, with a status (its own test, internalAnchorNavigated).
+for (const changes of [[{ url: 'https://example.test/page#next' }], [{ status: 'loading', url: 'https://example.test/page#next' }, { status: 'complete' }]]) {
+  test(`a scan stays as its page moves its own #fragment${changes[0].status ? ', sent as a load' : ''}, and goes as the page loads again`, async () => {
+    const h = await popup();
+    for (const change of changes) {
+      h.tab = { ...h.tab, ...change };
+      h.navigate(change);
+      await tick();
+      assert.deepEqual([...shown(h), h.node('count-number').textContent], ['found', '', '2']);
+    }
+    h.navigate({ status: 'loading' });
+    h.navigate({ status: 'complete' });
+    await tick();
+    assert.deepEqual(shown(h), ready);
+  });
+}
 
 test('the findings list: one row per rule, AI tells first, opening to its elements, which outline and scroll on the page', async () => {
   const h = await popup({ initial: state([finding, slop, pageWide]) });
