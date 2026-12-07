@@ -1,0 +1,7 @@
+{
+  "stdout": "Usage: impeccable concept-seed [--scope surface|direction] [--mode persuade|operate|read|experience]\n           [--grain product|flow|view|region] [--platform web|ios|android] [--candidate-count 5..7]\n           [--from <key|seed reference>] [--reroll <n> [--register safer|bolder]] [--replace-world]\n       impeccable concept-seed --chosen <id> --kind <kind> --from <key> --scope <scope>\n       impeccable concept-seed --check-seed <seed reference|none>\n\nRoll the concept seed for a new-work round: the dealt indices and challengers the\nround builds on. Without --from each roll draws a new key; pass --from with the key\nor seed reference a roll printed to repeat it. --chosen and --kind record the card\nthe user picked; --check-seed says whether this machine rolled a seed reference.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
