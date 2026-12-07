@@ -47,7 +47,10 @@ const session = createSession({
 const agent = checkIns({ session, chrome, issuer: () => issuer });
 const live = serveLive({ session, chosen, panel: PANEL });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound; else nothing changes.
-const loop = serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', start: live.start });
+// Why Live stays quiet, for the panel to say (REN-3110). A build that can switch servers also hears which Loop is installed.
+const loop = serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', start: live.start,
+  onWhy: (loopWhy) => { void Promise.resolve(chrome.storage.session?.set({ loopWhy })).catch(() => undefined); }, probe: UNPACKED });
+void Promise.resolve(chrome.storage.session?.set({ loopWhy: null })).catch(() => undefined);
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });

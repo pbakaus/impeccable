@@ -20,6 +20,18 @@ export const COPY = {
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
+  /** Why Live in Loop stays quiet on the person's local app (REN-3110): what's missing, and the one thing to do. */
+  loopWhy: {
+    absent: { line: 'Live needs Impeccable Loop.', code: 'npx impeccable loop install' },
+    found: (loop) => ({ line: `Your Loop is for ${loop}. Switch this extension to ${loop} in Settings to use Live.`, act: 'Open Settings' }),
+    closed: { line: 'Open Impeccable Loop to use Live.' },
+    account: { line: 'Loop isn’t signed in to this account. Sign in to Loop with it to use Live.' },
+    update: { line: 'Update Impeccable Loop to use Live.', code: 'npx impeccable loop update' },
+    none: { line: 'No designer for this app yet. In its repo, ask your coding agent to run:', code: 'npx impeccable designer' },
+    asking: { line: 'Loop is asking to use your designer. Press Use at the bottom of your screen.' },
+    copy: 'Copy',
+    copied: 'Copied',
+  },
   /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
   lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
