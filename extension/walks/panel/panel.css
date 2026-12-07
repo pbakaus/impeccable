@@ -555,9 +555,11 @@ b { font-weight: 500; }
 .out-slop { position: relative; }
 .out-slop .scan:is([data-state="scanning"], [data-asking]) { opacity: 0; pointer-events: none; }
 .out-slop .scan[data-state="scanning"] .rule-chips { display: none; }
-.reading { position: absolute; inset: 0 0 auto; height: clamp(390px, 100vh - 140px, 560px); display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }
-.reading:not(.on) { height: 0; overflow: hidden; }
-.reading .page { grid-row: 2; position: relative; width: min(250px, 78%); aspect-ratio: 180 / 240; margin-bottom: 30px; }
+.reading { position: absolute; inset: 0 0 auto; height: min(560px, 100vh - 140px); overflow: clip; display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }
+.reading:not(.on) { height: 0; }
+/* Smaller in a short panel: the picture and its word fit, and what moves is clipped to their box, so the panel never
+   gets taller, or a scrollbar, while it scans. */
+.reading .page { grid-row: 2; position: relative; width: min(250px, 78%, (100vh - 200px) * .75); aspect-ratio: 180 / 240; margin-bottom: 30px; }
 .reading svg { display: block; width: 100%; }
 /* The scan's core can hold up this page's own thread (panel.js `read`), so what moves is layers, by transform and opacity
    alone. The window goes down the page as the page in it goes up by as much, so the ink stays put on the pale one. Where
