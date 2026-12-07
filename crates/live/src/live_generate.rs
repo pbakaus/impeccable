@@ -224,7 +224,7 @@ fn instructions_for(result: &Map<String, Value>, self_cmd: &str) -> Option<Strin
                 "The selector matched nothing on the open page. Derive a better selector from the page source (an id, a unique class, or a landmark), or add --text with a snippet of the element's visible text.".to_string()
             }
         }
-        "ambiguous" => format!("The selector matched {} elements. Either target their common container instead, or disambiguate with --text \"<visible text>\" or --index <1-based position>. The candidates are listed in this output.", n("matchCount")),
+        "ambiguous" => format!("The selector matched {} elements. Either target their common container instead, or disambiguate with --text '<visible text>' or --index <1-based position>. The candidates are listed in this output.", n("matchCount")),
         "index_out_of_range" => format!("--index is out of range: only {} match(es). Use an index from 1 to {}.", n("matchCount"), n("matchCount")),
         "busy" => {
             if s("reason") == "agent_target_in_flight" {
@@ -458,7 +458,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return fail(io, json!({
             "ok": false,
             "error": "selector_required",
-            "_instructions": "Pass --selector with a CSS selector for the element to target. Derive it from the page source: prefer an id, a unique class, or a landmark section, and add --text \"<visible text>\" when the class repeats.",
+            "_instructions": "Pass --selector with a CSS selector for the element to target. Derive it from the page source: prefer an id, a unique class, or a landmark section, and add --text '<visible text>' when the class repeats.",
         }));
     }
     let action = flag(&flags, "action").unwrap_or("impeccable").to_string();

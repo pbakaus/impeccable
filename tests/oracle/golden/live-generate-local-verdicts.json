@@ -7,7 +7,7 @@
       "signal": null
     },
     {
-      "stdout": "{\n  \"ok\": false,\n  \"error\": \"selector_required\",\n  \"_instructions\": \"Pass --selector with a CSS selector for the element to target. Derive it from the page source: prefer an id, a unique class, or a landmark section, and add --text \\\"<visible text>\\\" when the class repeats.\"\n}\n",
+      "stdout": "{\n  \"ok\": false,\n  \"error\": \"selector_required\",\n  \"_instructions\": \"Pass --selector with a CSS selector for the element to target. Derive it from the page source: prefer an id, a unique class, or a landmark section, and add --text '<visible text>' when the class repeats.\"\n}\n",
       "stderr": "",
       "exit": 1,
       "signal": null

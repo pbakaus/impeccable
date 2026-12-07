@@ -78,6 +78,31 @@ pub fn printed_self(value: &str, is_file: bool) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// How a printed command spells a page or repository value as one shell word.
+/// Plain values stay bare; anything else is a single-quoted literal. On Windows
+/// the agent's shell may be Git Bash or PowerShell and `impeccable.cmd` parses
+/// the line again, so a value either of them would read differently has no
+/// safe spelling and comes back as `None`.
+pub fn literal_arg(value: &str, win32: bool) -> Option<String> {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-')) {
+        return Some(value.to_string());
+    }
+    if win32
+        && value
+            .chars()
+            .any(|c| matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^' | '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\r' | '\n'))
+    {
+        return None;
+    }
+    Some(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+/// [`literal_arg`] for a path in a printed command, or the placeholder `<path>`
+/// when Windows has no safe spelling for it.
+pub fn path_arg(value: &str) -> String {
+    literal_arg(value, cfg!(windows)).unwrap_or_else(|| "<path>".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +157,18 @@ mod tests {
         // Already spelled: never double-wrapped.
         let spelled = spell_self(r"C:\A B\impeccable.cmd");
         assert_eq!(spell_self(&spelled), spelled);
+    }
+
+    #[test]
+    fn literal_arg_keeps_values_as_one_word() {
+        assert_eq!(literal_arg("src/a-b.html", false).as_deref(), Some("src/a-b.html"));
+        assert_eq!(literal_arg("a $MARK b", false).as_deref(), Some("'a $MARK b'"));
+        assert_eq!(literal_arg("it's", false).as_deref(), Some("'it'\\''s'"));
+        assert_eq!(literal_arg("", false).as_deref(), Some("''"));
+        assert_eq!(literal_arg("a $MARK b", true).as_deref(), Some("'a $MARK b'"));
+        assert_eq!(literal_arg("src/a-b.html", true).as_deref(), Some("src/a-b.html"));
+        for bad in ["it's", "a\"b", "50%", "a&b", "a|b", "a<b", "a>b", "a^b", "a\u{2019}b", "a\nb", "a\rb"] {
+            assert_eq!(literal_arg(bad, true), None, "{bad}");
+        }
     }
 }

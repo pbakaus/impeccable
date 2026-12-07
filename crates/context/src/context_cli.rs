@@ -320,7 +320,7 @@ fn append_image_gen_directive(parts: &mut Parts, env: &Env, provider: &Provider)
     parts.push([
         "IMAGE_GEN_AVAILABLE: your harness-native image tool is always the first choice for generation; use it whenever one exists.".to_string(),
         "This environment also carries an OpenAI key as the fallback for harnesses with no native tool:".to_string(),
-        format!("`{} --prompt \"...\" --out <file>` ({}, billed to the user's key; say so before the first render, and never reach for it when a native tool exists).", provider.verb_cmd("generate-image"), crate::generate_image::DEFAULT_MODEL),
+        format!("`{} --prompt-file <prompt.txt> --out <file>` ({}, billed to the user's key; say so before the first render, and never reach for it when a native tool exists).", provider.verb_cmd("generate-image"), crate::generate_image::DEFAULT_MODEL),
         "Visualizing a direction before building it measurably strengthens the result.".to_string(),
     ].join(" "));
 }
@@ -438,7 +438,7 @@ fn changed_detect_command(ctx: &Ctx, cwd: &str, provider: &Provider) -> String {
         let resolved = jsp::resolve(cwd, &[raw]);
         if !impeccable_common::launcher::is_cmd_launcher(&resolved) && resolved.chars().any(char::is_whitespace) {
             // The cwd made this path absolute, so a space in it is new.
-            shell_arg(&resolved)
+            impeccable_common::launcher::printed_self(&resolved, true)
         } else {
             impeccable_common::launcher::spell_self(&resolved)
         }
@@ -615,17 +615,8 @@ fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
         "{} candidates omitted for size; run `{} list {}` to see every persisted brief",
         ctx.surface_brief_candidates.len(),
         provider.verb_cmd("surface-brief"),
-        shell_arg(&ctx.project_root)
+        impeccable_common::launcher::path_arg(&ctx.project_root)
     )
-}
-
-/// One literal shell argument, quoted the way the launcher's own path is.
-fn shell_arg(value: &str) -> String {
-    if cfg!(windows) {
-        // cmd.exe treats single quotes as literal filename characters.
-        return format!("\"{}\"", value);
-    }
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provider) {
@@ -1164,7 +1155,7 @@ fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Opti
         return;
     }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
-    let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
+    let workspace = target.map(|t| format!(" --target {}", impeccable_common::launcher::path_arg(t))).unwrap_or_default();
     let lookup = format!("Lookup: `{}{workspace} <term>` prints one token, component or section, with its file.", provider.verb_cmd("design-lookup"));
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
@@ -1456,12 +1447,6 @@ mod output_budget_tests {
         parts.push("DIRECTIVE_TAIL".into());
         let out = parts.render();
         assert_eq!(out, "# DESIGN.md\n\nsmall design\n\n---\n\nCANDIDATES: omitted\n\n---\n\nDIRECTIVE_TAIL\n");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn shell_arg_keeps_the_path_literal() {
-        assert_eq!(shell_arg("/work/$client/it's"), "'/work/$client/it'\\''s'");
     }
 }
 

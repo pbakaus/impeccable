@@ -1400,7 +1400,7 @@ fn render_template_caps_and_footers() {
     // single quotes under sh, double quotes on Windows.
     let self_cmd = quote_command_arg("/opt/bin/impeccable", cfg!(windows));
     assert!(text.contains(&format!(
-        "run `{self_cmd} hooks ignore-value <rule> \"<value>\" --reason \"<why>\"`"
+        "run `{self_cmd} hooks ignore-value <rule> '<value>' --reason '<why>'`"
     )));
     assert!(text.contains("ask before `ignore-file`/`ignore-rule`."));
     let short = render_template(
@@ -1486,7 +1486,7 @@ fn render_template_dedupes_descriptions_and_quotes_hints() {
     );
     assert!(hostile.contains(&format!(
         "ignore-value overused-font {}",
-        quote_command_arg("$(touch pwned)", cfg!(windows))
+        impeccable_common::launcher::literal_arg("$(touch pwned)", false).unwrap()
     )));
     let no_hint = {
         let mut x = f("side-tab", 1.0, "Side tab", "d", "s");

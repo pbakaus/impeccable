@@ -23,7 +23,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
    - "this page" -> the current URL or source file
 2. **Confirm the target slugs cleanly**:
    ```bash
-   {{scripts_path}}/impeccable critique-storage slug "<resolved-path-or-url>"
+   {{scripts_path}}/impeccable critique-storage slug '<resolved-path-or-url>'
    ```
    Every later command also accepts the resolved target directly and derives the same slug internally; never hand-write a slug. If this exits non-zero, skip persistence and trend for this run, but continue the critique.
 3. **Read `.impeccable/critique/ignore.md`** if it exists. Drop matching findings silently; it is the only prior-run input the review and its scores consume.
@@ -82,7 +82,7 @@ Run the bundled detector and browser visualization evidence. On web, Assessment 
 
 CLI scan:
 ```bash
-{{scripts_path}}/impeccable detect --json [target]
+{{scripts_path}}/impeccable detect --json '[target]'
 ```
 
 - Pass markup files/directories as `[target]`; do not pass CSS-only files.
@@ -106,7 +106,7 @@ Browser visualization is required for a viewable target when browser automation 
 
 1. Launch the app with a local DevTools port: `--remote-debugging-port=9222` (Electron, NW.js, CEF), or `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` for WebView2. Keep the port on 127.0.0.1 and never expose it beyond this machine; prefer a test profile and test data.
 2. Seed the state under review (route, open panel, theme, data). The scan reads the window as it stands. Keep the window on screen: a minimized or hidden window scans without the pixel contrast reads.
-3. Run `{{scripts_path}}/impeccable detect --cdp 9222 --target <part of the page URL or title> --json`. It returns the same JSON as a URL scan and leaves the page as found. With several pages open it fails and lists them; rerun with a `--target` that names one.
+3. Run `{{scripts_path}}/impeccable detect --cdp 9222 --target '<part of the page URL or title>' --json`. It returns the same JSON as a URL scan and leaves the page as found. With several pages open it fails and lists them; rerun with a `--target` that names one.
 4. Take screenshots through the harness's CDP tooling (`Page.captureScreenshot` on the same target). Skip the live-server overlay: there is no `[Human]` tab.
 
 The app has one window, so the assessments take turns in it instead of opening tabs (A, then B; see the sub-agent gate), and each must leave it as found: put back any route, scroll, theme, or panel it changed. Tauri on macOS (WKWebView) and on Linux (WebKitGTK) expose no CDP: run Assessment A and the source scan only, and say so in Run Notes.
@@ -261,7 +261,7 @@ Skip this step if the Setup slug was null (vague or root-level target), and say 
 2. **Write line 1 below (the metadata JSON) to a second temp file** with your file tool (shell only: a quoted heredoc); never put page text in a command. Run line 2:
    ```
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
-   {{scripts_path}}/impeccable critique-storage write "<resolved target>" <body-file> --meta <meta-file>
+   {{scripts_path}}/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
    Use the observed `<title>` or first h1 for `title`; omit N/A heuristics. `max_score` is the table’s applicable maximum (40 if all apply), distinguishing renormalized totals. The four `p*_count` fields count the All Findings rows. For local files the helper records an exact content fingerprint, so polish detects later edits without Git or timestamps. The helper prints the absolute saved path, sometimes followed by a line (`Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>` or the Pro history line); put that line in the close word for word, also from detect (JSON `savedTo`: `Saved to Impeccable: <url>`). Leave that file on disk. Polish closes it; this run does not. `REPORTS OFF:` instead means the project opted out of saved reports: skip the trend read and carry on.
 
@@ -269,7 +269,7 @@ Skip this step if the Setup slug was null (vague or root-level target), and say 
 
 4. **Read the trend** for context:
    ```bash
-   {{scripts_path}}/impeccable critique-storage trend "<resolved target>" 5
+   {{scripts_path}}/impeccable critique-storage trend '<resolved target>' 5
    ```
    This returns a JSON array of the last 5 frontmatter entries (including the one you just wrote).
 
