@@ -1,7 +1,8 @@
-//! Whether the CLI may offer sign-in at all. Before launch nothing published may
+//! Whether the CLI may name sign-in and Pro at all. Before launch nothing published may
 //! invite anyone to sign in, so the account service says when it's open: the
-//! boolean `impeccable_sign_in_offered` in its OAuth metadata. Missing, offline or
-//! any error reads as closed.
+//! boolean `impeccable_sign_in_open` in its OAuth metadata. Missing, offline or
+//! any error reads as closed. (`impeccable_sign_in_offered`, which 4.13.4 and before
+//! read to pitch Pro at install, stays false for good: REN-3177.)
 
 use crate::config::Account;
 use crate::http::Client;
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Kill switch: true never offers sign-in, whatever the service says.
 pub const NEVER_OFFER_SIGN_IN: bool = false;
 
-const FIELD: &str = "impeccable_sign_in_offered";
+const FIELD: &str = "impeccable_sign_in_open";
 /// A read is kept a day; a failed one an hour, so a brief outage doesn't hide the offer all day.
 const KEEP: u64 = 86_400;
 const KEEP_FAILED: u64 = 3_600;

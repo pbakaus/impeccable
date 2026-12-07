@@ -1,27 +1,14 @@
-//! The end of `impeccable install` on a terminal: once the skills are in, offer the
-//! sign-in, and after a fresh one set up what the plan includes. That covers the MCP
-//! server for each coding agent, the repository's first scan and, from Pro up on a Mac,
-//! Impeccable Loop. Each part is the verb that already does it; this only offers and
-//! sequences them.
-//!
-//! An install with `-y` or outside a terminal (most are run by a coding agent) ends
-//! with one line naming the sign-in instead. Nothing here runs in CI or once a sign-in
-//! is stored.
+//! The end of `impeccable install`: the one usage-data question at a terminal. Install
+//! names no account and no plan, and asks no sign-in (REN-3177): Impeccable is free and
+//! whole, and `impeccable pro` explains Pro when someone asks. After `impeccable login`,
+//! `add_mcp` gives each coding agent Impeccable's MCP server.
 use impeccable_common::Io;
 use std::io::Write;
-
-const HINT: &str = "Impeccable Pro and Team add Loop, a critique on every pull request, Taste and How we build: npx impeccable login. Without Pro, signing in starts a trial, which asks for a card.\n";
-
-const OFFER: &str =
-    "\nImpeccable Pro and Team add Loop, a critique on every pull request, Taste and How we
-build, with this repository on your Home. Sign in to use them. Without Pro, signing in
-starts a trial, which asks for a card.
-";
 
 #[derive(Debug, PartialEq)]
 enum End {
     Nothing,
-    /// One line naming the sign-in, for an install nobody is there to answer.
+    /// An install nobody is there to answer: no question.
     Hint,
     Offer,
 }
@@ -39,32 +26,8 @@ fn end(args: &[String], terminal: bool, ci: bool) -> End {
     }
 }
 
-/// Whether to offer Loop's install after the sign-in.
-fn loop_offered(mac: bool, plan_includes_loop: bool, installed: bool) -> bool {
-    mac && plan_includes_loop && !installed
-}
-
-pub(crate) fn after_install(
-    args: &[String],
-    io: &mut Io,
-    engines: &impeccable_detect::Engines,
-    rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
-) {
+pub(crate) fn after_install(args: &[String], io: &mut Io) {
     telemetry_notice(args, io);
-    let terminal = io.stdin_is_tty && std::io::IsTerminal::is_terminal(&std::io::stderr());
-    match end(args, terminal, io.env_truthy("CI")) {
-        End::Nothing => return,
-        _ if !impeccable_account::sign_in_offered(io) => return,
-        End::Hint => {
-            if !impeccable_account::sign_in_recorded(io) {
-                io.err(HINT);
-            }
-            return;
-        }
-        End::Offer if impeccable_account::has_sign_in(io) => return,
-        End::Offer => {}
-    }
-    offer_sign_in(io, engines, rule_pack);
 }
 
 const TELEMETRY_QUESTION: &str = "Help improve Impeccable?";
@@ -118,84 +81,6 @@ fn record_telemetry(io: &mut Io, on: bool) {
     });
 }
 
-/// The offer prints after install's own "Done!", so its init step is said again,
-/// before the setup lines whose `Next:` closes a fresh sign-in.
-fn init_next(io: &mut Io) {
-    io.err(
-        &format!("\n{}\n", impeccable_skills::commands::NEXT),
-    );
-}
-
-fn offer_sign_in(
-    io: &mut Io,
-    engines: &impeccable_detect::Engines,
-    rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
-) {
-    // At a terminal, install's own choice; anything else the plain question.
-    let yes = match impeccable_common::steps::Steps::new(io) {
-        Some(mut steps) => {
-            io.err("\n");
-            steps.details(io, &OFFER.trim().lines().map(str::to_string).collect::<Vec<_>>());
-            // Signing in is for Pro and Team (REN-3034), so Enter keeps the free skill as it is.
-            let options = [("Sign in", Some("Pro and Team; opens your browser")), ("Not now", Some("later: npx impeccable login"))];
-            steps.choose(io, "Sign in now?", &options, 1).unwrap_or(1) == 0
-        }
-        None => {
-            io.err(OFFER);
-            ask_no(io, "Sign in now?")
-        }
-    };
-    if !yes {
-        // At a terminal, Done just said the init step; the plain path says it again after its question.
-        if impeccable_common::steps::Steps::new(io).is_none() {
-            io.err("Later: npx impeccable login\n");
-            init_next(io);
-        }
-        return;
-    }
-    let impeccable_account::LoginOutcome::SignedIn(account) =
-        impeccable_account::login_after_install(io)
-    else {
-        // Declined, timed out or refused: the sign-in said why. The skills are installed.
-        init_next(io);
-        return;
-    };
-    crate::setup_report::schedule(io);
-
-    add_mcp(io);
-    crate::router::scan_after_login(io, engines, rule_pack);
-
-    let includes_loop = impeccable_account::setup_status::read_for(io, &account)
-        .as_ref()
-        .is_some_and(impeccable_account::setup_status::plan_includes_loop);
-    let installed = crate::loop_install::installed_app(io).is_some();
-    if loop_offered(cfg!(target_os = "macos"), includes_loop, installed) {
-        io.err("\nImpeccable Loop, part of Pro, is a Mac app: every question from your agents that needs you arrives in one calm place.\n");
-        if offer(io, "Install Loop?", ("Install Loop", "the Mac app, connected to your agents"), "later: impeccable loop install") {
-            crate::loop_install::run(&["install".into(), "--connect".into()], io);
-        } else if impeccable_common::steps::Steps::new(io).is_none() {
-            io.err("Later: impeccable loop install\n");
-        }
-    } else {
-        // Loop already here: offer to connect the agents it doesn't have yet.
-        crate::loop_install::after_login(io);
-    }
-    init_next(io);
-    // Read after the steps above, so the lines include what they just connected.
-    if let Some(v) = impeccable_account::setup_status::read_for(io, &account) {
-        impeccable_account::setup_status::print(io, &v);
-    }
-    crate::router::sign_in_summary(io);
-}
-
-/// A yes/no step: install's own choice at a terminal (Enter takes the first option), the plain `[Y/n]` question elsewhere.
-fn offer(io: &mut Io, question: &str, yes: (&str, &str), later: &str) -> bool {
-    match impeccable_common::steps::Steps::new(io) {
-        Some(mut steps) => steps.choose(io, question, &[(yes.0, Some(yes.1)), ("Not now", Some(later))], 0).unwrap_or(1) == 0,
-        None => ask(io, question),
-    }
-}
-
 /// Whether the MCP step found no coding agent at all, rather than failing on one.
 /// After a sign-in (install's or `login`'s): Impeccable's MCP server for each coding agent
 /// found here. An entry already there is kept, so a second run adds nothing, and the
@@ -241,26 +126,6 @@ fn no_agent_found(report: &serde_json::Value) -> bool {
         .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|r| r["result"] == "not_found"))
 }
 
-/// A yes/no question on stderr; Enter means yes. Keys pressed before the question
-/// showed (an extra Enter at install's pickers) are dropped first, so they can't
-/// answer it: a yes here signs in or installs an app.
-fn ask(io: &mut Io, question: &str) -> bool {
-    answer(io, question) == Some(true)
-}
-
-/// A question whose Enter means no: `[y/N]`, yes only when typed.
-fn ask_no(io: &mut Io, question: &str) -> bool {
-    #[cfg(unix)]
-    // SAFETY: tcflush on stdin's descriptor only discards unread terminal input.
-    unsafe {
-        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-    }
-    io.err(&format!("{question} [y/N] "));
-    let _ = io.stderr.flush();
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).is_ok_and(|_| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
-
 /// The `[Y/n]` answer: `Some(true)` for Enter or yes, `Some(false)` for no, `None` for
 /// anything else or no input at all.
 fn answer(io: &mut Io, question: &str) -> Option<bool> {
@@ -285,17 +150,6 @@ fn answer(io: &mut Io, question: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Catches (REN-3034, Paul): signing in read as free, or as unlocking Pro features. There is no
-    // free account: signing in is for Pro and Team, and without Pro it starts a card trial.
-    #[test]
-    fn the_sign_in_offer_is_for_pro_and_team_and_never_free() {
-        for text in [HINT, OFFER] {
-            let flat = text.replace('\n', " ");
-            assert!(flat.contains("Pro and Team") && flat.contains("asks for a card"), "{text}");
-            assert!(!flat.to_lowercase().contains("free"), "{text}");
-        }
-    }
 
     // Catches the question reaching an install nobody is at, or one that already
     // decided, and an answer that is not recorded or that install would ask again.
@@ -334,37 +188,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    // Catches: before launch, an agent's install naming the sign-in.
+    // Catches the usage-data question reaching a scripted, CI or non-terminal install.
     #[test]
-    fn an_agents_install_names_sign_in_only_while_the_service_offers_it() {
-        let home = std::env::temp_dir().join(format!("impeccable-offer-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let engines = impeccable_detect::Engines { html: &impeccable_detect::MissingHtmlEngine, url: None };
-        let hint = |url: &str| {
-            let env = std::collections::HashMap::from([
-                ("HOME".to_string(), home.to_string_lossy().into_owned()),
-                ("IMPECCABLE_ACCOUNT_URL".to_string(), url.to_string()),
-            ]);
-            let (mut io, cap) = Io::captured("", home.clone(), env);
-            after_install(&[], &mut io, &engines, None);
-            let said = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
-            said.contains("npx impeccable login")
-        };
-        // No answer from the service: closed.
-        assert!(!hint("http://127.0.0.1:9"));
-        // The service said open today.
-        let offered = impeccable_account::config::Account { issuer: "http://127.0.0.1:8".into(), home: home.join(".impeccable") }.dir();
-        std::fs::create_dir_all(&offered).unwrap();
-        std::fs::write(offered.join("sign-in-offered"), "1 99999999999\n").unwrap();
-        assert!(hint("http://127.0.0.1:8"));
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    // Catches the offer reaching a scripted, CI or non-terminal install, or the hint
-    // missing from an install an agent ran.
-    #[test]
-    fn offers_the_sign_in_to_a_person_and_names_it_to_an_agent() {
+    fn asks_only_a_person_at_a_terminal() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         for (flags, terminal, ci, want) in [
             (&[][..], true, false, End::Offer),
@@ -403,22 +229,5 @@ mod tests {
         assert!(no_agent_found(&rows(&["not_found", "not_found"])));
         assert!(!no_agent_found(&rows(&["not_found", "failed"])));
         assert!(!no_agent_found(&rows(&[])));
-    }
-
-    // Catches Loop offered on Free (Loop is Pro and up), off a Mac, or again once installed.
-    #[test]
-    fn offers_loop_only_from_pro_on_a_mac_without_it() {
-        for (mac, includes, installed, want) in [
-            (true, true, false, true),
-            (true, false, false, false),
-            (false, true, false, false),
-            (true, true, true, false),
-        ] {
-            assert_eq!(
-                loop_offered(mac, includes, installed),
-                want,
-                "{mac} {includes} {installed}"
-            );
-        }
     }
 }

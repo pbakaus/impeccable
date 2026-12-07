@@ -35,7 +35,7 @@ system, it writes nothing and tells you how to merge.
   --print   Print the seed as JSON instead of writing it (its DESIGN.md is in
             design_md), to merge into the design system you have.
 
-Needs an Impeccable account (npx impeccable login). Some worlds need Pro.
+Part of Impeccable Pro and Team: `impeccable pro` says what they add.
 ";
 
 /// The seed's DESIGN.md carrying `world: "<id>"` in its frontmatter, the line
@@ -389,7 +389,7 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
             format!("Using a world needs a fresh sign-in. {run}\n")
         }
         SessionError::Api(ApiError::Status { status: 403, .. }) => {
-            format!("The world {id} needs Pro. {}\n", crate::pro::PRICING)
+            format!("The world {id} comes with Impeccable Pro and Team: `impeccable pro` says what they add.\n")
         }
         SessionError::Api(ApiError::Status { status: 404, .. }) => format!(
             "No world has the id {id}. Copy the id from the world in the Impeccable worlds catalog.\n"

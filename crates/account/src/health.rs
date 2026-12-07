@@ -477,7 +477,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             {
                 Some(format!("off because {reason}"))
             } else if !signed_in {
-                Some("off until you sign in with `npx impeccable login`".to_string())
+                Some("off; it saves to an Impeccable account, and you're signed out".to_string())
             } else {
                 None
             };

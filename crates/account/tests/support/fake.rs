@@ -36,7 +36,7 @@ pub struct Knobs {
     pub worlds: bool,
     /// The service's CLI sign-in also serves /mcp (`impeccable_cli_mcp`), listing the MCP scopes.
     pub cli_mcp: bool,
-    /// The service stops offering sign-in (`impeccable_sign_in_offered` false), as production does before launch.
+    /// The service stops offering sign-in (`impeccable_sign_in_open` false), as production does before launch.
     pub sign_in_closed: bool,
     /// Journeys switched on: `scopes_supported` lists `journeys:start`.
     pub journeys: bool,
@@ -466,7 +466,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         scopes
                     }),
                     "impeccable_cli_mcp": knobs.lock().unwrap().cli_mcp,
-                    "impeccable_sign_in_offered": !knobs.lock().unwrap().sign_in_closed,
+                    "impeccable_sign_in_open": !knobs.lock().unwrap().sign_in_closed,
                 }),
             ),
             ("GET", "/app/oauth/authorize") => {
