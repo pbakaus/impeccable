@@ -305,6 +305,21 @@ function scanBox() {
   box.hidden = false;
   return el('div', { class: 'scan-wrap' }, box);
 }
+/**
+ * The front tab is a page no extension can read, as the detector has it (popup/popup.js `blocked`), shown or not. Every
+ * check then shows the detector's own Open a web page in place of its results, and starts by itself on the next page.
+ */
+const unread = () => document.getElementById('panel-scan')?.dataset?.state === 'blocked';
+let wasUnread = false;
+function reachable() {
+  if (unread() === wasUnread) return;
+  wasUnread = !wasUnread;
+  const lens = screen() === 'scan' ? pre.lens : screen() === 'signed-out' ? outLens() : null;
+  if (lens !== 'alignment' && lens !== 'views') return;
+  if (wasUnread) { leaveAlign(); leaveViews(); }
+  render();
+  if (!wasUnread) void (lens === 'views' ? drawViews() : checkAlign());
+}
 /** The top row on the screens before Pro: the page it is on, and the cog for Report an issue. */
 const scanTop = () => el('div', { class: 'top' },
   hostOf(hereUrl) ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: hostOf(hereUrl) })) : null,
@@ -334,7 +349,7 @@ function scan() {
       type: 'button', 'data-act': `lens-${to}`, 'aria-pressed': lens === to ? 'true' : 'false',
       onclick: () => { if (lens === to) return; leaveLens(); pre.lens = to; render(); if (to === 'alignment') void checkAlign(); if (to === 'views') void drawViews(); },
     }, COPY.lens[to]))),
-    lens === 'alignment' ? alignBox() : lens === 'views' ? viewsBox() : scanBox(),
+    lens === 'design' || unread() ? scanBox() : lens === 'alignment' ? alignBox() : viewsBox(),
   ];
 }
 
@@ -349,6 +364,7 @@ let aligned = null;
 let alignTurn = 0;
 
 async function checkAlign() {
+  if (unread()) return;
   const turn = ++alignTurn;
   const loads = pageLoads;
   // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
@@ -432,6 +448,7 @@ let viewsTurn = 0;
 let viewOver = null;
 
 async function drawViews() {
+  if (unread()) return;
   const turn = ++viewsTurn;
   const loads = pageLoads;
   viewOver = null;
@@ -1550,7 +1567,7 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  const box = pre.out === 'slop' ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
+  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
   return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
@@ -1615,7 +1632,7 @@ function read() {
   if (!still()) reading.back = scan.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: seen ? 70 : 0, easing: EASE_OUT, fill: 'backwards' });
 }
 // The detector says what it is doing in its own attributes (popup/popup.js).
-if (globalThis.MutationObserver && document.getElementById('panel-scan')) new MutationObserver(read).observe(document.getElementById('panel-scan'), { attributes: true, attributeFilter: ['data-state', 'data-asking'] });
+if (globalThis.MutationObserver && document.getElementById('panel-scan')) new MutationObserver(() => { reachable(); read(); }).observe(document.getElementById('panel-scan'), { attributes: true, attributeFilter: ['data-state', 'data-asking'] });
 
 /** Signed out from the panel: the account as the worker then says it, else simply signed out. */
 async function signOut() {

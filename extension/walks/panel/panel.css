@@ -441,9 +441,10 @@ b { font-weight: 500; }
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app.screen-signed-out > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
-/* Everything on the home sits on the centre line: the headline (and Slop check's, not the other tools'),
+/* Everything on the home sits on the centre line: the headline (and Slop check's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
-.out-hd:not(:has(+ .out-body:not(.out-slop))), .out-line { text-align: center; }
+.out-hd, .out-line { text-align: center; }
+.out-hd:has(+ .out-body:not(.out-slop)):not(:has(+ .out-body .scan)) { text-align: left; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .out-grp::before { content: ""; }
@@ -550,10 +551,10 @@ b { font-weight: 500; }
 /* Every state: the tool's name above says what this is, so the detector's own headline goes. */
 .out-slop .scan .scan-hd { display: none !important; }
 .out-slop .scan:is([data-state="loading"], [data-state="too-big"]) .scan-line { margin-top: 0; }
-/* A page it can't read: the block starts under the tool's name, its own headline small and bold below that one. */
-.out-slop .scan[data-state="blocked"] { grid-template-rows: 28px; }
-.out-slop .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
-.out-slop .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
+/* A page it can't read, the same for every tool: the block starts under the tool's name, its own headline small and bold below that one. */
+.out-body .scan[data-state="blocked"] { grid-template-rows: 28px; }
+.out-body .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
+.out-body .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
 /* Scanning: a page being read (panel.js `read`) over the detector, which is there but not seen: its button keeps the focus. */
 .out-slop { position: relative; }
 .out-slop .scan:is([data-state="scanning"], [data-asking]) { opacity: 0; pointer-events: none; }
