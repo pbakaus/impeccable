@@ -2149,12 +2149,12 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_and_codex_only() {
+fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Cursor, Copilot, opencode, Antigravity), and status or connect silent
-    // about why. Claude Code and Codex connect as before.
+    // harness whose lifecycle doesn't work (Cursor, Copilot, opencode), and status or connect silent about why.
+    // Claude Code and Codex connect as before; Antigravity is offered since its background wait (REN-3139).
     let b = every_agent("full-or-nothing", "0.2.4");
-    let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode"), ("antigravity", "Antigravity")];
+    let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2180,7 +2180,7 @@ fn loop_is_full_or_nothing_claude_code_and_codex_only() {
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = row["agent"] == "claude" || row["agent"] == "codex";
+        let full = row["agent"] == "claude" || row["agent"] == "codex" || row["agent"] == "antigravity";
         assert_eq!(row["supported"], full, "{row}");
     }
     // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.

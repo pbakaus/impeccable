@@ -426,7 +426,7 @@ fn after_install(io: &mut Io, connect: bool, taste: crate::loop_connect::Taste) 
     use std::io::IsTerminal;
     let ask = !connect && io.stdin_is_tty && std::io::stdout().is_terminal();
     let yes = connect || (ask && {
-        io.out("Connect Claude Code and Codex to Loop now? [Y/n] ");
+        io.out("Connect Claude Code, Codex and Antigravity to Loop now? [Y/n] ");
         let _ = std::io::Write::flush(&mut io.stdout);
         let mut line = String::new();
         std::io::stdin().read_line(&mut line)

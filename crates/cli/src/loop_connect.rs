@@ -458,9 +458,9 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
 /// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
 /// - Cursor, GitHub Copilot CLI and opencode: no lifecycle walk has passed.
-/// - Antigravity (REN-2509): Loop's held Stop leaves agy's TUI saying "Working…" with the person's typing queued for
-///   up to an hour, and a resume through `agy --conversation` never reaches the open TUI.
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex"];
+/// - Antigravity (REN-3139): offered since Loop's helper waits for the answer in the background instead of holding
+///   agy's Stop (pristine PR 10621), so the TUI stays usable; before that, the held Stop left it "Working…" (REN-2509).
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {

@@ -2587,10 +2587,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code and Codex
-  (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Cursor, GitHub Copilot CLI, opencode and
-  Antigravity (REN-2509: its TUI shows "Working…" through Loop's held Stop, and a resume can't reach the open
-  conversation) get none of Loop:
+- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
+  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`; Antigravity since Loop's helper waits
+  for its answer in the background, REN-3139). Cursor, GitHub Copilot CLI and opencode get none of Loop:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2604,7 +2603,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     (Claude Code learns Loop from the MCP server's instructions), and status doesn't require it there.
   - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
     `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
-    `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
+    `clientInfo.name` is exactly `claude-code`, `codex-mcp-client` or `antigravity-client` (`LOOP_CLIENTS`; a missing name fails closed),
     and answers any other client's call to one with the tool error
     `Loop doesn't support <harness> yet.` without reaching the service.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
