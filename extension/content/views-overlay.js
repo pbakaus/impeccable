@@ -1,5 +1,7 @@
 // The Views lens on the page (REN-2750): while a view's thumbnail is hovered in the side panel, that view of what is on
 // screen lies over the viewport, at the size it was captured. It never takes a click, and leaves with the hover.
+// A view is a picture of where the page was scrolled to: once the page moves it comes off, and the panel is told when the
+// page rests, to draw the views again. Laid over anywhere else, it would look as if the page had jumped.
 //
 // One host element with a closed shadow root, so no page style reaches it. A classic script for the content world;
 // sets globalThis.__impeccableViews.
@@ -9,6 +11,23 @@
   let cover = null;
   let quiet = null;
   let capturing = null;
+  // The capture the page still looks like, by number; 0 once it has moved.
+  let shot = 0;
+  let shots = 0;
+  let resting = 0;
+  const REST_MS = 200;
+
+  /** The page scrolled (or its main pane did, not a strip within it), or the window changed size. */
+  function moved(event) {
+    const pane = event.type === 'scroll' && event.target !== document ? event.target : null;
+    if (pane && pane.clientWidth * pane.clientHeight < innerWidth * innerHeight / 4) return;
+    shot = 0;
+    cancelAnimationFrame(showing);
+    // At once, with no fade: the page is already moving under it.
+    if (cover) { cover.style.transition = 'none'; cover.classList.remove('on'); }
+    clearTimeout(resting);
+    resting = setTimeout(() => { void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-moved' })).catch(() => undefined); }, REST_MS);
+  }
 
   function mount() {
     if (host?.isConnected) return;
@@ -46,7 +65,12 @@
     document.documentElement.append(capturing);
     // Two frames for that to paint, or 100 ms: a hidden tab runs no frames.
     await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
-    return { width: innerWidth, height: innerHeight };
+    // Listening again adds nothing. What moved before this is in the capture.
+    addEventListener('scroll', moved, { capture: true, passive: true });
+    addEventListener('resize', moved);
+    clearTimeout(resting);
+    shot = ++shots;
+    return { width: innerWidth, height: innerHeight, shot };
   }
 
   /** Captured: a view may show again. */
@@ -57,8 +81,10 @@
 
   // The frame a show waits for, so a hide that comes first keeps it hidden.
   let showing = 0;
-  function show(dataUrl) {
+  function show(dataUrl, of) {
+    if (of !== shot) return;
     mount();
+    cover.style.transition = '';
     cover.src = dataUrl;
     cancelAnimationFrame(showing);
     showing = requestAnimationFrame(() => cover?.classList.add('on'));
@@ -71,6 +97,10 @@
 
   function clear() {
     cancelAnimationFrame(showing);
+    removeEventListener('scroll', moved, { capture: true });
+    removeEventListener('resize', moved);
+    clearTimeout(resting);
+    shot = 0;
     host?.remove();
     quiet?.remove();
     capturing?.remove();
@@ -83,7 +113,7 @@
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
     if (msg?.action === 'views-prepare') { prepare().then(reply, () => reply(null)); return true; }
     if (msg?.action === 'views-ready') { ready(); reply({ ok: true }); }
-    else if (msg?.action === 'views-show') { show(msg.dataUrl); reply({ ok: true }); }
+    else if (msg?.action === 'views-show') { show(msg.dataUrl, msg.shot); reply({ ok: true }); }
     else if (msg?.action === 'views-hide') { hide(); reply({ ok: true }); }
     else if (msg?.action === 'views-clear') { clear(); reply({ ok: true }); }
     return false;

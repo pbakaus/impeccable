@@ -361,8 +361,9 @@ async function viewsOf(tabId) {
     await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
     if (!dataUrl || !(await stillShowing(tabId))) return { ok: false, why: 'capture' };
     await ensureOffscreenDocument();
-    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, ...size });
-    return drawn?.views ? { ok: true, views: drawn.views } : { ok: false, why: 'draw' };
+    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, width: size.width, height: size.height });
+    // `shot`: the capture they are of, which the page shows only while it is still where it was then.
+    return drawn?.views ? { ok: true, views: drawn.views, shot: size.shot } : { ok: false, why: 'draw' };
   } catch {
     await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
     return { ok: false, why: 'page' };
@@ -370,7 +371,7 @@ async function viewsOf(tabId) {
 }
 function viewsStep(msg) {
   const { tabId, action } = msg;
-  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl } : { action });
+  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl, shot: msg.shot } : { action });
 }
 
 // Handle messages from content scripts and popup

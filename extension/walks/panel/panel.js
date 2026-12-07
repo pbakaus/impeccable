@@ -419,14 +419,18 @@ function alignBox() {
 /**
  * The Views lens: `{ tab, page, state, views }`, state `drawing`, `drawn` or `failed`. Opening it draws the three pixel
  * views of what the front tab shows (the core draws them, as the CLI's shot does); hovering or focusing one lays it over
- * the page (content/views-overlay.js), and leaving it takes it off.
+ * the page (content/views-overlay.js), and leaving it takes it off. `shot` is the capture they are of: when the page
+ * has moved since, they are drawn again in place (`redrawViews`).
  */
 let viewed = null;
 let viewsTurn = 0;
+/** The view hovered or focused, by its kind. */
+let viewOver = null;
 
 async function drawViews() {
   const turn = ++viewsTurn;
   const loads = pageLoads;
+  viewOver = null;
   if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== viewsTurn) return;
@@ -437,18 +441,43 @@ async function drawViews() {
   if (turn !== viewsTurn) return;
   const drawn = answer?.ok === true && answer.views?.length;
   if (!drawn && loads !== pageLoads) { void drawViews(); return; }
-  viewed = drawn ? { ...viewed, state: 'drawn', views: answer.views } : { ...viewed, state: 'failed' };
+  viewed = drawn ? { ...viewed, state: 'drawn', views: answer.views, shot: answer.shot } : { ...viewed, state: 'failed' };
   render();
+}
+
+/**
+ * The page scrolled and came to rest: its views as it is now, in the thumbnails already there, and over the page if one
+ * is hovered. Chrome takes two captures a second: past that, once more after a moment.
+ */
+async function redrawViews(again = true) {
+  if (viewed?.state === 'drawing') { void drawViews(); return; }
+  if (viewed?.state !== 'drawn') return;
+  const turn = ++viewsTurn;
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'views', tabId: viewed.tab })).catch(() => null);
+  if (turn !== viewsTurn) return;
+  if (!answer?.ok || !answer.views?.length) {
+    if (again) setTimeout(() => { if (turn === viewsTurn) void redrawViews(false); }, 600);
+    else void drawViews();
+    return;
+  }
+  viewed = { ...viewed, views: answer.views, shot: answer.shot };
+  for (const view of viewed.views) app.querySelector(`.views-grid [data-view="${view.kind}"] img`)?.setAttribute('src', view.dataUrl);
+  if (viewOver) overPage(viewOver);
 }
 
 function leaveViews() {
   viewsTurn += 1;
+  viewOver = null;
   if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
   viewed = null;
 }
 
-const overPage = (view) => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-show', tabId: viewed.tab, dataUrl: view.dataUrl })).catch(() => undefined); };
-const offPage = () => { if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-hide', tabId: viewed.tab })).catch(() => undefined); };
+const overPage = (kind) => {
+  viewOver = kind;
+  const view = viewed?.views?.find((one) => one.kind === kind);
+  if (view && viewed.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-show', tabId: viewed.tab, dataUrl: view.dataUrl, shot: viewed.shot })).catch(() => undefined);
+};
+const offPage = () => { viewOver = null; if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-hide', tabId: viewed.tab })).catch(() => undefined); };
 
 function viewsBox(kinds = null) {
   // Another tab or another page: its own views, never the old page's.
@@ -460,7 +489,7 @@ function viewsBox(kinds = null) {
     el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
     state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.filter((view) => !kinds || kinds.includes(view.kind)).map((view) => {
       const [name, line] = COPY.views.kinds[view.kind] ?? [view.kind, ''];
-      return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view), onmouseleave: offPage, onfocus: () => overPage(view), onblur: offPage },
+      return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view.kind), onmouseleave: offPage, onfocus: () => overPage(view.kind), onblur: offPage },
         el('img', { src: view.dataUrl, alt: '' }), el('b', { text: name }), el('small', { text: line }));
     })) : null,
     state === 'drawing' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('views-again', COPY.views.again, 'quiet', () => { void drawViews(); })),
@@ -1823,6 +1852,7 @@ async function start() {
     // An agent's run that opened this panel is over (agent.js `leavePanel`): it closes, as it was before. Only the
     // extension's own worker says so.
     chrome.runtime.onMessage?.addListener((message, sender) => {
+      if (message?.action === 'views-moved' && sender.id === chrome.runtime.id && viewed && sender.tab?.id === viewed.tab) void redrawViews();
       if (message?.agentPanel !== 'close' || sender.id !== chrome.runtime.id || sender.tab) return;
       void chrome.windows?.getCurrent?.().then((mine) => { if (mine?.id === message.windowId) globalThis.close?.(); }).catch(() => undefined);
     });
