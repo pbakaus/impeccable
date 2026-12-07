@@ -1,0 +1,336 @@
+//! A design round sent to Loop in one call (REN-3035, REN-3105): `loop.post` with `round`, the path of the round's
+//! payload file (the one `serve-question` takes). This process reads the looks from it, posts them as one card and
+//! uploads each look's picture itself, so no picture bytes or upload addresses pass through the model.
+//!
+//! [`interaction`] is the one place that knows the card's shape. Until the service has a kind for looks it is today's
+//! pick: one variant per look, lettered in the order drawn. Only that function changes when the kind lands.
+use serde_json::{json, Map, Value};
+use std::path::Path;
+
+/// The `loop.post` argument that names the round's payload file.
+pub const FIELD: &str = "round";
+/// The service's cap on one card picture.
+pub const MAX_PICTURE: u64 = 1_500_000;
+/// A payload is a few cards of text: one far past that is not a payload.
+const MAX_PAYLOAD: u64 = 512 * 1024;
+/// What a pick's variants are lettered with, and so the most looks one card holds.
+const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
+
+/// One look as the card shows it.
+#[derive(Debug)]
+pub struct Look {
+    /// The card's own id in the payload (`canon` for the usual), which the agent builds from.
+    pub id: String,
+    pub name: String,
+    pub sentence: String,
+    pub picture: Picture,
+}
+
+#[derive(Debug)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    /// `png` or `webp`: the service's name for it.
+    pub format: &'static str,
+    pub content_type: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Round {
+    pub title: Option<String>,
+    pub looks: Vec<Look>,
+}
+
+/// The `round` property `loop.post` gains in the agent's list.
+pub fn property() -> Value {
+    json!({
+        "type": "string",
+        "description": "A design round's payload file (the serve-question payload; each card names its picture, a png or webp in that file's folder). Posts the looks as one card and uploads the pictures here. Leave out interaction and attachments."
+    })
+}
+
+/// Read the round the agent named: its payload, and every look's picture. Everything is read before anything is sent,
+/// so a refusal leaves no half-posted card. Err is the line the agent reads.
+pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
+    let file = cwd.join(path);
+    // A round belongs to the project the agent works in: a payload elsewhere (`~/round.json`) would make every
+    // picture beside it uploadable.
+    // Named relative to the working folder, with no way up, and still inside it once links are followed.
+    let named = Path::new(path);
+    let plain = !named.is_absolute() && named.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+    let within = cwd.canonicalize().ok().zip(file.canonicalize().ok()).is_some_and(|(root, real)| real.starts_with(root));
+    if !plain || (file.exists() && !within) {
+        return Err(format!("{path} is outside your working folder. A round's payload sits in the project."));
+    }
+    let bytes = plain_file(&file, path, MAX_PAYLOAD, "a payload is at most 512 KB")?;
+    let payload: Value = serde_json::from_slice(&bytes).map_err(|_| format!("{path} isn't JSON."))?;
+    // Pictures come only from the payload's own folder: resolved, so `..`, an absolute path or a link out is seen.
+    let folder = file.parent().and_then(|p| p.canonicalize().ok()).ok_or_else(|| format!("There's no file at {path}."))?;
+    let mut cards: Vec<(String, &Value)> = Vec::new();
+    for option in payload["options"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        // A declined card is never drawn.
+        if option["verdict"].as_str() == Some("declined") {
+            continue;
+        }
+        let id = option["id"].as_str().map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| format!("{path}: every option needs an id."))?;
+        cards.push((id.to_string(), option));
+    }
+    if payload["canonCard"].is_object() {
+        cards.push(("canon".to_string(), &payload["canonCard"]));
+    }
+    if cards.len() < 2 || cards.len() > LETTERS.len() {
+        return Err(format!("{path} has {} looks to show; a round is 2 to {}.", cards.len(), LETTERS.len()));
+    }
+    let mut looks = Vec::new();
+    for (id, card) in cards {
+        let name = cut(card["label"].as_str().unwrap_or(""), 80);
+        if name.is_empty() {
+            return Err(format!("{path}: look {id} needs a label."));
+        }
+        let sentence = cut(card["thesis"].as_str().or_else(|| card["body"].as_str()).unwrap_or(""), 300);
+        let Some(named) = card["picture"].as_str().filter(|p| !p.trim().is_empty()) else {
+            return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
+        };
+        let picture = picture(cwd, &folder, named)?;
+        looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture });
+    }
+    let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
+    Ok(Round { title, looks })
+}
+
+/// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
+fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
+    let file = cwd.join(named);
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let (format, content_type) = match ext.as_str() {
+        "png" => ("png", "image/png"),
+        "webp" => ("webp", "image/webp"),
+        _ => return Err(format!("{named} isn't a png or webp.")),
+    };
+    let outside = || format!("{named} is outside the payload's folder. A round's pictures sit beside its payload.");
+    let inside = |file: &Path| file.canonicalize().is_ok_and(|real| real.parent().is_some_and(|p| p.starts_with(folder)));
+    if file.exists() && !inside(&file) {
+        return Err(outside());
+    }
+    let bytes = plain_file(&file, named, MAX_PICTURE, "a card picture is at most 1.5 MB")?;
+    // Looked at again once read: a folder on the way swapped for a link out, between the check and the read, is caught.
+    if !inside(&file) {
+        return Err(outside());
+    }
+    Ok(Picture { bytes, format, content_type })
+}
+
+/// A regular file's bytes (never a symlink, which could point anywhere), read through one handle checked to be the
+/// file just looked at, within `max`.
+fn plain_file(file: &Path, named: &str, max: u64, cap: &str) -> Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{named} isn't a plain file (a symlink or folder can't be sent)."));
+    }
+    if meta.len() == 0 || meta.len() > max {
+        return Err(format!("{named} is {} bytes; {cap}.", meta.len()));
+    }
+    let mut handle = std::fs::File::open(file).map_err(|e| format!("Couldn't read {named}: {e}."))?;
+    let opened = handle.metadata().map_err(|e| format!("Couldn't read {named}: {e}."))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut handle, max + 1), &mut bytes).map_err(|e| format!("Couldn't read {named}: {e}."))?;
+    // The handle is the file just looked at: a symlink swapped in between is refused, as is a file that changed size.
+    if !opened.is_file() || !crate::asset::same_file(&meta, &opened) || bytes.len() as u64 != meta.len() {
+        return Err(format!("{named} changed while it was read. Try again."));
+    }
+    Ok(bytes)
+}
+
+/// `text` trimmed, on one line, at most `max` characters.
+fn cut(text: &str, max: usize) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>().trim().to_string()
+}
+
+/// The attachment id a look's picture is posted under.
+fn attachment(at: usize) -> String {
+    format!("look-{}", LETTERS[at].to_ascii_lowercase())
+}
+
+/// The card's shape for these looks, as `loop.post` arguments: `interaction` and `attachments`. Today's pick, one
+/// variant per look; the one function to change when the service takes looks as their own kind.
+pub fn interaction(round: &Round) -> Map<String, Value> {
+    let variants: Vec<Value> = round.looks.iter().enumerate()
+        .map(|(at, l)| json!({ "id": LETTERS[at], "name": l.name, "note": l.sentence, "image": { "id": attachment(at) } }))
+        .collect();
+    let attachments: Vec<Value> = round.looks.iter().enumerate()
+        .map(|(at, l)| json!({ "id": attachment(at), "format": l.picture.format, "bytes": l.picture.bytes.len() }))
+        .collect();
+    let mut args = Map::new();
+    args.insert("interaction".into(), json!({ "kind": "pick", "variants": variants }));
+    args.insert("attachments".into(), json!(attachments));
+    args
+}
+
+/// The agent's own `loop.post` arguments with the round's card in place of `round`; Err when it also named a card.
+pub fn arguments(mut args: Map<String, Value>, round: &Round) -> Result<Map<String, Value>, String> {
+    if args.contains_key("interaction") || args.contains_key("attachments") || args.contains_key("screenshot") || args.contains_key("options") {
+        return Err("With round, leave out interaction, attachments, screenshot and options: the round is the card.".into());
+    }
+    args.remove(FIELD);
+    if let (false, Some(title)) = (args.contains_key("title"), &round.title) {
+        args.insert("title".into(), json!(title));
+    }
+    args.remove("kind");
+    args.extend(interaction(round));
+    Ok(args)
+}
+
+/// Where each picture goes, from the service's answer to the post: `(look index, address)` for every look, or Err
+/// when the answer names fewer addresses than pictures.
+pub fn addresses(sent: &Value, round: &Round) -> Result<Vec<(usize, String)>, String> {
+    let listed = sent["attachmentUploads"].as_array().map(Vec::as_slice).unwrap_or_default();
+    (0..round.looks.len())
+        .map(|at| {
+            listed.iter()
+                .find(|u| u["id"].as_str() == Some(attachment(at).as_str()))
+                .and_then(|u| u["url"].as_str())
+                .map(|url| (at, url.to_string()))
+                .ok_or_else(|| "Impeccable's answer named no place for a picture. Post again with the same question_key.".to_string())
+        })
+        .collect()
+}
+
+/// What the agent reads once the card is up: the service's own answer without the upload addresses, and which letter
+/// is which look, so a pick of `B` names a card id.
+pub fn done(mut sent: Value, round: &Round) -> Value {
+    if let Some(o) = sent.as_object_mut() {
+        for key in ["attachmentUploads", "thumbnailUpload", "upload"] {
+            o.remove(key);
+        }
+        let looks: Map<String, Value> = round.looks.iter().enumerate().map(|(at, l)| (LETTERS[at].to_string(), json!(l.id))).collect();
+        o.insert("looks".into(), Value::Object(looks));
+    }
+    json!({ "content": [{ "type": "text", "text": sent.to_string() }] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("impeccable-round-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("round")).unwrap();
+        dir
+    }
+
+    fn payload(dir: &Path, cards: Value) {
+        std::fs::write(dir.join("round/payload.json"), cards.to_string()).unwrap();
+    }
+
+    #[test]
+    fn reads_the_drawn_looks_in_order_with_the_usual_last() {
+        let dir = folder("reads");
+        for name in ["a.png", "b.webp", "c.png"] {
+            std::fs::write(dir.join("round").join(name), b"picture").unwrap();
+        }
+        payload(&dir, json!({ "title": "Pick a look", "options": [
+            { "id": "assigned", "label": "Tin label", "thesis": "Like the label on a tin.", "picture": "round/a.png" },
+            { "id": "gone", "label": "Declined", "verdict": "declined" },
+            { "id": "zine", "label": " Photocopied\n zine ", "body": "Loud.", "picture": "round/b.webp" } ],
+            "canonCard": { "label": "The usual", "picture": "round/c.png" } }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let seen: Vec<(&str, &str, &str, &str)> = round.looks.iter().map(|l| (l.id.as_str(), l.name.as_str(), l.sentence.as_str(), l.picture.format)).collect();
+        assert_eq!(seen, [("assigned", "Tin label", "Like the label on a tin.", "png"), ("zine", "Photocopied zine", "Loud.", "webp"), ("canon", "The usual", "The usual", "png")]);
+        let card = interaction(&round);
+        assert_eq!(card["interaction"]["variants"][1], json!({ "id": "B", "name": "Photocopied zine", "note": "Loud.", "image": { "id": "look-b" } }));
+        assert_eq!(card["attachments"][2], json!({ "id": "look-c", "format": "png", "bytes": 7 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches a round used to read a file from anywhere on the machine: every picture sits in the payload's folder.
+    #[test]
+    fn a_picture_outside_the_payloads_folder_is_refused() {
+        let dir = folder("outside");
+        std::fs::write(dir.join("round/a.png"), b"picture").unwrap();
+        std::fs::write(dir.join("secret.png"), b"not a look").unwrap();
+        let with = |second: &str| {
+            payload(&dir, json!({ "options": [{ "id": "a", "label": "A", "picture": "round/a.png" }, { "id": "b", "label": "B", "picture": second }] }));
+            read(&dir, "round/payload.json").map(|_| ()).unwrap_err()
+        };
+        assert!(with("round/../secret.png").contains("outside the payload's folder"));
+        assert!(with("secret.png").contains("outside the payload's folder"));
+        assert!(with(dir.join("secret.png").to_str().unwrap()).contains("outside the payload's folder"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("secret.png"), dir.join("round/link.png")).unwrap();
+            assert!(with("round/link.png").contains("outside the payload's folder"));
+            std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+            std::fs::write(dir.join("elsewhere/c.png"), b"picture").unwrap();
+            std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("round/linked")).unwrap();
+            assert!(with("round/linked/c.png").contains("outside the payload's folder"));
+            // A link that stays inside the folder is still not a plain file.
+            std::os::unix::fs::symlink(dir.join("round/a.png"), dir.join("round/again.png")).unwrap();
+            assert!(with("round/again.png").contains("symlink"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches a payload placed outside the project (security read on #1928): with `~/round.json` an agent could
+    // send any picture under the home folder.
+    #[test]
+    fn a_payload_outside_the_working_folder_is_refused() {
+        let dir = folder("payload-outside");
+        std::fs::create_dir_all(dir.join("project")).unwrap();
+        std::fs::write(dir.join("round/a.png"), b"picture").unwrap();
+        payload(&dir, json!({ "options": [{ "id": "a", "label": "A", "picture": "round/a.png" }, { "id": "b", "label": "B", "picture": "round/a.png" }] }));
+        let project = dir.join("project");
+        for named in ["../round/payload.json".to_string(), dir.join("round/payload.json").to_str().unwrap().to_string()] {
+            assert!(read(&project, &named).unwrap_err().contains("outside your working folder"), "{named}");
+        }
+        // A full path is refused even to a file inside, and so is a link in the project that leads out.
+        assert!(read(&dir, dir.join("round/payload.json").to_str().unwrap()).unwrap_err().contains("outside your working folder"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("round"), project.join("linked")).unwrap();
+            assert!(read(&project, "linked/payload.json").unwrap_err().contains("outside your working folder"));
+        }
+        assert!(read(&dir, "round/payload.json").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_what_a_card_cant_show() {
+        let dir = folder("refuses");
+        std::fs::write(dir.join("round/a.png"), b"picture").unwrap();
+        std::fs::write(dir.join("round/a.html"), b"<p>").unwrap();
+        std::fs::write(dir.join("round/big.png"), vec![0u8; MAX_PICTURE as usize + 1]).unwrap();
+        let look = |picture: Value| json!({ "id": "a", "label": "A", "picture": picture });
+        let said = |cards: Value| {
+            payload(&dir, cards);
+            read(&dir, "round/payload.json").map(|_| ()).unwrap_err()
+        };
+        assert!(said(json!({ "options": [look(json!("round/a.png"))] })).contains("2 to 4"));
+        assert!(said(json!({ "options": [look(json!("round/a.png")), look(Value::Null)] })).contains("needs a picture"));
+        assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/a.html"))] })).contains("isn't a png or webp"));
+        assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/none.png"))] })).contains("no file"));
+        assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/big.png"))] })).contains("1.5 MB"));
+        assert!(read(&dir, "round/none.json").unwrap_err().contains("no file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agents_own_card_fields_are_refused_and_the_rest_kept() {
+        let round = Round { title: Some("Pick a look".into()), looks: vec![] };
+        let args = |v: Value| v.as_object().unwrap().clone();
+        assert!(arguments(args(json!({ "round": "p.json", "interaction": {} })), &round).is_err());
+        let kept = arguments(args(json!({ "round": "p.json", "from": "me", "question_key": "k", "wait_seconds": 20 })), &round).unwrap();
+        assert_eq!((kept["title"].as_str(), kept["from"].as_str(), kept.contains_key("round")), (Some("Pick a look"), Some("me"), false));
+    }
+
+    #[test]
+    fn the_answer_keeps_no_upload_address_and_names_each_letter() {
+        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Picture { bytes: vec![1], format: "png", content_type: "image/png" } };
+        let round = Round { title: None, looks: vec![look("assigned"), look("canon")] };
+        let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
+        assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
+        assert!(addresses(&json!({ "attachmentUploads": [{ "id": "look-a", "url": "u" }] }), &round).is_err());
+        let text = done(sent, &round)["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(!text.contains("token") && !text.contains("attachmentUploads"), "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["looks"], json!({ "A": "assigned", "B": "canon" }));
+    }
+}

@@ -3793,6 +3793,40 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   origin, exact `Content-Length`, the type as `Content-Type`, no bearer), then
   answers `{key}`. Any refusal is the tool's error text. The bytes never pass
   through the agent.
+- **A design round is one `loop.post`** (REN-3035). Where the service lists
+  `loop.post`, its schema gains `round`: the path, relative to the working
+  folder, of a round's payload file, the JSON `serve-question` takes. An
+  absolute path, one with `..`, or one that resolves outside the working folder
+  once links are followed is refused before anything is read. A
+  list without `loop.post` gains nothing. A `loop.post` carrying `round` is read
+  here before anything is sent:
+  - The looks are the payload's `options` whose `verdict` is not `declined`, in
+    order, then `canonCard` under the id `canon`: 2 to 4 of them. Each gives its
+    `id`, its `label` (the name, one line, 80 characters) and its `thesis`, else
+    `body` (the sentence, 300 characters; the name when there is none).
+  - Each look names its `picture`: a png or webp, a regular file (never a
+    symlink) of 1 byte to 1.5 MB, whose resolved path sits inside the payload
+    file's own folder. Nothing is inferred from `comp` or `html`. The payload is
+    a regular file of at most 512 KB.
+  - `round` with `interaction`, `attachments`, `screenshot` or `options` is
+    refused. Any refusal is the tool's error text, naming the field or path, and
+    nothing reaches the service.
+  The process then makes the agent's own call with `round` replaced by today's
+  pick: `interaction` `{kind: "pick", variants}` with one variant per look
+  (`id` `A` to `D` in order, `name`, `note`, `image`) and `attachments`
+  (`look-a` to `look-d`, with format and byte length); `title` defaults to the
+  payload's. Every other argument (`from`, `question_key`, `workspace`,
+  `priority`) is sent as given, so the session's claim and receipt apply. It
+  PUTs each picture to the address the service names for it (the account
+  service's own origin, no bearer) and answers with the service's result
+  without `attachmentUploads`, `thumbnailUpload` or `upload`, plus `looks`: each
+  letter's card id (`{"A": "assigned", "C": "canon"}`). With `wait_seconds`,
+  one `loop.answer` for that card (`id`, `wait_seconds`, `from`, `workspace`)
+  follows the uploads, and its content is appended; a wait that fails leaves
+  the post's answer. When a picture's upload fails, the tool's error says the
+  card is posted but not shown, and to post again with the same `question_key`.
+  The call has the upload's time allowance. The picture bytes and upload
+  addresses never pass through the agent.
 - **Scopes.** `impeccable login` asks for the MCP scopes (Needs you read and
   write, personas, Taste, journeys, `artifacts:write`) only when the service's
   metadata says `impeccable_cli_mcp: true`, and only those it lists. A sign-in
