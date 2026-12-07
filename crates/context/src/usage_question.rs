@@ -51,6 +51,22 @@ pub fn agent_block_saving_with(telemetry_cmd: &str) -> String {
     )
 }
 
+/// What the person hears when their answer could not be saved.
+pub const NOT_SAVED: &str = "I couldn't save your answer on this computer, so I'll use it for this design and may ask again next time. If this keeps happening, please let us know: github.com/pbakaus/impeccable/issues";
+
+/// `concept-seed`'s flag carrying an answer that could not be saved (`yes` or `no`).
+pub const ANSWER_FLAG: &str = "--usage-answer";
+
+/// What a failed `telemetry on|off` adds for an agent that ran it to save the
+/// person's answer to World Builder's question: the answer goes on the rerun instead,
+/// and holds for that design only.
+pub fn unsaved_answer(on: bool) -> String {
+    format!(
+        "If you ran this to save the person's answer to World Builder's usage question, tell them, word for word: \"{NOT_SAVED}\" Then re-run the concept-seed command you were given with `{ANSWER_FLAG} {}` added. Their answer holds for this design only. Never add that flag for an answer the person did not give.\n",
+        if on { "yes" } else { "no" }
+    )
+}
+
 /// `concept-seed`'s exit code when it stopped so the agent asks the person the usage
 /// question. Its other failures exit 1.
 pub const EXIT_ASK_PERSON: i32 = 2;
@@ -68,6 +84,14 @@ pub fn world_builder_ask(seed_cmd: &str, telemetry_cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches: the line a person hears when their answer could not be saved drifting
+    // from the agreed wording.
+    #[test]
+    fn the_unsaved_answer_line_is_the_agreed_wording() {
+        assert_eq!(NOT_SAVED, "I couldn't save your answer on this computer, so I'll use it for this design and may ask again next time. If this keeps happening, please let us know: github.com/pbakaus/impeccable/issues");
+        assert!(unsaved_answer(true).contains(&format!("\"{NOT_SAVED}\"")) && unsaved_answer(true).contains("`--usage-answer yes`") && unsaved_answer(false).contains("`--usage-answer no`"));
+    }
 
     // Catches a wording change that reaches one route and not another: the agent
     // block is pinned whole, so any change to it is made here on purpose.

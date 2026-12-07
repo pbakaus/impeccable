@@ -136,11 +136,13 @@ pub fn must_ask(env: &Env, off: bool) -> bool {
 }
 
 /// Whether a request may go to the roll API (`/roll`, `/chosen`): telemetry is not
-/// off, and the person has answered the usage question (or this is CI). The update
-/// check does not read this: it runs for someone not yet asked.
-pub fn may_send(env: &Env, cwd: &str) -> bool {
+/// off, and the person has answered the usage question (or this is CI). An answer
+/// that could not be saved counts for the design it was given for, the one rolled
+/// from `key` (`Ledger::usage_answer`), and never over an opt-out. The update check
+/// does not read this: it runs for someone not yet asked.
+pub fn may_send(env: &Env, cwd: &str, key: Option<&str>) -> bool {
     let off = telemetry_disabled(env, cwd);
-    !off && !must_ask(env, off)
+    !off && (!must_ask(env, off) || key.filter(|k| !k.is_empty()).and_then(|k| Ledger::new(env, cwd).usage_answer(k)) == Some(true))
 }
 
 /// What `record_choice` did with the user config.
@@ -523,6 +525,23 @@ impl Ledger {
         self.prune();
     }
 
+    /// The person's answer to the usage question for the design rolled from `key`,
+    /// kept here only when it could not be saved to the user config
+    /// (`record_usage_answer`).
+    pub fn usage_answer(&self, key: &str) -> Option<bool> {
+        Self::read_file(&self.file(key))?.get("usageAnswer")?.as_bool()
+    }
+
+    /// Keeps an answer that could not be saved, for this design alone: its re-rolls
+    /// and choice pings read it by key, a new design has a new key and asks again,
+    /// and the ledger is never committed. Pruned with the rounds.
+    pub fn record_usage_answer(&self, key: &str, on: bool) {
+        self.update(key, |l| {
+            l.insert("key".into(), Value::String(key.to_string()));
+            l.insert("usageAnswer".into(), Value::Bool(on));
+        });
+    }
+
     /// Records an API-dealt round, replacing an earlier record of the same
     /// round (a reproduced roll is a new presentation, so it gets a fresh
     /// `pingId` and no sent state). Telemetry only.
@@ -632,7 +651,7 @@ impl Ledger {
                 continue;
             }
             let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
-            if !old || !Self::read_file(&path).is_some_and(|l| l.contains_key("rounds")) {
+            if !old || !Self::read_file(&path).is_some_and(|l| l.contains_key("rounds") || l.contains_key("usageAnswer")) {
                 continue;
             }
             if let Some(_guard) = lock(&path) {
@@ -641,7 +660,8 @@ impl Ledger {
                 let still_old = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
                 if let Some(mut l) = Self::read_file(&path).filter(|_| still_old) {
                     let pending = l.get("rounds").and_then(Value::as_object).is_some_and(|rs| rs.values().any(|r| r.get("recorded").and_then(Value::as_str) == Some("pending")));
-                    if !pending && l.remove("rounds").is_some() {
+                    let dropped = [l.remove("rounds"), l.remove("usageAnswer")];
+                    if !pending && dropped.iter().any(Option::is_some) {
                         self.write_file(&path, &l);
                     }
                 }
@@ -717,7 +737,7 @@ impl ChoicePing {
 /// caller: any error is a false. Nothing is sent when telemetry is off or
 /// the person has not answered the usage question (`may_send`).
 pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> bool {
-    if timeout.is_zero() || !may_send(env, cwd) {
+    if timeout.is_zero() || !may_send(env, cwd, ping.key.as_deref()) {
         return false;
     }
     let url = format!("{}/chosen", api_base(env));
@@ -874,11 +894,11 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
             match record_choice(&env, cmd == "on", true) {
                 Ok(_) => {}
                 Err(RecordError::Unreadable(e)) => {
-                    io.err(&format!("telemetry: {}; fix or remove it, then run `impeccable telemetry {}` again. Nothing was changed.\n", e, cmd));
+                    io.err(&format!("telemetry: {}; fix or remove it, then run `impeccable telemetry {}` again. Nothing was changed.\n{}", e, cmd, crate::usage_question::unsaved_answer(cmd == "on")));
                     return 1;
                 }
                 Err(RecordError::Write(e)) => {
-                    io.err(&format!("telemetry: could not write the user config ({})\n", e));
+                    io.err(&format!("telemetry: could not write the user config ({}). Nothing was saved.\n{}", e, crate::usage_question::unsaved_answer(cmd == "on")));
                     return 1;
                 }
             }
@@ -1338,9 +1358,9 @@ mod tests {
         let config = format!("{}/.impeccable/config.json", home);
         assert!(asks(&e(&[])));
         assert!(asks(&e(&[])), "asked again: nothing was recorded");
-        assert!(!may_send(&e(&[]), &cwd), "unanswered sends nothing");
-        assert!(may_send(&e(&[("CI", "1")]), &cwd), "CI rolls unasked, as before");
-        assert!(!may_send(&e(&[("DO_NOT_TRACK", "1")]), &cwd));
+        assert!(!may_send(&e(&[]), &cwd, None), "unanswered sends nothing");
+        assert!(may_send(&e(&[("CI", "1")]), &cwd, None), "CI rolls unasked, as before");
+        assert!(!may_send(&e(&[("DO_NOT_TRACK", "1")]), &cwd, None));
         assert!(!std::path::Path::new(&format!("{}/.impeccable", home)).exists());
         assert!(!asks(&e(&[("CI", "1")])));
         assert!(asks(&e(&[("CI", "0")])));
@@ -1354,7 +1374,7 @@ mod tests {
         for answer in ["true", "false"] {
             std::fs::write(&config, format!("{{\"telemetry\": {answer}}}")).unwrap();
             assert!(!asks(&e(&[])), "{answer}");
-            assert_eq!(may_send(&e(&[]), &cwd), answer == "true", "{answer}");
+            assert_eq!(may_send(&e(&[]), &cwd, None), answer == "true", "{answer}");
         }
         // A project opt-out counts too.
         std::fs::remove_file(&config).unwrap();

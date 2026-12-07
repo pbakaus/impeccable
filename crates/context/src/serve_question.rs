@@ -1891,7 +1891,7 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
             // The round is claimed (pending) before the answer is written, so
             // the agent's `--kind` rerun, which only runs once it has the
             // answer, waits for this send and sends itself only if it fails.
-            let picker_ping = if !crate::telemetry::may_send(&env, &st.cwd) {
+            let picker_ping = if crate::telemetry::telemetry_disabled(&env, &st.cwd) {
                 None
             } else {
                 st.detached_key
@@ -1900,6 +1900,8 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
                     .filter(|h| h.get("digest").and_then(Value::as_str) == Some(hand_digest(&st.payload).as_str()))
                     .and_then(|h| h.get("seed").cloned())
                     .and_then(|seed| crate::telemetry::picker_choice(&seed, &st.payload, option_id.as_str().unwrap_or(""), ans.get("register").and_then(Value::as_str)))
+                    // Nobody has answered the usage question, for good or for this design.
+                    .filter(|p| crate::telemetry::may_send(&env, &st.cwd, p.key.as_deref()))
                     .and_then(|mut p| {
                         let round = crate::telemetry::Ledger::new(&env, &st.cwd).claim(p.key.as_deref().unwrap_or(""), p.reroll.unwrap_or(0))?;
                         p.ping_id = round.ping_id;
