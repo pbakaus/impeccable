@@ -640,24 +640,46 @@ fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provide
         provider.verb_cmd("surface-brief")
     );
     let omitted = format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider));
-    // A long list costs every call more than one `list` run costs the call that needs it.
-    if ctx.surface_brief_candidates.len() > MAX_LISTED_BRIEFS {
-        parts.push(omitted);
-        return;
+    match candidate_list(&ctx.surface_brief_candidates) {
+        Some(list) => parts.sized(format!("{} Candidates:\n{}", head, list), omitted),
+        None => parts.push(omitted),
     }
-    // Only what `read <path>` takes: each brief's primary target, then its related ones.
-    let list = ctx.surface_brief_candidates.iter().map(|c| {
-        let primary = c.primary_target.as_deref().unwrap_or(&c.path);
-        match c.related_targets.as_slice() {
-            [] => format!("- {primary}"),
-            related => format!("- {primary} (also {})", related.join(", ")),
-        }
-    }).collect::<Vec<_>>().join("\n");
-    parts.sized(format!("{} Candidates:\n{}", head, list), omitted);
 }
 
 /// Surface briefs listed by name before the boot points at `surface-brief list` instead.
 const MAX_LISTED_BRIEFS: usize = 12;
+
+/// Only what `read <path>` takes: each brief's primary target, then its related ones. A brief
+/// with no target can't be read that way, so it is named as a file to read. None past
+/// MAX_LISTED_BRIEFS: a long list costs every call more than one `list` run costs the call
+/// that needs it.
+fn candidate_list(candidates: &[crate::context::BriefSummary]) -> Option<String> {
+    if candidates.len() > MAX_LISTED_BRIEFS { return None; }
+    Some(candidates.iter().map(|c| match (&c.primary_target, c.related_targets.as_slice()) {
+        (None, _) => format!("- {} (no target; read this file directly)", c.path),
+        (Some(primary), []) => format!("- {primary}"),
+        (Some(primary), related) => format!("- {primary} (also {})", related.join(", ")),
+    }).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod candidate_list_tests {
+    use crate::context::BriefSummary;
+
+    fn brief(primary: Option<&str>, related: &[&str]) -> BriefSummary {
+        BriefSummary { slug: None, path: ".impeccable/surfaces/x.md".into(), primary_target: primary.map(String::from),
+            related_targets: related.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn lists_read_targets_up_to_twelve_and_names_untargeted_briefs_as_files() {
+        // Catches: a brief file offered to `surface-brief read`, or every brief listed on every call.
+        let list = super::candidate_list(&[brief(Some("src/a.tsx"), &[]), brief(Some("route:/b"), &["src/b.tsx", "src/c.tsx"]), brief(None, &[])]);
+        assert_eq!(list.as_deref(), Some("- src/a.tsx\n- route:/b (also src/b.tsx, src/c.tsx)\n- .impeccable/surfaces/x.md (no target; read this file directly)"));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 12]).map(|l| l.lines().count()), Some(12));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 13]), None);
+    }
+}
 
 fn should_warn_missing_target(ctx: &Ctx, target_provided: bool, target_exists: Option<bool>) -> bool {
     if ctx.is_monorepo && target_provided && target_exists == Some(false) {
