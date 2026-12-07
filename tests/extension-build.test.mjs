@@ -869,10 +869,17 @@ describe('extension instruments', () => {
     const h = checkHarness({ scanNever: true });
     const badges = [];
     h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
-    void h.context.impeccableLooks.check(7, { selector: '.card' });
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = h.context.impeccableLooks.check(7, { selector: '.card' });
     await until(() => h.tabMessages.some((m) => m.action === 'scan'));
     h.listeners.navigation({ frameId: 0, tabId: 7 });
     assert.deepEqual(badges, [''], 'the new page shows unscanned');
+    // Past the check's deadline, so its measurements behind the cut-short scan end now.
+    now = 61_000;
+    await checking;
+    h.context.Date = real;
   });
 
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
