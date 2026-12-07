@@ -1520,6 +1520,8 @@ function outScreen() {
  * until the detector has anything else to say. Nothing shows for the first half second, so a quick scan goes straight to
  * its results. How long a scan takes isn't known: the line only goes round. One element, moved by script and put back
  * after a redraw, so a redraw restarts neither the line nor the wait.
+ * The rule core runs in the extension's offscreen document, which can share this page's thread and hold it for most of a
+ * scan: only transform and opacity on layers of their own go on moving then, never a mask or anything stepped from here.
  */
 const reading = { box: null, on: false, moves: [], back: null };
 const EASE_OUT = 'cubic-bezier(.333, 1, .667, 1)';
@@ -1550,13 +1552,16 @@ function read() {
     box.querySelector('p').textContent = COPY.out.scanning;
     reading.moves = [box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still() ? 1 : 350, delay: 500, easing: EASE_OUT, fill: 'both' })];
     if (still()) return;
-    // Down in 2.6 s, and the ink runs on out of the page before the next pass, at 3.1 s.
+    // Down in 2.6 s, and the ink runs on out of the page before the next pass, at 3.1 s. Each layer by its own height.
     const down = 2600 / 3100;
-    const y = (px) => `translateY(${px}px)`;
+    const y = (percent) => `translateY(${percent}%)`;
     const round = { duration: 3100, delay: 500, iterations: Infinity, fill: 'backwards' };
-    reading.moves.push(
-      box.querySelector('.line').animate([{ transform: y(0), opacity: 0 }, { transform: y(14.4), opacity: 1, offset: .06 * down }, { transform: y(225.6), opacity: 1, offset: .94 * down }, { transform: y(240), opacity: 0, offset: down }, { transform: y(240), opacity: 0 }], round),
-      box.querySelector('.ink').animate([{ transform: y(0) }, { transform: y(240), offset: down }, { transform: y(332.3) }], round));
+    const move = (part, frames) => reading.moves.push(box.querySelector(part).animate(frames, round));
+    move('.line', [{ transform: y(0), opacity: 0 }, { transform: y(6), opacity: 1, offset: .06 * down }, { transform: y(94), opacity: 1, offset: .94 * down }, { transform: y(100), opacity: 0, offset: down }, { transform: y(100), opacity: 0 }]);
+    // The window from above the page to below it, and the page in it the other way: together they come to nothing.
+    const top = [-90, 150, 242.3];
+    move('.ink', top.map((at, i) => ({ transform: y(at / 90 * 100), offset: [0, down, 1][i] })));
+    move('.ink svg', top.map((at, i) => ({ transform: y(-at / 240 * 100), offset: [0, down, 1][i] })));
     return;
   }
   const seen = Number(getComputedStyle(box).opacity);

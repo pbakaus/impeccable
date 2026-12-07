@@ -557,8 +557,16 @@ b { font-weight: 500; }
 .out-slop .scan[data-state="scanning"] .rule-chips { display: none; }
 .reading { position: absolute; inset: 0 0 auto; height: clamp(390px, 100vh - 140px, 560px); display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }
 .reading:not(.on) { height: 0; overflow: hidden; }
-.reading svg { grid-row: 2; display: block; width: min(250px, 78%); margin-bottom: 30px; overflow: visible; }
-.reading :is(.line, .ink) { transform: translateY(134.4px); }
+.reading .page { grid-row: 2; position: relative; width: min(250px, 78%); aspect-ratio: 180 / 240; margin-bottom: 30px; }
+.reading svg { display: block; width: 100%; }
+/* The scan's core can hold up this page's own thread (panel.js `read`), so what moves is layers, by transform and opacity
+   alone. The window goes down the page as the page in it goes up by as much, so the ink stays put on the pale one. Where
+   they are here is the still version: the line 134.4 down the drawing's 240, the window 90 tall above it. */
+.reading :is(.ink, .ink svg, .line) { will-change: transform; }
+.reading .ink { position: absolute; inset: 0 0 auto; height: 37.5%; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 75%); mask-image: linear-gradient(transparent, #000 75%); transform: translateY(49.333%); }
+.reading .ink svg { transform: translateY(-18.5%); }
+.reading .line { position: absolute; inset: 0; transform: translateY(56%); }
+.reading .line::before { content: ""; position: absolute; left: -7.222%; top: -.4167%; width: 114.444%; height: .8333%; border-radius: 2px; background: var(--gold); }
 .reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
 .out-slop .count { margin: 0 0 14px; gap: 10px; }
 .out-slop .count-number { font-size: 72px; line-height: .8; }
