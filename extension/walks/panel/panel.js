@@ -492,7 +492,7 @@ const localSite = (site) => { try { const host = new URL(site).hostname; return 
 
 /** The personas for the tab's address, or of the app chosen for it; the one picked stays picked where it is still listed. */
 async function loadPersonas() {
-  // Asked again after a list that didn't load: the dots while it comes, not the failure.
+  // Asked again after a list that didn't load: the mark while it comes, not the failure.
   if (pre.personas === null) { pre.personas = undefined; if (screen() === 'home') render(); }
   const site = siteOf(hereUrl);
   const chosen = site && !localSite(site) ? (await Promise.resolve(chrome.storage.local.get('appForSite')).catch(() => null))?.appForSite?.[site] : null;
@@ -857,8 +857,8 @@ function unloaded(why = pre.failed, retry = () => { pre.personas = undefined; re
   return again;
 }
 
-/** The account or its personas still coming: the top bar and the dots, as the home draws them. */
-const loading = () => [top(hereUrl, { tools: true }), el('div', { class: 'mid' }, dots())];
+/** The account or its personas still coming: nothing of its own, under the mark (`wait`). */
+const loading = () => [];
 
 function home() {
   const person = picked();
@@ -1603,13 +1603,30 @@ function screen() {
 
 const SCREENS = { loading, walking: walkingScreen, end, terminal, 'signed-out': signedOut, 'not-pro': notPro, connected, home, make: maker, planning, plan: planned, scan };
 
+/**
+ * The mark over an empty panel, while a screen has nothing to draw yet. It is beside the screens, not in one, so a
+ * redraw, or the personas' wait after the account's, leaves it as it is. panel.css holds it back at first: a quick load
+ * shows none. The screen that ends the wait fades in, after the mark's own fade if the mark was showing.
+ */
+let waiting = null;
+function wait(on) {
+  if (on === Boolean(waiting)) return;
+  if (on) { waiting = el('div', { class: 'opening', 'aria-hidden': 'true' }, mark('mark')); document.body.append(waiting); return; }
+  const gone = waiting;
+  waiting = null;
+  if (still() || typeof app.animate !== 'function') { gone.remove(); return; }
+  const seen = Number(getComputedStyle(gone).opacity);
+  gone.animate([{ opacity: seen }, { opacity: 0 }], { duration: 180, fill: 'forwards' }).onfinish = () => gone.remove();
+  app.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 170 * seen, easing: 'cubic-bezier(.333, 1, .667, 1)', fill: 'backwards' });
+}
+
 function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
   if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
   // The account popover belongs to the home and the screens before Pro, which have the cog: another screen closes it.
-  if (!['home', 'loading', 'signed-out', 'not-pro', 'terminal'].includes(shown)) pre.menu = false;
+  if (!['home', 'signed-out', 'not-pro', 'terminal'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
@@ -1639,6 +1656,7 @@ function render() {
   stepMoves = [];
   if (steps >= 0) drawn[steps] = keepSteps(list, drawn[steps]);
   app.replaceChildren(...drawn);
+  wait(drawn.length === 0);
   const now = kept && app.querySelector('.sofar');
   if (now) now.scrollTop = kept.top + (now.scrollHeight - kept.height);
   if (steps >= 0) ease(drawn[steps], was);

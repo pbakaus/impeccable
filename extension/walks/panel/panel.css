@@ -56,6 +56,16 @@ b { font-weight: 500; }
 .pro { width: 100%; height: 44px; display: grid; grid-template-columns: 18px 1fr 15px; align-items: center; gap: 12px; padding: 0 18px; border-radius: 10px; background: var(--lacquer); border: 1px solid var(--lacquer-edge); color: var(--inst-text); font-size: 14px; font-weight: 500; text-align: center; }
 .pro .mark, .pro .arrow { color: var(--gold); }
 
+/* ---------- opening: the mark alone, its two halves sliding a little along their cut and back (panel.js `wait`) ---------- */
+.opening { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; animation: opening .35s cubic-bezier(.333, 1, .667, 1) .45s backwards; }
+.opening .mark { width: 48px; height: 48px; overflow: visible; }
+.opening path { --by: 1; animation: part 1.1s cubic-bezier(.37, 0, .63, 1) .7s infinite alternate; }
+.opening path + path { --by: -1; }
+@keyframes opening { from { opacity: 0; } }
+@keyframes part { to { transform: translate(calc(var(--by) * -.582px), calc(var(--by) * 1.383px)); } }
+/* Still, but held back as long. */
+@media (prefers-reduced-motion: reduce) { .opening { animation: opening 1ms .45s backwards !important; } }
+
 /* ---------- screens ---------- */
 /*
  * The first row lines up with Chrome's own side-panel header above it: 16px down like the panel's foot is 16px up,
