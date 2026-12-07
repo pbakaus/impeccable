@@ -1367,6 +1367,62 @@ test('a loaded page is not taken back to loading by a look at the tab from befor
   assert.deepEqual(shown(h), ready);
 });
 
+// Catches Scan pressed as the page loads saying so, then going back to ready with nothing scanned. The worker says
+// `navigated` before or after the panel hears `complete`; a late frame's load ends with neither.
+const scansOf = (h) => h.messages.filter((m) => m.action === 'scan').map((m) => m.tabId);
+async function pressedAsItLoads(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await popup({ initial: unscanned });
+  h.later = async () => { t.mock.timers.tick(1000); await tick(); };
+  h.tab = { id: 7, url: site, status: 'loading' };
+  h.navigate({ status: 'loading', url: site });
+  await h.click('btn-scan');
+  await h.later();
+  assert.deepEqual([shown(h), scansOf(h)], [stillLoading, []]);
+  return h;
+}
+const complete = (h) => { h.tab = { ...h.tab, status: 'complete' }; h.navigate({ status: 'complete' }); };
+const navigated = (h) => h.broadcast({ action: 'navigated', tabId: 7 });
+for (const [label, ends] of [
+  ['', [complete]],
+  [', the worker’s word after', [complete, navigated]],
+  [', the worker’s word before', [navigated, complete]],
+  [', loaded again first', [(h) => h.navigate({ status: 'loading' }), complete]],
+  [', its #fragment moving', [(h) => h.navigate({ status: 'loading', url: `${site}#top` }), complete]],
+  [', with no event to say so', [(h) => { h.tab = { ...h.tab, status: 'complete' }; return h.later(); }]],
+]) {
+  test(`Scan pressed as the page loads scans it once, when it has loaded${label}`, async (t) => {
+    const h = await pressedAsItLoads(t);
+    for (const end of ends) await end(h);
+    h.broadcast({ action: 'scan-started', tabId: 7 });
+    assert.deepEqual([shown(h), scansOf(h)], [['scanning', ''], [7]]);
+    h.broadcast({ action: 'findings-updated', tabId: 7, findings: [finding], url: site, scanComplete: true });
+    await h.later();
+    assert.deepEqual([shown(h), scansOf(h)], [['found', ''], [7]]);
+    h.navigate({ status: 'loading' });
+    complete(h);
+    assert.deepEqual([shown(h), scansOf(h)], [ready, [7]], 'the next load scans nothing by itself');
+  });
+}
+
+const loadingTab = { id: 7, url: site, status: 'loading' };
+const go = (h, url) => { h.tab = { id: 7, url, status: 'loading' }; h.navigate({ status: 'loading', url }); };
+for (const [label, leave, after] of [
+  ['to another tab and at once back', async (h) => { void h.activate({ id: 8, url: site, status: 'complete' }); await h.activate(loadingTab); }, ready],
+  ['to another tab the panel hasn’t heard of yet', (h) => { h.tab = { id: 8, url: site, status: 'loading' }; return h.later(); }, ready],
+  ['to another page', (h) => go(h, 'https://site.test/next'), ready],
+  ['to another page and back', (h) => { go(h, 'https://site.test/next'); go(h, site); }, ready],
+  ['to a browser page', (h) => go(h, browserPage.url), cantScan],
+]) {
+  test(`Scan pressed as the page loads is forgotten when the person moves ${label}`, async (t) => {
+    const h = await pressedAsItLoads(t);
+    await leave(h);
+    complete(h);
+    await h.later();
+    assert.deepEqual([shown(h), scansOf(h)], [after, []]);
+  });
+}
+
 test('from a website to a browser page, the detector says it can’t scan it, in another tab and in the same one', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = await popup();

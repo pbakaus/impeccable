@@ -60,6 +60,12 @@ let blocked = null;
 let failed = false;
 /** The last scan failed on a page past the capture's caps: no Scan again, which can't succeed there. */
 let tooBig = false;
+/**
+ * The page Scan was pressed on, `{ id, url }`, until its scan starts: at once, or once the page has loaded, so that one
+ * press is one scan. Another tab or another page in front before then, and the press is forgotten.
+ */
+let pressed = null;
+const pressedHere = () => pressed?.id === activeTabId && samePage(pressed.url, tabUrl);
 /** The settings as saved (defaults as background/service-worker.js `getSettings` has them), and each rule's name by id. */
 const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
 let settings = DEFAULTS;
@@ -168,13 +174,17 @@ function updateFromState(state) {
   updateFindings(state.findings || []);
 }
 
-/** A fresh start on the tab in front: nothing scanned, and why it can't be, if it can't. */
+/** A fresh start on the tab in front: nothing scanned, and why it can't be, if it can't. If Scan was pressed on it, it scans. */
 function rest(tab) {
   clearScan();
   blocked = whyNot(tab);
   showLine(blocked);
   btnScan.disabled = false;
+  if (!pressedHere()) pressed = null;
+  scanning = pressed !== null && !blocked;
+  if (blocked !== LOADING) pressed = null;
   show();
+  if (scanning) chrome.runtime.sendMessage({ action: 'scan', tabId: activeTabId });
 }
 
 async function loadState() {
@@ -184,6 +194,8 @@ async function loadState() {
   if (!tab || requestedAt !== revision) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
+  if (pressedHere()) { rest(tab); return; }
+  pressed = null;
   blocked = whyNot(tab);
   // At once: the worker may have to wake before it answers, and the last tab's `blocked` is still drawn.
   showLine(blocked);
@@ -200,14 +212,14 @@ chrome.runtime.onMessage.addListener((msg) => {
   // Unscoped messages and background tabs cannot supply this popup's report.
   if (activeTabId == null || msg.tabId !== activeTabId) return;
   if (msg.action === 'findings-updated') {
-    blocked = null;
+    blocked = pressed = null;
     updateFromState({ ...msg, overlaysVisible, scanning: msg.scanComplete !== true });
     btnScan.disabled = false;
     showLine('');
   }
   if (msg.action === 'scan-started') {
     clearScan();
-    blocked = null;
+    blocked = pressed = null;
     scanning = true;
     showLine('');
     btnScan.disabled = false;
@@ -245,7 +257,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 
 // The side panel stays open as the person moves from tab to tab (walks/panel/panel.html): it shows the front tab's scan.
 chrome.tabs.onActivated?.addListener(() => {
-  activeTabId = null;
+  activeTabId = pressed = null;
   clearScan();
   showLine('');
   btnScan.disabled = false;
@@ -257,14 +269,8 @@ btnScan.addEventListener('click', async () => {
   if (!tab) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
-  clearScan();
-  blocked = whyNot(tab);
-  showLine(blocked);
-  btnScan.disabled = false;
-  if (blocked) { show(); return; }
-  scanning = true;
-  show();
-  chrome.runtime.sendMessage({ action: 'scan', tabId: tab.id });
+  pressed = { id: tab.id, url: tabUrl };
+  rest(tab);
 });
 
 btnCopyAll.addEventListener('click', async () => {
