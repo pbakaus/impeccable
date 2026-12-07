@@ -46,8 +46,15 @@ pub(super) fn apply(
             .into_iter()
             .filter(|p| render::json_entries_file(&old.spec, p))
         {
-            let current = fs::read(&path).unwrap_or_default();
-            if render(&old.spec, &path, Some(&current))? != current {
+            // A missing file holds nothing of ours to protect: the apply writes it afresh.
+            let Ok(current) = fs::read(&path) else { continue };
+            // Drift is a change to what we wrote, judged by value: the agent rewriting the file in its own
+            // layout, or adding servers of its own, is no edit of ours (REN-3139: Antigravity, Cursor and
+            // Copilot reformat their MCP files).
+            let rendered = render(&old.spec, &path, Some(&current))?;
+            let same = rendered == current
+                || matches!((render::parse_unique_json(&rendered), render::parse_unique_json(&current)), (Ok(a), Ok(b)) if a == b);
+            if !same {
                 return Err((
                     "mcp_file_drift",
                     "MCP configuration changed outside the engine".into(),
@@ -121,13 +128,11 @@ pub(super) fn apply(
                 } else {
                     old.spec.clone()
                 };
-                if let Some(updated) = render::remove_owned(
-                    &old_spec,
-                    &path,
-                    base.as_deref().unwrap_or_default(),
-                    original,
-                )? {
-                    base = Some(updated);
+                // A file that's gone holds nothing of ours to take out.
+                if let Some(current) = base.as_deref() {
+                    if let Some(updated) = render::remove_owned(&old_spec, &path, current, original)? {
+                        base = Some(updated);
+                    }
                 }
             }
         }

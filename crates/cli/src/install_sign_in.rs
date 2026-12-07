@@ -87,6 +87,12 @@ fn record_telemetry(io: &mut Io, on: bool) {
 /// agent's other servers are never touched. A sign-in to a service other than production
 /// or staging (a local rehearsal) adds none and says nothing: agents never point at it.
 pub(crate) fn add_mcp(io: &mut Io) {
+    // A sign-in kept in its own Impeccable home (a walk or a rehearsal) never points this machine's agents at
+    // that home's binary (REN-3139, Paul's walk): they keep the tools they have.
+    if own_home(&io.env) {
+        io.err("This sign-in has its own Impeccable home, so your agents keep the tools they have. To point one here: impeccable loop connect --mcp-only\n");
+        return;
+    }
     // The tools serve the account just signed in to, never the one Loop happens to use.
     let Some(service) = signed_in_service(&io.env) else { return };
     let before = io.env.insert(ACCOUNT_VAR.into(), service);
@@ -102,6 +108,13 @@ pub(crate) fn add_mcp(io: &mut Io) {
 }
 
 const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
+
+/// Whether `IMPECCABLE_HOME` names a home other than `~/.impeccable`.
+fn own_home(env: &std::collections::HashMap<String, String>) -> bool {
+    let Some(home) = env.get("IMPECCABLE_HOME").filter(|v| !v.is_empty()) else { return false };
+    let default = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(|h| std::path::Path::new(h).join(".impeccable"));
+    default.is_none_or(|d| std::path::Path::new(home.trim_end_matches(['/', '\\'])) != d)
+}
 
 /// The service a sign-in from this environment goes to: `IMPECCABLE_ACCOUNT_URL`, else production.
 fn signed_in_service(env: &std::collections::HashMap<String, String>) -> Option<String> {
@@ -220,6 +233,17 @@ mod tests {
         };
         assert_eq!(signed_in_service(&env(None)).as_deref(), Some(impeccable_account::config::DEFAULT_ACCOUNT_URL));
         assert_eq!(signed_in_service(&env(Some("https://api.impeccable-staging.style"))).as_deref(), Some("https://api.impeccable-staging.style"));
+    }
+
+    // Catches (REN-3139, Paul's walk): a sign-in in a scratch Impeccable home rewiring the real agents' MCP
+    // to that home's binary, or the default home treated as a scratch one.
+    #[test]
+    fn only_the_default_impeccable_home_rewires_the_agents() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::HashMap<_, _>>();
+        assert!(!own_home(&env(&[("HOME", "/u/p")])));
+        assert!(!own_home(&env(&[("HOME", "/u/p"), ("IMPECCABLE_HOME", "/u/p/.impeccable")])));
+        assert!(!own_home(&env(&[("HOME", "/u/p"), ("IMPECCABLE_HOME", "/u/p/.impeccable/")])));
+        assert!(own_home(&env(&[("HOME", "/u/p"), ("IMPECCABLE_HOME", "/u/p/.impeccable-agy-walk")])));
     }
 
     // Catches the MCP step's rerun hint shown when there is no agent to connect.
