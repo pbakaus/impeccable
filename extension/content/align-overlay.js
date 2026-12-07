@@ -241,10 +241,11 @@
    * detector rule counts only its elements that are the pick or inside it; align and optical were measured inside it.
    * `unsure`: a counted finding outside the pick ("(and 3 more)") may speak for elements inside it that the list doesn't
    * name, so the detector can't vouch for the pick: its rows are left out and the caller says design wasn't checked.
+   * `gone`: the scope names nothing on the page any more, so nothing was checked.
    */
   function rowsOf({ detector = [], align = [], optical = [] }, scope = '') {
     const pick = scope ? query(scope)[0] ?? null : null;
-    if (scope && !pick) return { rows: [], unsure: false };
+    if (scope && !pick) return { rows: [], unsure: false, gone: true };
     const inPick = (item) => !pick || (!item.isPageLevel && query(item.selector).some((node) => pick === node || pick.contains(node)));
     const unsure = !!pick && detector.some((item) => !inPick(item) && (item.findings ?? []).some((f) => / \(and \d+ more\)$/.test(f.detail ?? '')));
     const rules = new Map();
@@ -277,7 +278,8 @@
   /** Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. */
   function showCheck(found, scope = '') {
     findings = [];
-    const { rows, unsure } = rowsOf(found, scope);
+    const { rows, unsure, gone } = rowsOf(found, scope);
+    if (gone) return { rows, unsure, gone };
     mount();
     const { w, h } = size();
     svg.setAttribute('width', w);
@@ -303,6 +305,8 @@
   // The side panel's Alignment lens, through the worker (background/service-worker.js `alignMarks`).
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
+    // A pick's check (REN-3145) quiets the page before its scan, so the detector's outlines never flash on it.
+    else if (msg?.action === 'check-quiet') { mount(); reply({ ok: true }); }
     else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
     else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }

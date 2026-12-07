@@ -64,6 +64,8 @@ function cancelTabScans(tabId) {
 
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
+  // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
+  if (state?.quietBadge) return;
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
   const count = state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0;
@@ -197,11 +199,11 @@ function reportScanFailure(tabId, raw, scanId) {
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
-async function sendScanToTab(tabId) {
+async function sendScanToTab(tabId, { quiet = false } = {}) {
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
-  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null });
+  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null, quietBadge: quiet });
   updateBadge(tabId);
   chrome.runtime.sendMessage({ action: 'scan-started', tabId }).catch(() => {});
   await cancelTabScans(tabId);
@@ -298,9 +300,15 @@ globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), mea
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
 const DETECTOR_MS = 60_000;
-function scanToEnd(tabId) {
-  const run = sendScanToTab(tabId);
+// `quiet`: the badge holds still until the scan ends, then shows the page's count once.
+function scanToEnd(tabId, { quiet = false } = {}) {
+  const run = sendScanToTab(tabId, { quiet });
   const { scanId } = getState(tabId);
+  const settled = (answer) => {
+    const state = tabState.get(tabId);
+    if (quiet && state?.scanId === scanId) { state.quietBadge = false; updateBadge(tabId); }
+    return answer;
+  };
   return run.then(() => new Promise((resolve) => {
     const started = Date.now();
     const look = () => {
@@ -312,14 +320,16 @@ function scanToEnd(tabId) {
       else setTimeout(look, 150);
     };
     look();
-  }));
+  })).then(settled);
 }
 
 // Check (REN-3110): the detector, align and optical on one tab, as one list in page order (content/align-overlay.js puts
 // the rows in order, where their elements can be measured, and keeps them for the spotlight). `selector`: a pick alone
 // (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
-// `{ ok, rows: [{ n, kind, what, fix, where, detail }], checked, missed }`: `detail` says why in the finding's own words;
-// `missed` names what couldn't run, never hidden.
+// `{ ok, rows: [{ n, kind, what, fix, where, detail, box }], checked, missed }`: `detail` says why in the finding's own
+// words; `box` is where it is in document coordinates (null when it has no place); `missed` names what couldn't run,
+// never hidden. A pick's check keeps the page quiet from the start (no outline flashes, the badge holds still), and a
+// pick no longer on the page answers `gone`.
 // A tab's newest check: a newer check, or a clear of its marks (leaving Check), makes an older one's answer stale, so it
 // never puts its rows on the page.
 const checkTurns = new Map();
@@ -334,13 +344,25 @@ async function checkTab(tabId, { selector = '' } = {}) {
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, why: 'timeout' }), Math.max(0, started + DETECTOR_MS - Date.now())); });
     return Promise.race([work, late]).finally(() => clearTimeout(timer));
   };
-  const scan = await scanToEnd(tabId);
+  // A pick's check that ends without rows takes its quiet off the page again, unless a newer check owns the page.
+  const fail = async (answer) => {
+    if (selector && checkTurns.get(tabId) === turn) await inLane(tabId, () => chrome.tabs.sendMessage(tabId, { action: 'align-clear' }).catch(() => null));
+    return answer;
+  };
+  if (selector) {
+    await inLane(tabId, async () => {
+      if (checkTurns.get(tabId) !== turn) return null;
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+      return chrome.tabs.sendMessage(tabId, { action: 'check-quiet' });
+    });
+  }
+  const scan = await scanToEnd(tabId, { quiet: !!selector });
   const align = await bounded(measureTab(tabId, 'align', selector));
   const optical = await bounded(measureTab(tabId, 'optical', selector));
   const ran = { design: scan.ok, alignment: align.ok, optical: optical.ok };
   const checked = Object.keys(ran).filter((kind) => ran[kind]);
   const missed = Object.keys(ran).filter((kind) => !ran[kind]);
-  if (!checked.length) return { ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed };
+  if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
   const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   const shown = await inLane(tabId, async () => {
@@ -349,11 +371,12 @@ async function checkTab(tabId, { selector = '' } = {}) {
     return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
   });
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
-  if (!Array.isArray(shown?.rows)) return { ok: false, why: 'page', checked, missed };
+  if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
+  if (!Array.isArray(shown?.rows)) return fail({ ok: false, why: 'page', checked, missed });
   // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
   const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
-  if (!vouched.checked.length) return { ok: false, why: 'page', ...vouched };
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail }) => ({ n, kind, what, fix, where, detail })), ...vouched };
+  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched });
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box }) => ({ n, kind, what, fix, where, detail, box: box ?? null })), ...vouched };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.

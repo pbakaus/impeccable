@@ -825,7 +825,7 @@ describe('extension instruments', () => {
   });
 
   // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
-  function checkHarness({ hold = null, scanNever = false } = {}) {
+  function checkHarness({ hold = null, scanNever = false, shown = { ok: true, rows: [], unsure: false } } = {}) {
     const h = scannerHarness({
       existingHost: true,
       deliverScan: (m) => {
@@ -834,7 +834,7 @@ describe('extension instruments', () => {
       },
       // A scan that never ends holds the core: a measurement queued behind it never answers either.
       measure: async (m) => { if (scanNever) await new Promise(() => {}); if (hold && m.instrument === 'align') await hold; return { measurement: { schema: 1, findings: [] } }; },
-      answer: (m) => (m.action === 'check-show' ? { ok: true, rows: [], unsure: false } : undefined),
+      answer: (m) => (m.action === 'check-show' ? shown : m.action === 'check-quiet' || m.action === 'align-clear' ? { ok: true } : undefined),
     });
     return h;
   }
@@ -850,6 +850,26 @@ describe('extension instruments', () => {
     release();
     assert.equal((await checking).why, 'replaced');
     assert.equal(h.tabMessages.some((m) => m.action === 'check-show'), false, 'no rows put back on the page');
+  });
+
+  // REN-3145: Loop's pick runs a check on its own element, under the person's eyes.
+  it('checks a pick quietly: the page is quiet before the scan, the badge moves once, and rows keep where they are', async () => {
+    const box = { x: 10, y: 400, w: 120, h: 40 };
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [{ n: 1, kind: 'alignment', what: 'Left edge is off', fix: '2px →', where: '.card h3', detail: '', box }] } });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const order = h.tabMessages.map((m) => m.action);
+    assert.ok(order.indexOf('check-quiet') > -1 && order.indexOf('check-quiet') < order.indexOf('scan'), 'quiet before the scan');
+    assert.deepEqual(badges, [''], 'the badge shows the page once, at the end');
+    assert.deepEqual(answer.rows.map((r) => r.box), [box]);
+  });
+
+  it('answers a pick that left the page as gone, and takes its quiet off', async () => {
+    const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    assert.deepEqual([answer.ok, answer.why, answer.checked.length], [false, 'gone', 0]);
+    assert.equal(h.tabMessages.at(-1).action, 'align-clear');
   });
 
   it('answers a check whose scan ran past the deadline as timed out, measuring nothing behind it', async () => {

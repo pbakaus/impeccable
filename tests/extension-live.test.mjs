@@ -809,7 +809,7 @@ describe('Check list on the page', () => {
   it('keeps only the rules with an element inside a pick', async () => {
     const { rows, unsure } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
     assert.deepEqual([rows.map((r) => [r.n, r.what, r.where]), unsure], [[[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']], false]);
-    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], unsure: false }, 'a pick no longer on the page checks nothing');
+    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], unsure: false, gone: true }, 'a pick no longer on the page checks nothing');
   });
 
   // A counted finding outside the pick ("(and 2 more)") may speak for elements inside it the list never names.
