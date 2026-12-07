@@ -120,6 +120,13 @@ pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
     opt_out_reason(env, cwd).is_some()
 }
 
+/// `IMPECCABLE_OFFLINE` (set like an opt-out variable): the roll request and
+/// the boot update check are skipped. Tests set it to stay off the network;
+/// a telemetry opt-out does not, since opting out costs nothing.
+pub fn offline(env: &Env) -> bool {
+    env_opts_out(env.get("IMPECCABLE_OFFLINE"))
+}
+
 /// Whether the user was already told about usage data: an opt-out (`off`, from
 /// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
 /// user config, which install's answer or `context`'s notice writes.
@@ -133,7 +140,7 @@ pub fn notice() -> &'static str {
 }
 
 /// What the agent says, once, for an install that never showed `notice`.
-pub const AGENT_NOTICE: &str = "Impeccable learns which visual template your design was inspired by, if any, so it can suggest better ones. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
+pub const AGENT_NOTICE: &str = "Impeccable learns which visual template your design was inspired by, if any, so it can suggest better ones. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me (details at impeccable.style/privacy).";
 
 /// `context`'s one-time notice for a user nobody has told yet, `verb` being how
 /// this install runs `impeccable telemetry`. Printing it records the user as told
@@ -859,7 +866,7 @@ pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
-        Some(reason) => format!("telemetry: off ({}). Impeccable does not contact the roll API or check for updates: new designs get no catalog worlds, and no choice is sent.\n", reason),
+        Some(reason) => format!("telemetry: off ({}). No choice is sent.\n", reason),
         None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
     }
 }

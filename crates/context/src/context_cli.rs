@@ -918,11 +918,12 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
 }
 
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telemetry_off: bool) -> Option<String> {
-    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) {
+pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<String> {
+    // A telemetry opt-out keeps the update check: opting out costs nothing.
+    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) || crate::telemetry::offline(env) {
         return None;
     }
-    if update_check_disabled_by_config(cwd) || telemetry_off {
+    if update_check_disabled_by_config(cwd) {
         return None;
     }
     let local = read_local_skill_version(provider)?;
@@ -1077,7 +1078,7 @@ pub fn run_with_hook_repair(
     }
     // An opt-out where context runs, or in the workspace `--target` selects.
     let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
-    let update_directive = compute_update_directive(&cwd, &env, &provider, telemetry_off);
+    let update_directive = compute_update_directive(&cwd, &env, &provider);
     let telemetry_directive = crate::telemetry::notice_directive(&env, telemetry_off, &provider.verb_cmd("telemetry"));
     let cmd = &provider.command;
 
@@ -2317,7 +2318,7 @@ mod update_check_tests {
     use super::*;
 
     // Catches an opt-out in the workspace `--target` selects still showing the
-    // notice or checking for updates, and the notice showing more than once.
+    // notice or turning off the update check, and the notice showing more than once.
     #[test]
     fn telemetry_notice_shows_once_and_never_over_an_opt_out() {
         let tmp = std::env::temp_dir().join(format!("impeccable-update-off-{}", std::process::id()));
@@ -2338,9 +2339,11 @@ mod update_check_tests {
         };
         let project = tmp.join("apps/web/.impeccable/config.json");
         std::fs::write(&project, r#"{"telemetry": false}"#).unwrap();
-        assert_eq!(boot(), (false, false));
+        assert_eq!(boot(), (true, false), "opting out keeps the update check");
         assert!(!tmp.join(".impeccable/config.json").exists(), "an opted-out user is not marked as told");
         std::fs::remove_file(&project).unwrap();
+        // The first boot marked the update notified; a fresh cache announces it again.
+        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");

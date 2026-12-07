@@ -197,7 +197,7 @@ const CATALOG = `${REPO}/tests/fixtures/concept-catalog`;
 // time the real mode prose in skill/reference/ changes.
 const MODE_RULES_SKILL = `${REPO}/tests/fixtures/mode-rules-skill`;
 const seedEnv = (extra = {}) => env({ IMPECCABLE_SKILL_DIR: MODE_RULES_SKILL, IMPECCABLE_CATALOG_DIR: CATALOG, IMPECCABLE_API_URL: 'http://127.0.0.1:9/api', IMPECCABLE_API_TIMEOUT: '300', ...extra });
-const degradedEnv = (extra = {}) => env({ IMPECCABLE_SKILL_DIR: MODE_RULES_SKILL, IMPECCABLE_CATALOG_DIR: `${WS}/no-such-catalog`, IMPECCABLE_API_URL: 'http://127.0.0.1:9/api', IMPECCABLE_API_TIMEOUT: '300', DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, ...extra });
+const degradedEnv = (extra = {}) => env({ IMPECCABLE_SKILL_DIR: MODE_RULES_SKILL, IMPECCABLE_CATALOG_DIR: `${WS}/no-such-catalog`, IMPECCABLE_API_URL: 'http://127.0.0.1:9/api', IMPECCABLE_API_TIMEOUT: '300', DO_NOT_TRACK: null, IMPECCABLE_NO_TELEMETRY: null, IMPECCABLE_OFFLINE: null, ...extra });
 
 // Two dealt catalog worlds as concept-seed records them in roll.json.
 const WORLDS = [
@@ -293,6 +293,7 @@ const cases = [
       DO_NOT_TRACK: null,
       IMPECCABLE_NO_TELEMETRY: null,
       IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_OFFLINE: null,
       IMPECCABLE_NO_STALENESS_CHECK: '1',
       IMPECCABLE_CHANNEL: null,
       IMPECCABLE_SKILL_DIR: `${WS}/skill`,
@@ -325,6 +326,7 @@ const cases = [
       DO_NOT_TRACK: null,
       IMPECCABLE_NO_TELEMETRY: null,
       IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_OFFLINE: null,
       IMPECCABLE_NO_STALENESS_CHECK: '1',
       IMPECCABLE_SKILL_DIR: `${WS}/skill`,
       IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
@@ -355,6 +357,7 @@ const cases = [
       DO_NOT_TRACK: null,
       IMPECCABLE_NO_TELEMETRY: null,
       IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_OFFLINE: null,
       IMPECCABLE_NO_STALENESS_CHECK: '1',
       IMPECCABLE_SKILL_DIR: `${WS}/skill`,
       IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
