@@ -4273,10 +4273,40 @@ fn is_non_color_tw_bg_utility(spec: &str) -> bool {
 }
 
 fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg {
-    // Synthesized PascalCase component wrapper (e.g. `<ThemeCard>`) whose real
-    // background lives inside another module: never read through it to `body`.
+    // Synthesized PascalCase component wrapper (e.g. `<ThemeCard>`) or sibling CSS Module
+    // wrapper whose real background lives elsewhere: never read through it.
     if el.get_attribute("data-impeccable-unknown-bg").is_some() {
         return AncBg::Unresolved;
+    }
+
+    // If this ancestor carries conditionally toggled classes (e.g. `flag ? styles.day : styles.night`),
+    // and ANY of those conditional classes sets a background (via CSS rule or Tailwind `bg-*`),
+    // treat the surface as unresolved rather than trusting whichever branch won cascade order.
+    if let Some(cond_attr) = el.get_attribute("data-impeccable-cond-classes") {
+        let cond_tokens: HashSet<&str> = cond_attr.split_whitespace().collect();
+        if !cond_tokens.is_empty() {
+            for tok in &cond_tokens {
+                if let Some(spec) = tok.strip_prefix("bg-") {
+                    if !is_non_color_tw_bg_utility(spec) {
+                        return AncBg::Unresolved;
+                    }
+                }
+            }
+            for r in rules {
+                let sets_bg = r
+                    .decls
+                    .iter()
+                    .any(|d| matches!(d.prop_lower.as_str(), "background" | "background-color"));
+                if !sets_bg {
+                    continue;
+                }
+                let anchors =
+                    impeccable_detect::css_graph::extract_single_selector_anchors(&r.selector);
+                if anchors.iter().any(|a| cond_tokens.contains(a.as_str())) {
+                    return AncBg::Unresolved;
+                }
+            }
+        }
     }
 
     let is_text_clipped = el
@@ -4508,6 +4538,9 @@ fn resolve_bg_for_text_inner(
     rules: &[CssRuleSpan],
     allow_default_canvas: bool,
 ) -> Option<Rgba> {
+    if el.get_attribute("data-impeccable-unknown-bg").is_some() {
+        return None;
+    }
     let mut resolved: Option<Rgba> = None;
     let mut child_id = el.id();
     let mut cur = el.parent_element();
