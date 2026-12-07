@@ -2,7 +2,7 @@
 
 use crate::jsp;
 use crate::staleness::Finding;
-use crate::util::{homedir, json_compact, json_pretty, read_json, safe_read, Env};
+use crate::util::{homedir, json_compact, read_json, safe_read, Env};
 use serde_json::{Map, Value};
 
 const RENOTIFY_INTERVAL_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
@@ -140,9 +140,16 @@ pub fn build_staleness_directive(findings: &[Finding], command: &str) -> Option<
     if findings.is_empty() {
         return None;
     }
-    let payload: Vec<Value> = findings.iter().map(|f| f.to_value()).collect();
+    // The agent acts on `auto` migrations and deprecated fields; the rest reach the person
+    // only through the fixed sentence below, and doctor owns their details.
+    let payload: Vec<Value> = findings.iter().map(|f| {
+        if f.severity == "auto" || f.id.starts_with("product-deprecated-") { return f.to_value(); }
+        let mut v = f.to_value();
+        v.as_object_mut().unwrap().retain(|k, _| k == "id" || k == "path");
+        v
+    }).collect();
     let has_reportable = findings.iter().any(|f| f.severity != "auto");
-    let mut lines = vec![format!("CONTEXT_STALE:\n{}", json_pretty(&Value::Array(payload)))];
+    let mut lines = vec![format!("CONTEXT_STALE: {}", Value::Array(payload))];
     if has_reportable {
         // One fixed sentence, like UPDATE_AVAILABLE: a paraphrase drifts per
         // model, and a model that lists the findings tends to repair them as

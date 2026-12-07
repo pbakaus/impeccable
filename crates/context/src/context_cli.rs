@@ -585,7 +585,7 @@ fn append_staleness_directive(parts: &mut Parts, ctx: &Ctx, options: &TargetOpti
     }
 }
 
-fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>, provider: &Provider) {
+fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>) {
     let target_path = if has_target_option(options) { options.target_path.clone() } else { None };
     let mut m = Map::new();
     m.insert("targetPath".into(), opt_string(&target_path));
@@ -598,16 +598,10 @@ fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions
     m.insert("designPath".into(), opt_string(&ctx.design_path));
     m.insert("surfaceBriefPath".into(), opt_string(&ctx.surface_brief_path));
     m.insert("surfaceBriefReason".into(), Value::String(ctx.surface_brief_reason.to_string()));
-    m.insert("surfaceBriefCandidates".into(), serde_json::to_value(&ctx.surface_brief_candidates).unwrap());
     m.insert("hasVisualImplementation".into(), Value::Bool(ctx.has_visual_implementation));
     m.insert("platform".into(), opt_string(&ctx.platform));
-    let full = format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m.clone())));
-    if ctx.surface_brief_candidates.is_empty() {
-        parts.push(full);
-        return;
-    }
-    m.insert("surfaceBriefCandidates".into(), Value::String(candidates_omitted(ctx, provider)));
-    parts.sized(full, format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m))));
+    // One line: the candidates are listed once, under SURFACE_CONTEXT_AVAILABLE.
+    parts.push(format!("RESOLVED_CONTEXT: {}", Value::Object(m)));
 }
 
 fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
@@ -645,11 +639,25 @@ fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provide
         "SURFACE_CONTEXT_AVAILABLE: Persisted surface briefs exist, but none was selected unambiguously for this invocation. Resolve the requested surface to its concrete primary or related source path, then run `{} read <path>` once before changing that surface.",
         provider.verb_cmd("surface-brief")
     );
-    parts.sized(
-        format!("{} Candidates:\n{}", head, json_pretty(&serde_json::to_value(&ctx.surface_brief_candidates).unwrap())),
-        format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider)),
-    );
+    let omitted = format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider));
+    // A long list costs every call more than one `list` run costs the call that needs it.
+    if ctx.surface_brief_candidates.len() > MAX_LISTED_BRIEFS {
+        parts.push(omitted);
+        return;
+    }
+    // Only what `read <path>` takes: each brief's primary target, then its related ones.
+    let list = ctx.surface_brief_candidates.iter().map(|c| {
+        let primary = c.primary_target.as_deref().unwrap_or(&c.path);
+        match c.related_targets.as_slice() {
+            [] => format!("- {primary}"),
+            related => format!("- {primary} (also {})", related.join(", ")),
+        }
+    }).collect::<Vec<_>>().join("\n");
+    parts.sized(format!("{} Candidates:\n{}", head, list), omitted);
 }
+
+/// Surface briefs listed by name before the boot points at `surface-brief list` instead.
+const MAX_LISTED_BRIEFS: usize = 12;
 
 fn should_warn_missing_target(ctx: &Ctx, target_provided: bool, target_exists: Option<bool>) -> bool {
     if ctx.is_monorepo && target_provided && target_exists == Some(false) {
@@ -1082,7 +1090,7 @@ pub fn run_with_hook_repair(
         }
         append_seeded_world_directive(&mut parts, &ctx);
         append_surface_brief_context(&mut parts, &ctx, &provider);
-        append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+        append_resolved_context(&mut parts, &ctx, &options, target_exists);
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
@@ -1111,7 +1119,7 @@ pub fn run_with_hook_repair(
     }
     append_seeded_world_directive(&mut parts, &ctx);
     append_surface_brief_context(&mut parts, &ctx, &provider);
-    append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+    append_resolved_context(&mut parts, &ctx, &options, target_exists);
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
