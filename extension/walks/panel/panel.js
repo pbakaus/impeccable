@@ -315,10 +315,11 @@ function reachable() {
   if (unread() === wasUnread) return;
   wasUnread = !wasUnread;
   const lens = screen() === 'scan' ? pre.lens : screen() === 'signed-out' ? outLens() : null;
-  if (lens !== 'alignment' && lens !== 'views') return;
-  if (wasUnread) { leaveAlign(); leaveViews(); }
+  const start = { alignment: checkAlign, views: drawViews, focus: openFocus }[lens];
+  if (!start) return;
+  if (wasUnread) { leaveAlign(); leaveViews(); leaveFocus(); }
   render();
-  if (!wasUnread) void (lens === 'views' ? drawViews() : checkAlign());
+  if (!wasUnread) void start();
 }
 /** The top row on the screens before Pro: the page it is on, and the cog for Report an issue. */
 const scanTop = () => el('div', { class: 'top' },
@@ -337,6 +338,7 @@ const LENSES = ['design', 'alignment', 'views'];
 function leaveLens() {
   if (aligned || pre.lens === 'alignment') leaveAlign();
   if (viewed || pre.lens === 'views') leaveViews();
+  if (focus) leaveFocus();
   pre.lens = 'design';
 }
 function scan() {
@@ -515,6 +517,104 @@ function viewsBox(kinds = null) {
     })) : null,
     state === 'drawing' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('views-again', COPY.views.again, 'quiet', () => { void drawViews(); })),
   );
+}
+
+/* ------------------------------ focus check ------------------------------ */
+
+/**
+ * Focus check: the whole page seen through Squint, from the moment it opens, or Notan (content/focus-overlay.js).
+ * `{ tab, path, state, view, last, port, tones }`: state `opening`, `on` or `failed`; `view` the look held on the page,
+ * null for the page as it is, and `last` the one to go back to; `port` holds it there, and closing it takes it off.
+ * `tones` are Notan's cut-offs, of the page at `path`. A tile hovered shows its look until the pointer leaves.
+ */
+let focus = null;
+let focusTurn = 0;
+let peek = null;
+const pathOf = (url) => pageOf(url).split('?')[0];
+
+async function openFocus() {
+  if (unread()) return;
+  const turn = ++focusTurn;
+  const loads = pageLoads;
+  const was = focus;
+  was?.port?.disconnect();
+  focus = { tab: null, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null };
+  if (was?.state === 'failed') render();
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (turn !== focusTurn) return;
+  focus.tab = tab?.id ?? null;
+  const answer = tab?.id == null ? null : await Promise.resolve(chrome.runtime.sendMessage({ action: 'focus', tabId: tab.id })).catch(() => null);
+  if (turn !== focusTurn) return;
+  if (!answer?.ok) {
+    if (loads !== pageLoads) { void openFocus(); return; }
+    focus.state = 'failed';
+    render();
+    return;
+  }
+  const port = chrome.tabs.connect(tab.id, { name: 'impeccable-focus', frameId: 0 });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (focus?.port !== port) return;
+    // The page went. The next one opens it as it finishes loading, or now if it already has.
+    focus.port = null;
+    if (loads !== pageLoads) void openFocus();
+  });
+  Object.assign(focus, { state: 'on', port, tones: answer.tones });
+  lookOver();
+}
+
+/** The look on the page as the panel has it. Notan on another page than its cut-offs are of finds that page's own. */
+function lookOver() {
+  if (!focus?.port) return;
+  const view = peek ?? focus.view;
+  if (view === 'notan' && focus.path !== pathOf(hereUrl)) { void openFocus(); return; }
+  focus.port.postMessage({ view, tones: focus.tones });
+}
+
+function leaveFocus() {
+  focusTurn += 1;
+  focus?.port?.disconnect();
+  focus = peek = null;
+}
+
+function focusBox() {
+  if (focus?.state === 'failed') {
+    return el('div', { class: 'views', 'data-state': 'failed' }, el('h2', { class: 'scan-hd views-hd', role: 'status', text: COPY.views.failed }),
+      el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('focus-again', COPY.home.retry, 'quiet', () => { void openFocus(); })));
+  }
+  // Another tab came to the front: the look goes there.
+  if (focus?.tab != null && here !== undefined && focus.tab !== here) queueMicrotask(() => { if (focus?.tab != null && focus.tab !== here) void openFocus(); });
+  const words = COPY.focus;
+  const kinds = ['squint', 'notan'];
+  // Every wording is there, in one place, and one is seen: the room is the longest's, so nothing moves between them.
+  const one = (tag, cls, texts) => el('div', { class: 'fc-one' }, Object.entries(texts).map(([kind, text]) => el(tag, { class: cls, 'data-for': kind, text })));
+  const each = (part) => Object.fromEntries(kinds.map((kind) => [kind, words[kind][part]]));
+  const off = button('focus-off', '', 'sec', () => { focus.view = focus.view ? null : focus.last; peek = null; paint(); });
+  const tiles = kinds.map((kind) => {
+    const over = () => { peek = kind; paint(); };
+    const away = () => { if (peek === kind) { peek = null; paint(); } };
+    const made = el('button', { class: `out-tile half fc-${kind}`, type: 'button', 'data-act': `focus-${kind}`,
+      onpointerenter: (event) => { if (event.pointerType !== 'touch') over(); }, onpointerleave: away,
+      onfocus: () => { if (made.matches(':focus-visible')) over(); }, onblur: away,
+      onclick: () => { focus.view = focus.view === kind ? null : kind; focus.last = kind; peek = null; paint(); } },
+    el('b', { text: words[kind].tile }), el('small', { text: words[kind].name }));
+    made.insertAdjacentHTML?.('afterbegin', PICTURES[kind]);
+    return made;
+  });
+  const box = el('div', { class: 'fc' },
+    el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('heading')), one('p', 'fc-line', { ...each('line'), off: words.off })),
+    el('div', { class: 'fc-tiles' }, tiles), el('div', { class: 'fc-next' }, one('p', '', each('next'))), off);
+  const draw = () => {
+    const held = focus ? focus.view : 'squint';
+    const seen = peek ?? held;
+    const goal = seen ?? focus.last;
+    for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === (text.className.includes('fc-line') ? seen ?? 'off' : goal));
+    tiles.forEach((made, i) => made.setAttribute('aria-pressed', held === kinds[i] ? 'true' : 'false'));
+    off.textContent = held ? words.hide : words.show;
+  };
+  const paint = () => { box.classList.add('moves'); draw(); lookOver(); };
+  draw();
+  return box;
 }
 
 function button(action, text, kind = 'sec', onclick = () => act(action)) {
@@ -1507,14 +1607,14 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 /**
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
  * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
- * squint and notan views), Align check (the align instrument). The feel: Heat map (the weight view) and Journeys, which
+ * page seen through Squint or Notan), Align check (the align instrument). The feel: Heat map (the weight view) and Journeys, which
  * is Pro: its dark foot is the panel's own Sign in with Pro.
  */
-const OUT_TOOLS = { slop: 'design', focus: 'views', align: 'alignment', heat: 'views' };
-/** The views each tool shows of the three the core draws. */
-const OUT_VIEWS = { focus: ['squint', 'notan'], heat: ['weight'] };
-/** A tool's screen that draws an Alignment or Views lens; the rest have none. */
-const outLens = () => (['views', 'alignment'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
+const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'alignment', heat: 'views' };
+/** The views a tool shows of the three the core draws. */
+const OUT_VIEWS = { heat: ['weight'] };
+/** A tool's screen that draws an Alignment, Views or Focus lens; the rest have none. */
+const outLens = () => (['views', 'alignment', 'focus'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
 
 function openTool(tool) {
   pre.out = tool;
@@ -1524,7 +1624,8 @@ function openTool(tool) {
   // pages it can't scan. The lenses check or draw as they open.
   if (tool === 'slop') document.getElementById('btn-scan')?.click();
   if (tool === 'align') void checkAlign();
-  if (tool === 'focus' || tool === 'heat') void drawViews();
+  if (tool === 'focus') void openFocus();
+  if (tool === 'heat') void drawViews();
 }
 function leaveTool() {
   const was = pre.out;
@@ -1567,7 +1668,7 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? alignBox() : viewsBox(OUT_VIEWS[pre.out]);
+  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? alignBox() : pre.out === 'focus' ? focusBox() : viewsBox(OUT_VIEWS[pre.out]);
   return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
@@ -1746,7 +1847,7 @@ function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
-  if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || (pre.lens ?? 'design') !== 'design')) leaveLens();
+  if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (aligned || viewed || focus || (pre.lens ?? 'design') !== 'design')) leaveLens();
   // The account popover belongs to the screens that have the cog: another screen closes it.
   if (!['home', 'signed-out', 'not-pro', 'terminal', 'scan', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -1919,6 +2020,7 @@ async function start() {
         pageLoads += 1;
         if (aligned?.state === 'failed') void checkAlign();
         if (viewed?.state === 'drawn' || viewed?.state === 'failed') void drawViews();
+        if (focus?.state === 'failed' || (focus?.state === 'on' && !focus.port)) void openFocus(); else lookOver();
       }
       if (within) hereUrl = change.url;
       if (within || !change.url) return;
@@ -1943,6 +2045,6 @@ async function start() {
 // The panel closing ends the mic: the recognition and the stream the bars read.
 // The panel closing ends the Alignment lens too: its marks, spotlight and the detector's hidden outlines leave the page.
 addEventListener('pagehide', () => hush());
-addEventListener('pagehide', () => { if (aligned || viewed || (pre.lens ?? 'design') !== 'design') leaveLens(); });
+addEventListener('pagehide', () => { if (aligned || viewed || focus || (pre.lens ?? 'design') !== 'design') leaveLens(); });
 
 void start();

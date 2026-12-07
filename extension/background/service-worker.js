@@ -374,6 +374,68 @@ function viewsStep(msg) {
   return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl, shot: msg.shot } : { action });
 }
 
+// Focus check (content/focus-overlay.js): puts its script in the tab and answers where Notan splits this page's tones.
+// The side panel then holds the look on the page itself, over its own port.
+async function focusOn(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/focus-overlay.js'] });
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'focus-prepare' });
+    const tab = await stillShowing(tabId);
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+    // No picture (Chrome takes two a second): even thirds.
+    return { ok: true, tones: (dataUrl && await tonesOf(dataUrl, size).catch(() => null)) || [85, 170] };
+  } catch {
+    return { ok: false, why: 'page' };
+  }
+}
+/**
+ * The two brightnesses that best split a picture into dark, middle and light: the core's Notan (crates/comp
+ * `views::notan`, Otsu's method over the softened picture), read from every other pixel.
+ */
+async function tonesOf(dataUrl, { width, height }) {
+  const shot = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(shot, 0, 0, width, height);
+  shot.close();
+  const { data } = ctx.getImageData(0, 0, width, height);
+  const gray = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
+  const counts = new Float64Array(256);
+  let total = 0;
+  for (let y = 1; y < height - 1; y += 2) {
+    for (let x = 1; x < width - 1; x += 2) {
+      let sum = 0;
+      for (let at = (y - 1) * width + x; at <= (y + 1) * width + x; at += width) sum += gray[at - 1] + gray[at] + gray[at + 1];
+      counts[Math.round(sum / 9)] += 1;
+      total += 1;
+    }
+  }
+  // Up to each brightness: the share of the picture, and its sum.
+  const share = [];
+  const sums = [];
+  counts.forEach((n, v) => { share.push((share[v - 1] ?? 0) + n / total); sums.push((sums[v - 1] ?? 0) + v * n / total); });
+  const mean = sums[255];
+  let best = null;
+  let most = -1;
+  for (let a = 1; a < 254; a++) {
+    if (share[a] < 1e-4) continue;
+    const dark = sums[a] / share[a];
+    for (let b = a + 1; b < 255; b++) {
+      const middles = share[b] - share[a];
+      const lights = 1 - share[b];
+      if (middles < 1e-4 || lights < 1e-4) continue;
+      const middle = (sums[b] - sums[a]) / middles;
+      const light = (mean - sums[b]) / lights;
+      if (middle - dark < 6 || light - middle < 6) continue;
+      const apart = share[a] * (dark - mean) ** 2 + middles * (middle - mean) ** 2 + lights * (light - mean) ** 2;
+      if (apart > most) { most = apart; best = [a + 0.5, b + 0.5]; }
+    }
+  }
+  return best;
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -391,6 +453,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Drawing the views takes longer than a mark: its lane step may hold 15 s.
     const work = msg.action === 'views' ? inLane(msg.tabId, () => viewsOf(msg.tabId), 15000) : inLane(msg.tabId, () => viewsStep(msg));
     work.then((answer) => sendResponse(msg.action === 'views' ? (answer ?? { ok: false, why: 'slow' }) : { ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg?.action === 'focus') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    inLane(msg.tabId, () => focusOn(msg.tabId), 15000).then((answer) => sendResponse(answer ?? { ok: false, why: 'slow' }));
     return true;
   }
 

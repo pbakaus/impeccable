@@ -18,6 +18,15 @@ const SLOP = `<rect x="28" y="22" width="118" height="76" rx="8" fill="#fff"/>${
   <g class="mag" clip-path="url(#out-lc)"><g transform="translate(150 78) scale(1.7) translate(-50 -34.5)" style="transform-box:view-box;transform-origin:0 0">${PILL}</g></g>
   <circle cx="150" cy="78" r="19"/><path d="M163.5 91.5 176 104" stroke-width="4.2"/></g>`;
 
+/* Focus check's own two tiles: its page gone soft but for the gold button, the corners on it while that look is on or
+   hovered; and a page in black and white, its button as easy to find on either. */
+const SQUINT = `<defs><filter id="out-soft" x="-.3" y="-.6" width="1.6" height="2.2"><feGaussianBlur stdDeviation="2"/></filter></defs><rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/>
+  <g filter="url(#out-soft)"><rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/><path d="M34 34h70M34 42h54"/><rect x="98" y="52" width="38" height="28" rx="3"/></g>
+  <rect class="gold" x="34" y="56" width="32" height="11" rx="5.5"/><g stroke-width="2.2"><path class="c1" d="M28 20v-8h8"/><path class="c2" d="M142 20v-8h-8"/><path class="c3" d="M28 78v8h8"/><path class="c4" d="M142 78v8h-8"/></g>`;
+const NOTAN = `<rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/><path d="M22 48h126v37a7 7 0 0 1-7 7H29a7 7 0 0 1-7-7z" fill="${I}"/>
+  <rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/><rect x="102" y="17" width="34" height="22" rx="3" fill="${I}" stroke="none"/><rect x="34" y="34" width="40" height="5" rx="2" fill="${I}" stroke="none"/>
+  <rect class="gold" x="34" y="62" width="44" height="15" rx="7.5"/><rect x="96" y="60" width="40" height="20" rx="3" fill="#fff"/>`;
+
 /* Focus check, "camera focus": a page with a gold button; on hover the viewfinder corners snap onto the button. */
 const FOCUS = `<rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/><rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/>
   <path d="M34 34h70M34 42h54"/><rect x="98" y="52" width="38" height="28" rx="3" fill="#fff"/><path d="M98 76l11-10 8 7 7-6 13 10"/>
@@ -73,6 +82,8 @@ export const READING = `<div class="page">${long('var(--gray-2)')}<div class="in
 export const PICTURES = {
   slop: svg('pic', '22 14 160 96', SLOP),
   focus: svg('pic', '0 0 170 100', FOCUS),
+  squint: svg('pic', '0 0 170 100', SQUINT),
+  notan: svg('pic', '0 0 170 100', NOTAN),
   align: svg('pic', '0 0 170 100', ALIGN),
   heat: svg('pic', '0 0 150 230', HEAT),
   journeys: svg('pic', '0 0 270 250', JOURNEYS, ' preserveAspectRatio="xMidYMid meet"'),

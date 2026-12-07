@@ -35,6 +35,25 @@ export const COPY = {
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
+  /** Focus check: each look's goal, what the page shows now, its tile and the look's own name, and what to do next. */
+  focus: {
+    squint: {
+      heading: 'Get your main message noticed',
+      line: 'The blur works like a quick first glance. What you can still make out is what visitors notice first.',
+      tile: 'Get noticed', name: 'Squint',
+      next: 'Want them to notice something else? Make it bigger or bolder.',
+    },
+    notan: {
+      heading: 'Make your main button easy to find',
+      line: 'Your page is down to black, white and gray. A button that stands out here doesn’t need its color to be found.',
+      tile: 'Easy to find', name: 'Notan',
+      next: 'If it blends in, make it lighter or darker than what’s behind it.',
+    },
+    /** With neither on: in place of the look's line. */
+    off: 'This is your page as visitors see it.',
+    hide: 'Show original page',
+    show: 'Turn check back on',
+  },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
   /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
   lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
