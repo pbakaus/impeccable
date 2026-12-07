@@ -763,3 +763,52 @@ describe('Live worker', () => {
     assert.deepEqual([pill.posted, w.tabs.captured], [[{ snap: null }, { snap: 'data:image/png;base64,AAAA' }], 1]);
   });
 });
+
+// Check (REN-3110): content/align-overlay.js puts the three instruments' findings in one list in page order, where their
+// elements can be measured, keeps the page quiet, and spotlights a row's element on focus. Scoped to a pick (REN-3145),
+// a detector rule counts only its elements inside the pick.
+describe('Check list on the page', () => {
+  const CHECK_PAGE = `<!doctype html><html><body style="margin:0;font:16px sans-serif">
+    <header id="top" style="height:60px"><svg class="mark" width="28" height="28"></svg> Helios</header>
+    <section class="hero" style="height:300px"><p class="eyebrow">Production</p><h1>Trace every request</h1></section>
+    <section class="cards" style="display:flex;gap:16px"><p class="eyebrow">Ingest</p><p class="eyebrow">Diagnose</p></section>
+  </body></html>`;
+  let check;
+  before(async () => {
+    check = await browser.newPage();
+    await check.setViewport({ width: 1024, height: 700 });
+    await check.setRequestInterception(true);
+    check.on('request', (r) => (r.url().startsWith('http://app.test/') ? r.respond({ status: 200, contentType: 'text/html', body: CHECK_PAGE }) : r.abort()));
+    await check.goto('http://app.test/');
+    await check.addScriptTag({ content: source('content/align-overlay.js') });
+  });
+  after(async () => check?.close());
+
+  const found = {
+    detector: [
+      { selector: '.cards .eyebrow:nth-child(2)', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: '' }] },
+      { selector: '.hero .eyebrow', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: '' }] },
+      { selector: 'body', isPageLevel: true, findings: [{ type: 'flat', name: 'One flat color', detail: '' }] },
+    ],
+    align: [{ check: 'align.top', summary: 'Card top is 6px above the heading.', subject: { label: 'cards', selector: '.cards', box: { x: 0, y: 360, w: 1024, h: 40 } }, anchor: { box: { x: 0, y: 366, w: 400, h: 30 } }, fix: { selector: '.cards', px: 6, direction: 'down' } }],
+    optical: [{ check: 'optical.icon-text', summary: 'Logo mark sits 2px above the name.', subject: { label: 'mark', selector: 'svg.mark', box: { x: 0, y: 0, w: 28, h: 28 } }, fix: { px: 2, direction: 'down' } }],
+  };
+
+  it('numbers one list in page order: a rule once, at its first element; a miss each; the whole page last', async () => {
+    const rows = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f), found);
+    assert.deepEqual(rows.map(({ n, kind, what, fix, where }) => [n, kind, what, fix, where]), [
+      [1, 'optical', 'Logo mark sits 2px above the name.', '2px ↓', 'svg.mark'],
+      [2, 'design', 'Label above a heading', '', '.hero .eyebrow and 1 more'],
+      [3, 'alignment', 'Card top is 6px above the heading.', '6px ↓', '.cards'],
+      [4, 'design', 'One flat color', '', 'body'],
+    ]);
+    // Quiet at rest: no marks drawn until a row is focused.
+    assert.equal(await check.evaluate(() => document.querySelector('.impeccable-align') !== null), true);
+  });
+
+  it('keeps only the rules with an element inside a pick', async () => {
+    const rows = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
+    assert.deepEqual(rows.map((r) => [r.n, r.what, r.where]), [[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']]);
+    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), [], 'a pick no longer on the page checks nothing');
+  });
+});

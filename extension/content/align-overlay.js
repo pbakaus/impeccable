@@ -3,6 +3,10 @@
 // hovered in the panel), the rest of the page dims around that one miss and a loupe magnifies the gap from a capture
 // of the visible tab taken before the dim.
 //
+// The Check list (REN-3110) shares the spotlight and the loupe: its rows (the detector's rules, align's and optical's
+// misses) are put in page order here, where their elements can be measured, and the page stays quiet until a row is
+// hovered (Paul's taste: one plain list, never marks scattered over the page).
+//
 // Draws from a Measurement's findings alone (crates/foundation/src/instruments.rs): document coordinates, so the layer
 // scrolls with the page. One host element with a closed shadow root, so no page style reaches it and it reaches no
 // page style; it never takes a click. A classic script for the content world; sets globalThis.__impeccableAlign.
@@ -26,6 +30,8 @@
   let dim = null;
   let loupe = null;
   let findings = [];
+  /** What a focus spotlights, by row: `{ s, a, gap, label }` in document coordinates (align's misses, or Check's rows). */
+  let spots = [];
 
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -122,6 +128,7 @@
   /** Shows a Measurement's findings on the page, replacing any shown before. */
   function show(measurement) {
     findings = Array.isArray(measurement?.findings) ? measurement.findings : [];
+    spots = findings.map((f) => ({ ...geometry(f), label: `${f.fix?.px ?? f.measure?.value}px` }));
     mount();
     const { w, h } = size();
     svg.setAttribute('width', w);
@@ -135,9 +142,9 @@
    * capture of the visible tab (device px per CSS px). The panel takes the capture, then calls `focus`.
    */
   async function prepare(index) {
-    const f = findings[index];
-    if (!f) return null;
-    const box = f.subject.box;
+    const spot = spots[index];
+    if (!spot) return null;
+    const box = spot.s;
     const inView = box.y >= scrollY && box.y + Math.min(box.h, 48) <= scrollY + innerHeight;
     if (!inView) {
       scrollTo({ top: Math.max(0, box.y - innerHeight / 3), behavior: 'instant' });
@@ -150,10 +157,10 @@
 
   /** Dims the page around finding `index` and, given a capture of the visible tab, magnifies its gap. */
   function focus(index, capture) {
-    const f = findings[index];
-    if (!f || !svg) return;
+    const spot = spots[index];
+    if (!spot || !svg) return;
     blur();
-    const { s, a, gap: g } = geometry(f);
+    const { s, a, gap: g, label } = spot;
     const pad = 10;
     // Wide enough on the left to keep the miss's own tag, which sits in the gutter beside its edge, out of the dim.
     const x = Math.min(a.x, s.x) - pad - 64;
@@ -179,7 +186,7 @@
     loupe.style.backgroundImage = `url("${capture.dataUrl}")`;
     loupe.style.backgroundSize = `${capture.imageWidth * k}px auto`;
     loupe.style.backgroundPosition = `${LOUPE / 2 - cx * k}px ${LOUPE / 2 - cy * k}px`;
-    loupe.replaceChildren(Object.assign(document.createElement('span'), { className: 'px tag', textContent: `${f.fix?.px ?? f.measure?.value}px` }));
+    loupe.replaceChildren(...(label ? [Object.assign(document.createElement('span'), { className: 'px tag', textContent: label })] : []));
     requestAnimationFrame(() => loupe.classList.add('on'));
   }
 
@@ -196,6 +203,74 @@
     quiet?.remove();
     host = svg = marks = dim = loupe = quiet = null;
     findings = [];
+    spots = [];
+  }
+
+  /* ------------------------------ the Check list (REN-3110) ------------------------------ */
+
+  const KIND = { 'align': 'alignment', optical: 'optical' };
+  const query = (selector) => {
+    try { return [...(globalThis.__impeccableSnapshot?.queryAll?.(selector) ?? document.querySelectorAll(selector))]; } catch { return []; }
+  };
+  /** An element's box in document coordinates, or null when it takes no room on the page. */
+  const boxOf = (node) => {
+    const r = node?.getBoundingClientRect?.();
+    return r && r.width * r.height > 0 ? { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height } : null;
+  };
+  const fixOf = (f) => {
+    const px = f.fix?.px ?? f.measure?.value;
+    return Number.isFinite(px) ? `${Math.round(px * 10) / 10}px${f.fix?.direction ? ` ${ARROW[f.fix.direction] ?? ''}` : ''}` : '';
+  };
+
+  /**
+   * One list from the three instruments, in page order (top, then left; what has no place on the page last), numbered
+   * from 1. The detector gives one row per rule, at the first of its elements on the page; align and optical give one
+   * row per miss. Rows carry words and selectors only, never markup or style. With `scope` (a pick's selector), a
+   * detector rule counts only its elements that are the pick or inside it; align and optical were measured inside it.
+   */
+  function rowsOf({ detector = [], align = [], optical = [] }, scope = '') {
+    const pick = scope ? query(scope)[0] ?? null : null;
+    if (scope && !pick) return [];
+    const inPick = (item) => !pick || (!item.isPageLevel && query(item.selector).some((node) => pick === node || pick.contains(node)));
+    const rules = new Map();
+    for (const item of detector) {
+      if (!inPick(item)) continue;
+      for (const f of item.findings ?? []) {
+        if (!rules.has(f.type)) rules.set(f.type, { name: f.name || f.type, detail: f.detail ?? '', els: [] });
+        rules.get(f.type).els.push({ selector: item.selector, box: item.isPageLevel || item.isHidden ? null : boxOf(query(item.selector)[0]) });
+      }
+    }
+    const before = (a, b) => (a.box && b.box ? a.box.y - b.box.y || a.box.x - b.box.x : a.box ? -1 : b.box ? 1 : 0);
+    const rows = [...rules.values()].map((rule) => {
+      const first = [...rule.els].sort(before)[0];
+      const more = rule.els.length - 1;
+      return { kind: 'design', what: rule.name, fix: '', where: `${first.selector || 'Whole page'}${more ? ` and ${more} more` : ''}`, box: first.box, gap: null };
+    });
+    for (const [instrument, list] of [['align', align], ['optical', optical]]) {
+      for (const f of list) {
+        const box = f.subject?.box ?? null;
+        const g = instrument === 'align' && box ? geometry(f) : null;
+        rows.push({
+          kind: KIND[instrument], what: f.summary || f.subject?.label || '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '',
+          box, anchor: g?.a ?? null, gap: g?.gap ?? null,
+        });
+      }
+    }
+    return rows.sort(before).map((row, i) => ({ ...row, n: i + 1 }));
+  }
+
+  /** Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. */
+  function showCheck(found, scope = '') {
+    findings = [];
+    const rows = rowsOf(found, scope);
+    mount();
+    const { w, h } = size();
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    blur();
+    marks.replaceChildren();
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix } : null));
+    return rows.map(({ anchor: _anchor, gap: _gap, ...row }) => row);
   }
 
   /** A capture's own pixel width, for its scale: the worker passes the image alone. */
@@ -207,11 +282,12 @@
     return { ...capture, imageWidth: img.naturalWidth };
   }
 
-  globalThis.__impeccableAlign = { show, prepare, focus, blur, clear };
+  globalThis.__impeccableAlign = { show, showCheck, prepare, focus, blur, clear };
 
   // The side panel's Alignment lens, through the worker (background/service-worker.js `alignMarks`).
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
+    else if (msg?.action === 'check-show') reply({ ok: true, rows: showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
     else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
     else if (msg?.action === 'align-focus') {

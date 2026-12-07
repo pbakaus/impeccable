@@ -293,7 +293,48 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+
+// The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
+// that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
+const DETECTOR_MS = 60_000;
+function scanToEnd(tabId) {
+  const run = sendScanToTab(tabId);
+  const { scanId } = getState(tabId);
+  return run.then(() => new Promise((resolve) => {
+    const started = Date.now();
+    const look = () => {
+      const state = tabState.get(tabId);
+      if (state?.scanId !== scanId) resolve({ ok: false, why: 'replaced' });
+      else if (state.scanError) resolve({ ok: false, why: state.scanError });
+      else if (state.scanComplete) resolve({ ok: true, findings: state.findings });
+      else if (Date.now() - started > DETECTOR_MS) resolve({ ok: false, why: 'timeout' });
+      else setTimeout(look, 150);
+    };
+    look();
+  }));
+}
+
+// Check (REN-3110): the detector, align and optical on one tab, as one list in page order (content/align-overlay.js puts
+// the rows in order, where their elements can be measured, and keeps them for the spotlight). `selector`: a pick alone
+// (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
+// `{ ok, rows: [{ n, kind, what, fix, where }], checked, missed }`: `missed` names what couldn't run, never hidden.
+async function checkTab(tabId, { selector = '' } = {}) {
+  const scan = await scanToEnd(tabId);
+  const align = await measureTab(tabId, 'align', selector);
+  const optical = await measureTab(tabId, 'optical', selector);
+  const ran = { design: scan.ok, alignment: align.ok, optical: optical.ok };
+  const checked = Object.keys(ran).filter((kind) => ran[kind]);
+  const missed = Object.keys(ran).filter((kind) => !ran[kind]);
+  if (!checked.length) return { ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed };
+  const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  const shown = await inLane(tabId, async () => {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+    return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
+  });
+  if (!Array.isArray(shown?.rows)) return { ok: false, why: 'page', checked, missed };
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where }) => ({ n, kind, what, fix, where })), checked, missed };
+}
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
 // One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
@@ -391,6 +432,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     prepareRuleCore(tabId, msg.scanId).then(sendResponse, err => {
       sendResponse({ error: err?.message || String(err) });
     });
+  }
+
+  else if (msg.action === 'check') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
+    else checkTab(msg.tabId).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
   }
 
   else if (msg.action === 'align' || msg.action === 'optical') {
