@@ -585,7 +585,7 @@ fn append_staleness_directive(parts: &mut Parts, ctx: &Ctx, options: &TargetOpti
     }
 }
 
-fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>, provider: &Provider) {
+fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>) {
     let target_path = if has_target_option(options) { options.target_path.clone() } else { None };
     let mut m = Map::new();
     m.insert("targetPath".into(), opt_string(&target_path));
@@ -598,16 +598,10 @@ fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions
     m.insert("designPath".into(), opt_string(&ctx.design_path));
     m.insert("surfaceBriefPath".into(), opt_string(&ctx.surface_brief_path));
     m.insert("surfaceBriefReason".into(), Value::String(ctx.surface_brief_reason.to_string()));
-    m.insert("surfaceBriefCandidates".into(), serde_json::to_value(&ctx.surface_brief_candidates).unwrap());
     m.insert("hasVisualImplementation".into(), Value::Bool(ctx.has_visual_implementation));
     m.insert("platform".into(), opt_string(&ctx.platform));
-    let full = format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m.clone())));
-    if ctx.surface_brief_candidates.is_empty() {
-        parts.push(full);
-        return;
-    }
-    m.insert("surfaceBriefCandidates".into(), Value::String(candidates_omitted(ctx, provider)));
-    parts.sized(full, format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m))));
+    // One line: the candidates are listed once, under SURFACE_CONTEXT_AVAILABLE.
+    parts.push(format!("RESOLVED_CONTEXT: {}", Value::Object(m)));
 }
 
 fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
@@ -645,10 +639,46 @@ fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provide
         "SURFACE_CONTEXT_AVAILABLE: Persisted surface briefs exist, but none was selected unambiguously for this invocation. Resolve the requested surface to its concrete primary or related source path, then run `{} read <path>` once before changing that surface.",
         provider.verb_cmd("surface-brief")
     );
-    parts.sized(
-        format!("{} Candidates:\n{}", head, json_pretty(&serde_json::to_value(&ctx.surface_brief_candidates).unwrap())),
-        format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider)),
-    );
+    let omitted = format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider));
+    match candidate_list(&ctx.surface_brief_candidates) {
+        Some(list) => parts.sized(format!("{} Candidates:\n{}", head, list), omitted),
+        None => parts.push(omitted),
+    }
+}
+
+/// Surface briefs listed by name before the boot points at `surface-brief list` instead.
+const MAX_LISTED_BRIEFS: usize = 12;
+
+/// Only what `read <path>` takes: each brief's primary target, then its related ones. A brief
+/// with no target can't be read that way, so it is named as a file to read. None past
+/// MAX_LISTED_BRIEFS: a long list costs every call more than one `list` run costs the call
+/// that needs it.
+fn candidate_list(candidates: &[crate::context::BriefSummary]) -> Option<String> {
+    if candidates.len() > MAX_LISTED_BRIEFS { return None; }
+    Some(candidates.iter().map(|c| match (&c.primary_target, c.related_targets.as_slice()) {
+        (None, _) => format!("- {} (no target; read this file directly)", c.path),
+        (Some(primary), []) => format!("- {primary}"),
+        (Some(primary), related) => format!("- {primary} (also {})", related.join(", ")),
+    }).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod candidate_list_tests {
+    use crate::context::BriefSummary;
+
+    fn brief(primary: Option<&str>, related: &[&str]) -> BriefSummary {
+        BriefSummary { slug: None, path: ".impeccable/surfaces/x.md".into(), primary_target: primary.map(String::from),
+            related_targets: related.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn lists_read_targets_up_to_twelve_and_names_untargeted_briefs_as_files() {
+        // Catches: a brief file offered to `surface-brief read`, or every brief listed on every call.
+        let list = super::candidate_list(&[brief(Some("src/a.tsx"), &[]), brief(Some("route:/b"), &["src/b.tsx", "src/c.tsx"]), brief(None, &[])]);
+        assert_eq!(list.as_deref(), Some("- src/a.tsx\n- route:/b (also src/b.tsx, src/c.tsx)\n- .impeccable/surfaces/x.md (no target; read this file directly)"));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 12]).map(|l| l.lines().count()), Some(12));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 13]), None);
+    }
 }
 
 fn should_warn_missing_target(ctx: &Ctx, target_provided: bool, target_exists: Option<bool>) -> bool {
@@ -1082,7 +1112,7 @@ pub fn run_with_hook_repair(
         }
         append_seeded_world_directive(&mut parts, &ctx);
         append_surface_brief_context(&mut parts, &ctx, &provider);
-        append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+        append_resolved_context(&mut parts, &ctx, &options, target_exists);
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
@@ -1111,7 +1141,7 @@ pub fn run_with_hook_repair(
     }
     append_seeded_world_directive(&mut parts, &ctx);
     append_surface_brief_context(&mut parts, &ctx, &provider);
-    append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+    append_resolved_context(&mut parts, &ctx, &options, target_exists);
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
