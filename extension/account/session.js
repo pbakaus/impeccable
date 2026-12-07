@@ -332,7 +332,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
   /**
    * What `at` offers by its metadata, in one read with a deadline (its body included): `signIn`
-   * (`impeccable_sign_in_offered`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
+   * (`impeccable_sign_in_open`) and `live` (`impeccable_live_offered`). Missing, an error or no answer: off.
+   * `impeccable_sign_in_offered` is the released CLIs' install pitch, false for good (REN-3177): never read here.
    */
   let offering = null;
   function offers(at) {
@@ -349,7 +350,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const meta = await within(fetch(metadataUrl(at), { headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'error' }));
       if (!meta.ok) return OFFERS_OFF;
       const json = await within(meta.json());
-      return { signIn: json?.impeccable_sign_in_offered === true, live: json?.impeccable_live_offered === true };
+      return { signIn: json?.impeccable_sign_in_open === true, live: json?.impeccable_live_offered === true };
     } catch {
       return OFFERS_OFF;
     }
@@ -358,7 +359,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
   return {
     /**
      * Whether sign-in may be offered here: the server takes extension sign-ins (its door asked with no token answers
-     * 401) and says it is offering sign-in (`impeccable_sign_in_offered: true` in its metadata, as the CLI reads it).
+     * 401) and says sign-in is open (`impeccable_sign_in_open: true` in its metadata).
      * Before launch nothing published may invite anyone to sign in, so a missing field, a 404, any other answer or no
      * answer: no. `?probe=1` tells the server's logs this 401 from a real one; a `HEAD` would do it too, but the door
      * answers that 404.
