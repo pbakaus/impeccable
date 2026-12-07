@@ -1,5 +1,5 @@
 /* The side panel, in the popup's language: impeccable.style colours, 10px corners, Live Mode type (Albert Sans for
-   controls, Alumni Sans for big words, JetBrains Mono for labels; system stand-ins where they are not installed). */
+   controls, Alumni Sans for big words, JetBrains Mono for labels). */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body { background: var(--paper-raised); color: var(--text); font-family: var(--font); font-size: 16px; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
@@ -429,7 +429,7 @@ b { font-weight: 500; }
    each group's name between two rules, and every tile's words. */
 .top:not(.out-top) + .out-hd, .out-line { text-align: center; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
-.out-grp h2 { font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; color: var(--ink); }
+.out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .out-grp::before { content: ""; }
 .out-grp::before, .out-grp i { flex: 1; height: 1px; background: var(--rule); }
 /* Each look tile is its picture over its name, so the rows are even and Slop check's picture fits above its name. */
@@ -549,7 +549,7 @@ b { font-weight: 500; }
 .out-slop #btn-copy-all .ic { width: 17px; height: 17px; }
 .out-slop .findings-list { margin-top: 22px; padding-top: 0; border-top: 0; }
 .out-slop .fl-group + .fl-group { margin-top: 20px; }
-.out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; font-family: var(--wordmark); font-weight: 200; font-size: 34px; line-height: 1; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-slop .findings-list .fl-h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
 .out-slop .fl-rules { border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); overflow: hidden; }
 .out-slop .fl-rule + .fl-rule { border-top: 1px solid var(--rule); }
