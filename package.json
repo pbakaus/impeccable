@@ -101,7 +101,7 @@
     "ai": "^7.0.14",
     "archiver": "^8.0.0",
     "playwright": "^1.59.1",
-    "puppeteer": "^25.1.0",
+    "puppeteer": "^26.0.0",
     "svelte": "^5",
     "zod": "^4.3.6"
   }
