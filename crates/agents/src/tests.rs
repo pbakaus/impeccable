@@ -1786,10 +1786,14 @@ fn a_reapply_takes_an_agents_own_rewrite_of_its_mcp_file_but_refuses_an_edit_to_
     let j = apply(&s, Some(&j), &home, &journal, None).unwrap();
     let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(config["mcpServers"]["mine"], json!({"command": "mine"}));
-    config["mcpServers"]["impeccable"]["command"] = json!("/elsewhere/mcp");
+    config["mcpServers"]["impeccable"]["command"] = json!("/usr/local/bin/my-wrapper");
     fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let refused = apply(&s, Some(&j), &home, &journal, None).unwrap_err();
     assert_eq!(refused.0, "mcp_file_drift", "{refused:?}");
+    // An entry one of Impeccable's own CLIs wrote (its mcp binary, run as `mcp`) is ours to update.
+    config["mcpServers"]["impeccable"] = json!({"command": "/u/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": "https://x.test"}});
+    fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    apply(&s, Some(&j), &home, &journal, None).unwrap();
     fs::remove_file(&file).unwrap();
     apply(&s, Some(&j), &home, &journal, None).unwrap();
     let config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();

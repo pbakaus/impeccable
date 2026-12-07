@@ -53,7 +53,7 @@ pub(super) fn apply(
             // Copilot reformat their MCP files).
             let rendered = render(&old.spec, &path, Some(&current))?;
             let same = rendered == current
-                || matches!((render::parse_unique_json(&rendered), render::parse_unique_json(&current)), (Ok(a), Ok(b)) if a == b);
+                || matches!((render::parse_unique_json(&rendered), render::parse_unique_json(&current)), (Ok(a), Ok(b)) if a == b || adopted(&old.spec, &a, b.clone()));
             if !same {
                 return Err((
                     "mcp_file_drift",
@@ -752,4 +752,26 @@ pub(super) fn undo(
 }
 pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
+}
+
+/// Whether `current` differs from what the journal last wrote only in entries one of Impeccable's own
+/// CLIs wrote under a managed name (its `mcp` binary run as `mcp`), such as an earlier `--mcp-only`
+/// connect or another Impeccable home's (REN-3139, Paul's walk). Those are ours to update; a person's
+/// own edit to the entry is still drift.
+fn adopted(spec: &Spec, rendered: &Value, mut current: Value) -> bool {
+    let section = if spec.harness == "opencode" { "mcp" } else { "mcpServers" };
+    let ours = |v: &Value| {
+        v["args"] == json!(["mcp"])
+            && v["command"].as_str().and_then(|c| Path::new(c).file_name()).is_some_and(|n| n == "mcp")
+    };
+    for name in spec.mcp_entries.keys() {
+        let Some(servers) = current.get_mut(section).and_then(Value::as_object_mut) else { return false };
+        match (servers.get(name), rendered.get(section).and_then(|r| r.get(name))) {
+            (Some(found), Some(wanted)) if ours(found) => {
+                servers.insert(name.clone(), wanted.clone());
+            }
+            _ => {}
+        }
+    }
+    &current == rendered
 }
