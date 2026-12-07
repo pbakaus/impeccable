@@ -191,15 +191,15 @@ pub fn rewrite_css_file_with_standalone_guard(
     source: &str,
     docs: &[&StaticDocument],
     extra_sources: &[String],
-    project_other_css: &[String],
+    project_other_css: &[&str],
     doc_ignores: &[Option<InlineIgnores>],
     guard: &StandaloneCssGuard<'_>,
     rules_filter: Option<&HashSet<String>>,
 ) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
     let parsed = parse_css_rules_spanned(source, 0);
-    // Combine target rules + all other project stylesheet rules so cross-file
+    // Combine target rules + all other non-module project stylesheet rules so cross-file
     // `var(--...)` resolution, gradient override checks, and state-series guards
-    // see the entire project's stylesheets.
+    // see the entire project's global stylesheets.
     let mut all_project_rules: Vec<CssRuleSpan> = parsed.clone();
     for other_css in project_other_css {
         all_project_rules.extend(parse_css_rules_spanned(other_css, 0));
@@ -211,7 +211,7 @@ pub fn rewrite_css_file_with_standalone_guard(
             || infer_dark_page_from_css(&all_project_rules)
     };
     let mut all_extra: Vec<String> = extra_sources.to_vec();
-    all_extra.extend(project_other_css.iter().cloned());
+    all_extra.extend(project_other_css.iter().map(|s| (*s).to_string()));
 
     let ctx = CssRewriteCtx {
         file_source: source,
@@ -4808,10 +4808,21 @@ pub fn extreme_lightness_bg_note(chosen: &Rgba, bg: &Rgba) -> Option<String> {
     }
 }
 
+fn selector_has_theme_qualifier(selector: &str) -> bool {
+    let lower = selector.to_ascii_lowercase();
+    lower.contains(".dark")
+        || lower.contains(".light")
+        || lower.contains(".theme-")
+        || lower.contains("[data-theme")
+        || lower.contains("[data-color-scheme")
+        || lower.contains("[data-mode")
+}
+
 /// In a multi-theme project (`.dark`, `[data-theme=...]`, `prefers-color-scheme`),
 /// returns `true` if `el`'s effective background depends on a CSS custom property,
-/// a `dark:bg-*` class, or the root `body`/`html` surface (as opposed to a local
-/// hardcoded theme-invariant container surface like `background: #0f172a`).
+/// a `dark:bg-*` class, a literal-color theme override (`.dark .surface { background: #111 }`
+/// or `@media (prefers-color-scheme: dark) { .surface { background: #111 } }`), or the root
+/// `body`/`html` surface (as opposed to a local hardcoded theme-invariant surface).
 fn ancestor_bg_is_theme_dependent(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> bool {
     let mut cur = el.parent_element();
     while let Some(anc) = cur {
@@ -4819,25 +4830,58 @@ fn ancestor_bg_is_theme_dependent(el: &StaticElement<'_>, rules: &[CssRuleSpan])
         if matches!(tag.as_str(), "body" | "html") {
             return true;
         }
+        let mut anc_anchors: HashSet<&str> = HashSet::new();
         if let Some(cls) = anc.get_attribute("class") {
             if cls.split_whitespace().any(|t| t.starts_with("dark:bg-")) {
                 return true;
             }
-            // Check whether any stylesheet rule targeting one of `anc`'s classes declares
-            // a CSS-variable background (e.g. Docusaurus `background: var(--ifm-color-background-base, #ffffff)`),
-            // which may have resolved its fallback hex in `anc.style()` while still switching themes at runtime.
-            let cls_set: HashSet<&str> = cls.split_whitespace().collect();
+            anc_anchors.extend(cls.split_whitespace());
+        }
+        if let Some(id) = anc.get_attribute("id") {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                anc_anchors.insert(trimmed);
+            }
+        }
+        if !anc_anchors.is_empty() {
+            // Inspect every rule targeting one of `anc`'s classes/ID that sets a background:
+            // 1. Any `var(...)` background (e.g. Docusaurus `--ifm-color-background-base`),
+            // 2. Any theme-qualified selector (e.g. `.dark .surface { background: #111 }`),
+            // 3. Multiple distinct background colors across rules targeting the same anchor
+            //    (e.g. `@media (prefers-color-scheme: dark) { .surface { background: #111 } }`).
+            let mut seen_solid_bg: Option<(u8, u8, u8)> = None;
             for r in rules {
-                let sets_var_bg = r.decls.iter().any(|d| {
-                    matches!(d.prop_lower.as_str(), "background" | "background-color")
-                        && d.value_raw.to_ascii_lowercase().contains("var(")
-                });
-                if !sets_var_bg {
+                let bg_decls: Vec<&CssDeclSpan> = r
+                    .decls
+                    .iter()
+                    .filter(|d| matches!(d.prop_lower.as_str(), "background" | "background-color"))
+                    .collect();
+                if bg_decls.is_empty() {
                     continue;
                 }
-                let anchors = impeccable_detect::css_graph::extract_single_selector_anchors(&r.selector);
-                if !anchors.is_empty() && anchors.iter().any(|a| cls_set.contains(a.as_str())) {
+                let anchors =
+                    impeccable_detect::css_graph::extract_single_selector_anchors(&r.selector);
+                if anchors.is_empty() || !anchors.iter().any(|a| anc_anchors.contains(a.as_str())) {
+                    continue;
+                }
+                if selector_has_theme_qualifier(&r.selector) {
                     return true;
+                }
+                for d in bg_decls {
+                    let val_lower = d.value_raw.to_ascii_lowercase();
+                    if val_lower.contains("var(") {
+                        return true;
+                    }
+                    if let Some(c) = parse_color_or_var_fallback(&d.value_raw) {
+                        let rgb = (c.r.round() as u8, c.g.round() as u8, c.b.round() as u8);
+                        if let Some(prev) = seen_solid_bg {
+                            if prev != rgb {
+                                return true;
+                            }
+                        } else {
+                            seen_solid_bg = Some(rgb);
+                        }
+                    }
                 }
             }
         }

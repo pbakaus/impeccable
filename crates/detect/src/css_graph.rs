@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -59,13 +60,16 @@ pub struct PairedCssDoc {
 #[derive(Debug, Clone)]
 pub struct PairedStandaloneCss {
     pub css_path: String,
+    /// Canonical path of `css_path` (used to exclude self when iterating `project_css_sheets`).
+    pub css_canon: String,
     pub is_css_module: bool,
     pub module_closed_world: bool,
     pub module_bailout_reason: Option<String>,
     pub docs: Vec<PairedCssDoc>,
-    /// All other `.css` sources in the project root (for cross-sheet state-series,
-    /// override, custom-property, and `@keyframes` safety checks).
-    pub project_other_css: Vec<String>,
+    /// Shared project-wide non-module `.css` sheets `(canonical_path, content)` for cross-sheet
+    /// state-series, override, custom-property, and `@keyframes` safety checks.
+    /// Shared via `Rc` across all paired results in the same project root (`O(N)` memory).
+    pub project_css_sheets: Rc<Vec<(String, Rc<String>)>>,
     /// True when the target or any project stylesheet defines light/dark theme switches
     /// (`.dark`, `[data-theme=...]`, `@media (prefers-color-scheme: dark)`).
     pub project_has_multi_theme: bool,
@@ -91,6 +95,28 @@ impl PairedStandaloneCss {
         let mut out = String::with_capacity(doc.synthesized_html.len() + replacement_css.len());
         out.push_str(&doc.synthesized_html[..s]);
         out.push_str(replacement_css);
+        out.push_str(&doc.synthesized_html[e..]);
+        out
+    }
+
+    /// Splice replacement CSS at `doc.target_css_span`, padding with newlines when
+    /// `replacement_css` has fewer lines than the original target CSS so every HTML
+    /// element below `<style>` keeps its exact 1-based line number for identity diffing.
+    pub fn splice_target_css_preserving_lines(doc: &PairedCssDoc, replacement_css: &str) -> String {
+        let (s, e) = doc.target_css_span;
+        let orig_newlines = doc.synthesized_html[s..e]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count();
+        let repl_newlines = replacement_css.bytes().filter(|&b| b == b'\n').count();
+        let pad = orig_newlines.saturating_sub(repl_newlines);
+        let mut out =
+            String::with_capacity(doc.synthesized_html.len() + replacement_css.len() + pad);
+        out.push_str(&doc.synthesized_html[..s]);
+        out.push_str(replacement_css);
+        for _ in 0..pad {
+            out.push('\n');
+        }
         out.push_str(&doc.synthesized_html[e..]);
         out
     }
@@ -344,11 +370,28 @@ fn parse_module_imports_for_css(
         }
     }
 
-    // Validate namespace bindings have zero dynamic `styles[expr]` or escape-as-value usage.
+    // Validate bindings: reject dynamic `styles[expr]`, bare value escapes, and any
+    // `styles.foo` or named CSS Module binding used outside direct `className`/`class`
+    // attributes (e.g. `export const headingClass = styles.title`, `const c = styles.foo`,
+    // `<Card titleClass={styles.title} />`), which could reach unobserved consumers.
+    let direct_class_spans = collect_direct_class_attr_spans(importer_src);
     for b in &bindings {
-        if let ModuleImportBinding::Namespace(ns) = b {
-            if let Some(reason) = check_namespace_binding_escapes(importer_src, ns) {
-                return (bindings, Some(reason));
+        match b {
+            ModuleImportBinding::Namespace(ns) => {
+                if let Some(reason) =
+                    check_namespace_binding_escapes(importer_src, ns, &direct_class_spans)
+                {
+                    return (bindings, Some(reason));
+                }
+            }
+            ModuleImportBinding::Named(pairs) => {
+                for (local, _) in pairs {
+                    if let Some(reason) =
+                        check_named_binding_escapes(importer_src, local, &direct_class_spans)
+                    {
+                        return (bindings, Some(reason));
+                    }
+                }
             }
         }
     }
@@ -356,17 +399,163 @@ fn parse_module_imports_for_css(
     (bindings, None)
 }
 
+/// Collect namespace/named identifiers imported from OTHER `*.module.css` files in `importer_src`
+/// (excluding `target_css_canon`) so elements styled by a sibling CSS Module can be marked
+/// `data-impeccable-unknown-bg="1"` without leaking private sibling module classes.
+fn parse_other_module_bindings(
+    importer_src: &str,
+    importer_dir: &str,
+    target_css_canon: &str,
+    all_files: &[String],
+) -> Vec<String> {
+    static DEFAULT_OR_NS_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?m)^\s*import\s+(?:\*\s+as\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+\.module\.css)['"]"#)
+            .unwrap()
+    });
+    static NAMED_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?m)^\s*import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+\.module\.css)['"]"#).unwrap()
+    });
+    let is_other_module = |spec: &str| -> bool {
+        let resolved = resolve_import(spec, importer_dir, all_files)
+            .map(|r| canonical_str(&r))
+            .unwrap_or_else(|| canonical_str(&jsp::resolve(importer_dir, &[spec])));
+        resolved != target_css_canon
+    };
+    let mut out = Vec::new();
+    for cap in DEFAULT_OR_NS_RE.captures_iter(importer_src) {
+        if is_other_module(&cap[2]) {
+            let ident = cap[1].to_string();
+            if !out.contains(&ident) {
+                out.push(ident);
+            }
+        }
+    }
+    for cap in NAMED_RE.captures_iter(importer_src) {
+        if is_other_module(&cap[2]) {
+            for item in cap[1].split(',') {
+                let t = item.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let local = t
+                    .split_once(" as ")
+                    .map(|(_, a)| a.trim())
+                    .unwrap_or(t)
+                    .to_string();
+                if !local.is_empty() && !out.contains(&local) {
+                    out.push(local);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// Verify every occurrence of `ns` outside its `import` line is either `ns.ident`
-/// or `ns['ident']` / `ns["ident"]` (never dynamic `ns[expr]` or passing `ns` as a value).
-fn check_namespace_binding_escapes(src: &str, ns: &str) -> Option<String> {
+/// Collect byte spans `(start, end)` of direct JSX/template class attribute expressions
+/// (`className={...}`, `class={...}`, `:class="..."`, `v-bind:class="..."`).
+fn collect_direct_class_attr_spans(src: &str) -> Vec<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    'scan: while i < len {
+        // Skip comments so commented-out attributes don't count as live class spans.
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        for kw in [b"className".as_slice(), b"class".as_slice()] {
+            if bytes[i..].starts_with(kw) {
+                let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+                let after_kw = i + kw.len();
+                let next_ok = after_kw < len && !is_ident_char(bytes[after_kw]);
+                if prev_ok && next_ok {
+                    let mut j = after_kw;
+                    while j < len && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < len && bytes[j] == b'=' {
+                        j += 1;
+                        while j < len && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < len && bytes[j] == b'{' {
+                            if let Some(close) = find_balanced_brace(src, j) {
+                                spans.push((j + 1, close));
+                                i = close + 1;
+                                continue 'scan;
+                            }
+                        } else if j < len && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                            let q = bytes[j];
+                            let start = j + 1;
+                            let mut k = start;
+                            while k < len && bytes[k] != q {
+                                if bytes[k] == b'\\' {
+                                    k += 2;
+                                    continue;
+                                }
+                                k += 1;
+                            }
+                            if k < len {
+                                spans.push((start, k));
+                                i = k + 1;
+                                continue 'scan;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    spans
+}
+
+fn pos_in_spans(pos: usize, spans: &[(usize, usize)]) -> bool {
+    spans.iter().any(|&(s, e)| pos >= s && pos < e)
+}
+
+/// Verify every occurrence of `ns` outside its `import` line and comments is `ns.ident` or
+/// `ns['ident']` / `ns["ident"]` AND appears directly inside a `className`/`class` attribute
+/// (never dynamic `ns[expr]`, passing `ns` as a value, or `export const x = ns.foo`).
+fn check_namespace_binding_escapes(
+    src: &str,
+    ns: &str,
+    direct_class_spans: &[(usize, usize)],
+) -> Option<String> {
     let bytes = src.as_bytes();
     let ns_bytes = ns.as_bytes();
     let mut i = 0usize;
     while i + ns_bytes.len() <= bytes.len() {
+        // Skip JS comments.
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
         if &bytes[i..i + ns_bytes.len()] == ns_bytes {
             let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
             let end = i + ns_bytes.len();
@@ -381,21 +570,14 @@ fn check_namespace_binding_escapes(src: &str, ns: &str) -> Option<String> {
                     i = end;
                     continue;
                 }
-                // Skip single-line comments `// ...`
-                if line_prefix.contains("//") {
-                    i = end;
-                    continue;
-                }
                 let rest = src[end..].trim_start();
-                if rest.starts_with('.') {
+                let valid_member_access = if rest.starts_with('.') {
                     let after = rest[1..].trim_start();
-                    if after.as_bytes().first().is_some_and(|&c| is_ident_char(c)) {
-                        i = end;
-                        continue;
-                    }
+                    after.as_bytes().first().is_some_and(|&c| is_ident_char(c))
                 } else if rest.starts_with('[') {
                     let inner = rest[1..].trim_start();
                     let quote = inner.as_bytes().first().copied();
+                    let mut ok = false;
                     if matches!(quote, Some(b'\'' | b'"')) {
                         let q = quote.unwrap() as char;
                         if let Some(close_q) = inner[1..].find(q) {
@@ -403,20 +585,86 @@ fn check_namespace_binding_escapes(src: &str, ns: &str) -> Option<String> {
                             let after_q = inner[2 + close_q..].trim_start();
                             if after_q.starts_with(']')
                                 && !lit.is_empty()
-                                && lit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                                && lit
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                             {
-                                i = end;
-                                continue;
+                                ok = true;
                             }
                         }
                     }
+                    if !ok {
+                        return Some(format!(
+                            "CSS Module uses dynamic `{ns}[...]` lookup; cannot prove closed-world elements"
+                        ));
+                    }
+                    true
+                } else {
+                    false
+                };
+                if !valid_member_access {
                     return Some(format!(
-                        "CSS Module uses dynamic `{ns}[...]` lookup; cannot prove closed-world elements"
+                        "CSS Module binding `{ns}` escapes as a value/prop/export; cannot prove closed-world elements"
                     ));
                 }
-                return Some(format!(
-                    "CSS Module binding `{ns}` escapes as a value/prop/export; cannot prove closed-world elements"
-                ));
+                if !pos_in_spans(i, direct_class_spans) {
+                    return Some(format!(
+                        "CSS Module class value `{ns}...` is used outside a direct className/class attribute; cannot prove closed-world elements"
+                    ));
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Verify every occurrence of a named CSS Module import (`import { title } from './X.module.css'`)
+/// outside its `import` line and comments appears directly inside a `className`/`class` attribute.
+fn check_named_binding_escapes(
+    src: &str,
+    local: &str,
+    direct_class_spans: &[(usize, usize)],
+) -> Option<String> {
+    let bytes = src.as_bytes();
+    let tok = local.as_bytes();
+    let mut i = 0usize;
+    while i + tok.len() <= bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if &bytes[i..i + tok.len()] == tok {
+            let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            let end = i + tok.len();
+            let next_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+            let after_dot = i > 0 && bytes[i - 1] == b'.';
+            if prev_ok && next_ok && !after_dot {
+                let line_start = src[..i].rfind('\n').map(|p| p + 1).unwrap_or(0);
+                let line_prefix = src[line_start..i].trim_start();
+                if line_prefix.starts_with("import ") || line_prefix.starts_with("import\t") {
+                    i = end;
+                    continue;
+                }
+                if !pos_in_spans(i, direct_class_spans) {
+                    return Some(format!(
+                        "CSS Module named class `{local}` is used outside a direct className/class attribute; cannot prove closed-world elements"
+                    ));
+                }
+                i = end;
+                continue;
             }
         }
         i += 1;
@@ -778,7 +1026,11 @@ fn is_void_html_tag(tag_lower: &str) -> bool {
 /// opening/closing tags, normalizing `className`/`style`, expanding non-void self-closing
 /// tags, and marking PascalCase component wrappers with `data-impeccable-unknown-bg="1"`
 /// so CSS background resolution never falsely reads through opaque child components.
-fn synthesize_jsx_markup(src: &str, bindings: &[ModuleImportBinding]) -> String {
+fn synthesize_jsx_markup(
+    src: &str,
+    bindings: &[ModuleImportBinding],
+    other_module_idents: &[String],
+) -> String {
     // Only scan markup regions starting at the first JSX `<Tag` after imports/top-level code.
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -852,7 +1104,7 @@ fn synthesize_jsx_markup(src: &str, bindings: &[ModuleImportBinding]) -> String 
                     || src[..i].trim_end().ends_with("=>");
                 if jsx_ctx_ok {
                     if let Some((tag_name, attrs, self_closing, next_i)) =
-                        parse_jsx_open_tag(src, i, bindings)
+                        parse_jsx_open_tag(src, i, bindings, other_module_idents)
                     {
                         let is_component = tag_name
                             .as_bytes()
@@ -864,6 +1116,9 @@ fn synthesize_jsx_markup(src: &str, bindings: &[ModuleImportBinding]) -> String 
                         } else {
                             tag_name.to_ascii_lowercase()
                         };
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
                         out.push('<');
                         out.push_str(&emitted);
                         if is_component {
@@ -959,10 +1214,38 @@ fn find_balanced_brace(src: &str, open_pos: usize) -> Option<usize> {
     None
 }
 
+fn expr_references_ident(expr: &str, idents: &[String]) -> bool {
+    if idents.is_empty() {
+        return false;
+    }
+    let bytes = expr.as_bytes();
+    for ident in idents {
+        let tb = ident.as_bytes();
+        if tb.is_empty() || bytes.len() < tb.len() {
+            continue;
+        }
+        let mut i = 0usize;
+        while i + tb.len() <= bytes.len() {
+            if &bytes[i..i + tb.len()] == tb {
+                let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+                let end = i + tb.len();
+                let next_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+                let after_dot = i > 0 && bytes[i - 1] == b'.';
+                if prev_ok && next_ok && !after_dot {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 fn parse_jsx_open_tag(
     src: &str,
     start: usize,
     bindings: &[ModuleImportBinding],
+    other_module_idents: &[String],
 ) -> Option<(String, Vec<(String, String)>, bool, usize)> {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -1053,6 +1336,9 @@ fn parse_jsx_open_tag(
         let val = raw_val;
         match attr_name {
             "className" | "class" => {
+                if is_expr && expr_references_ident(&val, other_module_idents) {
+                    attrs.push(("data-impeccable-unknown-bg".to_string(), "1".to_string()));
+                }
                 let cls = if is_expr {
                     extract_jsx_class_tokens(&val, bindings)
                 } else {
@@ -1089,6 +1375,7 @@ fn extract_importer_markup_and_styles(
     importer_path: &str,
     src: &str,
     bindings: &[ModuleImportBinding],
+    other_module_idents: &[String],
 ) -> (String, Vec<String>) {
     let lower = importer_path.to_ascii_lowercase();
     if lower.ends_with(".astro") {
@@ -1120,7 +1407,10 @@ fn extract_importer_markup_and_styles(
         let no_script = SCRIPT_RE.replace_all(src, "");
         return extract_html_template_and_styles(&no_script);
     }
-    (synthesize_jsx_markup(src, bindings), Vec::new())
+    (
+        synthesize_jsx_markup(src, bindings, other_module_idents),
+        Vec::new(),
+    )
 }
 
 fn extract_html_template_and_styles(src: &str) -> (String, Vec<String>) {
@@ -1190,19 +1480,50 @@ fn collect_transitive_css_imports(
     }
 }
 
-/// Build the synthesized HTML document wrapping `markup`, `sibling_css`, and `target_css`,
-/// returning `(synthesized_html, target_css_span)`.
+/// Extract CSS stylesheet imports from an importer file in exact authored source order,
+/// returning resolved `(canonical_path, raw_path)` pairs.
+fn extract_ordered_css_imports(
+    imp_src: &str,
+    imp_dir: &str,
+    project_files: &[String],
+) -> Vec<(String, String)> {
+    static ORDERED_CSS_IMPORT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?:import(?:\s+[^'"]+\s+from)?\s*|require\s*\(\s*|href\s*=\s*)['"]([^'"]+\.css)['"]"#)
+            .unwrap()
+    });
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for cap in ORDERED_CSS_IMPORT_RE.captures_iter(imp_src) {
+        let spec = &cap[1];
+        let resolved = if let Some(r) = resolve_import(spec, imp_dir, project_files) {
+            r
+        } else if spec.starts_with('.') {
+            jsp::resolve(imp_dir, &[spec])
+        } else {
+            continue;
+        };
+        let canon = canonical_str(&resolved);
+        if seen.insert(canon.clone()) {
+            out.push((canon, resolved));
+        }
+    }
+    out
+}
+
+/// Build the synthesized HTML document wrapping `markup`, `before_css`, `target_css`, and
+/// `after_css` in exact authored cascade order, returning `(synthesized_html, target_css_span)`.
 fn build_synthesized_html(
     markup: &str,
-    sibling_css: &[String],
+    before_css: &[String],
     target_css: &str,
+    after_css: &[String],
 ) -> (String, (usize, usize)) {
     let mut html = String::with_capacity(markup.len() + target_css.len() + 256);
     let already_has_doc = markup.to_ascii_lowercase().contains("<html")
         && markup.to_ascii_lowercase().contains("<body");
     if already_has_doc {
         let mut head_styles = String::new();
-        for s in sibling_css {
+        for s in before_css {
             head_styles.push_str("<style>\n");
             head_styles.push_str(s);
             head_styles.push_str("\n</style>\n");
@@ -1212,6 +1533,11 @@ fn build_synthesized_html(
         head_styles.push_str(target_css);
         let target_end_in_head = head_styles.len();
         head_styles.push_str("\n</style>\n");
+        for s in after_css {
+            head_styles.push_str("<style>\n");
+            head_styles.push_str(s);
+            head_styles.push_str("\n</style>\n");
+        }
 
         let lower = markup.to_ascii_lowercase();
         if let Some(pos) = lower.find("</head>") {
@@ -1228,7 +1554,7 @@ fn build_synthesized_html(
     }
 
     html.push_str("<!doctype html><html><head>\n");
-    for s in sibling_css {
+    for s in before_css {
         html.push_str("<style>\n");
         html.push_str(s);
         html.push_str("\n</style>\n");
@@ -1237,7 +1563,13 @@ fn build_synthesized_html(
     let target_start = html.len();
     html.push_str(target_css);
     let target_end = html.len();
-    html.push_str("\n</style>\n</head><body>\n");
+    html.push_str("\n</style>\n");
+    for s in after_css {
+        html.push_str("<style>\n");
+        html.push_str(s);
+        html.push_str("\n</style>\n");
+    }
+    html.push_str("</head><body>\n");
     html.push_str(markup);
     html.push_str("\n</body></html>\n");
     (html, (target_start, target_end))
@@ -1351,37 +1683,94 @@ pub fn build_paired_standalone_css(
     }
 
     // Collect project files once per unique project root for cross-sheet & closed-world checks.
-    let mut root_files_cache: HashMap<String, (Vec<String>, bool)> = HashMap::new();
-    let mut get_root_files = |css_file: &str| -> (Vec<String>, bool) {
-        let root = nearest_app_root(css_file);
-        if let Some(cached) = root_files_cache.get(&root) {
-            return cached.clone();
-        }
-        let mut files = Vec::new();
-        let mut budget = MAX_PROJECT_FILES;
-        let mut truncated = false;
-        walk_project_files(&root, &mut files, &mut budget, &mut truncated);
-        root_files_cache.insert(root, (files.clone(), truncated));
-        (files, truncated)
-    };
-
+    struct RootCacheEntry {
+        files: Vec<String>,
+        truncated: bool,
+        /// Shared non-module `.css` sheets `(canonical_path, content)` for O(N) memory reuse.
+        non_module_css_sheets: Rc<Vec<(String, Rc<String>)>>,
+        has_multi_theme: bool,
+    }
+    let mut root_cache: HashMap<String, RootCacheEntry> = HashMap::new();
     // File contents cache to avoid re-reading project files across multiple target `.css` files.
-    let mut file_text_cache: HashMap<String, String> = HashMap::new();
-    let mut read_cached = |path: &str| -> Option<String> {
-        if let Some(s) = file_text_cache.get(path) {
-            return Some(s.clone());
-        }
-        let text = std::fs::read_to_string(path).ok()?;
-        file_text_cache.insert(path.to_string(), text.clone());
-        Some(text)
-    };
+    let mut file_text_cache: HashMap<String, Rc<String>> = HashMap::new();
 
     for css_file in target_css_files {
         let css_canon = canonical_str(css_file);
-        let Some(target_css_src) = read_cached(css_file) else {
-            continue;
+        let target_css_src = if let Some(s) = file_text_cache.get(css_file) {
+            Rc::clone(s)
+        } else {
+            let Ok(text) = std::fs::read_to_string(css_file) else {
+                continue;
+            };
+            let rc = Rc::new(text);
+            file_text_cache.insert(css_file.to_string(), Rc::clone(&rc));
+            rc
         };
         let is_css_module = is_css_module_path(css_file);
+
+        // Ensure project root cache is populated (once per project root, sharing all CSS via Rc).
+        let root_key = nearest_app_root(css_file);
+        if !root_cache.contains_key(&root_key) {
+            let mut files = Vec::new();
+            let mut budget = MAX_PROJECT_FILES;
+            let mut truncated = false;
+            walk_project_files(&root_key, &mut files, &mut budget, &mut truncated);
+            let mut sheets: Vec<(String, Rc<String>)> = Vec::new();
+            let mut has_multi_theme = false;
+            for pf in &files {
+                if pf.to_ascii_lowercase().ends_with(".css") {
+                    let text_rc = if let Some(s) = file_text_cache.get(pf) {
+                        Some(Rc::clone(s))
+                    } else if let Ok(t) = std::fs::read_to_string(pf) {
+                        let rc = Rc::new(t);
+                        file_text_cache.insert(pf.clone(), Rc::clone(&rc));
+                        Some(rc)
+                    } else {
+                        None
+                    };
+                    if let Some(s) = text_rc {
+                        if !has_multi_theme && css_has_multi_theme_markers(&s) {
+                            has_multi_theme = true;
+                        }
+                        // Never pool private `*.module.css` files into cross-sheet rules so
+                        // same-named private module classes cannot collide across modules.
+                        if !is_css_module_path(pf) {
+                            sheets.push((canonical_str(pf), s));
+                        }
+                    }
+                }
+            }
+            root_cache.insert(
+                root_key.clone(),
+                RootCacheEntry {
+                    files,
+                    truncated,
+                    non_module_css_sheets: Rc::new(sheets),
+                    has_multi_theme,
+                },
+            );
+        }
+        let (project_files, project_walk_truncated, project_css_sheets, root_multi_theme) = {
+            let entry = &root_cache[&root_key];
+            (
+                entry.files.clone(),
+                entry.truncated,
+                Rc::clone(&entry.non_module_css_sheets),
+                entry.has_multi_theme,
+            )
+        };
+        let project_has_multi_theme =
+            root_multi_theme || css_has_multi_theme_markers(&target_css_src);
+
+        let mut read_cached = |path: &str| -> Option<Rc<String>> {
+            if let Some(s) = file_text_cache.get(path) {
+                return Some(Rc::clone(s));
+            }
+            let text = std::fs::read_to_string(path).ok()?;
+            let rc = Rc::new(text);
+            file_text_cache.insert(path.to_string(), Rc::clone(&rc));
+            Some(rc)
+        };
 
         // Find all markup importers (direct, or via CSS `@import` chain of length <= 4).
         let mut importer_files: Vec<String> = Vec::new();
@@ -1407,7 +1796,6 @@ pub fn build_paired_standalone_css(
         // Always scan project files outside the scanned subset too so partial-dir or
         // single-file invocations still find sibling/cross-dir importers (e.g. a second
         // page importing the same `.module.css` with dynamic `styles[kind]`).
-        let (project_files, project_walk_truncated) = get_root_files(css_file);
         let mut seen_importer_canons: HashSet<String> =
             importer_files.iter().map(|p| canonical_str(p)).collect();
         for pf in &project_files {
@@ -1446,20 +1834,6 @@ pub fn build_paired_standalone_css(
 
         if importer_files.is_empty() {
             continue;
-        }
-
-        // Collect all other CSS files in the project root for cross-sheet checks & multi-theme detection.
-        let mut project_other_css: Vec<String> = Vec::new();
-        let mut project_has_multi_theme = css_has_multi_theme_markers(&target_css_src);
-        for pf in &project_files {
-            if pf.to_ascii_lowercase().ends_with(".css") && canonical_str(pf) != css_canon {
-                if let Some(s) = read_cached(pf) {
-                    if !project_has_multi_theme && css_has_multi_theme_markers(&s) {
-                        project_has_multi_theme = true;
-                    }
-                    project_other_css.push(s);
-                }
-            }
         }
 
         // For each importer, parse bindings / bailouts and synthesize its HTML doc.
@@ -1504,6 +1878,8 @@ pub fn build_paired_standalone_css(
             } else {
                 Vec::new()
             };
+            let other_module_idents =
+                parse_other_module_bindings(&imp_src, &imp_dir, &css_canon, &project_files);
 
             collect_importer_conditional_classes(
                 imp,
@@ -1513,55 +1889,103 @@ pub fn build_paired_standalone_css(
                 &mut uncond_classes,
                 &mut cotoggled_map,
             );
-            let (markup, inline_styles) = extract_importer_markup_and_styles(imp, &imp_src, &bindings);
+            let (markup, inline_styles) = extract_importer_markup_and_styles(
+                imp,
+                &imp_src,
+                &bindings,
+                &other_module_idents,
+            );
             if markup.trim().is_empty() {
                 continue;
             }
 
-            // Collect sibling CSS imported by this importer + transitive `@import`s + inline `<style>`.
-            let mut sibling_css: Vec<String> = inline_styles;
-            let imp_canon = canonical_str(imp);
-            if let Some(imp_targets) = forward_imports.get(&imp_canon) {
-                for t in imp_targets {
-                    if t.to_ascii_lowercase().ends_with(".css") && canonical_str(t) != css_canon {
-                        if let Some(s) = read_cached(t) {
-                            sibling_css.push(s);
+            // Collect non-module sibling CSS in EXACT authored import order so later
+            // overrides stay after the target stylesheet in the synthesized cascade.
+            let mut before_target_css: Vec<String> = Vec::new();
+            let mut after_target_css: Vec<String> = Vec::new();
+            let mut seen_sibling_canons: HashSet<String> = HashSet::new();
+
+            // 1. Shallow project token sheets come first (lowest cascade precedence).
+            for pf in &project_files {
+                let base = jsp::basename(pf).to_ascii_lowercase();
+                if (base.contains("token") || base.contains("variable") || base == "theme.css")
+                    && base.ends_with(".css")
+                    && !is_css_module_path(pf)
+                {
+                    let pf_canon = canonical_str(pf);
+                    if pf_canon != css_canon && seen_sibling_canons.insert(pf_canon) {
+                        if let Some(s) = read_cached(pf) {
+                            before_target_css.push((*s).clone());
                         }
                     }
                 }
             }
+
+            // 2. Transitive CSS `@import`s inside the target stylesheet come before its rules.
             let mut visited_css = HashSet::new();
             collect_transitive_css_imports(
                 css_file,
                 &project_files,
                 &mut visited_css,
-                &mut sibling_css,
+                &mut before_target_css,
                 0,
             );
-            // Include shallow token sheets (`tokens.css` / `variables.css` / `theme.css`) so
-            // `var(--...)` custom properties cascade cleanly inside synthesized docs.
-            for pf in &project_files {
-                let base = jsp::basename(pf).to_ascii_lowercase();
-                if (base.contains("token") || base.contains("variable") || base == "theme.css")
-                    && base.ends_with(".css")
-                    && canonical_str(pf) != css_canon
-                {
-                    if let Some(s) = read_cached(pf) {
-                        if !sibling_css.contains(&s) {
-                            sibling_css.push(s);
+
+            // 3. Direct non-module CSS imports in the importer, preserving before vs after target.
+            let ordered_imports = extract_ordered_css_imports(&imp_src, &imp_dir, &project_files);
+            let mut seen_target_import = false;
+            for (t_canon, t_path) in &ordered_imports {
+                if t_canon == &css_canon {
+                    seen_target_import = true;
+                    continue;
+                }
+                if is_css_module_path(t_path) {
+                    // Never inject another CSS Module's private classes into the synthesized doc.
+                    continue;
+                }
+                if seen_sibling_canons.insert(t_canon.clone()) {
+                    if let Some(s) = read_cached(t_path) {
+                        if seen_target_import {
+                            after_target_css.push((*s).clone());
+                        } else {
+                            before_target_css.push((*s).clone());
                         }
                     }
                 }
             }
 
-            let (synthesized_html, target_css_span) =
-                build_synthesized_html(&markup, &sibling_css, &target_css_src);
+            // Fallback: include any non-module CSS forward imports from `graph` not matched above.
+            let imp_canon = canonical_str(imp);
+            if let Some(imp_targets) = forward_imports.get(&imp_canon) {
+                for t in imp_targets {
+                    if t.to_ascii_lowercase().ends_with(".css") && !is_css_module_path(t) {
+                        let t_canon = canonical_str(t);
+                        if t_canon != css_canon && seen_sibling_canons.insert(t_canon) {
+                            if let Some(s) = read_cached(t) {
+                                before_target_css.push((*s).clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Component inline `<style>` blocks (Astro/Vue/Svelte) appear after imports.
+            after_target_css.extend(inline_styles);
+
+            let (synthesized_html, target_css_span) = build_synthesized_html(
+                &markup,
+                &before_target_css,
+                &target_css_src,
+                &after_target_css,
+            );
+            let mut all_siblings = before_target_css;
+            all_siblings.extend(after_target_css);
             parsed_importer_canons.insert(imp_canon);
             docs.push(PairedCssDoc {
                 importer_path: imp.clone(),
                 synthesized_html,
                 target_css_span,
-                sibling_css_sources: sibling_css,
+                sibling_css_sources: all_siblings,
             });
         }
 
@@ -1632,11 +2056,12 @@ pub fn build_paired_standalone_css(
             css_canon.clone(),
             PairedStandaloneCss {
                 css_path: css_file.clone(),
+                css_canon,
                 is_css_module,
                 module_closed_world,
                 module_bailout_reason,
                 docs,
-                project_other_css,
+                project_css_sheets,
                 project_has_multi_theme,
                 closed_world_tokens,
                 open_world_tokens,
@@ -1672,8 +2097,341 @@ pub fn build_paired_standalone_css_for_paths(
         .collect()
 }
 
-/// Map a paired-HTML finding's rule ID + snippet back to an approximate 1-indexed line
-/// number in the standalone `.css` source file.
+/// Parsed lightweight CSS rule block with exact 1-based declaration line numbers.
+struct CssRuleLineBlock {
+    selector: String,
+    decls: Vec<(String, String, usize)>, // (prop_lower, value_trimmed, line_1based)
+}
+
+fn parse_css_rule_line_blocks(css_src: &str) -> Vec<CssRuleLineBlock> {
+    let bytes = css_src.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut seg_start = 0usize;
+    let mut brace_kinds: Vec<bool> = Vec::new(); // true = nested at-rule, false = decl block
+    let mut active_rule: Option<CssRuleLineBlock> = None;
+    let mut quote: Option<u8> = None;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < len {
+                if bytes[i + 1] == b'\n' {
+                    line += 1;
+                }
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < len && b == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'{' => {
+                let header = css_src[seg_start..i].trim();
+                let header_lower = header.to_ascii_lowercase();
+                let is_nested_at = header.starts_with('@')
+                    && !header_lower.starts_with("@font-face")
+                    && !header_lower.starts_with("@page")
+                    && !header_lower.starts_with("@keyframes")
+                    && !header_lower.starts_with("@-webkit-keyframes");
+                if is_nested_at {
+                    brace_kinds.push(true);
+                } else {
+                    brace_kinds.push(false);
+                    if active_rule.is_none() && !header.starts_with('@') && !header.is_empty() {
+                        active_rule = Some(CssRuleLineBlock {
+                            selector: header.to_string(),
+                            decls: Vec::new(),
+                        });
+                    }
+                }
+                seg_start = i + 1;
+            }
+            b';' if active_rule.is_some() => {
+                let raw = css_src[seg_start..i].trim();
+                if let Some((prop, val)) = raw.split_once(':') {
+                    let decl_offset = seg_start
+                        + css_src[seg_start..i]
+                            .bytes()
+                            .take_while(|c| c.is_ascii_whitespace())
+                            .count();
+                    let decl_line = 1 + css_src[..decl_offset]
+                        .bytes()
+                        .filter(|&c| c == b'\n')
+                        .count();
+                    if let Some(rule) = active_rule.as_mut() {
+                        rule.decls.push((
+                            prop.trim().to_ascii_lowercase(),
+                            val.trim().to_string(),
+                            decl_line,
+                        ));
+                    }
+                }
+                seg_start = i + 1;
+            }
+            b'}' => {
+                if let Some(mut rule) = active_rule.take() {
+                    let tail = css_src[seg_start..i].trim();
+                    if let Some((prop, val)) = tail.split_once(':') {
+                        let decl_offset = seg_start
+                            + css_src[seg_start..i]
+                                .bytes()
+                                .take_while(|c| c.is_ascii_whitespace())
+                                .count();
+                        let decl_line = 1 + css_src[..decl_offset]
+                            .bytes()
+                            .filter(|&c| c == b'\n')
+                            .count();
+                        rule.decls.push((
+                            prop.trim().to_ascii_lowercase(),
+                            val.trim().to_string(),
+                            decl_line,
+                        ));
+                    }
+                    out.push(rule);
+                }
+                brace_kinds.pop();
+                seg_start = i + 1;
+            }
+            b';' => {
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let _ = line;
+    out
+}
+
+/// Extract `(tag_lower, classes, optional_id)` for all HTML start tags on 1-based `html_line`.
+fn extract_element_identities_at_line(
+    html_src: &str,
+    html_line: f64,
+) -> Vec<(String, HashSet<String>, Option<String>)> {
+    let target_line = html_line as usize;
+    if target_line == 0 {
+        return Vec::new();
+    }
+    let Some(line_text) = html_src.lines().nth(target_line.saturating_sub(1)) else {
+        return Vec::new();
+    };
+    static TAG_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"<([A-Za-z][A-Za-z0-9_-]*)([^>]*)>").unwrap());
+    static CLASS_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"\bclass\s*=\s*["']([^"']+)["']"#).unwrap());
+    static ID_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"\bid\s*=\s*["']([^"']+)["']"#).unwrap());
+    let mut out = Vec::new();
+    for cap in TAG_RE.captures_iter(line_text) {
+        let tag = cap[1].to_ascii_lowercase();
+        let attrs = &cap[2];
+        let classes: HashSet<String> = CLASS_RE
+            .captures(attrs)
+            .map(|c| c[1].split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        let id = ID_RE.captures(attrs).map(|c| c[1].to_string());
+        out.push((tag, classes, id));
+    }
+    out
+}
+
+fn selector_matches_element_identity(
+    selector: &str,
+    tag: &str,
+    classes: &HashSet<String>,
+    id: Option<&str>,
+) -> bool {
+    for part in selector.split(',') {
+        let trimmed = part.trim();
+        let last_compound = trimmed
+            .rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
+            .find(|s| !s.is_empty())
+            .unwrap_or(trimmed);
+        let anchors = extract_single_selector_anchors(last_compound);
+        if !anchors.is_empty() {
+            if anchors
+                .iter()
+                .all(|a| classes.contains(a) || id.is_some_and(|i| i == a))
+            {
+                return true;
+            }
+        } else {
+            let lead_tag: String = last_compound
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if !lead_tag.is_empty() && lead_tag.eq_ignore_ascii_case(tag) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hex_color_matches_css_value(hex: &str, val_lower: &str) -> bool {
+    let h = hex.trim().trim_start_matches('#').to_ascii_lowercase();
+    if val_lower.contains(&format!("#{h}")) {
+        return true;
+    }
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            let compact = format!("{r},{g},{b}");
+            let spaced = format!("{r}, {g}, {b}");
+            let space_sep = format!("{r} {g} {b}");
+            let no_spaces: String = val_lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            if no_spaces.contains(&compact)
+                || val_lower.contains(&spaced)
+                || val_lower.contains(&space_sep)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn decl_matches_rule_and_snippet(
+    rule_id: &str,
+    prop_lower: &str,
+    val_raw: &str,
+    snippet: &str,
+) -> (bool, bool) {
+    // Returns `(prop_matches, value_strongly_matches)`
+    let val_lower = val_raw.to_ascii_lowercase();
+    match rule_id {
+        "gradient-text" => {
+            let prop_ok = matches!(prop_lower, "background-clip" | "-webkit-background-clip");
+            (prop_ok, prop_ok && val_lower.contains("text"))
+        }
+        "dark-glow" => {
+            let prop_ok = matches!(prop_lower, "box-shadow" | "text-shadow");
+            if !prop_ok || val_lower == "none" {
+                return (false, false);
+            }
+            static HEX_RE: Lazy<Regex> =
+                Lazy::new(|| Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap());
+            let hex_match = HEX_RE
+                .find_iter(snippet)
+                .any(|m| hex_color_matches_css_value(m.as_str(), &val_lower));
+            if hex_match {
+                return (true, true);
+            }
+            // Reject obviously neutral black/white elevation shadows (`rgba(0,0,0,...)`).
+            let no_ws: String = val_lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let is_pure_neutral = no_ws.contains("rgba(0,0,0,")
+                || no_ws.contains("rgb(0,0,0)")
+                || no_ws.contains("rgba(255,255,255,");
+            (true, !is_pure_neutral)
+        }
+        "extreme-negative-tracking" => {
+            let prop_ok = prop_lower == "letter-spacing";
+            (prop_ok, prop_ok && val_lower.trim_start().starts_with('-'))
+        }
+        "codex-grid-background" => {
+            let prop_ok = matches!(
+                prop_lower,
+                "background" | "background-image" | "background-size"
+            );
+            let strong = prop_ok
+                && (val_lower.contains("linear-gradient")
+                    || prop_lower == "background-size");
+            (prop_ok, strong)
+        }
+        "radial-halo" | "radial-spotlight-glow" => {
+            let prop_ok = matches!(prop_lower, "background" | "background-image");
+            (prop_ok, prop_ok && val_lower.contains("radial-gradient"))
+        }
+        _ => (false, false),
+    }
+}
+
+/// Map a paired-HTML finding back to the exact 1-based declaration line in `css_src`
+/// by matching the flagged HTML element's identity (from `html_src` at `html_line`)
+/// and the finding's rule + snippet color/value against parsed CSS rule declarations.
+pub fn find_finding_line_in_css(
+    css_src: &str,
+    rule_id: &str,
+    snippet: &str,
+    html_src: &str,
+    html_line: f64,
+) -> f64 {
+    let blocks = parse_css_rule_line_blocks(css_src);
+    let elems = extract_element_identities_at_line(html_src, html_line);
+
+    // Tier 1: selector matches a flagged element on `html_line` AND declaration value strongly matches.
+    if !elems.is_empty() {
+        for b in &blocks {
+            let matches_any = elems.iter().any(|(tag, classes, id)| {
+                selector_matches_element_identity(&b.selector, tag, classes, id.as_deref())
+            });
+            if !matches_any {
+                continue;
+            }
+            for (prop, val, line) in &b.decls {
+                let (_, strong) = decl_matches_rule_and_snippet(rule_id, prop, val, snippet);
+                if strong {
+                    return *line as f64;
+                }
+            }
+        }
+        // Tier 2: selector matches a flagged element on `html_line` AND property matches.
+        for b in &blocks {
+            let matches_any = elems.iter().any(|(tag, classes, id)| {
+                selector_matches_element_identity(&b.selector, tag, classes, id.as_deref())
+            });
+            if !matches_any {
+                continue;
+            }
+            for (prop, val, line) in &b.decls {
+                let (prop_ok, _) = decl_matches_rule_and_snippet(rule_id, prop, val, snippet);
+                if prop_ok {
+                    return *line as f64;
+                }
+            }
+        }
+    }
+
+    // Tier 3: any rule whose declaration value strongly matches (e.g. hex color or negative tracking).
+    for b in &blocks {
+        for (prop, val, line) in &b.decls {
+            let (_, strong) = decl_matches_rule_and_snippet(rule_id, prop, val, snippet);
+            if strong {
+                return *line as f64;
+            }
+        }
+    }
+
+    find_rule_line_in_css(css_src, rule_id)
+}
+
+/// Fallback line lookup when no element identity or strong declaration value matched.
 pub fn find_rule_line_in_css(css_src: &str, rule_id: &str) -> f64 {
     let needle_pats: &[&str] = match rule_id {
         "gradient-text" => &["background-clip", "-webkit-background-clip"],
@@ -1811,9 +2569,120 @@ mod tests {
         let html = synthesize_jsx_markup(
             "export function App() { return <ThemeCard><h1 className={styles.title}>Hi</h1></ThemeCard>; }",
             &[ModuleImportBinding::Namespace("styles".to_string())],
+            &[],
         );
         assert!(html.contains("data-impeccable-unknown-bg=\"1\""), "html={html}");
         assert!(html.contains("<h1 class=\"title\">Hi</h1>"), "html={html}");
+    }
+
+    #[test]
+    fn exported_css_module_class_escapes_closed_world() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let css_path = dir.join("Hero.module.css");
+        let jsx_path = dir.join("Hero.tsx");
+        std::fs::write(&css_path, ".title { color: transparent; }\n").unwrap();
+        std::fs::write(
+            &jsx_path,
+            "import styles from './Hero.module.css';\nexport const headingClass = styles.title;\nexport function Hero() { return <h1 className={styles.title}>Hi</h1>; }\n",
+        )
+        .unwrap();
+        let scanned = vec![
+            css_path.to_string_lossy().into_owned(),
+            jsx_path.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&scanned);
+        let paired = build_paired_standalone_css(&[scanned[0].clone()], &graph);
+        let info = paired.values().next().expect("paired");
+        assert!(
+            !info.module_closed_world,
+            "exported styles.title must bail out of closed-world"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sibling_css_modules_do_not_collide_and_authored_order_preserved() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-order-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Sibling CSS Modules must not inject private classes into each other.
+        let a_css = dir.join("A.module.css");
+        let b_css = dir.join("B.module.css");
+        let comp_tsx = dir.join("Comp.tsx");
+        std::fs::write(&a_css, ".surface { padding: 1rem; }\n.title { color: #fff; }\n").unwrap();
+        std::fs::write(&b_css, ".surface { background: #ffffff; }\n").unwrap();
+        std::fs::write(
+            &comp_tsx,
+            "import a from './A.module.css';\nimport b from './B.module.css';\nexport function Comp() { return <div className={a.surface}><span className={b.surface} /><h1 className={a.title}>Hi</h1></div>; }\n",
+        )
+        .unwrap();
+        let scanned = vec![
+            a_css.to_string_lossy().into_owned(),
+            b_css.to_string_lossy().into_owned(),
+            comp_tsx.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&scanned);
+        let paired = build_paired_standalone_css(&[scanned[0].clone()], &graph);
+        let info = paired.values().next().expect("paired");
+        assert!(
+            !info.docs[0].synthesized_html.contains("background: #ffffff"),
+            "sibling B.module.css must not leak into A.module.css synthesized HTML: {}",
+            info.docs[0].synthesized_html
+        );
+        assert!(
+            info.docs[0].synthesized_html.contains("data-impeccable-unknown-bg=\"1\""),
+            "element using sibling module binding b.surface should be marked unknown-bg"
+        );
+
+        // 2. Authored import order: page.css imported BEFORE overrides.css must stay before it.
+        let page_css = dir.join("page.css");
+        let overrides_css = dir.join("overrides.css");
+        let page_tsx = dir.join("Page.tsx");
+        std::fs::write(&page_css, ".surface { background: #ffffff; }\n").unwrap();
+        std::fs::write(&overrides_css, ".surface { background: #111111; }\n").unwrap();
+        std::fs::write(
+            &page_tsx,
+            "import './page.css';\nimport './overrides.css';\nexport function Page() { return <section className=\"surface\"><h1>Hi</h1></section>; }\n",
+        )
+        .unwrap();
+        let scanned2 = vec![
+            page_css.to_string_lossy().into_owned(),
+            overrides_css.to_string_lossy().into_owned(),
+            page_tsx.to_string_lossy().into_owned(),
+        ];
+        let graph2 = crate::file_system::build_import_graph(&scanned2);
+        let paired2 = build_paired_standalone_css(&[scanned2[0].clone()], &graph2);
+        let info2 = paired2.values().next().expect("paired page.css");
+        let html = &info2.docs[0].synthesized_html;
+        let pos_page = html.find("#ffffff").expect("page.css present");
+        let pos_over = html.find("#111111").expect("overrides.css present");
+        assert!(
+            pos_page < pos_over,
+            "page.css must remain BEFORE overrides.css in synthesized HTML: {html}"
+        );
+
+        // 3. Accurate declaration line mapping skips harmless early box-shadow.
+        let multi_css = ".toolbar {\n  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);\n}\n.card {\n  background: #1e1e2e;\n  box-shadow: 0 0 30px rgba(99, 102, 241, 0.3);\n}\n";
+        let synth = "<!doctype html><html><head></head><body>\n<header class=\"toolbar\">Nav</header>\n<article class=\"card\">Stat</article>\n</body></html>\n";
+        let line = find_finding_line_in_css(
+            multi_css,
+            "dark-glow",
+            "Zero-offset box-shadow glow (#6366f1)",
+            synth,
+            3.0,
+        );
+        assert_eq!(line, 6.0, "must point to .card's glow on line 6, not .toolbar's line 2");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
