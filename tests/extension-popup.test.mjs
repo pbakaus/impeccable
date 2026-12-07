@@ -1452,6 +1452,34 @@ test('the store build’s side panel shows no sign-in and no Pro while productio
   assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);
 });
 
+// The Options page (right-click the toolbar icon) is in the store build too: it offers no sign-in until the server does.
+async function optionsPage(sources, status) {
+  const els = {};
+  const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
+  const context = {
+    document: { getElementById: el, body: { dataset: {} }, createElement: () => el(Math.random().toString()) },
+    chrome: {
+      runtime: { lastError: null, sendMessage: (msg, done) => done(msg.account === 'status' ? status : null) },
+      storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
+    },
+    URL,
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  for (const source of sources) vm.runInContext(source, context);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return el;
+}
+
+test('the store build’s Options page shows no account while production offers no sign-in, and Sign in with Pro once it does', async () => {
+  const store = stagedStore();
+  const sources = ['popup/words.js', 'popup/settings.js'].map((file) => readFileSync(path.join(store, file), 'utf8'));
+  const off = await optionsPage(sources, { ok: true, available: false });
+  assert.deepEqual([off('account-label').hidden, off('btn-account').hidden], [true, true]);
+  const on = await optionsPage(sources, { ok: true, available: true });
+  assert.deepEqual([on('account-label').hidden, on('btn-account').hidden, on('btn-account').textContent], [false, false, 'Sign in with Pro']);
+});
+
 // The store build's Pro invite promises only what it carries: the agent's line to the CLI is off there (REN-2053).
 test('the store build’s Pro invite names Live and personas, not the agent in this browser', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true }, root: stagedStore() });
