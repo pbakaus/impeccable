@@ -603,7 +603,7 @@ function focusBox() {
   });
   const box = el('div', { class: 'fc' },
     el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('heading')), one('p', 'fc-line', { ...each('line'), off: words.off })),
-    el('div', { class: 'fc-tiles' }, tiles), off);
+    el('div', { class: 'fc-tiles' }, tiles), el('div', { class: 'fc-next' }, one('b', '', each('ask')), one('p', '', each('next'))), off);
   const draw = () => {
     const held = focus ? focus.view : 'squint';
     const seen = peek ?? held;

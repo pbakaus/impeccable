@@ -546,8 +546,8 @@ b { font-weight: 500; }
 .out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
 .out-body .views[data-state="drawn"] .views-hd { display: none; }
 
-/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, and the two looks as tiles, the
-   one on the page in gold with an ink edge. */
+/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, the two looks as tiles, the one
+   on the page in gold with an ink edge, and what to do next. */
 .fc { display: flex; flex-direction: column; align-items: center; }
 .fc > div { width: 100%; }
 .fc-one { display: grid; }
@@ -567,6 +567,8 @@ b { font-weight: 500; }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c2 { transform: translate(-72px, 40px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
+.fc-next { margin-top: 24px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; }
+.fc-next b { margin-bottom: 3px; font-weight: 600; color: var(--ink); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
 @media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-line { font-size: 14.5px; } }
