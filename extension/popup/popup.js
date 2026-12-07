@@ -142,6 +142,8 @@ function updateFindings(findings) {
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
+  // Findings about the whole page alone: nothing is outlined, so there is nothing to hide.
+  btnToggle.hidden = count > 0 && findings.every((item) => item.isPageLevel === true);
   ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
   show();
 }

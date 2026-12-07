@@ -11,6 +11,8 @@
  *      pixels — and this script answers from the live page;
  *   3. draw the findings it returns (overlay.js) and report them to the
  *      service worker exactly as before (`findings`, `overlays-toggled`).
+ *      Findings about the whole page draw nothing here: they are in the
+ *      findings list alone (shared/findings-list.js).
  *
  * The align instrument (`align`) is the same trip without asks: a capture
  * plus its geometry facts (snapshot.js `instrumentFacts`) to the offscreen
@@ -250,7 +252,6 @@
         collapsedEls = (r.collapsed || []).map(elementOf).filter(Boolean);
         setGroups(r.groups);
         drawGroups(r.groups);
-        if (r.pageLevel && r.pageLevel.length) ui.showPageBanner(r.pageLevel);
         injected = true;
         postFindings(r.serialized);
         setTimeout(() => ui.setFirstScanDone(), 1000);

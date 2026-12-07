@@ -68,7 +68,9 @@
 .scan #btn-toggle { grid-area: toggle; margin: 6px 0 0 -10px; justify-self: start; }
 .scan:is([data-state="found"], [data-state="clean"]) .scan-go { margin: 6px -10px 0 0; justify-self: end; }
 .scan #btn-settings { grid-area: set; margin-top: 6px; }
-.scan[data-state="clean"] #btn-settings { justify-self: start; margin-left: -10px; }
+/* Nothing outlined on the page (findings about the whole page alone): no Hide outlines, and Settings takes its place. */
+.scan .scan-acts > #btn-toggle[hidden] { display: none; }
+.scan[data-state="clean"] #btn-settings, .scan #btn-toggle[hidden] ~ #btn-settings { justify-self: start; margin-left: -10px; }
 .scan #btn-copy-all { grid-area: copy; width: 100%; height: 44px; margin-top: 16px; }
 
 /* Found: the count, small, as one line. */
@@ -93,6 +95,13 @@
 button.fl-el:hover, button.fl-el:focus-visible { background: var(--gold-wash); }
 .fl-sel { font-family: var(--mono); font-size: 12px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
 .fl-detail { font-size: 12px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+/* A finding about the whole page; a skipped heading's levels as chips, the level to use at the right. */
+.fl-page { display: flex; gap: 16px; padding: 7px 10px; font-size: 13px; line-height: 20px; color: var(--ink); overflow-wrap: anywhere; }
+.fl-els li + li > .fl-page { border-top: 1px solid var(--rule); }
+.fl-say { flex: 1; min-width: 0; }
+.fl-level { padding: 2px 5px; margin-right: 2px; border-radius: 4px; background: var(--gray); font-family: var(--mono); font-size: 11px; line-height: 1; color: var(--muted); white-space: nowrap; }
+.fl-to { margin: 0 4px; color: var(--mute-deep); }
+.fl-use { flex: none; color: var(--muted); white-space: nowrap; }
 
 /* Turn this rule off: the last line of an opened rule, quiet, at the elements' edge. */
 .fl-mute { margin-top: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
