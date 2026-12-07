@@ -314,14 +314,16 @@
   /** What the person's coding agent needs to make the kept version real in the source. */
   function instruction(v) {
     const { selector, label } = S.pick;
-    const { html, css, edits } = v.raw;
+    // What may run or load leaves here as it left the preview (REN-2931); the real links, forms and images stay. A patch
+    // variant leaves as the html its edits made, as it was shown.
+    const { html, css } = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
     return [
       `Page: ${location.pathname}`,
       `Element: ${selector} (${label})`,
       ...(S.action ? [`Action: ${S.action}`] : []),
       ...(S.ask ? [`Ask: ${S.ask}`] : []),
       '',
-      ...(edits ? ['Edits:', JSON.stringify(edits, null, 2)] : ['HTML:', html]),
+      'HTML:', html,
       ...(css ? ['', 'CSS:', css] : []),
       '',
       'Apply this design to the source of this element.',
@@ -733,8 +735,9 @@
       if (!at || S.mode !== 'ready') return { outcome: 'stale' };
       S.cur = at; showCurrent();
       const v = S.versions[at - 1];
-      const out = O().element(v.html, v.css, { secret: inSecret(), hidden: secretNames() });
-      S.line = 'Sent to your designer';
+      const kept = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
+      const out = O().element(kept.html, kept.css ?? '', { secret: inSecret(), hidden: secretNames() });
+      S.line = 'Sent to your agent';
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
@@ -743,7 +746,7 @@
       if (!at || !LP.drawId || cmd.drawId !== LP.drawId) return { outcome: 'stale' };
       S.cur = at; showCurrent();
       // The worker sends it to the designer; the version stays on the page until the designer says it applied it.
-      S.line = 'Sent to your designer';
+      S.line = 'Sent to your agent';
       draw();
       return { outcome: 'done', drawId: LP.drawId };
     }
@@ -767,7 +770,7 @@
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
     else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
-    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your designer didn’t take it' : 'Sent to your designer'; draw(); reply({}); }
+    else if (m.keepAck) { S.line = m.keepAck.outcome === 'applied' ? 'Applied' : m.keepAck.outcome === 'refused' ? 'Your agent didn’t take it' : 'Sent to your agent'; draw(); reply({}); }
     else reply({});
     return false;
   });

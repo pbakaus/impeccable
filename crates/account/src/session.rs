@@ -390,7 +390,10 @@ pub fn entitlement(session: &mut Session) -> Result<Entitlement, SessionError> {
         .and_then(|p| p.as_str())
         .filter(|p| crate::plans::known(p))
         .map(str::to_string);
-    Ok(Entitlement { pro, reason, plan })
+    let entitlement = Entitlement { pro, reason, plan };
+    // The plan `context` may name at boot; a hint only (see plan_hint).
+    crate::plan_hint::keep(session.account(), session.state.login, &entitlement);
+    Ok(entitlement)
 }
 
 pub(crate) fn read_within<T: Send + 'static>(

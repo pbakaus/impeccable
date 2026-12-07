@@ -87,10 +87,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     };
     // cli/bin/cli.js dispatch: help / version / detect / ignores / skills verbs
     let Some(verb) = args.first().map(String::as_str) else {
-        io.out(impeccable_detect::ROOT_USAGE);
+        io.out(&root_usage(io));
         return 0;
     };
     let rest = &args[1..];
+    // Only this router names the plan for `context`: a value from outside never reaches it.
+    io.env.remove(impeccable_account::plan_hint::ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -131,11 +133,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         crate::setup_report::schedule_taste(io, focus);
         if verb == "context" {
             crate::switch_sync::schedule(io);
+            if impeccable_account::plan_hint::claim_refresh(io) {
+                crate::setup_report::spawn_refresh(io, "plan-refresh");
+            }
         }
     }
     match verb {
         "--help" | "-h" => {
-            io.out(impeccable_detect::ROOT_USAGE);
+            io.out(&root_usage(io));
             0
         }
         "--version" | "-v" => {
@@ -208,7 +213,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
-        "logout" => impeccable_account::run_logout(rest, io),
+        "logout" => {
+            let code = impeccable_account::run_logout(rest, io);
+            // How we build needs a sign-in: Codex's session hook goes with it (REN-3028).
+            if code == 0 && rest.is_empty() {
+                crate::codex_session::remove(io);
+            }
+            code
+        }
         "uploads" => impeccable_account::uploads::run(rest, io),
         "whoami" => impeccable_account::run_whoami(rest, io),
         "status" => {
@@ -229,6 +241,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         // Background Pro renewal (pro dispatch spawns it). Not in --help.
         "pro-refresh" => impeccable_account::pro::run_refresh(rest, io),
         "sign-in-offer-refresh" => impeccable_account::run_sign_in_offer_refresh(rest, io),
+        "plan-refresh" => impeccable_account::plan_hint::run_refresh(rest, io),
         "skills" => {
             let code = impeccable_skills::run(rest, io);
             // The launcher finds the newest engine itself, so only install registers it, never update.
@@ -238,7 +251,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             code
         }
         "loop" => crate::loop_install::run(rest, io),
+        "designer" => crate::designer::run(rest, io),
         "switches" => crate::agent_block::run(rest, io),
+        // Hidden: the harness catalog Pristine mirrors (REN-3043).
+        "harnesses" => crate::harness_catalog::run(rest, io),
+        "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
         // The one MCP server an agent runs, over stdio (REN-2053). Never schedules a report: it serves for the agent's whole session.
@@ -259,15 +276,14 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         }
         "help" | "link" | "update" | "check" => impeccable_skills::run(args, io),
         // skill scripts
+        // No ACCOUNT line: Free needs no account, so the skill never sends anyone to sign in (REN-3034).
+        // A `PLAN:` line for a signed-in Pro or Team person, only while sign-in is offered. From
+        // files alone; a hint for skill text, and the service still decides every Pro call.
         "context" => {
-            let code = impeccable_hook::run_context(rest, io);
-            // init's sign-in line reads this, so a signed-out first run costs the agent no
-            // extra call. The stored state only: a context run never meets a Keychain prompt.
-            // Printed only while the service offers sign-in, so nothing invites it before launch.
-            if code == 0 && !rest.iter().any(|a| a == "-h" || a == "--help") && impeccable_account::sign_in_offered_at_boot(io) {
-                io.out(if impeccable_account::sign_in_recorded(io) { "ACCOUNT: signed in\n" } else { "ACCOUNT: not signed in\n" });
+            if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
+                io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
             }
-            code
+            impeccable_hook::run_context(rest, io)
         }
         "pin" => impeccable_context::run_pin(rest, io),
         "detect-csp" => impeccable_context::run_detect_csp(rest, io),
@@ -363,7 +379,9 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
                 }
             }
         }
-        "hook" => impeccable_hook::run_hook_with_pack(rest, io, engines.html, pack.rule_pack),
+        "hook" => impeccable_hook::run_hook_with_session_lines(io, engines.html, pack.rule_pack, &mut |io, harness| {
+            crate::agent_lines::for_session(io, harness);
+        }),
         "hook-before-edit" => {
             impeccable_hook::run_hook_before_edit_with_pack(rest, io, engines.html, pack.rule_pack)
         }
@@ -727,9 +745,13 @@ const KNOWN_VERBS: &[&str] = &[
     "taste-refresh",
     "pro-refresh",
     "sign-in-offer-refresh",
+    "plan-refresh",
     "agents",
     "loop",
+    "designer",
     "switches",
+    "harnesses",
+    "agent-lines",
     "switches-refresh",
     "walkthrough",
     "mcp",
@@ -966,4 +988,27 @@ mod receipt_tests {
         assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// The commands `--help` lists only once sign-in is open: each is Pro (or Pro and Team), and says so
+/// there. `login` is one of them: there is no free account (REN-3034).
+/// Before launch nothing may reveal Pro, and an unlabelled Pro row would read as Free, so they
+/// stay out of the list (the verbs still run when typed).
+const PRO_ROWS: &[&str] = &["login", "taste", "walkthrough", "loop", "world", "health", "foundations", "journeys"];
+
+/// `impeccable --help`: the whole list once sign-in is open (the boot cache only, no network;
+/// missing or stale is closed), else without the Pro rows.
+fn root_usage(io: &Io) -> String {
+    help_for(impeccable_account::sign_in_offered_cached(io))
+}
+
+fn help_for(open: bool) -> String {
+    if open {
+        return impeccable_detect::ROOT_USAGE.to_string();
+    }
+    impeccable_detect::ROOT_USAGE
+        .lines()
+        .filter(|l| !PRO_ROWS.iter().any(|v| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) == Some(*v)))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }

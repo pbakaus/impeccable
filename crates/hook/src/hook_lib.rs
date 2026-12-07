@@ -2151,6 +2151,18 @@ pub fn detector_detect_html(
         .map_err(|e| e.message)
 }
 
+pub fn detector_detect_html_source(
+    rt: &Runtime,
+    content: &str,
+    file_path: &str,
+    scan: &HookScanOptions,
+) -> Result<Vec<Finding>, String> {
+    let mut sink = std::io::sink();
+    rt.html
+        .detect_html_source(content, file_path, &scan.to_scan_options(), &mut sink)
+        .map_err(|e| e.message)
+}
+
 pub fn design_stale_note(rt: &Runtime) -> String {
     format!(
         "{ENVELOPE_PREFIX} DESIGN.md is newer than .impeccable/design.json. Run {} document to refresh the design-system sidecar.",

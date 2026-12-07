@@ -68,7 +68,7 @@ describe('token budget', () => {
       assert.ok(bytes(targeted.stdout) <= BUDGET.cli['context-target'], `context --target printed ${bytes(targeted.stdout)} bytes, over its ${BUDGET.cli['context-target']}-byte cap:\n${targeted.stdout}`);
       const event = JSON.stringify({ session_id: 's', cwd: project, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: path.join(project, 'src', 'index.html') } });
       const hook = run(['hook'], event);
-      assert.ok(bytes(hook.stdout) > 0, 'the hook printed nothing for a clean edit');
+      assert.equal(hook.status, 0, hook.stderr);
       assert.ok(bytes(hook.stdout) <= BUDGET.cli['hook-clean'], `a clean hook pass printed ${bytes(hook.stdout)} bytes, over its ${BUDGET.cli['hook-clean']}-byte cap:\n${hook.stdout}`);
     } finally {
       fs.rmSync(project, { recursive: true, force: true });

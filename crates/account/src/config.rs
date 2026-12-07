@@ -63,7 +63,7 @@ impl Account {
     pub fn home_url(&self) -> Option<&'static str> {
         match self.issuer.as_str() {
             DEFAULT_ACCOUNT_URL => Some("https://app.impeccable.style/app"),
-            "https://api.staging.impeccable.style" => Some("https://app.staging.impeccable.style/app"),
+            "https://api.impeccable-staging.style" => Some("https://app.impeccable-staging.style/app"),
             _ => None,
         }
     }
@@ -151,12 +151,12 @@ mod tests {
         let at = |url: &str| Account { issuer: url.to_string(), home: PathBuf::from("/h") };
         assert_eq!(at(DEFAULT_ACCOUNT_URL).display_name(), "Impeccable");
         assert_eq!(
-            at("https://api.staging.impeccable.style").display_name(),
-            "Impeccable (api.staging.impeccable.style)"
+            at("https://api.impeccable-staging.style").display_name(),
+            "Impeccable (api.impeccable-staging.style)"
         );
         // Catches: a Home link to the wrong app, or to an app a test service doesn't have.
         assert_eq!(at(DEFAULT_ACCOUNT_URL).home_url(), Some("https://app.impeccable.style/app"));
-        assert_eq!(at("https://api.staging.impeccable.style").home_url(), Some("https://app.staging.impeccable.style/app"));
+        assert_eq!(at("https://api.impeccable-staging.style").home_url(), Some("https://app.impeccable-staging.style/app"));
         assert_eq!(at("http://127.0.0.1:9").home_url(), None);
     }
     use super::*;

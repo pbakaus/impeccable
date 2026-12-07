@@ -18,7 +18,7 @@ impl Door for Fake {
         (self.answer)(body)
     }
     fn issuer(&self) -> Option<String> {
-        Some("https://api.staging.impeccable.style".into())
+        Some("https://api.impeccable-staging.style".into())
     }
     fn switch(&self) -> Option<bool> {
         self.switch
@@ -149,7 +149,7 @@ fn claims_proves_receipts_and_releases() {
     assert!(soon(|| read(&place.proof).is_some()));
     assert_eq!(
         read(&place.proof).unwrap(),
-        json!({ "harness": "claude", "session": SESSION, "claimId": "c1aim-1", "generation": "7", "userId": USER, "issuer": "https://api.staging.impeccable.style" })
+        json!({ "harness": "claude", "session": SESSION, "claimId": "c1aim-1", "generation": "7", "userId": USER, "issuer": "https://api.impeccable-staging.style" })
     );
     assert_eq!(mode(&place.proof), 0o600);
     assert_eq!(read(&place.rebind), Some(json!({ "name": "web", "claim": "c1aim-1" })));

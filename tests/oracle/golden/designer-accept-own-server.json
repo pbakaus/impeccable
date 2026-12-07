@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {
+      "stdout": "",
+      "stderr": "",
+      "exit": null,
+      "signal": null,
+      "daemon": true
+    },
+    {
+      "stdout": "ok\n",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "Stopped live server on port 18763.\n",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    }
+  ],
+  "files": {},
+  "daemon": [
+    {
+      "stdout": "\nImpeccable live server running on http://localhost:18763\nToken: <UUID>\n\nScript: http://localhost:18763/live.js\nInject: managed by impeccable live-inject; Astro source tags use is:inline automatically.\nStop:   impeccable live-server stop\n",
+      "stderr": ""
+    }
+  ]
+}

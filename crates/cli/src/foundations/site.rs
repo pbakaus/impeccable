@@ -32,8 +32,19 @@ const READ_LIMIT: u64 = 256 * 1024;
 
 pub type Items = BTreeMap<&'static str, &'static str>;
 
-/// The outside items for the repository at `root` (its top).
-pub fn check(root: &Path, env: &HashMap<String, String>) -> Items {
+/// The outside items for the repository at `root` (its top). `recheck` asks
+/// the site again even when the last answers are under a day old, so a fix
+/// shows at once (REN-2729).
+pub fn check(root: &Path, env: &HashMap<String, String>, recheck: bool) -> Items {
+    check_with(root, env, recheck, &probe)
+}
+
+fn check_with(
+    root: &Path,
+    env: &HashMap<String, String>,
+    recheck: bool,
+    probe: &dyn Fn(&str) -> Items,
+) -> Items {
     let Some(host) = site_host(root) else {
         return Items::new();
     };
@@ -55,7 +66,7 @@ pub fn check(root: &Path, env: &HashMap<String, String>) -> Items {
             probed: 0,
             items: BTreeMap::new(),
         });
-    if now.saturating_sub(held.probed) < FRESH {
+    if !recheck && now.saturating_sub(held.probed) < FRESH {
         return held.standing(now, STAND_IN);
     }
     let entry = settle(held, &probe(&host), now);
@@ -838,6 +849,68 @@ fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches a fix that stays "failing" for a day: a recheck asks the site
+    // again, while a plain run within the day keeps the cached answer.
+    #[test]
+    fn a_recheck_asks_the_site_again_within_the_day() {
+        let dir =
+            std::env::temp_dir().join(format!("impeccable-site-recheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, home) = (dir.join("repo"), dir.join("home"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            repo.join("package.json"),
+            r#"{"homepage":"https://acme.dev"}"#,
+        )
+        .unwrap();
+        for args in [&["init", "-q"][..], &["add", "package.json"]] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let env: HashMap<String, String> = [(
+            "IMPECCABLE_HOME".to_string(),
+            home.to_string_lossy().into_owned(),
+        )]
+        .into();
+        let probes = std::cell::Cell::new(0);
+        let answer = std::cell::Cell::new("failing");
+        let probe = |_: &str| -> Items {
+            probes.set(probes.get() + 1);
+            [("security-txt", answer.get())].into()
+        };
+
+        assert_eq!(
+            check_with(&repo, &env, false, &probe).get("security-txt"),
+            Some(&"failing")
+        );
+        answer.set("checked");
+        assert_eq!(
+            check_with(&repo, &env, false, &probe).get("security-txt"),
+            Some(&"failing")
+        );
+        assert_eq!(
+            probes.get(),
+            1,
+            "a plain run within the day reads the cache"
+        );
+        assert_eq!(
+            check_with(&repo, &env, true, &probe).get("security-txt"),
+            Some(&"checked")
+        );
+        assert_eq!(probes.get(), 2);
+        assert_eq!(
+            check_with(&repo, &env, false, &probe).get("security-txt"),
+            Some(&"checked")
+        );
+        assert_eq!(probes.get(), 2, "the recheck's answer is kept for the day");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn resp(status: u16, headers: &[(&str, &str)], body: &str) -> Got {
         Got::Answer(Response {

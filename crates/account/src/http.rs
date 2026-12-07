@@ -23,6 +23,11 @@ impl ApiError {
             ApiError::Network(_) => None,
         }
     }
+    /// A signed-in person with no plan (a lapsed trial, an abandoned Checkout): every CLI
+    /// route answers `403 {"error":"not_entitled"}` (REN-3034). Background uploads skip it quietly.
+    pub fn not_entitled(&self) -> bool {
+        matches!(self, ApiError::Status { status: 403, code: Some(c) } if c == "not_entitled")
+    }
     pub fn status(&self) -> Option<u16> {
         match self {
             ApiError::Status { status, .. } => Some(*status),
@@ -82,6 +87,7 @@ impl Client {
             .timeout_connect(deadline.min(Duration::from_secs(10)))
             .timeout_read(deadline.min(Duration::from_secs(30)))
             .timeout(deadline)
+            .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
             .redirects(0)
             .build();
         Client {

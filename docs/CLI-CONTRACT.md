@@ -710,7 +710,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   - `NEXT open each decision comp once and run ${visualize path}'s render checks (shipped screen, one dominant move); regenerate any that fail before the user answers.` Printed by `--wait` as the last line of a WAITING return (after `COMP SIDECAR MISSING` and `COMP STALE` when they apply) when at least one state `comps` path outside `.impeccable/mocks/` itself (a decision comp, not a comp-round comp) is this hand's comp and has its `<path>.json` sidecar. Once per hand: the first such return writes the hand's `id` (else its `digest`, else the empty string with no hand file) to `<key>.render-check`, and a later return finds that id there and stays quiet; a new hand carries a new id, so its round prints the line again. A code-led round's slots stay empty or stale until a flip to comp, so it gets no line. Never on an answered return. `--stop` and a closing answer remove `<key>.render-check` with the hand file.
 - **Payload processing** (`loadRound`): options decorated with `heroSrc`/`boardSrc` (http(s) URL passthrough; local path must exist → `/img/<i>`), `htmlSrc` (`html`, a local path only, registered even if missing → `/sketch/<i>`; URLs ignored), `compSrc` (`comp` or legacy `sketch`; local path registered even if missing); `verdict==='declined'` cards moved to the end; `canonCard` appended as `{...card, id:'canon', isCanon:true}` before declined; `buildPath` `{value:'comp'|'code', toggle:bool}`.
 - **HTTP routes**: `GET /` → HTML page (claims `<key>.next.json` if present, stamps `claimedAt`); `POST /heartbeat` → 204, updates `lastBeat` in state at most every 4 s; `GET /next-status` → `{"ready":bool}`; `GET /sketch/<n>` → the declared HTML sketch as `text/html` with `cache-control: no-store`, `nosniff`, `referrer-policy: no-referrer` and a CSP that sandboxes it and allows only inline styles, Google Fonts and data/blob images (`script-src 'unsafe-inline'` with `sandbox allow-scripts` for the skeleton view, `script-src 'none'` with `sandbox` for raw) and the skeleton script injected before `</body>` (`?raw=1` serves the file as written), 404 until the file exists and is this hand's (written after the hand began, the comps' fingerprint rule; with no hand, existence decides); `GET /img/<n>` → local file stream (content-type by ext: webp/png/svg+xml/gif, else jpeg; 404 if missing); `POST /build-path` `{value}` → `{"ok":true}`, writes `<key>.flip.json` `{"buildPath":"comp"}` on a flip to comp; `POST /answer` `{optionId, steer, register?}` → `{"ok":true}` and answer JSON `{optionId, steer, [register], [followup:true], [hero, board], [html], [comp], [buildPath, buildPathFlipped]}` (`html` only when the picked card's sketch is this hand's file and the live build path is not `comp`) ` written to answer file (detached) or printed; process exits 150 ms later unless reroll/followup in detached mode; else 404.
-- **Page** (server-rendered HTML; `<title>${payload.title || 'impeccable · decision'}</title>`, `<h1>` payload.title or `Choose a direction`): cards with kicker, media (comp with shimmer + polling until `/img/<n>` returns 200; hero/board inspiration; HTML sketch (a sandboxed `allow-scripts` iframe at the card's `htmlFrame`, 1440 × 900 by default, scaled to the slot, whose aspect ratio follows the frame and turns portrait like a portrait comp, shimmer and polling until `/sketch/<n>` returns 200, revealed when the skeleton pass posts `{impeccableSketch:'ready'}` or 4 s after load; the expand chip and a click on the slot open `/sketch/<n>?raw=1` in a new tab; a comp face wins over it); wireframe grid), thesis, palette swatches (≤6), material tags (≤4), raise lines, facts, `Build this` / `Adopt anyway` (declined) / `Play it straight` (canon) buttons; optional `#steer` input (placeholder `Optional steer: what should be different or kept?`), `Re-roll` button with optional safer/bolder register buttons, `#canon` footer button when `canon && !canonCard`, build-path toggle. Client heartbeats every 5000 ms via `navigator.sendBeacon('/heartbeat')`; posts `/answer`; after reroll/followup polls `/next-status` and reloads.
+- **Page** (`crates/context/src/question_page.html`, filled in one pass through named `@@slot@@`s; `<title>` payload.title or `Impeccable`, `<h1 id="title">` payload.title or `Pick a look`, `<p id="sub" class="question">` payload.question, empty without one): one `<article class="card" data-id="<id>">` per option whose `verdict` is not `"declined"` (those are not drawn; their ids still answer), `canonCard` last as `<article class="card canon" data-id="canon">`. Three across, wrapping, one column at 1000px and below. Each card: its picture, `<h2>` label, a `Larger` button when it has a picture, `<p class="thesis">` (`thesis`, else `body`, two lines at most), `<button class="… choose" data-id="<id>">Build this one</button>`, and `Change it`. Not drawn: kicker, lineage, palette, materials, viewport, case, risk, kept, raised. The picture is the first of: the comp (never on a code-led round, where it is a flip reserve; a `Drawing…` placeholder polling `/img/<n>` until it loads, then the image at its own aspect ratio; after four minutes with nothing landing anywhere, the hero/board stands in, captioned, while polling continues, or the picture is removed when there is none); the HTML sketch (a sandboxed `allow-scripts` iframe at the card's `htmlFrame`, 1440 × 900 by default, scaled to the card, whose aspect ratio follows the frame, a `Drawing…` placeholder and polling until `/sketch/<n>` returns 200, revealed when the skeleton pass posts `{impeccableSketch:'ready'}` or 4 s after load); the wireframe grid; the hero or board image with the caption `Inspiration, not your page` under it (removed with its caption when it fails to load); else none. Nothing is laid over a picture. `Build this one` posts `/answer` `{optionId, steer: ""}`. `Change it` swaps the card's text, in place, for one text box (placeholder `What should change? Like “calmer colors”`), `Build with this change` and `Back`; submitting posts `{optionId, steer: <the words>}`; Escape goes back. `Larger`, or a click on a drawn picture, opens a full-window `<dialog id="big">` above 1000px only: the picture as large as the window allows (a sketch as `/sketch/<n>?raw=1` in a script-less sandbox), and under it the name, `Previous`, `Next` (arrow keys step; only cards with a drawn picture), `Change it`, `Build this one`, `Close`. Under the cards, `<form id="ask">` only as the payload allows: `#reroll` `Show me three more` when `reroll` is truthy, with `<textarea id="steer">` (placeholder `Or describe three different ones, like “calmer” or “bolder”`) and `Send` when `steer` is truthy too; `#canon` `Build the usual instead` when `canon && !canonCard`. `#reroll`, `Send` and Enter in the box post `{optionId: "reroll", steer: <the box's words>}`; `Send` with an empty box posts nothing. The page draws no register buttons and no build-path switch, and never posts `register` or `/build-path`. Client heartbeats every 5000 ms via `navigator.sendBeacon('/heartbeat')`. Every control is disabled once an answer is posted. After a pick: `<body class="picked">`, heading `<label> it is.` (`The usual it is.` for `#canon`), `Your agent is building it now. You can close this tab.`, that card's picture alone. After reroll or a followup pick: `.card.skeleton` placeholders under `Drawing three more…` (reroll) or `<label> it is.` (followup), polling `/next-status` and reloading when ready; a wait past the idle grace or a server that stops answering ends in `.stall` with a `Reload` button and no further heartbeats. A failed `/answer` post sets `<body class="lost">` and says the page lost its connection.
 - **printAnswer**: `ANSWER: ${raw}` then conditional directive lines `CHOSEN CARD: ...`, `CHOSEN SKETCH: the HTML sketch at that path is the composition the user picked. ...` (when the answer carries `html`), `CHOSEN COMP: ...` (or, engine addition, `APPROVED COMP: the user picked this composition in the comp round, so it is the approved comp. Set "approved": true in its prompt sidecar, the image's full file name plus .json (a.png gets a.png.json), record its path in the surface brief, then close the comps phase with build-phase advance. Build from it as it stands; never regenerate it.` in its place when the answer's `comp` sits directly in `.impeccable/mocks/`, where the comp round writes, or is the `decisionComp` that `.impeccable/build/state.json` records while its phase is `comps` and the page also serves a comp directly in `.impeccable/mocks/` (the comp round; under the same condition that comp counts as the served hand's own, so serving it prints no `NEXT read` and no `COMP STALE` for it, while a direction round reusing its slot still flags it stale); other decision comps under `.impeccable/mocks/decision/` and any other path keep `CHOSEN COMP`, whose comp-led clause names the flag: `On a comp-led build pass it to build-phase start as --decision-comp <that path>, and the comp round adds two variations beside it where it stands;`), `CANON CHOSEN: ...`, `REGISTER: ...`, `FOLLOWUP OPEN: ...`, `BUILD PATH: ${value} (${origin}). ...` (verbatim in source lines 152-190).
 - **Lifetime**: no page ever beat → exit 2 `serve-question: timed out with no answer` after `--timeout` (unless 0); after beats, silence > idle-grace (with 10 s claim window for a delivered next hand) → exit 2 `serve-question: the page stopped beating and never came back; exiting`.
 - **Browser opener** (`lib/open-system-browser.mjs`): darwin `open <url>`; win32 `${ComSpec||COMSPEC||'cmd.exe'} /c start "" <url>`; else `xdg-open <url>`; spawned `detached, stdio:'ignore'`, `unref`, errors swallowed; returns true/false.
@@ -1488,13 +1488,13 @@ A Stop event names no file, so the walk up from the session cwd cannot see a pro
 - **Session-only scope and per-session state (REN-2921)**: Stop scans only files THIS session edited (never filesystem-discovered files from other sessions or shell writes, and never co-scanned companion stylesheets this session did not edit). Per-session state under `~/.impeccable/hook-sessions/<sha256(session id)>/` stores per-root edited files and reported `(file, rule, snippet)` finding hashes (`<sha256("root-state:" + root)>`, locked per root and cleared by `hooks reset`) plus shared once-per-session notice flags (`<sha256("session-flags")>`: `designNoteShown`, `footerShown`, atomically claimed under lock so parallel edits never repeat them) outside the shared project cache so concurrent sessions in a shared checkout cannot evict them. Only findings actually rendered after `maxFindings`/`maxChars` caps are recorded; each finding `(file, rule, snippet)`, the stale-sidecar notice, and the full triage footer are emitted at most once per session, and repeat edits of already-reported files stay silent (`skipped: "already-reported"`). Design-system rules skip non-UI files (tests, scripts, fixtures, native packages, non-UI packages, and plain `.ts`/`.js` files with no rendered markup or CSS-in-JS).
 - **Stop**: lists the session's dir (same safety checks; a missing or unsafe index means no recorded roots) and keeps a record only when its content is the absolute path of an existing directory whose SHA-256 is the record's name, at most 16 roots. These roots follow the walk-up root in the scan list. Each root keeps its own dedupe, so a second Stop with nothing new is silent per root. Files scanned across all roots share the 20-file cap. When findings come from one root, the output is exactly the single-root output. When they come from several, they render as one grouped list, root by root, with paths relative to the session cwd (so each path names its project); the first root with findings leads, and its config sets `maxFindings` and `maxChars` for the whole list, its cache supplies the footer mode and the design-system note, and every root that showed findings records the footer. The audit `cwd` is the first scanned root, and `roots` counts the scanned roots when there are more than one.
 
-#### Stop finding attribution (#522, REN-2921)
+#### Per-edit and Stop finding attribution (#522, REN-2921, REN-3039)
 
-The Rust Stop pass scans only files this session edited, suppressing confirmed pre-existing findings from the verified first-edit baseline (`stopBaseline`). `[attribution unknown]` labels and banners are omitted. Explicit `detect` scans are unchanged.
+Both PostToolUse and Stop report only findings this edit/session introduced (plus newly-triggered whole-file findings), suppressing confirmed pre-existing debt from the verified session baseline (`stopBaseline`) and printing nothing on a clean edit (no "No deterministic design-quality issues found" acknowledgement). `[attribution unknown]` labels and banners are omitted. Explicit `detect` scans are unchanged.
 
-A baseline requires the first observed edit of that file in a named Claude session to carry a complete `Edit`/`Write` result (`tool_response.originalFile`, `filePath`, and the replacement/content fields). Replaying that result must exactly match the current file. `Write` with `type: "create"` and a null original is an empty baseline; a null original on an update leaves no baseline. No Git/HEAD comparison is used, so existing uncommitted work is part of the baseline. Missing, ambiguous, oversized, mismatched, or user-modified results leave no baseline; a later edit cannot establish a missing initial baseline.
+A baseline requires the first observed primary edit of a file in a named session to carry a verified pre-image: Claude Code `Edit`/`Write`/`MultiEdit` `tool_response.originalFile` (matching the post-edit file on disk), a uniquely reverse-applied `apply_patch` hunk (or `*** Add File:`), or a unique `tool_input` single replacement (`old_string`/`new_string`, `old_str`/`new_str`, `TargetContent`/`ReplacementContent`). `Write` with `type: "create"` and a null original (or `*** Add File:`) establishes an empty baseline; a null original on an update leaves no baseline. No Git/HEAD comparison is used, so existing uncommitted work is part of the baseline. Missing, ambiguous, oversized, mismatched, or user-modified results leave no baseline and fail open; a later edit cannot establish a missing initial baseline. When a verified edit modifies an existing TSX/JSX/component file, already-imported and co-located stylesheets that were not newly added by the edit are not co-scanned for pre-existing debt.
 
-The baseline compares text-detector findings, independent of line numbers, with multiplicity preserved. It stores only hashed finding identities and counts under the existing session cache's `stopBaseline` field, versioned by schema and engine. A finding observed to disappear loses its exemption. Capture is capped at 512 KiB per file and 256 findings. Stop audit output records `preExistingFindings` (suppressed) and `newFindings` before once-per-session deduplication. No permanent ignores or new hook permissions are created.
+The baseline covers both text-detector and static HTML findings (`detect_html_source`), independent of line numbers, with multiplicity preserved (and `(and N more)` grouped counts weighted by `1 + N`; static-HTML whole-page `design-system-*` keys ignore sampled element text). When changed line ranges are known, findings on untouched lines consume pre-existing counts first so a newly added duplicate on an edited line survives. When the post-edit scan is clean or the pre-image is empty, an empty baseline is recorded without scanning the pre-image. It stores only hashed finding identities and counts under the session cache's `stopBaseline` field, versioned by schema and engine. A finding observed to disappear loses its exemption. Capture is capped at 512 KiB per file and 256 findings. Stop audit output records `preExistingFindings` (suppressed) and `newFindings` before once-per-session deduplication. No permanent ignores or new hook permissions are created.
 
 #### `hook-before-edit.mjs` -> `impeccable hook-before-edit` (Cursor preToolUse write gate, retired)
 
@@ -2581,20 +2581,45 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   there, so it never runs an engine older than the one that connected. On Windows the entry
   names the engine itself, from the version cache when it's there. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
-  `https://api.staging.impeccable.style/mcp`, or a command whose last argument is `mcp` run
+  `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
   CLI replacement that fails puts the earlier entry back. Any other entry of that name is left
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
-- `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode) the
+- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code and Codex
+  (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Cursor, GitHub Copilot CLI, opencode and
+  Antigravity (REN-2509: its TUI shows "Working…" through Loop's held Stop, and a resume can't reach the open
+  conversation) get none of Loop:
+  - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
+    `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
+    none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
+  - `loop status` prints `<label>: Loop doesn't support <label> yet.` for each one installed; `--json` rows carry
+    `supported` (false for these, with no other fields), and login's Loop offer never names them.
+  - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
+    rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
+    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    the Loop line from the page's set. That includes `~/.claude/CLAUDE.md` while opencode is installed with no
+    AGENTS.md of its own (it falls back to that file): connect and refresh keep Claude Code's Loop line out of it
+    (Claude Code learns Loop from the MCP server's instructions), and status doesn't require it there.
+  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server for Impeccable's other tools;
+    `impeccable mcp` lists Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) only to a client whose
+    `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
+    and answers any other client's call to one with the tool error
+    `Loop doesn't support <harness> yet.` without reaching the service.
+  - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
+    impeccable loop update` after `connected.` and in status (`update` in `--json`).
+  - `loop disconnect` still undoes any earlier connection, and the descriptions of the harnesses not offered stay
+    for when one passes its lifecycle walk.
+- `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
   (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool." An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
   `default_tools_approval_mode = "approve"` on `[mcp_servers.impeccable]`. When the
-  installed Loop's `CFBundleShortVersionString` is 0.1.1 or later it adds a
+  installed Loop's `CFBundleShortVersionString` (read as three numbers, so a station
+  build's `26.MMDD.HHMM` with a leading-zero `HHMM` counts) is 0.1.1 or later it adds a
   synchronous `SessionStart` hook, `loop-hook <agent> context`, which tells a new
   session that Loop will wake it. An older or unreadable bundle gets no such hook.
   From Loop 0.2.3 it also adds a prompt-submit hook, `loop-hook <agent> presence`
@@ -2706,7 +2731,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   have set their own (`meSet: false`; an older service's `me: null`), a block this machine
   already holds is sent as their first set instead of overwritten. `context` starts it at most once
   a minute; `impeccable switches-refresh [--now]` started directly (as Loop does on a change
-  notice) always runs, in a repository or not.
+  notice) always runs, in a repository or not. A rule file whose agent is connected to Loop keeps
+  the Loop line whatever the page holds; `~/.gemini/GEMINI.md`, which Gemini CLI and Antigravity
+  both read, keeps it exactly while Antigravity is connected, since Gemini CLI has no Loop (REN-3045).
   It prints one line: `synced` (files written or a change sent), `unchanged`, or
   `skipped: <why>` (not signed in, Impeccable didn't answer, another refresh is running, a
   rule file can't be read or written, Impeccable didn't take the change), and exits 0. `--help` prints `Usage: impeccable switches-refresh [--now]`;
@@ -2716,6 +2743,20 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   --catalog` prints the catalog as one JSON object, `{schema: 1, start, end,
   switches: [{id, label, line}]}`, which the repo settings page mirrors. Any other
   argument prints `Usage: impeccable switches [--catalog]` and exits 2.
+- `impeccable harnesses --catalog` (REN-3043, hidden from `--help`) prints one JSON object,
+  `{schema: 1, engine, harnesses: [...]}`, joining the four places the engine declares
+  harnesses under one id each: the skill's providers (`skill: {dir, default}`, `default`
+  when `install` picks that dir with no `--providers`), the design-hook manifest each
+  provider gets (`designHook: {file, plugin}`: the file the project install writes, or
+  Hermes's plugin name), what `loop connect` writes (`ruleFile`, and `loop: {mcp, wakes:
+  {via, since}, questionHook, context, presence, approvesTools}`, `mcp` being `cli` when the
+  harness's own `mcp add` registers the server and `config` when the engine writes its
+  config, `wakes.via` `hooks` or `plugin`, `since` the first Loop whose helper wakes it),
+  and whether presence recognises it running (`seenRunning`). Each harness also carries
+  its `label` and the other names the tables use for it (`aliases`: `claude-code`, `.claude`).
+  A harness reading another's provider dir (Replit on `.agents`) has no design hook of its
+  own. A capability a harness lacks is `null` or `false`, never left out. Any other
+  argument prints `Usage: impeccable harnesses --catalog` and exits 2.
 - **The Impeccable block** (REN-2056). Each switch that is on adds one fixed,
   compiled-in line, in catalog order (`use`, `taste`, `wide`, `browser`, `system`, `critique`, `loop`, `voice`, `a11y`; all nine together are 1,448 bytes, about 362 tokens at four bytes per token), between
   `<!-- impeccable start -->` and `<!-- impeccable end -->` in the rule file the agent
@@ -2775,14 +2816,26 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   only that macOS is blocking Loop and to run `impeccable loop update`.
   The JSON form is `{loop:{installed, version, blocked}, agents:[{agent, label, detected,
   mcp, hooks, instruction, connected}]}`.
-- `impeccable loop connect --agent claude|codex|cursor|copilot|opencode` connects only that agent. Its text
+- Antigravity (REN-2509) resolves `agy` (override: `IMPECCABLE_ANTIGRAVITY_BIN`), else an app-only
+  install's `Applications/Antigravity.app/Contents/Resources/bin/language_server` under the home folder,
+  then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
+  `mcpServers.impeccable: {command, args, env, disabled: false}`, in `config/mcp_config.json` (removed
+  with the hooks on disconnect, the file too when connect created it). From the first Loop whose helper
+  knows the agent (0.2.3, and every station build `26.MMDD.HHMM`), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
+  design detector's `impeccable` stays): `SessionStart` `lifecycle` (10 s) and `context` (5 s),
+  `PostToolUse` grouped with matcher `call_mcp_tool|mcp_.*` and `register` (10 s), and `Stop`
+  `lifecycle` (3600 s), each `'<helper>' antigravity <kind>` in the guarded form; no presence hook yet, until Loop's helper handles Antigravity's prompt-submit event for Pair. Older Loops get the
+  server and the line but no hooks (`hooksRequired: false`). The Loop and taste lines go in
+  `~/.gemini/GEMINI.md`. `antigravity-install.json` uses the Global layout: `{enabled, harness:
+  "antigravity", executable}`, the app's `language_server` for an app-only install.
+- `impeccable loop connect --agent claude|codex|cursor|copilot|opencode|antigravity` connects only that agent. Its text
   report keeps the sign-in and follow-up lines. An agent CLI's own output goes
   to stderr, so stdout carries the report or the one JSON object and nothing else.
   `--json` never prompts and prints one object on stdout,
   `{ok, agents:[{agent, label, result: connected|not_found|failed, signIn, then,
   error}]}`, or `{ok:false, error}` when nothing could be tried (no Loop, an
   unknown agent). It exits 0 only when every agent asked for connected.
-- `impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode] [--json]` gives each
+- `impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]` gives each
   detected agent (or the one named) the `impeccable` MCP server and nothing else:
   no hooks, no instruction or taste block, no Loop records, and no platform check,
   so it works on any OS without the Loop app. The entry, its account and replacement are
@@ -3094,7 +3147,7 @@ Design health notices are also suppressed for `--json` (including `-json`),
 `--quiet` and `--github`. The saved sync choice is rechecked between requests,
 so `health off` during a foundations upload prevents the health upload.
 
-## `foundations [path] [--json]`
+## `foundations [path] [--json] [--recheck]`
 
 Runs the project-file checks and the detector's full scan of `path` (default:
 the working directory; detect's own output is discarded) and prints the
@@ -3111,6 +3164,8 @@ current-dependencies; scale: infrastructure-as-code), a one-line reason and
 locations, never the value; for `no-giant-files`, up to five files with their
 line counts. A folder with no files prints `Nothing to check yet: ...`.
 `--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
+The deployed site's answers are kept for a day in `foundations-site.json`
+under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. After printing, a
 signed-in CLI uploads the scan exactly as a full `detect` does (design health
 and foundations sync, same opt-outs, `--json` keeps notices off stderr).
@@ -3136,8 +3191,8 @@ lines `login` ends with. Free gets no Loop offer.
 
 Every invitation to sign in asks `sign_in_offered` first: install's offer and
 its hint, the once-a-day `Keep this critique's history` line, `loop connect`'s
-`Sign in:` lines (and their `signIn` JSON), and `context`'s `ACCOUNT:` line,
-which is printed only while sign-in is offered. It reads the boolean
+`Sign in:` lines (and their `signIn` JSON), and `context`'s `PLAN:` line
+(below), which is printed only while sign-in is offered. It reads the boolean
 `impeccable_sign_in_offered` from the account service's
 `/.well-known/oauth-authorization-server` (the document `scopes_supported` comes
 from); the service sets it once sign-in is open. A missing field, another
@@ -3154,6 +3209,38 @@ read, so sign-in is not offered. A signed-in machine still reads it.
 `IMPECCABLE_NO_SIGN_IN_OFFER=1` and the build constant `NEVER_OFFER_SIGN_IN`
 only ever close it, without a network read. `login` and `whoami` themselves
 always work.
+
+## `context` names a paid plan (REN-3035)
+
+`context` prints one part, `PLAN: pro` or `PLAN: team`, after its directives and
+before `YOUR_TASTE` and the documents, when all of these hold, read from files
+alone: the kept plan names Pro or Team and has not lapsed, the stored state says
+signed in (a Keychain sign-in in a source build reads as signed out), and sign-in
+is offered (the kept answer above; it is asked last, so a boot with no paid plan
+on file never starts `sign-in-offer-refresh`). Free, signed out, sign-in closed,
+or a missing, lapsed or unreadable copy prints no line at all. The line names no
+price and nothing to buy. Skill text about a paid feature keys on it.
+
+It is a hint for skill text only: nothing paid unlocks from it, and the service
+decides every Pro call.
+
+The kept plan is `<account dir>/plan`, one line `<free|pro|team> <unix seconds
+it lapses>`, mode 0600, replaced atomically. It holds no token, account id or
+email. Every successful `/cli/v1/entitlement` read writes it (`login`, `whoami`,
+`plan-refresh`), for a day, only while the sign-in the answer was about is still
+the current one: without `pro: true` the word is `free`, whatever plan is named;
+with it, a `team` or `enterprise` plan reads as `team` and anything else as
+`pro`. So a downgrade overwrites it on the next read. Sign-out, a sign-in the service ended, and a new sign-in
+remove it.
+
+`context` never waits on the network for it. When the stored state says signed
+in and the copy is missing or lapsed, the router starts the hidden
+`plan-refresh` detached (not under `CI`), once a minute at most across boots
+(`plan.started-<minute>` is the claim, as for the sign-in offer): one entitlement
+read with the stored sign-in, never prompting for the Keychain, silent, exit 0,
+or 1 when the read fails. A failed read writes `free` for an hour while that
+sign-in is still current, so an offline machine starts no read on every boot.
+That boot prints no line; the next one after a successful read does.
 
 ## `login` when already signed in
 
@@ -3196,7 +3283,7 @@ Exact stderr lines:
 - `Not in a repository, so nothing was scanned. Run impeccable detect in one to add it to your account.`
 - `Git didn't answer in time, so nothing was scanned. Run impeccable detect here to add this repository to your account.` when `git rev-parse` gets no answer within 2 seconds.
 - `Scanning this repository for your account (Ctrl-C skips it)...`, after a blank line
-- `Added this repository to your account: {n findings} in {files} files.`, then `Sent its name, finding counts and foundations checks, never your code or file names.`, then `See it in Foundations:` and `{home}/-/foundations` alone on the next line for the production and staging accounts (`https://app.impeccable.style/app`, `https://app.staging.impeccable.style/app`), or `Find it under Foundations in your Impeccable account.` for any other.
+- `Added this repository to your account: {n findings} in {files} files.`, then `Sent its name, finding counts and foundations checks, never your code or file names.`, then `See it in Foundations:` and `{home}/-/foundations` alone on the next line for the production and staging accounts (`https://app.impeccable.style/app`, `https://app.impeccable-staging.style/app`), or `Find it under Foundations in your Impeccable account.` for any other.
 - `Scanned this repository ({n findings}), but couldn't add it to your account just now. Run impeccable detect here to try again.`
 - `Couldn't scan this repository. Run impeccable detect here to add it to your account.`
 
@@ -3617,6 +3704,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   set to `1`, `true`, `yes` or `on` as `impeccable login` reads it, or Linux
   without `DISPLAY`/`WAYLAND_DISPLAY`): no wait, and the tool error result is the one
   line ``Sign in again: run `npx impeccable login` ``.
+- **Underscore names for Antigravity** (REN-2509). Antigravity drops the schema of a tool whose name holds a dot, so
+  a client whose `clientInfo.name` contains `antigravity` (or is `agy`) is listed every dotted tool under its
+  underscore name (`loop_post`, `taste_get`, `artifact_asset`), unless that name is already taken. Every other client,
+  Claude Code and Codex included, keeps the dotted names its Loop line uses. Calls work in either form from any client:
+  a name the session was listed with underscores, and any `loop_*` or `needs_you_*` call, reach the service under the
+  dotted name, so the inbox claim, the delivery receipt and the `from` below apply to both forms.
 - **Each agent its own asker.** Every agent on the machine shares the CLI's
   one sign-in, so a `loop.*` call (or `needs_you.*`, its old name, until REN-2759) whose arguments carry no `from` is sent
   with `from` set to the `clientInfo.name` the agent gave at `initialize`

@@ -120,7 +120,7 @@ function updateFindings(findings) {
   const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
   countNumber.textContent = String(count);
   countDisplay.classList.toggle('has-findings', count > 0);
-  countLabel.textContent = count === 1 ? 'anti-pattern' : 'anti-patterns';
+  countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
   ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
   show();

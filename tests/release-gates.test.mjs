@@ -9,9 +9,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import {
   versionsGate, lockGate, proKeyringGate, changelogGate, tagsGate, branchGate,
   signedOutGate, paragraphs, runGates, workspaceVersion,
+  prelaunchWords, prelaunchCopyGate, signInOffered,
 } from '../scripts/release-gates.mjs';
 
 const V = '4.14.0';
@@ -232,5 +234,63 @@ describe('release gates', () => {
     assert.equal(stable.find((g) => g.id === 'versions').ok, false);
     assert.equal(stable.find((g) => g.id === 'pro-keyring').ok, true);
     assert.ok(runGates(root, { version: V, channel: 'beta', cargo: fakeCargo('cargo-run2', 0) }).some((g) => g.id === 'branch'));
+  });
+});
+
+describe('prelaunchCopyGate (release notes before launch)', () => {
+  it('finds Pro, accounts, signing in, logging in and subscriptions, by line', () => {
+    const found = prelaunchWords('With Impeccable Pro, designer connects.\nSign in to your account.\nlog-in, signed up, subscriptions');
+    assert.deepEqual(found.map((f) => `${f.line}:${f.word}`), [
+      '1:Pro', '2:Sign in', '2:account', '3:log-in', '3:signed up', '3:subscriptions',
+    ]);
+  });
+
+  it('leaves lowercase pro and unrelated words alone', () => {
+    assert.deepEqual(prelaunchWords('A pro tip: the process improves signage and design.'), []);
+  });
+
+  it('refuses while sign-in is off, passes with the flag or once sign-in is open', () => {
+    const text = 'With Impeccable Pro, designer connects.';
+    const off = prelaunchCopyGate(text, { offered: false });
+    assert.equal(off.ok, false);
+    assert.match(off.detail, /item 1 "Pro"/);
+    assert.equal(prelaunchCopyGate(text, { offered: false, allow: true }).ok, true);
+    assert.equal(prelaunchCopyGate(text, { offered: true }).ok, true);
+    assert.equal(prelaunchCopyGate('Faster detect.', { offered: false }).ok, true);
+  });
+
+  describe('signInOffered', () => {
+    let server;
+    let base;
+    let meta;
+    before(async () => {
+      server = http.createServer((req, res) => {
+        if (req.url !== '/.well-known/oauth-authorization-server') { res.writeHead(404).end(); return; }
+        if (meta === 'error') { res.writeHead(500).end(); return; }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(typeof meta === 'string' ? meta : JSON.stringify(meta));
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      base = `http://127.0.0.1:${server.address().port}`;
+    });
+    after(() => server.close());
+
+    it('is true only for impeccable_sign_in_offered: true', async () => {
+      meta = { issuer: base, impeccable_sign_in_offered: true };
+      assert.equal(await signInOffered(base), true);
+      for (const value of [false, 'true', 1, null]) {
+        meta = { issuer: base, impeccable_sign_in_offered: value };
+        assert.equal(await signInOffered(base), false, JSON.stringify(value));
+      }
+    });
+
+    it('counts a missing field, a server error, bad JSON and no server as off', async () => {
+      meta = { issuer: base };
+      assert.equal(await signInOffered(base), false);
+      meta = 'error';
+      assert.equal(await signInOffered(base), false);
+      meta = '{not json';
+      assert.equal(await signInOffered(base), false);
+      assert.equal(await signInOffered('http://127.0.0.1:9'), false);
+    });
   });
 });
