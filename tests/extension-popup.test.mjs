@@ -398,7 +398,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.action === 'views') return views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
@@ -1176,6 +1176,60 @@ test('Scan’s Views lens draws again when the page loads again at the same addr
   for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
   assert.deepEqual(h.sent.filter((m) => m.action === 'views').length, 2);
 });
+
+// A lens tries as a new address commits, when the page may not answer yet. Catches that failure staying on the screen
+// until the person pressed the again button. `answers`: what the page says to each try, the last one from then on.
+for (const [lens, ask, good, said] of [
+  ['alignment', 'align', { ok: true, measurement: { findings: [] } }, { failed: 'Couldn’t check this page.', good: 'Every edge lines up.' }],
+  ['views', 'views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, { failed: 'Couldn’t draw this page.', good: 'See the page three ways.' }],
+]) {
+  const bad = { ok: false, why: 'page' };
+  const open = async (...answers) => {
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], [ask]: () => (answers.length > 1 ? answers.shift() : answers[0]) });
+    await h.press('scan');
+    await h.press(`lens-${lens}`);
+    h.now = () => [h.app.querySelector('.scan-hd').textContent, h.sent.filter((m) => m.action === ask).length];
+    return h;
+  };
+
+  test(`Scan’s ${lens} lens that fails on a page just arrived tries once more when it has loaded`, async () => {
+    const h = await open(good, bad, good);
+    await h.navigate('https://tidy.example/pricing');
+    assert.deepEqual(h.now(), [said.failed, 2]);
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.good, 3]);
+  });
+
+  test(`Scan’s ${lens} lens tries once more when its try fails after the page has loaded, and on a tab it found loading`, async () => {
+    let fail;
+    const h = await open(good, new Promise((done) => { fail = () => done(bad); }), good, bad, good);
+    await h.navigate('https://tidy.example/pricing');
+    await h.loaded();
+    assert.equal(h.now()[1], 2, 'the first try is still out');
+    fail();
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.deepEqual(h.now(), [said.good, 3]);
+    await h.switchTo(2, 'https://other.example/', 'loading');
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.deepEqual(h.now(), [said.failed, 4]);
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.good, 5]);
+  });
+
+  test(`Scan’s ${lens} lens that keeps failing tries once a load, not as the page moves its #fragment, and not once left`, async () => {
+    const h = await open(good, bad);
+    await h.navigate('https://tidy.example/pricing');
+    await h.loaded();
+    assert.deepEqual(h.now(), [said.failed, 3]);
+    for (const section of ['one', 'two', 'three']) { await h.navigate(`https://tidy.example/pricing#${section}`); await h.loaded(); }
+    assert.deepEqual(h.now(), [said.failed, 3]);
+    await h.reload();
+    assert.deepEqual(h.now(), [said.failed, 4]);
+    await h.press('lens-design');
+    await h.reload();
+    assert.equal(h.sent.filter((m) => m.action === ask).length, 4);
+  });
+}
 
 test('Scan’s Views lens says so when the page could not be drawn', async () => {
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: false, why: 'capture' } });

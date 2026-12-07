@@ -31,6 +31,8 @@ let here;
 let hereUrl = '';
 /** Whether that tab's page is loading: its `complete` is then a load's, not that of a move of its #fragment. */
 let pageLoading = false;
+/** How many loads have ended there. A check or a drawing that fails with one ending meanwhile was early: it goes once more. */
+let pageLoads = 0;
 /**
  * Before a walk: the personas, the one picked, the task, and where the person is (`home`, `make`, `planning`, `plan`).
  * `sees`: how the persona sees the page on this journey; Make a persona's description, and who it made.
@@ -357,6 +359,7 @@ let alignTurn = 0;
 
 async function checkAlign() {
   const turn = ++alignTurn;
+  const loads = pageLoads;
   // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
   if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
@@ -367,7 +370,9 @@ async function checkAlign() {
   render();
   const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'align', tabId: tab.id })).catch(() => null);
   if (turn !== alignTurn) return;
-  if (answer?.ok !== true || !answer.measurement) { aligned = { ...aligned, state: 'failed' }; render(); return; }
+  const failed = answer?.ok !== true || !answer.measurement;
+  if (failed && loads !== pageLoads) { void checkAlign(); return; }
+  if (failed) { aligned = { ...aligned, state: 'failed' }; render(); return; }
   const findings = answer.measurement.findings ?? [];
   aligned = { ...aligned, state: findings.length ? 'found' : 'clean', measurement: answer.measurement };
   render();
@@ -434,6 +439,7 @@ let viewsTurn = 0;
 
 async function drawViews() {
   const turn = ++viewsTurn;
+  const loads = pageLoads;
   if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== viewsTurn) return;
@@ -442,7 +448,9 @@ async function drawViews() {
   render();
   const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'views', tabId: tab.id })).catch(() => null);
   if (turn !== viewsTurn) return;
-  viewed = answer?.ok === true && answer.views?.length ? { ...viewed, state: 'drawn', views: answer.views } : { ...viewed, state: 'failed' };
+  const drawn = answer?.ok === true && answer.views?.length;
+  if (!drawn && loads !== pageLoads) { void drawViews(); return; }
+  viewed = drawn ? { ...viewed, state: 'drawn', views: answer.views } : { ...viewed, state: 'failed' };
   render();
 }
 
@@ -1708,14 +1716,17 @@ async function start() {
     // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
     // Chrome sends it with a status, as it does a load: `loading` and the address, then `complete`.
     // A page that loaded again (a reload keeps its address) took the views' overlay with it, and its thumbnails are of
-    // the page before: the Views lens draws it again once it has loaded.
+    // the page before: the Views lens draws it again once it has loaded. A lens that failed, as one can on a page just
+    // arrived, tries once more then. Off the screen, neither is kept (`leaveLens`).
     chrome.tabs.onUpdated?.addListener((tabId, change) => {
       if (tabId !== here) return;
       const within = change.url && change.url !== hereUrl && pageOf(change.url) === pageOf(hereUrl);
       if (change.status === 'loading' && !within) pageLoading = true;
       if (change.status === 'complete' && pageLoading) {
         pageLoading = false;
-        if (viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews();
+        pageLoads += 1;
+        if (aligned?.state === 'failed') void checkAlign();
+        if (viewed?.state === 'drawn' || viewed?.state === 'failed') void drawViews();
       }
       if (within) hereUrl = change.url;
       if (within || !change.url) return;
