@@ -178,7 +178,9 @@ fn unrooted(css: &str) -> Option<String> {
         sel.strip_prefix(".v-root").is_some_and(|rest| rest.chars().next().is_none_or(|c| " \t\n\x0C\r.#:[>~+".contains(c)))
     }
     // The index just past the `}` that closes the block opened before `from`.
-    fn block_end(text: &str, from: usize) -> usize {
+    /// Where the block opened just before `from` ends: (just past its `}`, where its inside stops).
+    /// An unclosed block runs to the end of the text, inside and all, so no slice lands mid-character.
+    fn block_end(text: &str, from: usize) -> (usize, usize) {
         let mut depth = 1;
         let end = scan(&text[from..], |_, ch| {
             match ch {
@@ -188,7 +190,8 @@ fn unrooted(css: &str) -> Option<String> {
             }
             depth == 0
         });
-        (from + end + 1).min(text.len())
+        let brace = from + end;
+        if brace < text.len() { (brace + 1, brace) } else { (text.len(), text.len()) }
     }
     fn rules(text: &str) -> Option<String> {
         let mut pos = 0;
@@ -202,11 +205,11 @@ fn unrooted(css: &str) -> Option<String> {
                 continue;
             }
             let open = pos + stop + 1;
-            let close = block_end(text, open);
+            let (close, inside) = block_end(text, open);
             if let Some(at) = prelude.strip_prefix('@') {
                 let name = at.split(|c: char| !(c.is_alphanumeric() || c == '-')).next().unwrap_or("").to_ascii_lowercase();
                 if matches!(name.as_str(), "media" | "supports" | "container") {
-                    if let Some(sel) = rules(&text[open..close.saturating_sub(1).max(open)]) {
+                    if let Some(sel) = rules(&text[open..inside]) {
                         return Some(sel);
                     }
                 }
@@ -820,9 +823,10 @@ mod imp {
             "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
             "agentName": agent_name, "pid": parent,
         });
-        let register = move || {
+        let agent_key = Arc::new(move || impeccable_mcp::presence::key_for_harness(&env, parent));
+        let register = move |agent: &Option<String>| {
             let mut frame = fixed.clone();
-            frame["agent"] = json!(impeccable_mcp::presence::key_for_harness(&env, parent));
+            frame["agent"] = json!(agent);
             frame
         };
         let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(None), tree: tree.clone() });
@@ -845,7 +849,8 @@ mod imp {
                         continue;
                     };
                     let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
-                    if send_line(&mut conn, &register()).is_err() {
+                    let agent = agent_key();
+                    if send_line(&mut conn, &register(&agent)).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
@@ -875,6 +880,23 @@ mod imp {
                         let _ = write_private(&dir.join("ready"), "connected");
                         said_ready = true;
                     }
+                    // The session's key can change while Loop stays connected (its MCP connects or restarts).
+                    // Then this connection is dropped, so the next registration names the key `agents running`
+                    // now lists and Loop can still match this designer (Greptile on #1931).
+                    let bound = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    if let Ok(watched) = reader.get_ref().try_clone() {
+                        let (bound, agent_key, agent) = (bound.clone(), agent_key.clone(), agent.clone());
+                        std::thread::spawn(move || loop {
+                            std::thread::sleep(Duration::from_secs(10));
+                            if !bound.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            if agent_key() != agent {
+                                let _ = watched.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
+                        });
+                    }
                     while let Some(msg) = read_line(&mut reader) {
                         // Connection-level refusal (superseded, account-changed, stopped, bad-frame): unbound, so stop.
                         if msg["t"] == "refused" && msg.get("txId").is_none() {
@@ -886,6 +908,7 @@ mod imp {
                         }
                         handle_from_loop(&shared, binding, msg);
                     }
+                    bound.store(false, std::sync::atomic::Ordering::Relaxed);
                     // Lost: whatever Loop asked for is void until it asks again on a new binding.
                     {
                         let mut w = shared.writer.lock().unwrap();
@@ -1238,7 +1261,15 @@ mod unrooted_tests {
     }
 
     // Catches a refusal of css sanitize keeps: rooted selectors, comments, strings and blocks it never judges.
+        // Catches (Greptile on #1931): an unclosed grouping rule ending in a multi-byte character panicking
+    // `designer answer` instead of answering.
     #[test]
+    fn an_unclosed_block_never_panics() {
+        assert_eq!(unrooted("@media all { .v-root { --label: café"), None);
+        assert_eq!(unrooted("@media all { .card { --label: café").as_deref(), Some(".card"));
+    }
+
+#[test]
     fn passes_what_sanitize_keeps() {
         for css in [
             "",
