@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|cursor|copilot|opencode] [--taste|--no-taste] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex] [--taste|--no-taste] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -21,15 +21,20 @@ type Result<T> = std::result::Result<T, String>;
 /// built from the account's own app (production and staging have one); else it is named.
 /// macOS only; elsewhere, while sign-in is offered, the way on without the app (REN-2886): install, update, connect
 /// and status all say it. The day's cached answer decides, never a wait on the network.
+/// The way on is always named (captain-4, REN-2886): the public CLI keeps sign-in closed until launch, and a
+/// person off macOS still needs the command. Closed, the line names only the command, with no account or Loop page.
 fn platform(io: &Io, os: &str) -> Result<()> {
     check_platform(os).map_err(|e| {
         if impeccable_account::sign_in_offered_at_boot(io) {
             format!("{e}\n{}", mcp_only(io))
         } else {
-            e
+            format!("{e}\n{MCP_ONLY_CLOSED}")
         }
     })
 }
+
+/// Off macOS while sign-in is closed: the agents' tools without the app, and nothing about an account.
+const MCP_ONLY_CLOSED: &str = "Your agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.";
 
 fn mcp_only(io: &Io) -> String {
     let page = impeccable_account::config::Account::from_env(&io.env)
@@ -375,7 +380,7 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     }
 }
 
-/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode] [--json]`: the MCP server alone, on any
+/// `loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]`: the MCP server alone, on any
 /// OS and without the Loop app, so no platform check, no hooks and no taste offer.
 fn run_mcp_only(args: &[String], io: &mut Io) -> i32 {
     let json = args.iter().any(|a| a == "--json");
@@ -388,7 +393,7 @@ fn run_mcp_only(args: &[String], io: &mut Io) -> i32 {
         ["connect"] => None,
         ["connect", "--agent", h] => Some(*h),
         _ => {
-            let e = format!("--mcp-only goes with loop connect [--agent claude|codex|cursor|copilot|opencode] [--json], and nothing else.\n{USAGE}");
+            let e = format!("--mcp-only goes with loop connect [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json], and nothing else.\n{USAGE}");
             if json {
                 io.out(&format!("{}\n", serde_json::json!({ "ok": false, "error": e.trim_end() })));
             } else {
@@ -494,7 +499,7 @@ pub(crate) fn after_login(io: &mut Io) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["detected"] == true && !crate::loop_connect::agent_connected(a))
+        .filter(|a| a["detected"] == true && a["supported"] != false && !crate::loop_connect::agent_connected(a))
         .filter_map(|a| a["label"].as_str())
         .collect();
     if waiting.is_empty() {
@@ -589,7 +594,7 @@ fn connect_answer(bytes_read: usize, line: &str) -> bool {
         && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 
-/// `loop status --json` and `loop connect [--agent claude|codex|cursor|copilot|opencode] --json`. `None` when
+/// `loop status --json` and `loop connect [--agent claude|codex] --json`. `None` when
 /// the arguments are not one of those, so usage errors read as usual.
 fn run_json(
     args: &[String],
@@ -602,11 +607,10 @@ fn run_json(
         .map(String::as_str)
         .filter(|a| *a != "--json")
         .collect();
+    // Off macOS, the same error as the text form: while sign-in is offered it names connect --mcp-only (REN-2886).
+    let off_mac = platform(io, os).err();
     let (value, ok) = match (args.first().map(String::as_str), rest.as_slice()) {
-        _ if check_platform(os).is_err() => (
-            serde_json::json!({ "ok": false, "error": "Impeccable Loop is only available on macOS." }),
-            false,
-        ),
+        _ if off_mac.is_some() => (serde_json::json!({ "ok": false, "error": off_mac }), false),
         (Some("status"), []) => match crate::loop_connect::status(io) {
             Ok(v) => (v, true),
             Err(e) => (serde_json::json!({ "ok": false, "error": e }), false),

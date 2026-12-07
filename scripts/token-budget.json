@@ -95,9 +95,9 @@
     }
   },
   "cli": {
-    "_doc": "Bytes the engine prints to the agent on a tiny fixture project (tests/token-budget.test.mjs builds it): the boot directives with almost no document text, and one clean hook acknowledgement. Growth here is directive growth.",
+    "_doc": "Bytes the engine prints to the agent on a tiny fixture project (tests/token-budget.test.mjs builds it): the boot directives with almost no document text, and a clean edit hook pass (must stay silent: 0 bytes).",
     "context": 2750,
     "context-target": 2800,
-    "hook-clean": 400
+    "hook-clean": 0
   }
 }

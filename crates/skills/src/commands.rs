@@ -117,6 +117,9 @@ fn hook_paths_line(sys: &Sys, dests: &[String]) -> String {
 // ─── help ────────────────────────────────────────────────────────────────────
 
 /// JS: showHelp()
+/// The one next step install leaves a person with; login's install says the same (REN-2886).
+pub const NEXT: &str = "Next: in your agent's chat (not this terminal), type /impeccable init, then ask it to /impeccable critique a page.";
+
 fn show_help(io: &mut Io) -> R<()> {
     let commands: Vec<Value> = match download(&format!("{API_BASE}/api/commands"))
         .ok()
@@ -492,6 +495,10 @@ fn choose_install_plan(sys: &Sys, prompt: &mut Prompt, io: &mut Io, project_root
     }
     let scope = choose_install_scope(sys, prompt, io, project_root, &choice.targets, &choice.detections, yes, scope_value.as_deref())?;
     let install_root = if scope == Scope::User { sys.home.clone() } else { project_root.to_string() };
+    // Said before anything is written, -y included: a run from the wrong folder sees it in time (REN-2886).
+    let shown = sys.format_path_for_display(&install_root);
+    let what = if scope == Scope::User { "for all your projects (global)" } else { "for this project only" };
+    out(io, &format!("Installing {what}, in {shown}."));
     Ok(InstallPlan { targets: choice.targets, scope, install_root, hook_root: project_root.to_string(), explicit: choice.explicit })
 }
 
@@ -713,6 +720,22 @@ fn link(flags: &[String], io: &mut Io) -> R<()> {
 const EXIT_1: &str = "\u{0}exit1";
 
 /// JS: install(flags)
+/// Whether the skills are in place here, in this project or globally, so `login`
+/// installs first (as `install -y` does) only when they're missing. Decided on a
+/// silent copy of `io`: the plan's notes are install's to print, not login's. A
+/// machine with no agent to install into counts as installed: login still signs in.
+pub fn installed(io: &Io) -> bool {
+    let (mut quiet, _) = Io::captured("", io.cwd.clone(), io.env.clone());
+    let (sys, mut prompt) = ctx(&quiet);
+    let project_root = sys.find_project_root();
+    match choose_install_plan(&sys, &mut prompt, &mut quiet, &project_root, &[], true) {
+        // A global install counts as well as the project one `-y` would write.
+        Ok(plan) => sys.is_already_installed(&plan.install_root, Some(plan.scope)).is_some()
+            || sys.is_already_installed(&sys.home, Some(Scope::User)).is_some(),
+        Err(_) => true,
+    }
+}
+
 fn install(flags: &[String], io: &mut Io) -> R<()> {
     let (mut sys, mut prompt) = ctx(io);
     apply_channel_flag(&mut sys, flags, io)?;
@@ -959,8 +982,8 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     report_hook_targets(&sys, io, &hook_targets, if want_hooks { &targets } else { &[] });
     name_global_copy(&sys, io, &install_root, scope, &targets);
     match &steps {
-        Some(steps) => steps.done(io, "Done", &["Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context."]),
-        None => out(io, "\nDone! Now type /impeccable init in your AI coding agent's chat (not in this terminal) to set up design context.\n"),
+        Some(steps) => steps.done(io, "Done", &[NEXT]),
+        None => out(io, &format!("\nDone! {NEXT}\n")),
     }
     Ok(())
 }

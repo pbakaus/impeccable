@@ -184,7 +184,8 @@ fn a_hung_service_never_holds_up_the_start() {
     let up = Arc::new(Slow { slow: Duration::from_secs(5), kept: Some(kept) });
     let limits = Limits { start: Duration::from_millis(200), call: Duration::from_millis(400), ..Limits::default() };
     let started = Instant::now();
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    // Claude Code, which Loop's tools are listed to (REN-3045).
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "claude-code" } } });
     let (frames, _) = talk_with(&[init, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })], up, limits);
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "Impeccable");
@@ -460,7 +461,7 @@ fn receipts_under(prefix: &str) {
     };
     let post = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": format!("{prefix}.post"), "arguments": { "from": "web", "title": "t" } } });
     let lines = [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex-mcp-client" } } }),
         post,
         answer(3, handed, false),
         answer(4, late, true),
@@ -484,4 +485,28 @@ fn receipts_under(prefix: &str) {
     let posted = upstream.instances.lock().unwrap().iter().find(|(t, _)| *t == format!("{prefix}.post")).cloned();
     assert_eq!(posted, Some((format!("{prefix}.post"), Some(instance.to_string()))));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+// Catches (REN-2509) an underscore Loop call (`loop_post`, as Antigravity calls it) missing the claim settle, the
+// delivery receipt and the session name, which match Loop's tools by name.
+#[test]
+fn loop_tools_match_in_either_form() {
+    for name in ["loop.post", "loop_post", "needs_you.post", "needs_you_post"] {
+        assert!(is_loop_tool(name), "{name}");
+        assert_eq!(loop_name(name), "loop.post", "{name}");
+    }
+    assert_eq!(loop_name("loop_answer"), "loop.answer");
+    for name in ["taste.get", "apps_list", "looped", "browser_open"] {
+        assert!(!is_loop_tool(name), "{name}");
+    }
+    let mut call = json!({ "method": "tools/call", "params": { "name": "loop_answer", "arguments": {} } });
+    dotted(&mut call, &HashMap::new());
+    assert_eq!(call["params"]["name"], "loop.answer");
+    assert_eq!(named_by(&json!({ "method": "tools/call", "params": { "name": "loop_post", "arguments": { "from": "tab" } } })), Some("tab".into()));
+    for client in ["antigravity-client", "Google Antigravity", "agy"] {
+        assert!(wants_underscores(client), "{client}");
+    }
+    for client in ["claude-code", "codex-mcp-client", "cursor-vscode", "gemini-cli-mcp-client"] {
+        assert!(!wants_underscores(client), "{client}");
+    }
 }

@@ -1292,6 +1292,42 @@ pub fn extract_platform(product: Option<&str>) -> Option<String> {
     None
 }
 
+/// What the nearest `package.json` (stopping at `stop_root`) says about whether
+/// code under `target_abs` belongs to a web UI package, a native package, a
+/// non-UI package, or has no `package.json` at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageUiKind {
+    WebUi,
+    Native,
+    NonUi,
+    NoPackage,
+}
+
+/// Inspect the nearest `package.json` from `target_abs` up to `stop_root`
+/// (only `target_abs` itself when it is a directory). Reuses the existing
+/// UI-framework dependency list and native-platform evidence checks.
+pub fn package_ui_kind(target_abs: &str, stop_root: &str) -> PackageUiKind {
+    let is_target_dir = is_dir(target_abs);
+    let mut dir = if is_target_dir { target_abs.to_string() } else { jsp::dirname(target_abs) };
+    loop {
+        if let Some(pkg) = read_json(&jsp::join(&[&dir, "package.json"])) {
+            if crate::staleness::has_native_evidence(&dir) {
+                return PackageUiKind::Native;
+            }
+            return if has_ui_dependency(&pkg) {
+                PackageUiKind::WebUi
+            } else {
+                PackageUiKind::NonUi
+            };
+        }
+        let parent = jsp::dirname(&dir);
+        if is_target_dir || !is_path_inside(&dir, stop_root) || parent == dir {
+            return PackageUiKind::NoPackage;
+        }
+        dir = parent;
+    }
+}
+
 /// #1644: whether `--target` is web code, so a native `## Platform` should not
 /// steer it. Web markup extensions always are; a js/ts file is when its nearest
 /// package.json (not above `stop_root`) has a UI dependency and no native
@@ -1306,17 +1342,7 @@ pub fn is_web_target(target_abs: &str, stop_root: &str) -> bool {
     if !is_target_dir && !matches!(ext.as_str(), ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs") {
         return false;
     }
-    let mut dir = if is_target_dir { target_abs.to_string() } else { jsp::dirname(target_abs) };
-    loop {
-        if let Some(pkg) = read_json(&jsp::join(&[&dir, "package.json"])) {
-            return has_ui_dependency(&pkg) && !crate::staleness::has_native_evidence(&dir);
-        }
-        let parent = jsp::dirname(&dir);
-        if is_target_dir || !is_path_inside(&dir, stop_root) || parent == dir {
-            return false;
-        }
-        dir = parent;
-    }
+    package_ui_kind(target_abs, stop_root) == PackageUiKind::WebUi
 }
 
 // ─── hasVisualImplementation ───────────────────────────────────────────────

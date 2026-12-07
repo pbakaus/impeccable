@@ -171,8 +171,8 @@ function face(person, size, mood = 'neutral', cls = '') {
   const cx = ((i % 3) + 0.5) / 3;
   const cy = (Math.floor(i / 3) + (loose ? 0.45 : 0.4)) / 2;
   const picture = person?.face ? `--face:url("${person.face.replace(/["\\]/g, '')}");--face-cx:${cx.toFixed(4)};--face-cy:${cy.toFixed(4)};--face-zoom:${(loose ? 3 : 2 / 0.55).toFixed(3)};` : '';
-  // `data-face`: one of the person's own still waiting for its photo (`waitForFaces`), which swaps it in here.
-  return el('span', { class: `face ${cls}`.trim(), 'aria-hidden': true, 'data-mood': mood, 'data-face': person?.mine && !person.face ? person.slug : undefined, style: `width:${size}px;height:${size}px;${picture}` },
+  // `data-face`: a persona still waiting for its photo, one of the person's own or a default (`waitForFaces`), which swaps it in here.
+  return el('span', { class: `face ${cls}`.trim(), 'aria-hidden': true, 'data-mood': mood, 'data-face': waitsForFace(person) ? person.slug : undefined, style: `width:${size}px;height:${size}px;${picture}` },
     person?.face ? null : el('span', { class: 'face-letter', text: (person?.name?.trim()[0] ?? '').toUpperCase() }));
 }
 
@@ -285,7 +285,8 @@ function accountMenu() {
   return [
     el('div', { class: 'acct-scrim', 'aria-hidden': true, onclick: () => closeMenu() }),
     el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': COPY.account.title },
-      signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email })) : null,
+      signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
+        account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       el('button', { class: 'btn btn-sec full', type: 'button', 'data-act': 'help',
         onclick: () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); } },
@@ -536,19 +537,25 @@ async function loadPersonas() {
 }
 
 /**
- * A persona of the person's own gets its photo drawn on the server after it is made (about 4–25 s): until then it shows
- * its letter. While one has no face and the home or Make a persona shows, the list is asked again after each of these
- * waits, with the faces of those still without one only, and each face that has come is swapped in where its letter
+ * A persona of the person's own gets its photo drawn on the server after it is made (about 4–25 s), and so does a default
+ * the server hasn't drawn yet (its first read draws them): until then it shows its letter. While one has no face and the
+ * home or Make a persona shows, the list is asked again after each of these waits, with the faces of those still without
+ * one only, and each face that has come is swapped in where its letter
  * is, nothing else redrawn. The waits running out leave the letter, and say nothing.
  */
+/**
+ * A persona whose face the waits ask for again: the person's own, or a default (`default:` slugs). The re-ask is the
+ * list with no address, which holds exactly those two kinds; an app's persona may share a slug with another app's.
+ */
+function waitsForFace(person) { return Boolean(person?.slug && !person.face && (person.mine || person.slug.startsWith('default:'))); }
 const FACE_WAITS = [3000, 6000, 12000, 20000];
 /** The waits under way (its timer, kept while its ask is out), and which run it is: a fresh start ends the one before. */
 let faceWait = null;
 let faceRun = 0;
 /** Set when the waits ran out, so a list asked for again later does not start them over; a persona made does. */
 let facesWaited = false;
-const ownFaceless = () => [pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].some((each) => each?.mine && !each.face);
-const facelessSlugs = () => [...new Set([pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].filter((each) => each?.mine && !each.face && each.slug).map((each) => each.slug))];
+const ownFaceless = () => [pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].some(waitsForFace);
+const facelessSlugs = () => [...new Set([pre.made, ...(pre.personas ?? []), ...(pre.yours ?? [])].filter(waitsForFace).map((each) => each.slug))];
 const facesShow = () => screen() === 'home' || screen() === 'make' || screen() === 'personas';
 function waitForFaces(round = 0, run = (faceRun += 1)) {
   if (run !== faceRun) return;
@@ -558,14 +565,15 @@ function waitForFaces(round = 0, run = (faceRun += 1)) {
   if (round >= FACE_WAITS.length) { facesWaited = true; return; }
   faceWait = setTimeout(async () => {
     if (!ownFaceless() || !facesShow()) { faceWait = null; return; }
-    const answer = await chrome.runtime.sendMessage({ account: 'personas', url: siteOf(hereUrl), faceless: facelessSlugs() }).catch(() => null);
+    const answer = await chrome.runtime.sendMessage({ account: 'personas', faceless: facelessSlugs() }).catch(() => null);
     if (run !== faceRun) return;
     // A list that didn't come leaves the letters as they are: the next wait asks again.
-    const mine = (answer?.ok ? answer.personas : []).filter((each) => each.mine);
-    const faces = new Map(mine.filter((each) => each.face).map((each) => [each.slug, each.face]));
+    const listed = answer?.ok ? answer.personas : [];
+    const mine = listed.filter((each) => each.mine);
+    const faces = new Map(listed.filter((each) => each.face && each.slug).map((each) => [each.slug, each.face]));
     // The create answers the name and role only: the full profile comes with the list, so each of theirs takes its card from it.
     const cards = new Map(mine.map((each) => [each.slug, { name: each.name, role: each.role, ...(each.about ? { about: each.about } : {}) }]));
-    const dressed = (each) => (!each?.mine || !cards.has(each.slug) ? each : { ...each, ...cards.get(each.slug), ...(!each.face && faces.has(each.slug) ? { face: faces.get(each.slug) } : {}) });
+    const dressed = (each) => (!each?.slug ? each : { ...each, ...(each.mine ? cards.get(each.slug) : null), ...(!each.face && faces.has(each.slug) ? { face: faces.get(each.slug) } : {}) });
     if (pre.made) pre.made = dressed(pre.made);
     if (pre.personas) pre.personas = pre.personas.map(dressed);
     if (pre.yours) pre.yours = pre.yours.map(dressed);
@@ -1448,7 +1456,8 @@ function connect() {
 const connected = () => [el('div', { class: 'mid connected', role: 'status' },
   el('span', { class: 'done-mark' }, icon('check')),
   el('h2', { class: 'hd', text: COPY.connected.line }),
-  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null)];
+  account?.email ? el('p', { class: 'task' }, `${COPY.connected.who} `, el('b', { 'data-email': true, text: account.email })) : null,
+  account?.planLine ? el('p', { class: 'task plan', text: account.planLine }) : null)];
 
 function signedOut() {
   const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));

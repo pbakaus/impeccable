@@ -2,7 +2,7 @@
   "name": "impeccable",
   "version": "4.13.1",
   "author": "Paul Bakaus",
-  "description": "Design skills, commands, and anti-pattern detection for AI coding agents",
+  "description": "The bar for what you ship when you build with AI agents: skills, CLI and detector for your coding agent",
   "keywords": [
     "design",
     "frontend",

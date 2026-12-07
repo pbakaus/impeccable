@@ -9,6 +9,7 @@
  *   clean     nothing found, in one line, Scan again, and Settings
  *   loading   the page is still loading: one line saying so
  *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page, and Report an issue
+ *   too-big   the page is past the capture's caps: one line saying so, as `loading` has it
  *   failed    the scan failed: one line why, and Scan again
  * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
  * turned off (an opened rule's own Turn this rule off adds one). Each change is saved to chrome.storage.sync, which the
@@ -57,6 +58,8 @@ let shownFindings = [];
 let scanning = false;
 let blocked = null;
 let failed = false;
+/** The last scan failed on a page past the capture's caps: no Scan again, which can't succeed there. */
+let tooBig = false;
 /** The settings as saved (defaults as background/service-worker.js `getSettings` has them), and each rule's name by id. */
 const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
 let settings = DEFAULTS;
@@ -87,7 +90,7 @@ function show() {
   clearTimeout(lookAgain);
   if (blocked === LOADING) lookAgain = setTimeout(loadState, 1000);
   const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
-  const shown = blocked === LOADING ? 'loading' : blocked ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
+  const shown = blocked === LOADING ? 'loading' : blocked ? 'blocked' : tooBig ? 'too-big' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
   root.dataset.state = shown;
   btnScan.setAttribute('aria-busy', scanning ? 'true' : 'false');
   scanLabel.textContent = scanning && count === 0 ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
@@ -131,7 +134,7 @@ function updateFindings(findings) {
   const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
   countNumber.textContent = String(count);
   countDisplay.classList.toggle('has-findings', count > 0);
-  countLabel.textContent = count === 1 ? 'anti-pattern' : 'anti-patterns';
+  countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
   ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
   show();
@@ -142,6 +145,7 @@ function clearScan() {
   currentScan = null;
   scanning = false;
   failed = false;
+  tooBig = false;
   btnCopyAll.disabled = true;
   showCopyStatus('');
   updateFindings([]);
@@ -155,6 +159,7 @@ function updateFromState(state) {
     : null;
   scanning = !currentScan && state.scanning === true;
   failed = !!state.scanError;
+  tooBig = failed && state.scanTooBig === true;
   btnCopyAll.disabled = !currentScan;
   showCopyStatus('');
   btnScan.disabled = false;
@@ -213,6 +218,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.action === 'scan-failed') {
     clearScan();
     failed = true;
+    tooBig = msg.tooBig === true;
     btnScan.disabled = false;
     showLine(msg.message || 'Couldn’t scan this page.');
     show();

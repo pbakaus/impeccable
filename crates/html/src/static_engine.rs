@@ -32,7 +32,7 @@ use regex::Regex;
 
 use crate::background::sv;
 use crate::dom::{StaticDocument, StaticElement};
-use crate::engine::{detect_html, DesignSystemHook, DetectHtmlOptions};
+use crate::engine::{detect_html, detect_html_source, DesignSystemHook, DetectHtmlOptions};
 use crate::profile::{ProfileEvent, ProfileSink};
 use crate::quality::pf0;
 
@@ -46,13 +46,13 @@ pub struct StaticHtmlEngine {
     pub static_rule_pack: Option<&'static dyn crate::engine::StaticRulePack>,
 }
 
-impl HtmlEngine for StaticHtmlEngine {
-    fn detect_html(
+impl StaticHtmlEngine {
+    fn with_html_options<T>(
         &self,
-        path: &str,
         options: &ScanOptions,
         stderr: &mut dyn std::io::Write,
-    ) -> Result<Vec<Finding>, EngineError> {
+        run: impl FnOnce(&DetectHtmlOptions<'_>) -> T,
+    ) -> T {
         // The JS DEGRADED notice fires only when its parser modules fail to
         // import; the port links them in. The stderr sink carries the
         // unreadable-linked-stylesheet notices (issue #652).
@@ -84,12 +84,37 @@ impl HtmlEngine for StaticHtmlEngine {
             image_samples: options.image_samples,
             sample_cache_dir: None,
         };
-        detect_html(Path::new(path), &html_options).map_err(|e| {
-            EngineError::new(match e {
-                // JS `fs.readFileSync` rejection surfaced by `detectCli`'s catch.
-                crate::engine::HtmlEngineError::Read { path, source } => read_error(&path, &source),
+        run(&html_options)
+    }
+}
+
+impl HtmlEngine for StaticHtmlEngine {
+    fn detect_html(
+        &self,
+        path: &str,
+        options: &ScanOptions,
+        stderr: &mut dyn std::io::Write,
+    ) -> Result<Vec<Finding>, EngineError> {
+        self.with_html_options(options, stderr, |html_options| {
+            detect_html(Path::new(path), html_options).map_err(|e| {
+                EngineError::new(match e {
+                    // JS `fs.readFileSync` rejection surfaced by `detectCli`'s catch.
+                    crate::engine::HtmlEngineError::Read { path, source } => read_error(&path, &source),
+                })
             })
         })
+    }
+
+    fn detect_html_source(
+        &self,
+        html: &str,
+        path: &str,
+        options: &ScanOptions,
+        stderr: &mut dyn std::io::Write,
+    ) -> Result<Vec<Finding>, EngineError> {
+        Ok(self.with_html_options(options, stderr, |html_options| {
+            detect_html_source(html, Path::new(path), html_options)
+        }))
     }
 
     fn wiring_inventory(&self, path: &str) -> Result<WiringInventory, EngineError> {

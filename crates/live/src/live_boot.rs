@@ -316,7 +316,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         None
     } else {
         crate::dev_url::probe(
-            &crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str)),
+            &crate::dev_url::candidates(env.get("IMPECCABLE_DEV_URL_CANDIDATES").map(String::as_str), Some(std::path::Path::new(&roots.app_root))),
             &token_for_probe,
         )
     };

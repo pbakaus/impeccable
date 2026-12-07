@@ -2,7 +2,7 @@
 // the one place to edit them. The store build and Firefox ship neither, nor this file.
 globalThis.IMPECCABLE_WORDS = {
   popup: {
-    signIn: 'Sign in',
+    signIn: 'Sign in with Pro',
     signInUnavailable: 'Sign-in isn’t available yet.',
     signedIn: 'Signed in as',
     signedOut: 'Not signed in.',

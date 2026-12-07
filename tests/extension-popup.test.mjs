@@ -134,7 +134,7 @@ test('popup distinguishes a clean scan from no scan or a failed scan', async () 
   assert.equal(h.node('scan-error').textContent, 'Scan blocked');
 });
 
-const STATES = ['rest', 'scanning', 'found', 'clean', 'loading', 'blocked', 'failed'];
+const STATES = ['rest', 'scanning', 'found', 'clean', 'loading', 'blocked', 'too-big', 'failed'];
 // Which detector states scan.css shows a part in: a rule showing it either names the state or excludes others.
 function shownIn(part) {
   const css = readFileSync(path.join(SOURCE, 'shared/scan.css'), 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -143,8 +143,9 @@ function shownIn(part) {
     .flatMap(([, selectors]) => selectors.split(/,(?![^(]*\))/).map((s) => s.trim()))
     .filter((s) => part.test(s));
   const covers = (selector, shown) => {
-    const named = [...selector.matchAll(/(?<!:not\()\[data-state="(\w+)"\]/g)].map((m) => m[1]);
-    const unnamed = [...selector.matchAll(/:not\(\[data-state="(\w+)"\]\)/g)].map((m) => m[1]);
+    const states = (text) => [...text.matchAll(/\[data-state="([\w-]+)"\]/g)].map((m) => m[1]);
+    const unnamed = [...selector.matchAll(/:not\(([^)]*)\)/g)].flatMap((m) => states(m[1]));
+    const named = states(selector.replace(/:not\([^)]*\)/g, ''));
     return (named.length === 0 || named.includes(shown)) && !unnamed.includes(shown);
   };
   return STATES.filter((shown) => shows.some((s) => covers(s, shown)));
@@ -304,6 +305,28 @@ test('reopening restores scan progress and a failed scan message without old fin
   assert.equal(failed.node('scan-error').textContent, 'Snapshot failed');
   failed.broadcast({ action: 'scan-started', tabId: 7 });
   assert.equal(failed.node('scan-error').textContent, '');
+});
+
+// Catches REN-2936: a page past the capture's caps offered Scan again, which can't succeed. It is a web page, so Open a
+// web page is not for it either: the headline and its one line, and nothing asks again by itself.
+test('a page too big to scan says so in one line under the headline, with no Scan again and no Open a web page', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const line = 'This page is too big to scan. Try a smaller page.';
+  const told = await popup({ initial: { findings: [] } });
+  told.broadcast({ action: 'scan-failed', tabId: 7, message: line, tooBig: true });
+  const reopened = await popup({ initial: { findings: [], url: '', scanComplete: false, scanning: false, scanError: line, scanTooBig: true } });
+  for (const h of [told, reopened]) {
+    assert.deepEqual([h.node('panel-scan').dataset.state, h.node('scan-error').textContent], ['too-big', line]);
+    const asked = h.messages.length;
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.equal(h.messages.length, asked, 'only a page still loading is looked at again');
+  }
+  assert.deepEqual(shownIn(/\.scan-hd$/), STATES.filter((each) => !['found', 'blocked'].includes(each)));
+  assert.deepEqual(shownIn(/\.scan-go$/), STATES.filter((each) => !['loading', 'blocked', 'too-big'].includes(each)));
+  told.navigate({ status: 'loading' });
+  told.navigate({ status: 'complete' });
+  assert.equal(told.node('panel-scan').dataset.state, 'rest', 'the page loaded again can be scanned');
 });
 
 const signedIn = { ok: true, available: true, signedIn: true, email: 'mira@example.com' };
@@ -641,7 +664,7 @@ for (const reduced of ['never', 'from the start', 'partway']) {
 test('the side panel asks for the personas again until each of the person’s own has its face, swaps it in where the letter was, and stops', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const photo = 'data:image/jpeg;base64,/9j/AAAA';
-  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true };
+  const maya = { name: 'Maya', role: '', slug: 'default:maya', default: true, face: photo };
   const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
   const asks = (h) => h.sent.filter((m) => m.account === 'personas').length;
   const faces = (h, slug) => h.app.querySelectorAll('span.face').filter((node) => node.attributes['data-face'] === slug).map((node) => [String(node.attributes.style).includes(`url("${photo}")`), node.children.length]);
@@ -680,6 +703,26 @@ test('the side panel asks for the personas again until each of the person’s ow
     for (const ms of [3000, 6000, 12000, 20000, 60_000]) await wait(ms);
     assert.equal(asks(home) - loaded, expected, label);
   }
+});
+
+// Catches production's first read (4 Dec, alpha): the defaults came before the server had drawn them, and their letters
+// stayed for good, as only the person's own were asked for again.
+test('the side panel asks again for the defaults’ faces the server hadn’t drawn yet, and swaps them in', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const photo = 'data:image/jpeg;base64,/9j/BBBB';
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  // Mira is an app's persona: slugs repeat across apps, so hers is never asked for again (nor painted from another list).
+  const personas = [{ name: 'Maya', role: '', slug: 'default:maya', default: true }, { name: 'Daniel', role: '', slug: 'default:daniel', default: true }, { name: 'Mira', role: '', slug: 'mira' }];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas });
+  const asked = () => h.sent.filter((m) => m.account === 'personas');
+  const painted = (slug) => h.app.querySelectorAll('span.face').some((node) => node.attributes['data-face'] === slug && String(node.attributes.style).includes(photo));
+  const loaded = asked().length;
+  personas[0] = { ...personas[0], face: photo };
+  personas[1] = { ...personas[1], face: photo };
+  await wait(3000);
+  assert.deepEqual([asked().length - loaded, asked().at(-1).faceless, 'url' in asked().at(-1), painted('default:maya'), painted('default:daniel')], [1, ['default:maya', 'default:daniel'], false, true, true], 'asked once, with no address, for the defaults alone');
+  for (const ms of [6000, 12000, 20000, 60_000]) await wait(ms);
+  assert.equal(asked().length - loaded, 1, 'every face in: no more asks');
 });
 
 // Six personas or fewer (+ the seventh tile): four to a row, larger. More: five to a row.
@@ -1554,7 +1597,7 @@ test('signed out, the side panel shows the page it is on, Scan, and one line on 
   assert.equal(h.body.dataset.screen, 'signed-out');
   assert.equal(where(h), 'tidy.example');
   const foot = h.app.querySelector('div.foot');
-  assert.match(words(foot), /With Impeccable Pro,\s+personas try your app and say where they got stuck, and your agents can use this browser\./);
+  assert.match(words(foot), /With Impeccable Pro,\s+your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste\./);
   assert.match(words(h.app.querySelector('[data-act="sign-in"]')), /Sign in with Pro/);
   await h.press('sign-in');
   assert.ok(h.sent.some((m) => m.account === 'sign-in'));

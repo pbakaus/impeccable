@@ -144,6 +144,10 @@ pub trait Dom {
     fn scroll_y(&self) -> f64;
     /// `location.hostname`.
     fn hostname(&self) -> String;
+    /// `location.pathname` when known; empty string otherwise.
+    fn pathname(&self) -> String {
+        String::new()
+    }
     /// `document.elementFromPoint(x, y)`, looking inside open shadow roots:
     /// the innermost element. A check reads it through
     /// [`element_from_point_for`].

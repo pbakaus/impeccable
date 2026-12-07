@@ -439,6 +439,8 @@ pub struct Snapshot {
     pub v: u32,
     #[serde(default)]
     pub hostname: String,
+    #[serde(default)]
+    pub pathname: String,
     /// `document.compatMode === 'BackCompat'`.
     #[serde(default)]
     pub quirks: bool,
@@ -895,6 +897,9 @@ impl Dom for SnapshotDom {
     }
     fn hostname(&self) -> String {
         self.snap.hostname.clone()
+    }
+    fn pathname(&self) -> String {
+        self.snap.pathname.clone()
     }
     fn text_wrap_pretty_supported(&self) -> Option<bool> {
         self.snap.pretty_wrap
