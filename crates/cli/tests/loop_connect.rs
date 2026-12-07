@@ -2172,7 +2172,6 @@ fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(!read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
     assert!(!read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {

@@ -1316,10 +1316,10 @@ fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
-    // Catches (REN-3045): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity read, while Loop
-    // works in neither: the page's set gives it none, and `loop connect --agent antigravity` refuses and writes none.
-    // (While Antigravity was offered, a refresh kept its line there: `switch_sync::keeps_loop_line`, REN-2509.)
+fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
+    // Catches (REN-3045, REN-3139): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity both read,
+    // before Antigravity is connected (the page's set alone gives it none), and none once it is: a refresh keeps the
+    // line there exactly while Antigravity is connected (`switch_sync::keeps_loop_line`, REN-2509).
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -1360,13 +1360,14 @@ fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
     // Connect names the production service (the fake isn't one it writes into an agent's config).
     let mut connecting = with_agy.clone();
     connecting.remove("IMPECCABLE_ACCOUNT_URL");
+    // Loop is offered in Antigravity (REN-3139): connecting it succeeds, and the file it shares with Gemini CLI then
+    // keeps the Loop line while Antigravity is connected (switch_sync `keeps_loop_line`, REN-2509).
     let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Loop doesn't support Antigravity yet."), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
     let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(!read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
+    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }
 
 #[cfg(target_os = "macos")]
@@ -1522,7 +1523,9 @@ exit 0
         if offered {
             if !connect_line.ends_with("connected.") || traces.is_empty() || !loop_tools { wrong.push(format!("{id}: should have Loop")); }
         } else {
-            if !traces.is_empty() { wrong.push(format!("{id}: Loop written: {traces:?}")); }
+            // Gemini CLI's ~/.gemini is Antigravity's too: while Antigravity is offered, Loop's files there are its (REN-3139).
+            let shared = id == "gemini" && harnesses.iter().any(|o| o["id"] == "antigravity" && o["loop"]["offered"] == true);
+            if !traces.is_empty() && !shared { wrong.push(format!("{id}: Loop written: {traces:?}")); }
             if loop_tools { wrong.push(format!("{id}: Loop tools listed: {tools:?}")); }
             if !tools.iter().any(|t| t.starts_with("taste")) { wrong.push(format!("{id}: lost Impeccable's other tools: {tools:?}")); }
             if !h["loop"].is_null() {

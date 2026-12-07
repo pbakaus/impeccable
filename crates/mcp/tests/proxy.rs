@@ -198,25 +198,26 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
 }
 
 // Catches (REN-2509) Antigravity seeing Impeccable's tools with no parameters, since it drops the schema of any tool
-// whose name holds a dot; and (REN-3045) Loop's tools reaching it at all, while Loop doesn't work there: they are
-// left out of its list, and a call to one is refused by name without reaching the service.
+// whose name holds a dot; and (REN-3139) Loop's tools missing from it now Loop is offered there: every tool, Loop's
+// included, under its underscore name, and a Loop call reaching the service under the dotted one, named for agy.
 #[test]
-fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() {
+fn antigravity_lists_every_tool_under_underscore_names_loop_included() {
     let (names, seen) = session_as("antigravity-client", &["taste_get", "apps_list", "loop_post", "loop.post"]);
-    assert_eq!(names, ["taste_get", "apps_list"]);
+    assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read"]);
     assert_eq!(seen[0]["name"], "taste.get");
     assert_eq!(seen[1]["name"], "apps_list");
-    assert_eq!(seen[2], Value::Null, "a refused Loop call never reaches the service");
-    assert_eq!(seen[3], Value::Null);
+    assert_eq!(seen[2]["name"], "loop.post", "a Loop call reaches the service under its dotted name");
+    assert_eq!(seen[3]["name"], "loop.post");
 }
 
-// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code and Codex keeps Impeccable's other
-// tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when it calls one.
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex and Antigravity keeps
+// Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when
+// it calls one.
 #[test]
-fn only_claude_code_and_codex_are_listed_loops_tools() {
+fn only_claude_code_codex_and_antigravity_are_listed_loops_tools() {
     for (client, loop_listed) in [
         ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
+        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
