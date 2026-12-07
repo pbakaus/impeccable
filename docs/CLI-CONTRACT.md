@@ -3822,8 +3822,9 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   without `attachmentUploads`, `thumbnailUpload` or `upload`, plus `looks`: each
   letter's card id (`{"A": "assigned", "C": "canon"}`). With `wait_seconds`,
   one `loop.answer` for that card (`id`, `wait_seconds`, `from`, `workspace`)
-  follows the uploads, and its content is appended; a wait that fails leaves
-  the post's answer. When a picture's upload fails, the tool's error says the
+  follows the uploads, and its content is appended (its `structuredContent`
+  items too); the deliveries it hands over are receipted once the reply is
+  written, as a `loop.answer`'s are. A wait that fails leaves the post's answer. When a picture's upload fails, the tool's error says the
   card is posted but not shown, and to post again with the same `question_key`.
   The call has the upload's time allowance. The picture bytes and upload
   addresses never pass through the agent.
