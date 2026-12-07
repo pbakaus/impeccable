@@ -797,9 +797,9 @@ describe('Check list on the page', () => {
   it('numbers one list in page order: a rule once, at its first element; a miss each; the whole page last', async () => {
     const rows = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f), found);
     assert.deepEqual(rows.map(({ n, kind, what, fix, where }) => [n, kind, what, fix, where]), [
-      [1, 'optical', 'Logo mark sits 2px above the name.', '2px ↓', 'svg.mark'],
+      [1, 'optical', 'Icon sits off its text', '2px ↓', 'svg.mark'],
       [2, 'design', 'Label above a heading', '', '.hero .eyebrow and 1 more'],
-      [3, 'alignment', 'Card top is 6px above the heading.', '6px ↓', '.cards'],
+      [3, 'alignment', 'Top edge is off', '6px ↓', '.cards'],
       [4, 'design', 'One flat color', '', 'body'],
     ]);
     // Quiet at rest: no marks drawn until a row is focused.

@@ -160,7 +160,7 @@
     const spot = spots[index];
     if (!spot || !svg) return;
     blur();
-    const { s, a, gap: g, label } = spot;
+    const { s, a, gap: g, label, zoom = true, k: near = ZOOM } = spot;
     const pad = 10;
     // Wide enough on the left to keep the miss's own tag, which sits in the gutter beside its edge, out of the dim.
     const x = Math.min(a.x, s.x) - pad - 64;
@@ -172,7 +172,7 @@
     el('rect', { x: 0, y: 0, width: w, height: h, fill: '#fff' }, mask);
     el('rect', { x, y, width: r - x, height: b - y, rx: 6, fill: '#000' }, mask);
     el('rect', { x: 0, y: 0, width: w, height: h, fill: PAPER_DIM, mask: 'url(#imp-align-spot)' }, dim);
-    if (!capture?.dataUrl) return;
+    if (!capture?.dataUrl || !zoom) return;
     // The loupe sits beside the spotlight, right of it if there is room, else left; centred on the gap.
     const scale = capture.imageWidth / capture.width;
     const left = r + 24 + LOUPE <= scrollX + innerWidth ? r + 24 : Math.max(scrollX + 8, x - 24 - LOUPE);
@@ -180,7 +180,7 @@
     // The capture is of the viewport: the gap's place in it is its document place less the scroll at capture.
     const cx = (g.x - capture.scrollX) * scale;
     const cy = (g.y - capture.scrollY) * scale;
-    const k = ZOOM / scale;
+    const k = near / scale;
     loupe.style.left = `${left}px`;
     loupe.style.top = `${top}px`;
     loupe.style.backgroundImage = `url("${capture.dataUrl}")`;
@@ -209,6 +209,18 @@
   /* ------------------------------ the Check list (REN-3110) ------------------------------ */
 
   const KIND = { 'align': 'alignment', optical: 'optical' };
+  /** What each miss is, in a few plain words (the instrument's sentence is for the agent): the row's `what`. */
+  const WHAT = {
+    'align.left': 'Left edge is off', 'align.right': 'Right edge is off', 'align.centre-x': 'Not centred with its row',
+    'align.grid': 'Off the grid', 'align.top': 'Top edge is off', 'align.bottom': 'Bottom edge is off',
+    'align.centre-y': 'Not centred in its row', 'align.baseline': 'Text sits off the baseline',
+    'optical.icon-text': 'Icon sits off its text', 'optical.nested-radius': 'Corner too round for its container',
+  };
+  /**
+   * Where a loupe looks for an optical miss, and how close: between an icon and its text, or at a nested corner, at half
+   * align's zoom so both sides of the gap show.
+   */
+  const OPTICAL_GAP = { 'optical.icon-text': (b) => ({ x: b.x + b.w, y: b.y + b.h / 2 }), 'optical.nested-radius': (b) => ({ x: b.x, y: b.y }) };
   const query = (selector) => {
     try { return [...(globalThis.__impeccableSnapshot?.queryAll?.(selector) ?? document.querySelectorAll(selector))]; } catch { return []; }
   };
@@ -251,8 +263,8 @@
         const box = f.subject?.box ?? null;
         const g = instrument === 'align' && box ? geometry(f) : null;
         rows.push({
-          kind: KIND[instrument], what: f.summary || f.subject?.label || '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '',
-          box, anchor: g?.a ?? null, gap: g?.gap ?? null,
+          kind: KIND[instrument], what: WHAT[f.check] ?? f.summary ?? f.subject?.label ?? '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '',
+          box, anchor: g?.a ?? null, gap: g?.gap ?? (box && OPTICAL_GAP[f.check]?.(box)) ?? null, k: instrument === 'optical' ? ZOOM / 2 : ZOOM,
         });
       }
     }
@@ -269,8 +281,9 @@
     svg.setAttribute('height', h);
     blur();
     marks.replaceChildren();
-    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix } : null));
-    return rows.map(({ anchor: _anchor, gap: _gap, ...row }) => row);
+    // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM } : null));
+    return rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row);
   }
 
   /** A capture's own pixel width, for its scale: the worker passes the image alone. */
