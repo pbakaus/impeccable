@@ -534,7 +534,10 @@ pub(crate) fn after_login(io: &mut Io) {
                 set_last_loop(format!("{names} connected"));
             }
             Err(e) => {
-                steps.failed(io, &format!("Couldn't connect {names}: {e}"), &["You're signed in. Run impeccable loop connect again once that is sorted."]);
+                // The report is a line per agent: each its own line under the heading, never one run-on sentence.
+                let mut lines: Vec<String> = e.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                lines.push("You're signed in. Run impeccable loop connect again once that is sorted.".into());
+                steps.failed(io, "Couldn't connect every agent to Loop", &lines.iter().map(String::as_str).collect::<Vec<_>>());
                 set_last_loop("not connected yet: impeccable loop connect".to_string());
             }
         }

@@ -929,6 +929,15 @@ pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
     i32::from(!matches!(outcome, Refreshed::Ready { .. }))
 }
 
+/// After a sign-in: one plain line. Why the rules aren't ready is the refresh command's to say,
+/// never the sign-in's (Paul's walk, REN-3139: "not_found (HTTP 404)" in the welcome).
+pub fn report_after_sign_in(io: &mut Io, outcome: &Refreshed) {
+    match outcome {
+        Refreshed::Ready { .. } | Refreshed::NotEntitled => report(io, outcome),
+        _ => io.err("Pro rules: not ready yet; scans use the open rules until they are.\n"),
+    }
+}
+
 pub fn report(io: &mut Io, outcome: &Refreshed) {
     match outcome {
         Refreshed::Ready { .. } => io.err("Pro rules: ready.\n"),
