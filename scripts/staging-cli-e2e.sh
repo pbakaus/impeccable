@@ -287,7 +287,8 @@ check "setup: a second login says so and opens nothing" '[ $rc = 0 ] && ! grep -
 
 # 5c. Journey 3: a saved critique says where it went, in one line after its path.
 critique() {
-  printf '# Critique\nThe header crowds the first screen.\n' > "$R2/critique-body.md"
+  # The body lists the findings its counts claim: Impeccable refuses counts over a report that lists none.
+  printf '# Critique\nThe header crowds the first screen.\n\n- **[P0] Sign-in sits below the fold**\n- **[P1] Nav labels clip at 390px**\n- **[P1] Body text is low contrast**\n' > "$R2/critique-body.md"
   (cd "$R2" && IMPECCABLE_CRITIQUE_META='{"target":"the homepage","total_score":28,"max_score":40,"na_heuristics":"","p0_count":1,"p1_count":2}' \
     exec "$BIN" critique-storage write index.html critique-body.md) > "$H/$1.out" 2> "$H/$1.err"
 }
