@@ -579,8 +579,9 @@
       viewport: { w: innerWidth, h: innerHeight },
       versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
-      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
-      ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
+      // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's, until the last version
+      // lands, with each landed one in `versions` meanwhile (REN-2868).
+      ...(LP?.drewWith === 'instant' && S.streaming ? { working: `instant-${S.draw}` } : {}),
     };
   }
 
