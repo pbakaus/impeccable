@@ -456,13 +456,41 @@ fn is_ident_char(b: u8) -> bool {
 }
 
 /// Collect byte spans `(start, end)` of direct JSX/template class attribute expressions
-/// (`className={...}`, `class={...}`, `:class="..."`, `v-bind:class="..."`).
+/// (`className={...}`, `class={...}`, `class="..."`, `className="..."`), ignoring comments
+/// and `<script>...</script>` / `<style>...</style>` blocks so script-applied classes
+/// (`el.className = 'title'`) are never mistaken for static markup attributes.
 fn collect_direct_class_attr_spans(src: &str) -> Vec<(usize, usize)> {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
     let mut i = 0usize;
     'scan: while i < len {
+        // Skip `<script ...>...</script>` and `<style ...>...</style>` blocks completely.
+        if bytes[i] == b'<' {
+            for tag in [b"<script".as_slice(), b"<style".as_slice()] {
+                if bytes.len() >= i + tag.len()
+                    && bytes[i..i + tag.len()].eq_ignore_ascii_case(tag)
+                    && bytes
+                        .get(i + tag.len())
+                        .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>')
+                {
+                    let close_tag = if tag == b"<script" {
+                        b"</script>" as &[u8]
+                    } else {
+                        b"</style>" as &[u8]
+                    };
+                    let mut k = i + tag.len();
+                    while k + close_tag.len() <= len {
+                        if bytes[k..k + close_tag.len()].eq_ignore_ascii_case(close_tag) {
+                            i = k + close_tag.len();
+                            continue 'scan;
+                        }
+                        k += 1;
+                    }
+                    break 'scan;
+                }
+            }
+        }
         // Skip comments so commented-out attributes don't count as live class spans.
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             while i < len && bytes[i] != b'\n' {
@@ -1339,6 +1367,26 @@ fn parse_jsx_open_tag(
                 if is_expr && expr_references_ident(&val, other_module_idents) {
                     attrs.push(("data-impeccable-unknown-bg".to_string(), "1".to_string()));
                 }
+                if is_expr {
+                    let mut el_cond = HashSet::new();
+                    let mut el_uncond = HashSet::new();
+                    let mut el_cotog = HashMap::new();
+                    analyze_jsx_class_expr_conditionals(
+                        &val,
+                        bindings,
+                        &mut el_cond,
+                        &mut el_uncond,
+                        &mut el_cotog,
+                    );
+                    if !el_cond.is_empty() {
+                        let mut sorted_cond: Vec<String> = el_cond.into_iter().collect();
+                        sorted_cond.sort();
+                        attrs.push((
+                            "data-impeccable-cond-classes".to_string(),
+                            sorted_cond.join(" "),
+                        ));
+                    }
+                }
                 let cls = if is_expr {
                     extract_jsx_class_tokens(&val, bindings)
                 } else {
@@ -1442,7 +1490,183 @@ fn extract_html_template_and_styles(src: &str) -> (String, Vec<String>) {
         }
     });
     let marked = COMP_CLOSE_RE.replace_all(&marked, "</div>");
+    // Mark elements with Vue `:class` / `v-bind:class` or Svelte `class:*` directives as
+    // having conditional backgrounds so a conditionally toggled surface is never trusted as fixed.
+    static DYN_TMPL_CLS_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"<([a-z][a-z0-9_-]*)([^>]*\b(?::class|v-bind:class|class:[A-Za-z_-][A-Za-z0-9_-]*)\s*=[^>]*)>"#)
+            .unwrap()
+    });
+    let marked = DYN_TMPL_CLS_RE.replace_all(&marked, |caps: &regex::Captures| {
+        let tag = &caps[1];
+        let rest = &caps[2];
+        if rest.trim_end().ends_with('/') {
+            let trimmed = rest.trim_end().trim_end_matches('/');
+            format!("<{tag}{trimmed} data-impeccable-unknown-bg=\"1\" />")
+        } else {
+            format!("<{tag}{rest} data-impeccable-unknown-bg=\"1\">")
+        }
+    });
     (marked.into_owned(), styles)
+}
+
+/// Extract ONLY `:root` / `html` custom-property (`--*`) declarations from an unimported
+/// project token stylesheet so `var(--...)` values resolve without ever injecting
+/// selector/background rules from a stylesheet the component never imported.
+fn extract_root_custom_props_only(css: &str) -> Option<String> {
+    static COMMENT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
+    static CUSTOM_PROP_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);?").unwrap());
+    let stripped = COMMENT_RE.replace_all(css, " ");
+    let bytes = stripped.as_bytes();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    let mut decls = Vec::new();
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                if depth == 0 {
+                    let header = stripped[seg_start..i].trim().to_ascii_lowercase();
+                    let is_root = header
+                        .split(',')
+                        .map(str::trim)
+                        .any(|s| matches!(s, ":root" | "html"));
+                    if let Some(close) = find_balanced_brace(&stripped, i) {
+                        if is_root {
+                            let body = &stripped[i + 1..close];
+                            for cap in CUSTOM_PROP_RE.captures_iter(body) {
+                                let name = cap[1].trim();
+                                let val = cap[2].trim();
+                                if !val.is_empty() {
+                                    decls.push(format!("{name}: {val};"));
+                                }
+                            }
+                        }
+                        i = close + 1;
+                        seg_start = i;
+                        continue;
+                    }
+                }
+                depth += 1;
+                seg_start = i + 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                seg_start = i + 1;
+            }
+            b';' if depth == 0 => {
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if decls.is_empty() {
+        None
+    } else {
+        Some(format!(":root {{\n  {}\n}}", decls.join("\n  ")))
+    }
+}
+
+/// Check whether a parsed importer file references `token` outside statically understood
+/// `class` / `className` markup attributes — e.g. inside `<script>el.classList.add('title')</script>`,
+/// Astro frontmatter, or a JS variable (`const cls = 'title'`) — which could apply the class
+/// to an unobserved element at runtime.
+fn has_unobserved_token_in_importer(imp_path: &str, imp_src: &str, token: &str) -> bool {
+    if has_dynamic_prefix_for_token(imp_src, token) {
+        return true;
+    }
+    let lower = imp_path.to_ascii_lowercase();
+    // 1. In Astro/Vue/Svelte, any reference inside `<script>...</script>` or Astro frontmatter
+    //    is outside static markup and counts as unobserved.
+    if lower.ends_with(".astro") || lower.ends_with(".vue") || lower.ends_with(".svelte") {
+        if lower.ends_with(".astro") {
+            if let Some(rest) = imp_src.trim_start().strip_prefix("---") {
+                if let Some(end) = rest.find("\n---") {
+                    if contains_word_token(&rest[..end], token) {
+                        return true;
+                    }
+                }
+            }
+        }
+        static SCRIPT_BODY_RE: Lazy<Regex> =
+            Lazy::new(|| Regex::new(r"(?is)<script\b[^>]*>([\s\S]*?)</script>").unwrap());
+        for cap in SCRIPT_BODY_RE.captures_iter(imp_src) {
+            if contains_word_token(&cap[1], token) {
+                return true;
+            }
+        }
+    }
+
+    // 2. Any quoted string literal (`'...'`, `"..."`, `` `...` ``) outside `<style>`, comments,
+    //    `import ...` lines, and direct `class`/`className` attribute spans that contains `token`
+    //    (e.g. `const cls = 'title'`, `classList.add('title')`, `<Card titleClass="title" />`).
+    let direct_class_spans = collect_direct_class_attr_spans(imp_src);
+    let bytes = imp_src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    'lit_scan: while i < len {
+        // Skip `<style ...>...</style>` blocks.
+        if bytes[i] == b'<'
+            && bytes.len() >= i + 6
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"<style")
+            && bytes
+                .get(i + 6)
+                .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>')
+        {
+            let mut k = i + 6;
+            while k + 8 <= len {
+                if bytes[k..k + 8].eq_ignore_ascii_case(b"</style>") {
+                    i = k + 8;
+                    continue 'lit_scan;
+                }
+                k += 1;
+            }
+            break;
+        }
+        // Skip JS comments.
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        if matches!(bytes[i], b'\'' | b'"' | b'`') {
+            let q = bytes[i];
+            let lit_start = i + 1;
+            let mut k = lit_start;
+            while k < len && bytes[k] != q {
+                if bytes[k] == b'\\' {
+                    k += 2;
+                    continue;
+                }
+                k += 1;
+            }
+            if k < len {
+                if !pos_in_spans(lit_start, &direct_class_spans) {
+                    let line_start = imp_src[..i].rfind('\n').map(|p| p + 1).unwrap_or(0);
+                    let line_prefix = imp_src[line_start..i].trim_start();
+                    let is_import =
+                        line_prefix.starts_with("import ") || line_prefix.starts_with("import\t");
+                    if !is_import && contains_word_token(&imp_src[lit_start..k], token) {
+                        return true;
+                    }
+                }
+                i = k + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Collect transitive CSS `@import` targets for a stylesheet (cycle-safe, max depth 8).
@@ -1905,7 +2129,11 @@ pub fn build_paired_standalone_css(
             let mut after_target_css: Vec<String> = Vec::new();
             let mut seen_sibling_canons: HashSet<String> = HashSet::new();
 
-            // 1. Shallow project token sheets come first (lowest cascade precedence).
+            // 1. From unimported shallow token sheets (`*token*`, `*variable*`, `theme.css`),
+            //    inject ONLY `:root` / `html` custom-property (`--*`) declarations so `var(--...)`
+            //    tokens resolve without ever inventing selector/background rules from a sheet
+            //    the component never imported. (If the component DOES import that sheet, step 3
+            //    includes it in full at its exact authored position.)
             for pf in &project_files {
                 let base = jsp::basename(pf).to_ascii_lowercase();
                 if (base.contains("token") || base.contains("variable") || base == "theme.css")
@@ -1913,9 +2141,11 @@ pub fn build_paired_standalone_css(
                     && !is_css_module_path(pf)
                 {
                     let pf_canon = canonical_str(pf);
-                    if pf_canon != css_canon && seen_sibling_canons.insert(pf_canon) {
+                    if pf_canon != css_canon {
                         if let Some(s) = read_cached(pf) {
-                            before_target_css.push((*s).clone());
+                            if let Some(root_vars) = extract_root_custom_props_only(&s) {
+                                before_target_css.push(root_vars);
+                            }
                         }
                     }
                 }
@@ -2005,10 +2235,11 @@ pub fn build_paired_standalone_css(
             } else if !anchors.is_empty() {
                 for token in &anchors {
                     let mut is_open = false;
-                    // Check for dynamic template prefixes inside parsed importers themselves.
+                    // Check for dynamic template prefixes or script/variable references
+                    // (e.g. `classList.add('title')`, `const c = 'title'`) inside parsed importers.
                     for imp in &importer_files {
                         if let Some(imp_src) = read_cached(imp) {
-                            if has_dynamic_prefix_for_token(&imp_src, token) {
+                            if has_unobserved_token_in_importer(imp, &imp_src, token) {
                                 is_open = true;
                                 break;
                             }
@@ -2428,11 +2659,11 @@ pub fn find_finding_line_in_css(
         }
     }
 
-    find_rule_line_in_css(css_src, rule_id)
+    find_rule_line_in_css_fallback(css_src, rule_id)
 }
 
-/// Fallback line lookup when no element identity or strong declaration value matched.
-pub fn find_rule_line_in_css(css_src: &str, rule_id: &str) -> f64 {
+/// Last-resort fallback line lookup when no element identity or strong declaration value matched.
+fn find_rule_line_in_css_fallback(css_src: &str, rule_id: &str) -> f64 {
     let needle_pats: &[&str] = match rule_id {
         "gradient-text" => &["background-clip", "-webkit-background-clip"],
         "dark-glow" => &["box-shadow", "text-shadow"],
@@ -2681,6 +2912,72 @@ mod tests {
             3.0,
         );
         assert_eq!(line, 6.0, "must point to .card's glow on line 6, not .toolbar's line 2");
+
+        // 4. Unimported theme.css must NOT inject `.surface { background: #fff }` selector rules
+        //    (only `:root` custom properties may enter from unimported token sheets).
+        let unused_dir = dir.join("unused-theme");
+        std::fs::create_dir_all(&unused_dir).unwrap();
+        let u_css = unused_dir.join("Hero.module.css");
+        let u_theme = unused_dir.join("theme.css");
+        let u_tsx = unused_dir.join("Hero.tsx");
+        std::fs::write(&u_css, ".surface { padding: 1rem; }\n.title { color: #fff; }\n").unwrap();
+        std::fs::write(
+            &u_theme,
+            ":root { --brand: #38bdf8; }\n.surface { background: #ffffff; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &u_tsx,
+            "import styles from './Hero.module.css';\nexport function Hero() { return <section className={styles.surface}><h1 className={styles.title}>Hi</h1></section>; }\n",
+        )
+        .unwrap();
+        let scanned4 = vec![
+            u_css.to_string_lossy().into_owned(),
+            u_tsx.to_string_lossy().into_owned(),
+        ];
+        let graph4 = crate::file_system::build_import_graph(&scanned4);
+        let paired4 = build_paired_standalone_css(&[scanned4[0].clone()], &graph4);
+        let info4 = paired4.values().next().expect("paired Hero.module.css");
+        let u_html = &info4.docs[0].synthesized_html;
+        assert!(
+            !u_html.contains("background: #ffffff"),
+            "unimported theme.css selector rules must NOT leak into synthesized HTML: {u_html}"
+        );
+        assert!(
+            u_html.contains("--brand: #38bdf8"),
+            "unimported theme.css :root custom properties may still resolve: {u_html}"
+        );
+
+        // 5. Script-applied global class inside a parsed Astro importer (`classList.add('title')`)
+        //    must mark `title` as open-world.
+        let astro_dir = dir.join("astro-script");
+        std::fs::create_dir_all(&astro_dir).unwrap();
+        let a_global = astro_dir.join("hero.css");
+        let a_page = astro_dir.join("index.astro");
+        std::fs::write(&a_global, ".title { color: #fff; }\n.clean { color: #eee; }\n").unwrap();
+        std::fs::write(
+            &a_page,
+            "---\nimport './hero.css';\n---\n<h1 class=\"title\">Hi</h1><p class=\"clean\">Ok</p>\n<script>document.querySelector('h2').classList.add('title');</script>\n",
+        )
+        .unwrap();
+        let scanned5 = vec![
+            a_global.to_string_lossy().into_owned(),
+            a_page.to_string_lossy().into_owned(),
+        ];
+        let graph5 = crate::file_system::build_import_graph(&scanned5);
+        let paired5 = build_paired_standalone_css(&[scanned5[0].clone()], &graph5);
+        let info5 = paired5.values().next().expect("paired hero.css");
+        assert!(
+            info5.open_world_tokens.contains("title"),
+            "script-applied classList.add('title') must mark title open-world: closed={:?} open={:?}",
+            info5.closed_world_tokens,
+            info5.open_world_tokens
+        );
+        assert!(
+            info5.closed_world_tokens.contains("clean"),
+            "static-only .clean should stay closed-world: closed={:?}",
+            info5.closed_world_tokens
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -5833,6 +5833,47 @@ export function Hero() {
             dark_lit_res
         );
 
+        // 5. Conditional ancestor background (`flag ? styles.day : styles.night`) must NOT
+        // combine both branches into one winning surface and rewrite `gradient-text` (Greptile P1).
+        let cond_bg_dir = base.join("cond-bg-ternary");
+        std::fs::create_dir_all(&cond_bg_dir).unwrap();
+        std::fs::write(
+            cond_bg_dir.join("Banner.module.css"),
+            r#".day { background: #ffffff; }
+.night { background: #0f172a; }
+.title {
+  font-size: 48px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cond_bg_dir.join("Banner.tsx"),
+            r#"import styles from './Banner.module.css';
+export function Banner({ flag }: { flag: boolean }) {
+  return <section className={flag ? styles.day : styles.night}><h1 className={styles.title}>Switchable</h1></section>;
+}
+"#,
+        )
+        .unwrap();
+        let cond_bg_res = execute(&DistillOptions {
+            paths: vec![cond_bg_dir.clone()],
+            write: true,
+            rules: Some(["gradient-text".to_string()].into_iter().collect()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            cond_bg_res.summary.files_changed, 0,
+            "ternary conditional ancestor background (day vs night) must skip gradient-text: {:?}",
+            cond_bg_res
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
