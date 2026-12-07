@@ -1663,12 +1663,18 @@ fn process_paired_standalone_css(
             cotoggled_class_groups: &paired.cotoggled_class_groups,
         };
 
+        let project_other_css: Vec<&str> = paired
+            .project_css_sheets
+            .iter()
+            .filter(|(canon, _)| canon != &paired.css_canon)
+            .map(|(_, s)| s.as_str())
+            .collect();
         let (raw_edits_unfiltered, raw_skipped) =
             rewrite_css::rewrite_css_file_with_standalone_guard(
                 source,
                 &doc_refs,
                 &extra_sources,
-                &paired.project_other_css,
+                &project_other_css,
                 &doc_ignores,
                 &guard,
                 Some(&effective),
@@ -5779,6 +5785,52 @@ export function Hero() {
             doc_res.summary.files_changed, 0,
             "Docusaurus --ifm- theme-dependent background must skip gradient-text: {:?}",
             doc_res
+        );
+
+        // 4. Literal-color `.dark .surface { background: #111 }` theme override in a sibling
+        // stylesheet (no `var(...)`, no `:global(...)`) must skip `gradient-text` (Greptile P1 #2).
+        let dark_lit_dir = base.join("dark-literal-override");
+        std::fs::create_dir_all(&dark_lit_dir).unwrap();
+        std::fs::write(
+            dark_lit_dir.join("hero.css"),
+            r#".surface { background: #ffffff; }
+.title {
+  font-size: 48px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dark_lit_dir.join("theme.css"),
+            ".dark .surface { background: #111111; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dark_lit_dir.join("Hero.tsx"),
+            r#"import './hero.css';
+import './theme.css';
+export function Hero() {
+  return <section className="surface"><h1 className="title">Dual Theme</h1></section>;
+}
+"#,
+        )
+        .unwrap();
+        let dark_lit_res = execute(&DistillOptions {
+            paths: vec![dark_lit_dir.clone()],
+            write: true,
+            rules: Some(["gradient-text".to_string()].into_iter().collect()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            dark_lit_res.summary.files_changed, 0,
+            "literal-color .dark .surface override must skip gradient-text: {:?}",
+            dark_lit_res
         );
 
         let _ = std::fs::remove_dir_all(&base);

@@ -1510,24 +1510,15 @@ fn scan_targets(
                     }
                 }
             }
-            // Directory-mode standalone CSS parity (REN-2876 Phase 1): pair imported `.css`
-            // files with their importing component/page markup so DOM-backed CSS rules
-            // (`dark-glow`, `radial-halo`, `radial-spotlight-glow`, `extreme-negative-tracking`,
-            // `codex-grid-background`, `gradient-text`) are surfaced on the `.css` file.
-            // Strictly directory-only (zero overhead when no `.css` is imported by components,
-            // and never invoked by `crates/hook`).
+            // Directory-mode standalone CSS parity (REN-2876 Phase 1): pair standalone `.css`
+            // files with their importing component/page markup (including cross-directory
+            // importers discovered within the project root, e.g. `detect src/styles/` when
+            // components live in `src/components/`) so DOM-backed CSS rules are surfaced on
+            // the `.css` file. Strictly directory-only and never invoked by `crates/hook`.
             let paired_css_targets: Vec<String> = files
                 .iter()
                 .filter(|f| {
-                    f.to_ascii_lowercase().ends_with(".css")
-                        && !unreadable_files.contains(f)
-                        && imported_by_map.iter().any(|(k, imps)| {
-                            k == *f
-                                && imps.iter().any(|imp| {
-                                    crate::css_graph::is_importer_markup_file(imp)
-                                        || imp.to_ascii_lowercase().ends_with(".css")
-                                })
-                        })
+                    f.to_ascii_lowercase().ends_with(".css") && !unreadable_files.contains(f)
                 })
                 .cloned()
                 .collect();
@@ -1636,7 +1627,7 @@ pub fn scan_paired_standalone_css_findings(
     paired: &crate::css_graph::PairedStandaloneCss,
     options: &ScanOptions,
 ) -> Vec<Finding> {
-    use crate::css_graph::{find_rule_line_in_css, PairedStandaloneCss, PAIRED_CSS_RULE_IDS};
+    use crate::css_graph::{find_finding_line_in_css, PairedStandaloneCss, PAIRED_CSS_RULE_IDS};
     use std::collections::HashMap;
 
     let mut collected: Vec<Finding> = Vec::new();
@@ -1667,10 +1658,11 @@ pub fn scan_paired_standalone_css_findings(
             continue;
         }
 
-        // Differential baseline: blank out the target `.css` content inside the synthesized doc
-        // so findings originating from sibling sheets or inline classes are never misattributed.
-        let blanked_html = PairedStandaloneCss::splice_target_css(doc, "");
-        let mut baseline_counts: HashMap<String, usize> = HashMap::new();
+        // Differential baseline: blank out the target `.css` content in place while preserving
+        // exact line numbers below `<style>` so each baseline finding can be matched by exact
+        // `(antipattern, element_line, snippet)` identity rather than positional count.
+        let blanked_html = PairedStandaloneCss::splice_target_css_preserving_lines(doc, "");
+        let mut baseline_keys: HashMap<(String, i64, String), usize> = HashMap::new();
         if let Ok(raw_without) = html_engine.detect_html_source(
             &blanked_html,
             &doc.importer_path,
@@ -1679,21 +1671,29 @@ pub fn scan_paired_standalone_css_findings(
         ) {
             for f in raw_without {
                 if PAIRED_CSS_RULE_IDS.contains(&f.antipattern.as_str()) {
-                    *baseline_counts.entry(f.antipattern).or_insert(0) += 1;
+                    let key = (f.antipattern, f.line as i64, f.snippet);
+                    *baseline_keys.entry(key).or_insert(0) += 1;
                 }
             }
         }
 
-        let mut skipped_baseline: HashMap<String, usize> = HashMap::new();
         for mut f in with_target {
-            let base_n = baseline_counts.get(&f.antipattern).copied().unwrap_or(0);
-            let seen_n = skipped_baseline.entry(f.antipattern.clone()).or_insert(0);
-            if *seen_n < base_n {
-                *seen_n += 1;
-                continue;
+            let key = (f.antipattern.clone(), f.line as i64, f.snippet.clone());
+            if let Some(cnt) = baseline_keys.get_mut(&key) {
+                if *cnt > 0 {
+                    *cnt -= 1;
+                    continue;
+                }
             }
+            let html_line = f.line;
             f.file = css_file.to_string();
-            f.line = find_rule_line_in_css(css_src, &f.antipattern);
+            f.line = find_finding_line_in_css(
+                css_src,
+                &f.antipattern,
+                &f.snippet,
+                &doc.synthesized_html,
+                html_line,
+            );
             let dup = collected.iter().any(|c| {
                 c.antipattern == f.antipattern
                     && c.snippet == f.snippet
