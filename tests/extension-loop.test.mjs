@@ -14,7 +14,7 @@ const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const NONCE = 'n'.repeat(32);
 
 /** A stubbed Chrome with one focused window whose active tab is `url`, and Loop as `loop` says (absent or there). */
-function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
+function world({ url = 'http://localhost:5173/', loop = 'there', installed = null } = {}) {
   const heard = { focus: [], bounds: [], activated: [], updated: [], message: [] };
   const toPill = [];
   const started = [];
@@ -35,11 +35,13 @@ function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
       onMessage: { addListener: (f) => heard.message.push(f) },
       connectNative(name) {
         const port = {
-          name, onMessage: { addListener: (f) => { fromLoop = f; } }, onDisconnect: { addListener: (f) => { disconnect = f; } },
+          name, onMessage: { addListener: (f) => { fromLoop = f; } }, onDisconnect: { addListener: (f) => { port.gone = f; disconnect = f; } },
           postMessage: (m) => toLoop.push(m), disconnect() { port.closed = true; },
         };
         ports.push(port);
-        if (loop === 'absent') setTimeout(() => { chrome.runtime.lastError = { message: 'Specified native messaging host not found.' }; disconnect?.(); chrome.runtime.lastError = undefined; }, 0);
+        // Chrome's own words: a host not installed (or not among `installed`), or one that started and exited at once.
+        const error = loop === 'absent' || (installed && !installed.includes(name)) ? 'Specified native messaging host not found.' : loop === 'exits' ? 'Native host has exited.' : null;
+        if (error) setTimeout(() => { chrome.runtime.lastError = { message: error }; port.gone?.(); chrome.runtime.lastError = undefined; }, 0);
         return port;
       },
     },
@@ -64,14 +66,14 @@ function world({ url = 'http://localhost:5173/', loop = 'there' } = {}) {
   };
   const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
   const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
-  return { crops: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1) };
+  return { crops: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports };
 }
 
-async function serve(w, issuer = () => 'https://api.impeccable-staging.style') {
+async function serve(w, issuer = () => 'https://api.impeccable-staging.style', { probe = false } = {}) {
   const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
   // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
   const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
-  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, ready: w.ready, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, now: w.clock.now, crop });
+  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, live: w.live, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, notice: (front, why) => { w.notices.push([front, why]); w.whys.push(why); }, probe, now: w.clock.now, crop });
   await tick(20);
   return served;
 }
@@ -117,6 +119,73 @@ describe('Live via Loop: the extension’s end', () => {
     w.clock.pass(61_000);
     await w.focusTo();
     assert.equal(w.toLoop.filter((m) => m.type === 'hello').length, 2, 'asked again after a minute');
+  });
+
+  it('says why Live stays quiet: no Loop (and which one is installed, where the build can switch), Loop closed, refused', async () => {
+    const absent = world({ loop: 'absent' });
+    await serve(absent);
+    assert.deepEqual(absent.whys, [{ loop: 'absent' }], 'a store build only hears that Loop is missing');
+    const other = world({ installed: ['style.impeccable.loop_live_staging'] });
+    await serve(other, () => 'https://api.impeccable.style', { probe: true });
+    await tick(400);
+    assert.deepEqual(other.whys, [{ loop: 'absent', found: 'staging' }]);
+    const probes = other.ports.filter((p) => p.name !== 'style.impeccable.loop_live');
+    assert.ok(probes.every((p) => p.name === 'style.impeccable.loop_live_staging' ? p.closed : true), 'a probe that answered is let go');
+    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }], 'nothing is said on a probe');
+    const closed = world({ loop: 'exits' });
+    await serve(closed);
+    assert.deepEqual(closed.whys, [{ loop: 'closed' }], 'installed, not running: its helper exits at once');
+    // Loop opened just after: a look 5 s on knocks again within the back-off, and no sooner.
+    closed.clock.pass(1_000);
+    await closed.focusTo();
+    assert.equal(closed.toLoop.filter((m) => m.type === 'hello').length, 1, 'not straight away');
+    closed.clock.pass(4_000);
+    await closed.focusTo();
+    assert.equal(closed.toLoop.filter((m) => m.type === 'hello').length, 2, 'once a reason shows, a look tries again');
+    for (const [reason, why] of [['account', [{ loop: 'account' }]], ['update', [{ loop: 'update' }]], ['protocol', []], ['timeout', []]]) {
+      const w = world();
+      await serve(w);
+      await w.say({ type: 'refuse', reason });
+      assert.deepEqual(w.whys, why, reason);
+    }
+    // Loop there after all: the reason goes once it welcomes us.
+    const back = world();
+    await serve(back);
+    await back.say({ type: 'refuse', reason: 'update' });
+    back.clock.pass(61_000);
+    await back.focusTo();
+    await welcomed(back);
+    assert.deepEqual(back.whys, [{ loop: 'update' }, null]);
+  });
+
+  it('says a sign-in away in the page in front without asking Loop, again in another page, and lets it go once signed in', async () => {
+    const w = world();
+    w.setReady('scope');
+    await serve(w);
+    assert.deepEqual([w.notices, w.toLoop], [[[{ tabId: 7, docId: 'doc-7' }, { loop: 'scope' }]], []]);
+    w.tab.id = 8;
+    await w.focusTo();
+    assert.deepEqual(w.notices.at(-1), [{ tabId: 8, docId: 'doc-8' }, { loop: 'scope' }], 'a page that came to the front since is told too');
+    w.setReady(true);
+    await w.focusTo();
+    assert.deepEqual([w.notices.slice(-2), w.toLoop.filter((m) => m.type === 'hello').length], [[[{ tabId: 7, docId: 'doc-7' }, null], [{ tabId: 8, docId: 'doc-8' }, null]], 1], 'cleared in the tab behind too');
+  });
+
+  it('says Loop’s word that no designer is bound, only once welcomed, and lets it go when one is, or with the channel', async () => {
+    const o = 'http://localhost:5173';
+    const w = world();
+    await serve(w);
+    await welcomed(w);
+    await w.say({ type: 'designer', origin: o, designer: 'none' });
+    await w.say({ type: 'designer', origin: o, designer: 'bogus' });
+    await w.say({ type: 'designer', origin: o, designer: 'asking' });
+    await w.say({ type: 'designer', origin: o, designer: 'none' });
+    await w.say({ type: 'refuse', reason: 'protocol' });
+    assert.deepEqual(w.whys, [{ designer: 'none', origin: o }, null, { designer: 'none', origin: o }, null], 'asking is on Loop’s own line');
+    const early = world();
+    await serve(early);
+    await early.say({ type: 'designer', origin: o, designer: 'none' });
+    assert.deepEqual(early.whys, [], 'before the welcome it ends the channel, and says nothing');
   });
 
   it('proves the account through our server before anything else, in order, and says where the window is', async () => {

@@ -78,7 +78,10 @@
     if (e.type === 'submit' || (e.type === 'click' && e.target.closest?.('a'))) e.preventDefault();
     e.stopImmediatePropagation();
   };
-  // Registered once, as the script loads, so it runs before window capture listeners a page adds later.
+  // On a loopback app, fence.js registered at document_start, before any page listener. Registered here too, as this
+  // script loads, so it runs before window capture listeners a page adds later, also where document.open() has erased
+  // fence.js's listeners.
+  globalThis.ImpeccableLive?.fence?.use(fence);
   for (const type of EVENTS) window.addEventListener(type, fence, true);
 
   // A copied field keeps its name otherwise, joining the original's group: checking a radio would uncheck the person's

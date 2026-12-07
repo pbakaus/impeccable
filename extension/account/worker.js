@@ -45,9 +45,10 @@ const session = createSession({
 });
 
 const agent = checkIns({ session, chrome, issuer: () => issuer });
-const live = serveLive({ session, chosen, panel: PANEL });
-// Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound; else nothing changes.
-const loop = serveLoop({ session, chosen, issuer: () => issuer, ready: async () => (await liveState(session)) === 'ready', start: live.start });
+const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
+// Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
+// is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.
+const loop = serveLoop({ session, chosen, issuer: () => issuer, live: () => liveState(session), start: live.start, notice: live.notice, probe: UNPACKED });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
@@ -79,9 +80,7 @@ async function account() {
   if (!(await session.available())) return { ok: true, available: false, ...server };
   if (!(await session.signedIn())) return { ok: true, available: true, signedIn: false, ...server };
   const me = await session.me();
-  // `live`: `ready`, or `scope` when a sign-in would add Live's scope; left out when Live is not there.
-  const live = me?.pro ? await liveState(session, me).catch(() => null) : null;
-  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...(live ? { live } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
+  return me ? { ok: true, available: true, signedIn: true, email: me.email, pro: me.pro, ...(me.planLine ? { planLine: me.planLine } : {}), ...server } : { ok: true, available: true, signedIn: await session.signedIn(), ...server };
 }
 
 /** The website paired with the account server `at`: a fixed pair, as walks/handoff.js holds it too. */
