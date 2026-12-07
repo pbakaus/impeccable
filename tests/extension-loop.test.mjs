@@ -66,14 +66,14 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
   };
   const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
   const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
-  return { crops: [], whys: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, ready: async () => ready, port: () => ports.at(-1), ports };
+  return { crops: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports };
 }
 
 async function serve(w, issuer = () => 'https://api.impeccable-staging.style', { probe = false } = {}) {
   const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
   // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
   const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
-  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, ready: w.ready, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, onWhy: (why) => w.whys.push(why), probe, now: w.clock.now, crop });
+  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, live: w.live, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, notice: (front, why) => { w.notices.push([front, why]); w.whys.push(why); }, probe, now: w.clock.now, crop });
   await tick(20);
   return served;
 }
@@ -158,22 +158,17 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(back.whys, [{ loop: 'update' }, null]);
   });
 
-  it('says Loop’s word on the designer for the page in front, only once welcomed, and forgets it with the channel', async () => {
+  it('says a sign-in away in the page in front without asking Loop, again in another page, and lets it go once signed in', async () => {
     const w = world();
+    w.setReady('scope');
     await serve(w);
-    await welcomed(w);
-    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'none' });
-    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'bogus' });
-    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'asking' });
-    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'ready' });
-    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'none' });
-    assert.deepEqual(w.whys, [{ designer: 'none', origin: 'http://localhost:5173' }, { designer: 'asking', origin: 'http://localhost:5173' }, null, { designer: 'none', origin: 'http://localhost:5173' }]);
-    await w.say({ type: 'refuse', reason: 'protocol' });
-    assert.equal(w.whys.at(-1), null, 'gone with the channel');
-    const early = world();
-    await serve(early);
-    await early.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'none' });
-    assert.deepEqual(early.whys, [], 'before the welcome it ends the channel, and says nothing');
+    assert.deepEqual([w.notices, w.toLoop], [[[{ tabId: 7, docId: 'doc-7' }, { loop: 'scope' }]], []]);
+    w.tab.id = 8;
+    await w.focusTo();
+    assert.deepEqual(w.notices.at(-1), [{ tabId: 8, docId: 'doc-8' }, { loop: 'scope' }], 'a page that came to the front since is told too');
+    w.setReady(true);
+    await w.focusTo();
+    assert.deepEqual([w.notices.at(-1), w.toLoop.filter((m) => m.type === 'hello').length], [[{ tabId: 8, docId: 'doc-8' }, null], 1]);
   });
 
   it('proves the account through our server before anything else, in order, and says where the window is', async () => {
