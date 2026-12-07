@@ -52,11 +52,19 @@ export const LAUNCHER_NAME_WINDOWS = 'impeccable.cmd';
 export const guardedLauncher = (launcherPath, verb = 'hook') =>
   `[ ! -f "${launcherPath}" ] || "${launcherPath}" ${verb}`;
 
-// Same guard, launcher run through `sh`. VS Code's agent host syncs a plugin into
+// Same guard, launcher run through `sh`: VS Code's agent host syncs a plugin into
 // its own directory without the executable bit, so running the launcher directly
-// exits 126 and the agent host swallows the error (#1249).
-const guardedLauncherViaSh = (launcherPath, verb = 'hook') =>
-  `[ ! -f "${launcherPath}" ] || sh "${launcherPath}" ${verb}`;
+// exits 126 and the agent host swallows the error (#1249). Claude Code has no
+// per-OS field and runs `command` in PowerShell on Windows without Git Bash
+// (#878, #1359), so this one line parses in both shells. sh reads an escaped
+// quote, the guard, then a comment. PowerShell reads everything between the
+// quotes as one string it discards, then runs the .cmd shim. The PowerShell half
+// uses `$env:` because VS Code substitutes the `${...}` token textually.
+const guardedPluginLauncher = (launcherPath, verb = 'hook') => {
+  const shim = `${launcherPath.replace('${CLAUDE_PLUGIN_ROOT}', '$env:CLAUDE_PLUGIN_ROOT').replaceAll('/', '\\')}.cmd`;
+  return `echo \\' >/dev/null; [ ! -f "${launcherPath}" ] || sh "${launcherPath}" ${verb} # \\' | Out-Null; `
+    + `if (Test-Path -LiteralPath "${shim}") { & "${shim}" ${verb} }`;
+};
 
 // Windows form for harnesses that read a `commandWindows` sibling (Codex
 // 0.146.0+ selects it on Windows; issue #452). Codex runs it in the session
@@ -161,18 +169,18 @@ export function buildClaudeSettingsManifest() {
 // hooks from `hooks/hooks.json` and its strict parser rejects any field other
 // than `hooks`, failing the whole manifest (issue #330).
 // VS Code Copilot Chat loads this manifest too. On Windows it takes the `windows`
-// sibling over `command`, because the POSIX guard throws a ParserError under its
-// PowerShell runner (#1249). Codex reads `commandWindows` instead; keep both
-// forms because their runners quote substituted plugin roots differently. The `env`
-// tells the hook it runs under VS Code, whose two runners read different output
-// fields; Grok honors `env` too, so the hook checks the event shape first.
+// sibling over `command`, which its `cmd.exe /c` runner cannot parse (#1249).
+// Codex reads `commandWindows` instead; keep both forms because their runners
+// quote substituted plugin roots differently. The `env` tells the hook it runs
+// under VS Code, whose two runners read different output fields; Grok honors
+// `env` too, so the hook checks the event shape first.
 export function buildClaudePluginHooksManifest() {
   return {
     hooks: buildClaudeCompatibleHooks('Edit|Write', CLAUDE_PLUGIN_SCRIPTS, {
       sessionIdentity: true,
       windowsKey: 'windows',
       codexWindows: true,
-      guard: guardedLauncherViaSh,
+      guard: guardedPluginLauncher,
       env: { IMPECCABLE_HOOK_HARNESS: 'vscode' },
     }),
   };

@@ -5,6 +5,7 @@
 // version for their coding agent. The look is the app's and Loop's (pristine brand.css, design-system/DESIGN.md), light
 // or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
 // its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
+// Without Loop the pill only says what's missing, as a notice at the foot of the window (REN-3110); it never picks then.
 // A classic script for the content world, loaded after sanitize, edits, capture and render; adds `pill`.
 (() => {
   const L = globalThis.ImpeccableLive;
@@ -32,6 +33,26 @@
     insecure: 'Copy works on localhost or https.',
   };
   const lineFor = (why) => LINES[why] ?? LINES.failed;
+  /**
+   * Why Live stays quiet on this app (REN-3110, account/live/loop.js `notice`): what's missing and the one thing to do.
+   * `code` is a command to copy; `act` a press the worker answers. `found` names the Loop that is installed.
+   */
+  const NOTICES = {
+    absent: { line: 'Live needs Impeccable Loop.', code: 'npx impeccable loop install' },
+    found: (loop) => ({ line: `Your Loop is for ${loop}. Switch this extension to ${loop} in Settings to use Live.`, act: ['settings', 'Open Settings'] }),
+    closed: { line: 'Open Impeccable Loop to use Live.' },
+    account: { line: 'Loop isn’t signed in to this account. Sign in to Loop with it to use Live.' },
+    update: { line: 'Update Impeccable Loop to use Live.', code: 'npx impeccable loop update' },
+    scope: { line: LINES.scope, act: ['sign-in', 'Sign in'] },
+    // Loop's word: no designer bound for this app, so Loop's line never takes the page.
+    none: { line: 'No designer for this app yet. In its repo, ask your coding agent to run:', code: 'npx impeccable designer' },
+  };
+  const noticeOf = (why) => {
+    if (why?.designer === 'none') return { key: 'none', ...NOTICES.none };
+    if (why?.found && ['production', 'staging', 'local'].includes(why.found)) return { key: 'found', ...NOTICES.found(why.found) };
+    const n = ['absent', 'closed', 'account', 'update', 'scope'].includes(why?.loop) ? NOTICES[why.loop] : null;
+    return n ? { key: why.loop, ...n } : null;
+  };
   // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes).
   const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   const ICON = {
@@ -123,6 +144,19 @@
     .quiet.word { padding: 0 14px; color: var(--text-2); }
     .txt { padding: 0 6px 0 10px; color: var(--text); }
     .pill .mark { display: inline-flex; padding-left: 8px; color: var(--text); }
+    /* The notice: what's missing, then its command or its one press, and a way to close it, in one row. In a narrow
+       window the words and the close share the first row and the actions take the second; the words wrap. */
+    .note { flex-wrap: nowrap; justify-content: flex-start; white-space: normal; }
+    .note .txt { flex: 0 1 auto; min-width: 0; }
+    .acts { display: inline-flex; flex: none; gap: 8px; align-items: center; }
+    .cmd { padding: 0 10px; border-radius: 999px; background: var(--inset); box-shadow: var(--well); color: var(--text);
+      font: 400 12px/34px var(--mono); white-space: nowrap; user-select: all; }
+    @media (max-width: 640px) {
+      .note { flex-wrap: wrap; border-radius: 18px; }
+      .note .txt { flex: 1 1 0; padding-top: 6px; padding-bottom: 6px; align-self: flex-start; }
+      .note .quiet { order: 1; }
+      .note .acts { order: 2; flex: 1 0 100%; justify-content: flex-end; }
+    }
     .was { position: fixed; background-repeat: no-repeat; background-color: var(--paper); }
     .cmp-h { position: fixed; width: 0; cursor: ew-resize; pointer-events: auto; touch-action: none; }
     .cmp-h::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--text);
@@ -146,7 +180,7 @@
    * (the versions), and kept (the line after Keep, while the next pick may start).
    */
   const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0 };
+    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -388,7 +422,8 @@
     if (e.type === 'click') pick(e.target, { x: e.clientX, y: e.clientY });
   }
   function onKey(e) {
-    if (!e.isTrusted || S.mode === 'off') return;
+    // A notice takes no keys of the page's: only its own buttons, by Tab, as any button.
+    if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice') return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
     const inner = e.target === host ? $.root.activeElement : e.target;
     const field = inner instanceof Element && inner.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
@@ -445,9 +480,15 @@
         <button type="button" class="k quiet" data-a="discard" aria-label="Discard">${ICON.x}</button></div>`;
     } else if (S.mode === 'kept') {
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
+    } else if (S.mode === 'notice') {
+      const n = S.notice;
+      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${esc(S.copied || 'Copy')}</button>`
+        : n.act ? `<button type="button" class="k key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : '';
+      h = `<div class="pill note"><span class="txt" role="status">${esc(n.line)}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
+        <button type="button" class="k quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
     }
     // Only a new mode or new versions refresh the pill: typing and focus stay where they are.
-    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}`;
+    const key = `${S.mode}|${S.line}|${S.versions.length}|${S.cur}|${S.cmp}|${busy}|${S.action}|${Boolean(S.snap)}|${Boolean(LP)}|${S.notice?.line}|${S.copied}`;
     if (pa.dataset.key !== key) {
       const focused = $.root.activeElement?.dataset?.v ?? $.root.activeElement?.dataset?.a;
       pa.dataset.key = key;
@@ -491,6 +532,8 @@
         rect.setAttribute('x', 1); rect.setAttribute('y', 1); rect.setAttribute('width', Math.max(0, w - 2)); rect.setAttribute('height', Math.max(0, h - 2));
       }
     }
+    // A notice belongs to no element: it sits centred at the foot of the window.
+    if (S.mode === 'notice' && !pa.hidden) box(pa, Math.max(8, (innerWidth - pa.offsetWidth) / 2), innerHeight - pa.offsetHeight - 16);
     const p = pinned?.getBoundingClientRect();
     if (p && !pa.hidden) {
       // As the skill's bar: 8px under the element, else 8px over it, else held at the bottom of the window.
@@ -617,7 +660,7 @@
     LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
-    if (S.mode === 'off') start();
+    if (S.mode === 'off' || S.mode === 'notice') start();
     draw();
   }
 
@@ -759,6 +802,8 @@
     if (!m || sender.id !== chrome.runtime.id || sender.tab) return false;
     // What's picked, for Loop's first snapshot: asked of any open pill, owned or not; it changes nothing.
     if (m.report) { reply({ state: stateNow() }); return false; }
+    // Why Live stays quiet here, or null to take it away (live/worker.js `notice`).
+    if ('notice' in m) { notice(m.notice); reply({ ok: true }); return false; }
     if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
     // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
     if (LP && Date.now() > LP.until) unown();
@@ -802,6 +847,7 @@
       else if (t.dataset.a === 'discard') discard();
       else if (t.dataset.a === 'keep') keep();
       else if (t.dataset.a === 'cmp') toggleCompare();
+      else if (S.mode === 'notice') pressNotice(t.dataset.a);
     });
     $.pa.addEventListener('submit', (e) => { e.preventDefault(); if (e.isTrusted) void go(null); });
     $.pa.addEventListener('input', (e) => { if (e.target.matches('.inp')) S.ask = e.target.value; });
@@ -839,15 +885,47 @@
     host = null;
     port?.disconnect();
     port = null;
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1 });
+    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false });
   }
 
   function start() {
     if (!host) mount();
-    if (S.mode === 'off') set('picking');
+    // A notice gives way the moment Live starts: what it asked for is done.
+    if (S.mode === 'off' || S.mode === 'notice') { S.notice = null; set('picking'); }
+  }
+
+  /**
+   * Says why Live stays quiet (the worker's `notice`, REN-3110), without picking: null takes it away. Never over a pill
+   * in use.
+   */
+  function notice(why) {
+    const n = noticeOf(why);
+    if (!n) { if (S.mode === 'notice') close(); return; }
+    if (S.mode !== 'off' && S.mode !== 'notice') return;
+    if (S.notice?.line !== n.line) S.copied = false;
+    S.notice = n;
+    if (!host) mount();
+    set('notice');
+  }
+
+  /** The notice's presses: Copy here, Settings and Sign in by the worker; Close, remembered on this app for the session. */
+  function pressNotice(a) {
+    const n = S.notice;
+    if (a === 'copy') {
+      // The button says how it went for a moment: copied, or not, so the person selects the command themselves.
+      void copy(n.code).then((how) => {
+        if (S.notice !== n) return;
+        S.copied = how === 'copied' ? 'Copied' : 'Couldn’t copy';
+        draw();
+        setTimeout(() => { if (S.notice === n) { S.copied = false; draw(); } }, 1600);
+      });
+    } else if (a === 'settings' || a === 'sign-in') send({ notice: a });
+    else if (a === 'close') { send({ notice: 'closed', key: n.key }); close(); }
   }
 
   /** `root()`: the pill's shadow root, for this world's own tests; the page never sees this object. */
-  L.pill = { start, close, root: () => $?.root ?? null };
-  start();
+  L.pill = { start, close, notice, root: () => $?.root ?? null };
+  // Put there for a notice (live/worker.js `notice`), it waits for one rather than picking.
+  if (L.quiet) delete L.quiet;
+  else start();
 })();

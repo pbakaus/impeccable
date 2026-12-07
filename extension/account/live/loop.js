@@ -39,13 +39,12 @@ export function hostFor(issuer) {
   if (issuer === STAGING) return 'style.impeccable.loop_live_staging';
   return 'style.impeccable.loop_live_dev';
 }
-/** Which Loop each host belongs to, as the panel names it. */
+/** Which Loop each host belongs to, as the pill names it. */
 const LOOPS = { 'style.impeccable.loop_live': 'production', 'style.impeccable.loop_live_staging': 'staging', 'style.impeccable.loop_live_dev': 'local' };
 /** How long a probed host has to say it isn't there: Chrome answers a missing or forbidden one at once. */
 const PROBE_MS = 300;
 /** With a reason on show, the soonest a look at the app tries Loop again. */
 const RETRY_MS = 5_000;
-const DESIGNER = ['none', 'asking', 'ready'];
 
 /**
  * The part of a screenshot (a `data:` PNG of the visible tab) under `rect`, in the CSS pixels of `viewport`:
@@ -70,17 +69,20 @@ const str = (v, max) => typeof v === 'string' && v.length <= max;
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /**
- * Serves the channel. `ready()`: whether Live is the person's now (live/worker.js `liveState` is 'ready'). `start(tabId)`:
- * puts Live into the tab as the panel's Live button does (live/worker.js), resolving to the document it went into.
+ * Serves the channel. `live()`: whether Live is the person's now, as live/worker.js `liveState` says it ('ready', 'scope'
+ * or null). `start(tabId, docId)`: puts Live into that document (live/worker.js), resolving to the document it went into.
  * Returns `accountChanged()`, which the account worker calls on every sign-in, sign-out and change of server.
  *
- * `onWhy(why)` hears why Live stays quiet, each time that changes, so the panel can say it (REN-3110): `{ loop: 'absent',
- * found? }` (no Loop for this server; `found` names the Loop that is installed, asked only when `probe`, a build that
- * can switch servers), `{ loop: 'closed' }` (installed, not running), `{ loop: 'account' | 'update' }` (Loop's refusal),
- * `{ designer: 'none' | 'asking', origin }` (Loop's word for the page in front), or null. While a `loop` reason stands,
- * a look at the app tries again after RETRY_MS rather than the whole back-off: the person may have just fixed it.
+ * `notice({ tabId, docId }, why)` says in the page in front why Live stays quiet (REN-3110), each time that changes or
+ * another page of the person's app comes to the front: `{ loop: 'absent', found? }` (no Loop for this server; `found`
+ * names the Loop that is installed, asked only when `probe`, a build that can switch servers), `{ loop: 'closed' }`
+ * (installed, not running), `{ loop: 'account' | 'update' }` (Loop's refusal: it never takes the page then, so its line
+ * can't say it), `{ loop: 'scope' }` (the sign-in lacks Live's scope), `{ designer: 'none', origin }` (Loop's word: no
+ * designer bound for the page, so its line never shows), or null. A designer waiting for Use is on Loop's own line.
+ * While a `loop` reason stands, a look at the app tries again after RETRY_MS rather than the whole back-off: the person
+ * may have just fixed it.
  */
-export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
+export function serveLoop({ session, chosen, issuer, live, start, notice = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
   // A browser without windows or native messaging (Firefox's build, a test's stub) has no Loop to reach.
   if (!chrome.windows?.onFocusChanged || typeof chrome.runtime?.connectNative !== 'function') return null;
 
@@ -114,11 +116,22 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
   let holding = null; // { ownerGen, windowId, until }: Loop resends holding with each heartbeat while it holds
   /** Keeps sent and not yet answered, by txId. */
   const keeps = new Map();
-  /** Why Live stays quiet, as `onWhy` was last told; and the Loop a probe found for a server, asked once per server. */
+  /**
+   * Why Live stays quiet, as last said; the page of the person's app in front ({ tabId, docId }, while Live is theirs or
+   * a sign-in away), where it is said; every page told a reason since the last clear, by document, so a clear reaches
+   * the tabs behind too; and the Loop a probe found for a server, asked once per server.
+   */
   let why = null;
+  let front = null;
+  const told = new Map();
   let probed = null; // { at, found }
   let tried = -Infinity;
-  const say = (next) => { if (JSON.stringify(next) === JSON.stringify(why)) return; why = next; try { onWhy(why); } catch { /* the listener's own */ } };
+  const send = (page, word) => { try { notice(page, word); } catch { /* the listener's own */ } };
+  const tell = () => {
+    if (!why) { for (const page of told.values()) send(page, null); told.clear(); return; }
+    if (front) { told.set(front.docId, front); send(front, why); }
+  };
+  const say = (next) => { if (JSON.stringify(next) === JSON.stringify(why)) return; why = next; tell(); };
 
   const post = (message) => { try { conn?.port.postMessage(message); } catch { /* the channel went */ } };
   /** A message to the pill in exactly one document, under one ownership (its `ownerGen` always at the top). */
@@ -246,16 +259,17 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
     if (m.type === 'welcome') {
       if (mine.phase !== 'asserted' || m.proto !== PROTO) { close(REFUSED_MS); return; }
       mine.phase = 'welcomed';
-      if (why?.loop) say(null);
+      say(null);
       sendFocus();
       sendState();
       return;
     }
     if (mine.phase !== 'welcomed') { close(REFUSED_MS); return; }
-    // Loop's word on the designer for the page in front: none registered, or one waiting for the person's Use on its line.
+    // Loop's word on the designer for the page in front. With none bound its line never takes the page, so the pill says
+    // it; one waiting for the person's Use is on Loop's line already (loop-mac), and so is a ready one.
     if (m.type === 'designer') {
-      if (!str(m.origin, 300) || !DESIGNER.includes(m.designer)) return;
-      say(m.designer === 'ready' ? null : { designer: m.designer, origin: m.origin });
+      if (!str(m.origin, 300) || !['none', 'asking', 'ready'].includes(m.designer)) return;
+      say(m.designer === 'none' ? { designer: 'none', origin: m.origin } : null);
       return;
     }
     if (m.type === 'own') {
@@ -271,7 +285,7 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
       owner = mineOwner;
       // The pill counts its reports afresh under each ownership.
       snap.pillRev = 0;
-      // Live goes into the tab now, as the panel's Live button would put it there, and only into that document.
+      // Live goes into the tab now, and only into that document.
       const into = await start(tabId, docId).catch(() => null);
       if (conn !== mine || owner !== mineOwner) return;
       if (into !== docId || !owns(tabId, docId)) { release(); return; }
@@ -533,9 +547,18 @@ export function serveLoop({ session, chosen, issuer, ready, start, onWhy = () =>
     const held = heldNow() && win?.id === holding.windowId;
     const [tab] = win?.focused || held ? await chrome.tabs.query({ active: true, windowId: win.id }).catch(() => []) : [];
     const local = Boolean(tab && isLoopLiveOrigin(tab.url ?? ''));
-    const eligible = local && (await ready().catch(() => false));
-    const frame = eligible ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null) : null;
+    const state = local ? await live().catch(() => null) : null;
+    const eligible = state === 'ready';
+    const frame = state ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null) : null;
     if (stale() || suspended) return;
+    // The page why Live stays quiet is said in, told again when it's a new one: a page loaded since has no notice.
+    const page = state && frame?.documentId ? { tabId: tab.id, docId: frame.documentId } : null;
+    const moved = page && (front?.tabId !== page.tabId || front.docId !== page.docId);
+    if (page) front = page;
+    // A sign-in away: said, and Loop isn't asked until it's done.
+    if (state === 'scope') { blur(); close(); if (why?.loop === 'scope') { if (moved) tell(); } else say({ loop: 'scope' }); return; }
+    if (why?.loop === 'scope') say(null);
+    else if (moved && why) tell();
     // Live no longer the person's (signed out, no Pro, not offered): the channel goes with it.
     if (local && !eligible) { blur(); close(); return; }
     if (!eligible || !frame?.documentId) { blur(); return; }
