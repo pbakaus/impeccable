@@ -77,8 +77,9 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
  * another page of the person's app comes to the front: `{ loop: 'absent', found? }` (no Loop for this server; `found`
  * names the Loop that is installed, asked only when `probe`, a build that can switch servers), `{ loop: 'closed' }`
  * (installed, not running), `{ loop: 'account' | 'update' }` (Loop's refusal: it never takes the page then, so its line
- * can't say it), `{ loop: 'scope' }` (the sign-in lacks Live's scope), or null. Loop's line says its own designer's
- * state. While a reason stands, a look at the app tries again after RETRY_MS rather than the whole back-off: the person
+ * can't say it), `{ loop: 'scope' }` (the sign-in lacks Live's scope), `{ designer: 'none', origin }` (Loop's word: no
+ * designer bound for the page, so its line never shows), or null. A designer waiting for Use is on Loop's own line.
+ * While a `loop` reason stands, a look at the app tries again after RETRY_MS rather than the whole back-off: the person
  * may have just fixed it.
  */
 export function serveLoop({ session, chosen, issuer, live, start, notice = () => {}, probe = false, now = () => Date.now(), crop = cropShot }) {
@@ -149,6 +150,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     conn = null;
     drawing = null;
     keeps.clear();
+    // Loop's word on the designer holds only while its channel does.
+    if (why?.designer) say(null);
     if (quiet) quietUntil = now() + quiet;
     try { was?.port.disconnect(); } catch { /* gone already */ }
   }
@@ -256,6 +259,13 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       return;
     }
     if (mine.phase !== 'welcomed') { close(REFUSED_MS); return; }
+    // Loop's word on the designer for the page in front. With none bound its line never takes the page, so the pill says
+    // it; one waiting for the person's Use is on Loop's line already (loop-mac), and so is a ready one.
+    if (m.type === 'designer') {
+      if (!str(m.origin, 300) || !['none', 'asking', 'ready'].includes(m.designer)) return;
+      say(m.designer === 'none' ? { designer: 'none', origin: m.origin } : null);
+      return;
+    }
     if (m.type === 'own') {
       // Only for a snapshot this channel sent, of the tab that's focused now.
       if (!Number.isInteger(m.ownerGen) || !focus || !snap || snap.tabId !== focus.tabId || m.rev !== snap.rev) return;

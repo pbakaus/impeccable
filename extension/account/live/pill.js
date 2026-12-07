@@ -44,10 +44,13 @@
     account: { line: 'Loop isn’t signed in to this account. Sign in to Loop with it to use Live.' },
     update: { line: 'Update Impeccable Loop to use Live.', code: 'npx impeccable loop update' },
     scope: { line: LINES.scope, act: ['sign-in', 'Sign in'] },
+    // Loop's word: no designer bound for this app, so Loop's line never takes the page.
+    none: { line: 'No designer for this app yet. In its repo, ask your coding agent to run:', code: 'npx impeccable designer' },
   };
   const noticeOf = (why) => {
+    if (why?.designer === 'none') return { key: 'none', ...NOTICES.none };
     if (why?.found && ['production', 'staging', 'local'].includes(why.found)) return { key: 'found', ...NOTICES.found(why.found) };
-    const n = why?.loop !== 'found' && Object.hasOwn(NOTICES, why?.loop ?? '') ? NOTICES[why.loop] : null;
+    const n = ['absent', 'closed', 'account', 'update', 'scope'].includes(why?.loop) ? NOTICES[why.loop] : null;
     return n ? { key: why.loop, ...n } : null;
   };
   // Small stroked inline icons on a 24 grid (DESIGN.md, Shapes).

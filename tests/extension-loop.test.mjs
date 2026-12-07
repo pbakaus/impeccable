@@ -171,6 +171,23 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual([w.notices.at(-1), w.toLoop.filter((m) => m.type === 'hello').length], [[{ tabId: 8, docId: 'doc-8' }, null], 1]);
   });
 
+  it('says Loop’s word that no designer is bound, only once welcomed, and lets it go when one is, or with the channel', async () => {
+    const o = 'http://localhost:5173';
+    const w = world();
+    await serve(w);
+    await welcomed(w);
+    await w.say({ type: 'designer', origin: o, designer: 'none' });
+    await w.say({ type: 'designer', origin: o, designer: 'bogus' });
+    await w.say({ type: 'designer', origin: o, designer: 'asking' });
+    await w.say({ type: 'designer', origin: o, designer: 'none' });
+    await w.say({ type: 'refuse', reason: 'protocol' });
+    assert.deepEqual(w.whys, [{ designer: 'none', origin: o }, null, { designer: 'none', origin: o }, null], 'asking is on Loop’s own line');
+    const early = world();
+    await serve(early);
+    await early.say({ type: 'designer', origin: o, designer: 'none' });
+    assert.deepEqual(early.whys, [], 'before the welcome it ends the channel, and says nothing');
+  });
+
   it('proves the account through our server before anything else, in order, and says where the window is', async () => {
     const w = world();
     await serve(w);

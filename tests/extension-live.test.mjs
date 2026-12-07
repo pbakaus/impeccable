@@ -550,6 +550,8 @@ describe('Live pill', () => {
       await press('[data-a="copy"]');
       await page.waitForFunction(() => ImpeccableLive.pill.root().querySelector('[data-a="copy"]').textContent === 'Copied');
       assert.equal(await page.evaluate(() => window.copied), 'npx impeccable loop install');
+      await page.evaluate(() => ImpeccableLive.pill.notice({ designer: 'none', origin: 'http://app.test' }));
+      assert.equal(await text(), 'No designer for this app yet. In its repo, ask your coding agent to run: npx impeccable designer Copy', 'a new notice starts with its own Copy');
       await page.evaluate(() => ImpeccableLive.pill.notice({ loop: 'absent', found: 'staging' }));
       assert.equal(await text(), 'Your Loop is for staging. Switch this extension to staging in Settings to use Live. Open Settings');
       await press('[data-a="settings"]');
@@ -692,6 +694,10 @@ describe('Live worker', () => {
     await w.notice(front, null);
     await w.notice({ tabId: 7, docId: 'doc-gone' }, { loop: 'update' });
     assert.deepEqual(w.told.at(-1), [7, 'doc-7', { notice: null }], 'taken away; and a page loaded since gets nothing');
+    await w.notice(front, { designer: 'none', origin: 'http://localhost:3000' });
+    assert.deepEqual(w.told.at(-1), [7, 'doc-7', { notice: null }], 'Loop’s word on another app’s designer isn’t said here');
+    await w.notice(front, { designer: 'none', origin: 'http://localhost:5173' });
+    assert.deepEqual(w.told.at(-1), [7, 'doc-7', { notice: { designer: 'none', origin: 'http://localhost:5173' } }]);
   });
 
   it('keeps each tab right when Live starts in one while another navigates', async () => {

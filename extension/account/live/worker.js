@@ -148,15 +148,16 @@ export function serveLive({ session, chosen, signIn }) {
 
   /** Notices the person closed, as `<origin> <reason>`, for the browser session: one closed stays closed on that app. */
   const OFF = 'liveNoticeOff';
-  const offKey = (url, key) => { try { return `${new URL(url).origin} ${key}`; } catch { return null; } };
+  const originOf = (url) => { try { return new URL(url).origin; } catch { return null; } };
+  const offKey = (url, key) => (originOf(url) ? `${originOf(url)} ${key}` : null);
   const offList = async () => (await chrome.storage.session.get(OFF).catch(() => ({})))[OFF] ?? [];
-  const keyOf = (why) => (why?.found ? 'found' : why?.loop);
+  const keyOf = (why) => (why?.designer ?? (why?.found ? 'found' : why?.loop));
 
   /** A press on the notice: its Copy is the pill's own; these need the worker. */
   async function noticePress(press, sender) {
     if (press.notice === 'settings') await chrome.tabs.create({ url: chrome.runtime.getURL('popup/settings.html') }).catch(() => undefined);
     else if (press.notice === 'sign-in') await signIn?.();
-    else if (press.notice === 'closed' && ['absent', 'found', 'closed', 'account', 'update', 'scope'].includes(press.key)) {
+    else if (press.notice === 'closed' && ['absent', 'found', 'closed', 'account', 'update', 'scope', 'none'].includes(press.key)) {
       const key = offKey(sender.url, press.key);
       const off = await offList();
       if (key && !off.includes(key)) await chrome.storage.session.set({ [OFF]: [...off, key] }).catch(() => undefined);
@@ -251,6 +252,8 @@ export function serveLive({ session, chosen, signIn }) {
     if (!(await state())) return;
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
     if (frame?.documentId !== docId || (await offList()).includes(offKey(frame.url, keyOf(why)))) return;
+    // Loop's word on the designer is for one origin: another app's page isn't told it.
+    if (why.designer && originOf(frame.url) !== why.origin) return;
     const id = await injectOnce(tabId, docId, true);
     if (id !== docId) return;
     await docs.set(tabId, id);
