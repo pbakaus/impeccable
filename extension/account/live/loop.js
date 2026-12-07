@@ -118,13 +118,19 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   const keeps = new Map();
   /**
    * Why Live stays quiet, as last said; the page of the person's app in front ({ tabId, docId }, while Live is theirs or
-   * a sign-in away), where it is said; and the Loop a probe found for a server, asked once per server.
+   * a sign-in away), where it is said; every page told a reason since the last clear, by document, so a clear reaches
+   * the tabs behind too; and the Loop a probe found for a server, asked once per server.
    */
   let why = null;
   let front = null;
+  const told = new Map();
   let probed = null; // { at, found }
   let tried = -Infinity;
-  const tell = () => { if (front) { try { notice(front, why); } catch { /* the listener's own */ } } };
+  const send = (page, word) => { try { notice(page, word); } catch { /* the listener's own */ } };
+  const tell = () => {
+    if (!why) { for (const page of told.values()) send(page, null); told.clear(); return; }
+    if (front) { told.set(front.docId, front); send(front, why); }
+  };
   const say = (next) => { if (JSON.stringify(next) === JSON.stringify(why)) return; why = next; tell(); };
 
   const post = (message) => { try { conn?.port.postMessage(message); } catch { /* the channel went */ } };

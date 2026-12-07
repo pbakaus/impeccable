@@ -482,7 +482,7 @@
       h = `<div class="pill" role="status"><span class="mark">${ICON.check}</span><span class="txt">Copied for your coding agent</span></div>`;
     } else if (S.mode === 'notice') {
       const n = S.notice;
-      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${S.copied ? 'Copied' : 'Copy'}</button>`
+      const acts = n.code ? `<code class="cmd">${esc(n.code)}</code><button type="button" class="k key" data-a="copy">${esc(S.copied || 'Copy')}</button>`
         : n.act ? `<button type="button" class="k key" data-a="${esc(n.act[0])}">${esc(n.act[1])}</button>` : '';
       h = `<div class="pill note"><span class="txt" role="status">${esc(n.line)}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
         <button type="button" class="k quiet" data-a="close" aria-label="Close">${ICON.x}</button></div>`;
@@ -912,7 +912,13 @@
   function pressNotice(a) {
     const n = S.notice;
     if (a === 'copy') {
-      void copy(n.code).then((how) => { if (how !== 'copied' || S.notice !== n) return; S.copied = true; draw(); setTimeout(() => { if (S.notice === n) { S.copied = false; draw(); } }, 1600); });
+      // The button says how it went for a moment: copied, or not, so the person selects the command themselves.
+      void copy(n.code).then((how) => {
+        if (S.notice !== n) return;
+        S.copied = how === 'copied' ? 'Copied' : 'Couldn’t copy';
+        draw();
+        setTimeout(() => { if (S.notice === n) { S.copied = false; draw(); } }, 1600);
+      });
     } else if (a === 'settings' || a === 'sign-in') send({ notice: a });
     else if (a === 'close') { send({ notice: 'closed', key: n.key }); close(); }
   }

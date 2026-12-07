@@ -855,7 +855,7 @@ function home() {
   if (pre.personas === undefined) return loading();
   // Every account has personas, the six defaults at least: a list that came back empty is one that didn't load.
   if (!person) return [top(hereUrl, { tools: true }), el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.home.failed }), unloaded())];
-  const box = el('textarea', { class: 'text scrolls', rows: 3, maxlength: 2000, placeholder: voice ? COPY.voice.listening : COPY.home.ask(person.name), 'aria-label': COPY.home.ask(person.name), oninput: (event) => { pre.task = event.target.value; voice?.retype(pre.task); askEarly(); } });
+  const box = el('textarea', { class: 'text scrolls', 'data-act': 'task', rows: 3, maxlength: 2000, placeholder: voice ? COPY.voice.listening : COPY.home.ask(person.name), 'aria-label': COPY.home.ask(person.name), oninput: (event) => { pre.task = event.target.value; voice?.retype(pre.task); askEarly(); } });
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
@@ -1542,6 +1542,8 @@ function render() {
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
   if (shown === 'connected' && !connectedFor && !stubbed) connectedFor = setTimeout(() => { pre.connected = false; connectedFor = null; render(); }, CONNECTED_MS);
   const focused = document.activeElement?.getAttribute?.('data-act');
+  // The task box keeps its caret across a redraw, as anything else focused keeps its focus.
+  const caret = focused === 'task' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const body = document.body;
   body.dataset.state = view.state;
   body.dataset.screen = shown;
@@ -1569,6 +1571,7 @@ function render() {
   if (steps >= 0) ease(drawn[steps], was);
   for (const box of [...app.querySelectorAll('textarea.text'), ...app.querySelectorAll('ul.hist')]) { fade(box); box.addEventListener('scroll', () => fade(box)); box.addEventListener('input', () => fade(box)); }
   if (focused) app.querySelector(`[data-act="${focused}"]`)?.focus();
+  if (caret) app.querySelector('[data-act="task"]')?.setSelectionRange?.(...caret);
 }
 // The first run's two screens, beside the literal above so that it merges with changes to it.
 Object.assign(SCREENS, { before: beforeYouStart, 'tab-group': tabGroup, history, personas: yours });

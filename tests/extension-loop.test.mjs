@@ -168,7 +168,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(w.notices.at(-1), [{ tabId: 8, docId: 'doc-8' }, { loop: 'scope' }], 'a page that came to the front since is told too');
     w.setReady(true);
     await w.focusTo();
-    assert.deepEqual([w.notices.at(-1), w.toLoop.filter((m) => m.type === 'hello').length], [[{ tabId: 8, docId: 'doc-8' }, null], 1]);
+    assert.deepEqual([w.notices.slice(-2), w.toLoop.filter((m) => m.type === 'hello').length], [[[{ tabId: 7, docId: 'doc-7' }, null], [{ tabId: 8, docId: 'doc-8' }, null]], 1], 'cleared in the tab behind too');
   });
 
   it('says Loop’s word that no designer is bound, only once welcomed, and lets it go when one is, or with the channel', async () => {

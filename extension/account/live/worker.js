@@ -244,10 +244,17 @@ export function serveLive({ session, chosen, signIn }) {
 
   /**
    * Why Live stays quiet, said by the pill in document `docId` of tab `tabId` (loop.js `notice`), unless the person closed
-   * that notice on this app; null takes it away. A notice never starts the picker, and never covers a pill in use.
+   * that notice on this app; null takes it away. A notice never starts the picker, and never covers a pill in use. Only
+   * the latest word for a document is said: one still on its way when a newer comes is dropped.
    */
+  const latest = new Map();
   async function notice({ tabId, docId }, why) {
-    const tell = () => chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => undefined);
+    const turn = (latest.get(docId) ?? 0) + 1;
+    latest.set(docId, turn);
+    const tell = async () => {
+      if (latest.get(docId) !== turn) return;
+      await chrome.tabs.sendMessage(tabId, { liveLoop: { notice: why } }, { documentId: docId }).catch(() => undefined);
+    };
     if (!why) { await tell(); return; }
     if (!(await state())) return;
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
