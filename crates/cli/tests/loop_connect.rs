@@ -2153,7 +2153,7 @@ fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
     // harness whose lifecycle doesn't work (Cursor, Copilot, opencode), and status or connect silent about why.
     // Claude Code, Codex and Antigravity (back under REN-3139) connect.
-    let b = every_agent("full-or-nothing", "0.2.4");
+    let b = every_agent("full-or-nothing", "0.2.6");
     let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
@@ -2167,7 +2167,8 @@ fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected."), "{said}");
-    assert!(!loop_hooks_in(&b, "antigravity").is_empty());
+    // The hook file itself, not the install record: 0.2.6 is the first Loop that wakes Antigravity.
+    assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));

@@ -754,20 +754,24 @@ pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }
 
-/// Whether `current` differs from what the journal last wrote only in entries one of Impeccable's own
-/// CLIs wrote under a managed name (its `mcp` binary run as `mcp`), such as an earlier `--mcp-only`
-/// connect or another Impeccable home's (REN-3139, Paul's walk). Those are ours to update; a person's
-/// own edit to the entry is still drift.
+/// Whether `current` differs from what the journal last wrote only in what another Impeccable install
+/// sets in a managed entry: which `mcp` binary runs (still run as `mcp`) and the values of the same env
+/// keys, as an earlier `--mcp-only` connect or another Impeccable home writes (REN-3139, Paul's walk).
+/// Anything else a person changed (`disabled`, an env key of their own, other fields) is still drift.
 fn adopted(spec: &Spec, rendered: &Value, mut current: Value) -> bool {
     let section = if spec.harness == "opencode" { "mcp" } else { "mcpServers" };
-    let ours = |v: &Value| {
-        v["args"] == json!(["mcp"])
-            && v["command"].as_str().and_then(|c| Path::new(c).file_name()).is_some_and(|n| n == "mcp")
+    let mcp_binary = |v: &Value| v["command"].as_str().and_then(|c| Path::new(c).file_name()).is_some_and(|n| n == "mcp");
+    let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<std::collections::BTreeSet<_>>());
+    let ours = |found: &Value, wanted: &Value| {
+        let (Some(f), Some(w)) = (found.as_object(), wanted.as_object()) else { return false };
+        let rest_same = f.keys().chain(w.keys()).filter(|k| *k != "command" && *k != "env").all(|k| f.get(k) == w.get(k));
+        mcp_binary(found) && mcp_binary(wanted) && found["args"] == json!(["mcp"]) && rest_same
+            && keys(&found["env"]).unwrap_or_default() == keys(&wanted["env"]).unwrap_or_default()
     };
     for name in spec.mcp_entries.keys() {
         let Some(servers) = current.get_mut(section).and_then(Value::as_object_mut) else { return false };
         match (servers.get(name), rendered.get(section).and_then(|r| r.get(name))) {
-            (Some(found), Some(wanted)) if ours(found) => {
+            (Some(found), Some(wanted)) if ours(found, wanted) => {
                 servers.insert(name.clone(), wanted.clone());
             }
             _ => {}

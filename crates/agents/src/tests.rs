@@ -1790,10 +1790,20 @@ fn a_reapply_takes_an_agents_own_rewrite_of_its_mcp_file_but_refuses_an_edit_to_
     fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let refused = apply(&s, Some(&j), &home, &journal, None).unwrap_err();
     assert_eq!(refused.0, "mcp_file_drift", "{refused:?}");
-    // An entry one of Impeccable's own CLIs wrote (its mcp binary, run as `mcp`) is ours to update.
-    config["mcpServers"]["impeccable"] = json!({"command": "/u/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": "https://x.test"}});
-    fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
-    apply(&s, Some(&j), &home, &journal, None).unwrap();
+    // Another Impeccable install's entry (another mcp binary, the same env keys) is ours to update; the
+    // person turning it off or adding an env key of their own is not.
+    s.mcp_entries.insert("impeccable".into(), json!({"command": "/x/mcp", "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": "https://a.test"}, "disabled": false}));
+    fs::remove_file(&file).unwrap();
+    let j = apply(&s, Some(&j), &home, &journal, None).unwrap();
+    let other = json!({"command": "/u/p/.impeccable/bin/mcp", "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": "https://b.test"}, "disabled": false});
+    for (person, edit) in [(false, other.clone()), (true, json!({"disabled": true})), (true, json!({"env": {"IMPECCABLE_ACCOUNT_URL": "https://b.test", "MINE": "1"}}))] {
+        let mut entry = other.clone();
+        for (k, v) in edit.as_object().unwrap() { entry[k] = v.clone(); }
+        fs::write(&file, serde_json::to_vec_pretty(&json!({"mcpServers": {"impeccable": entry}})).unwrap()).unwrap();
+        let result = apply(&s, Some(&j), &home, &journal, None);
+        assert_eq!(result.as_ref().err().map(|e| e.0), person.then_some("mcp_file_drift"), "{edit}");
+        if !person { fs::write(&file, serde_json::to_vec_pretty(&json!({"mcpServers": {"impeccable": s.mcp_entries["impeccable"]}})).unwrap()).unwrap(); }
+    }
     fs::remove_file(&file).unwrap();
     apply(&s, Some(&j), &home, &journal, None).unwrap();
     let config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
