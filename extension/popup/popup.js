@@ -7,7 +7,8 @@
  *   scanning  the same, the button working
  *   found     the count, the findings list (shared/findings-list.js), Copy for your agent, Hide outlines, Settings
  *   clean     nothing found, in one line, Scan again, and Settings
- *   blocked   this page can't be scanned (a browser page, the Web Store, still loading): one line why
+ *   loading   the page is still loading: one line saying so
+ *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page, and Report an issue
  *   failed    the scan failed: one line why, and Scan again
  * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
  * turned off (an opened rule's own Turn this rule off adds one). Each change is saved to chrome.storage.sync, which the
@@ -40,7 +41,7 @@ const rulesOffList = document.getElementById('rules-off-list');
 const COPY_LABEL = 'Copy for your agent';
 /** A few of the rules, by id, named as the rules file names them (detector/antipatterns.json). */
 const CHIPS = ['gradient-text', 'side-tab', 'ai-color-palette', 'low-contrast', 'cramped-padding'];
-const CANT_SCAN = 'Extensions can’t scan this page.';
+const CANT_SCAN = 'Impeccable can’t read this page.';
 const LOADING = 'The page is still loading.';
 
 let overlaysVisible = true;
@@ -79,7 +80,7 @@ const whyNot = (tab) => (cantScan(tab?.url) ? CANT_SCAN : tab?.status === 'loadi
 
 function show() {
   const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
-  const shown = blocked ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
+  const shown = blocked === LOADING ? 'loading' : blocked ? 'blocked' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
   root.dataset.state = shown;
   btnScan.setAttribute('aria-busy', scanning ? 'true' : 'false');
   scanLabel.textContent = scanning && count === 0 ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
@@ -371,6 +372,10 @@ async function loadRules() {
     ruleChips.replaceChildren(...chips);
   } catch { /* no rules file: the button alone */ }
 }
+
+// A new issue on the public repository, the address "Having problems?" opens (walks/panel/panel.js `helpUrl`, which
+// Firefox's popup doesn't load): the extension's version, and nothing of the person or the page.
+document.getElementById('scan-issue').setAttribute('href', `https://github.com/pbakaus/impeccable/issues/new?${new URLSearchParams({ body: `Extension version: ${chrome.runtime.getManifest?.()?.version ?? 'unknown'}\n\n` })}`);
 
 prefs.hidden = true;
 show();

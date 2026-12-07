@@ -4,7 +4,8 @@
  *   rest, scanning   the headline, Scan this page, the rules it checks
  *   found            the count, Copy for your agent, Hide outlines, Settings and Scan again (quiet), the list
  *   clean            the headline, Nothing found, Copy for your agent, Settings and Scan again (quiet)
- *   blocked          the headline, one line why
+ *   loading          the headline, one line why
+ *   blocked          a drawing of a page, Open a web page, one line why, Report an issue, centred
  *   failed           the headline, one line why, Scan again (quiet)
  * Settings opens its section under the rest (found and clean only).
  */
@@ -24,14 +25,14 @@
 
 .scan[data-state="rest"], .scan[data-state="scanning"] { grid-template-areas: "hd hd" "go go" "chips chips" "line line"; }
 .scan[data-state="clean"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "hd hd hd" "clean clean clean" "copy copy copy" "set . go" "line line line" "prefs prefs prefs"; }
-.scan[data-state="blocked"] { grid-template-areas: "hd hd" "line line"; }
+.scan[data-state="loading"] { grid-template-areas: "hd hd" "line line"; }
 .scan[data-state="failed"] { grid-template-areas: "hd hd" "line line" "go go"; }
 /* Found: three quiet controls on one row, Hide outlines and Scan again on the edges, Settings between. */
 .scan[data-state="found"] { grid-template-columns: auto 1fr auto; column-gap: 0; grid-template-areas: "count count count" "copy copy copy" "toggle set go" "line line line" "list list list" "prefs prefs prefs"; }
 /* What each state shows (everything else in `.scan` stays out of the grid). */
-.scan:not([data-state="found"]) .scan-hd, .scan[data-state="clean"] .scan-clean, .scan[data-state="found"] .findings-list { display: block; }
+.scan:not([data-state="found"], [data-state="blocked"]) .scan-hd, .scan[data-state="clean"] .scan-clean, .scan[data-state="found"] .findings-list { display: block; }
 .scan:is([data-state="rest"], [data-state="scanning"]) .rule-chips, .scan[data-state="found"] .count { display: flex; }
-.scan:not([data-state="blocked"]) .scan-go, .scan[data-state="found"] .scan-acts > .btn, .scan[data-state="clean"] :is(#btn-copy-all, #btn-settings) { display: inline-flex; }
+.scan:not([data-state="loading"], [data-state="blocked"]) .scan-go, .scan[data-state="found"] .scan-acts > .btn, .scan[data-state="clean"] :is(#btn-copy-all, #btn-settings) { display: inline-flex; }
 .scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:not([hidden]) { display: block; }
 .scan .scan-line { display: block; }
 
@@ -39,7 +40,19 @@
 .scan-go .dots, .scan-go[aria-busy="true"] .arrow { display: none; }
 .scan-go[aria-busy="true"] .dots { display: inline-flex; }
 .scan-go .dots i { background: var(--on-gold); }
-.scan[data-state="blocked"] .scan-line { color: var(--text); font-size: 15px; line-height: 1.45; }
+.scan[data-state="loading"] .scan-line { color: var(--text); font-size: 15px; line-height: 1.45; }
+
+/* Blocked: one still block, centred a little above the middle where there is room. */
+.scan[data-state="blocked"] { grid-template: "." minmax(16px, 1fr) "pic" "open" "line" "issue" "." minmax(16px, 1.7fr) / 100%; justify-items: center; text-align: center; }
+.scan[data-state="blocked"] :is(.scan-pic, .scan-open) { display: block; }
+.scan[data-state="blocked"] .scan-issue { display: inline-flex; }
+.scan-pic { grid-area: pic; width: min(300px, 78%); color: #171614; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.scan-open { grid-area: open; margin-top: 30px; font-family: var(--wordmark); font-weight: 200; font-size: 50px; line-height: 1; color: var(--ink); }
+@media (max-width: 440px) { .scan-open { font-size: 46px; } }
+/* Its height stays while the line is emptied for a moment, from one such tab to another. */
+.scan[data-state="blocked"] .scan-line { min-height: 1.45em; margin-top: 12px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.scan-issue { grid-area: issue; margin-top: 22px; background: var(--paper-deep); text-decoration: none; }
+.scan-issue:hover { background: var(--gray); }
 
 /* Quiet controls: words in the panel's ink, a soft grey on hover. Scan again, once there is something to show. */
 .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) .scan-go, .scan #btn-toggle, .scan #btn-settings {
