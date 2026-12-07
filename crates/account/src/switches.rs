@@ -52,14 +52,15 @@ pub const BOOT_CHOICES: [&str; 2] = ["skiplayouts", "skipdirections"];
 
 /// The [`BOOT_CHOICES`] on for the repository at `cwd`, comma-joined, for `context`. Files only: the
 /// cached `GET /cli/v1/agents` reply [`cached_read`] keeps, with its issuer, sign-in and one-day
-/// checks, and never the network. A machine with no account folder for this service pays no git.
-/// `None` when nothing is on, or nothing usable is cached.
-pub fn boot_choices(io: &Io) -> Option<String> {
+/// checks, and never the network. The repository key comes from `origin`, the read the boot already
+/// made for Taste ([`crate::health::Origin::boot_repo_key`]): no git process and no write of its own.
+/// `None` when nothing is on, nothing usable is cached, or the key can't be known that way.
+pub fn boot_choices(io: &Io, origin: &crate::health::Origin) -> Option<String> {
     let account = Account::from_env(&io.env).ok()?;
     if !account.dir().is_dir() {
         return None;
     }
-    let key = crate::health::repo_key(&io.cwd.to_string_lossy(), &io.env).map(|(k, _)| k);
+    let key = origin.boot_repo_key(&io.cwd.to_string_lossy(), &io.env)?;
     // A spent budget: the cache alone.
     let remote = cached_read(io, key.as_deref(), std::time::Instant::now())?;
     let (_, ids) = in_force(remote);
@@ -241,8 +242,9 @@ mod tests {
         ]);
         let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), project.clone(), env);
         let account = Account::from_env(&io.env).unwrap();
+        let none = crate::health::Origin::from_raw(Ok(None));
         // No account folder for this service: nothing, and no git asked.
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         crate::store::private_dir(&account.dir()).unwrap();
         let path = account.dir().join("agent-lines-personal.json");
         let plant = |remote: Value, issuer: &str, at: u64| {
@@ -251,31 +253,93 @@ mod tests {
         };
         let now = crate::session::now();
         // Absent: no cache at all.
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         // Off: the ids aren't in the set (an older service never sends them).
         plant(json!({"rev":1,"team":["a11y"],"me":["a11y","wide"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         // On, in a fixed order whatever the service's, with unknown ids left out.
         plant(json!({"rev":2,"team":[],"me":["skipdirections","a11y","skiplayouts","skipeverything"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts,skipdirections"));
+        assert_eq!(boot_choices(&io, &none).as_deref(), Some("skiplayouts,skipdirections"));
         plant(json!({"rev":3,"team":[],"me":["skipdirections"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io).as_deref(), Some("skipdirections"));
+        assert_eq!(boot_choices(&io, &none).as_deref(), Some("skipdirections"));
         // A repository's own set wins over the person's, both ways.
         plant(json!({"rev":4,"team":["a11y"],"me":["skiplayouts"],"teamSet":true,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         plant(json!({"rev":5,"team":["skiplayouts"],"me":[],"teamSet":true,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts"));
+        assert_eq!(boot_choices(&io, &none).as_deref(), Some("skiplayouts"));
         // Stale: a day old.
         plant(json!({"rev":6,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), &account.issuer, now - 86400 - 60);
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         // Wrong issuer: another service's reply under this one's folder.
         plant(json!({"rev":7,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), "https://other.example", now);
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
         // And another service read from this folder's copy never: its own folder is empty.
         plant(json!({"rev":8,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(boot_choices(&io).as_deref(), Some("skiplayouts"));
+        assert_eq!(boot_choices(&io, &none).as_deref(), Some("skiplayouts"));
         io.env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://api.staging.impeccable.style".into());
-        assert_eq!(boot_choices(&io), None);
+        assert_eq!(boot_choices(&io, &none), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boot_choices_take_the_key_from_the_boots_origin_read_and_start_no_git() {
+        // Catches (REN-3182 review): the boot path asking git again, or writing a repository id,
+        // for a key the Taste origin read already answers.
+        use crate::health::{Origin, GIT_RUNS};
+        let root = std::env::temp_dir().join(format!("boot-choices-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        // A repository whose own git can't answer: anything asking it would find no origin.
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        let env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".into(), home.to_string_lossy().into_owned()),
+            ("HOME".into(), root.to_string_lossy().into_owned()),
+            ("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into()),
+        ]);
+        let (io, _) = Io::captured_reader(Box::new(std::io::empty()), project.clone(), env.clone());
+        let account = Account::from_env(&io.env).unwrap();
+        crate::store::private_dir(&account.dir()).unwrap();
+        let plant = |key: &str| {
+            let entry = json!({"issuer": account.issuer, "fetchedAt": crate::session::now(),
+                "remote": {"rev":1,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}});
+            crate::store::write_private(&account.dir().join(format!("agent-lines-{key}.json")), entry.to_string().as_bytes()).unwrap();
+        };
+        let key_of = |s: &str| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let git_runs = |f: &dyn Fn() -> Option<String>| {
+            GIT_RUNS.with(|n| n.set(0));
+            let out = f();
+            (out, GIT_RUNS.with(|n| n.get()))
+        };
+        // A remote: its key, and no git process.
+        let origin = Origin::from_raw(Ok(Some("git@github.com:owner/repo.git")));
+        assert_eq!(origin.github_repository().as_deref(), Some("owner/repo"));
+        plant(&key_of("https://github.com/owner/repo"));
+        assert_eq!(git_runs(&|| boot_choices(&io, &origin)), (Some("skiplayouts".into()), 0));
+        // No remote and no kept id: nothing, no git, and no id written.
+        let none = Origin::from_raw(Ok(None));
+        assert_eq!(git_runs(&|| boot_choices(&io, &none)), (None, 0));
+        assert!(!home.join("health").exists());
+        // A read that didn't answer: nothing, never the local id.
+        assert_eq!(git_runs(&|| boot_choices(&io, &Origin::from_raw(Err(())))), (None, 0));
+        // No remote, with an id kept by an earlier upload: that id's key.
+        let canonical = project.canonicalize().unwrap();
+        let id_file = home.join("health").join("repos").join(key_of(&canonical.to_string_lossy()));
+        std::fs::create_dir_all(id_file.parent().unwrap()).unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        std::fs::write(&id_file, id).unwrap();
+        plant(&key_of(id));
+        assert_eq!(git_runs(&|| boot_choices(&io, &none)), (Some("skiplayouts".into()), 0));
+        // Outside any repository: the person's own cache.
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let (io, _) = Io::captured_reader(Box::new(std::io::empty()), outside, env);
+        plant("personal");
+        assert_eq!(git_runs(&|| boot_choices(&io, &none)), (Some("skiplayouts".into()), 0));
         std::fs::remove_dir_all(root).unwrap();
     }
 

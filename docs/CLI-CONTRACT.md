@@ -3244,12 +3244,17 @@ documents, in this order:
 The router reads them from files alone, never the network: the cached
 `GET /cli/v1/agents` reply the session hook and `agent-lines` keep in
 `<account dir>/agent-lines-<repository key>.json` (`agent-lines-personal.json`
-outside a repository; the key is the health uploads' repository key, from the
-same bounded git reads). The cache is used only when it is this service's
+outside a repository). The key is the health uploads' repository key, worked
+out with no git process and no write of its own: from the one bounded origin
+read the boot already makes for Taste when there is a remote; without one, from
+the repository's local id if an earlier upload kept it (the top found by its
+`.git` boundary); outside any `.git` boundary, the personal key. A repository
+with no remote and no kept id, or an origin read that didn't answer in time,
+prints no line. The cache is used only when it is this service's
 (`issuer`), under a day old, and, while a sign-in is stored, that sign-in's.
 A set chosen for the repository (`teamSet`) wins; otherwise the person's own
 (`me`, falling back to `team`), as for `agent-lines`. A machine with no account
-directory for the service reads nothing and asks git nothing. Off, absent from
+directory for the service reads nothing. Off, absent from
 the reply (an older service never sends them), a missing, unreadable, stale or
 foreign cache prints no line. The router alone hands context the ids, in
 `IMPECCABLE_CONTEXT_HOW_WE_BUILD`, which it clears first, so a value from

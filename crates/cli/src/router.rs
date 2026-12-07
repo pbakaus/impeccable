@@ -107,6 +107,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     }
     // A small allowlist excludes every hook and internal verb. All I/O beyond
     // the cheap daily gate belongs to a detached process.
+    let mut boot_origin = None;
     if matches!(
         verb,
         "context"
@@ -127,12 +128,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             let args = target.map(|t| vec!["--target".into(), t.clone()]).unwrap_or_default();
             impeccable_context::taste::request_focus(&args, io)
         } else { None };
-        if let Some(repo) = impeccable_account::health::github_repository(&io.cwd.to_string_lossy()) {
+        // One origin read serves Taste here and, for `context`, its How we build lines below.
+        let origin = impeccable_account::health::Origin::read(&io.cwd.to_string_lossy());
+        if let Some(repo) = origin.github_repository() {
             io.env.insert("IMPECCABLE_TASTE_REPOSITORY".into(), repo);
         } else {
             io.env.remove("IMPECCABLE_TASTE_REPOSITORY");
         }
         crate::setup_report::schedule_taste(io, focus);
+        boot_origin = Some(origin);
         if verb == "context" {
             crate::switch_sync::schedule(io);
             if impeccable_account::plan_hint::claim_refresh(io) {
@@ -307,7 +311,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             }
             // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
             // cached How we build reply alone (never the network).
-            if let Some(on) = impeccable_account::switches::boot_choices(io) {
+            if let Some(on) = boot_origin.as_ref().and_then(|origin| impeccable_account::switches::boot_choices(io, origin)) {
                 io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
             }
             impeccable_hook::run_context(rest, io)
