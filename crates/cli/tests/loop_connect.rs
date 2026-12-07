@@ -1220,8 +1220,8 @@ fn status_tells_the_truth_after_things_change_by_hand() {
 
 #[test]
 fn json_stays_one_object_when_codex_talks_and_one_agent_keeps_its_next_steps() {
-    // Catches: `codex mcp add` printing into the JSON Loop reads, and `--agent` in text
-    // mode dropping the sign-in and follow-up lines.
+    // Catches: `codex mcp add` printing into the JSON Loop reads, or into connect's own lines on
+    // stderr (Paul's walk, REN-3139), and `--agent` in text mode dropping the sign-in and follow-up lines.
     let b = Box::new("json-clean");
     b.install_loop_version("0.1.1");
     script(
@@ -1238,7 +1238,7 @@ exit 0
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
     assert_eq!(v["ok"], true, "{v}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Added global MCP server"));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Added global MCP server"));
     let said = text(&b.run(&["loop", "connect", "--agent", "claude"]));
     assert!(
         said.contains("Claude Code: connected.")
@@ -2358,7 +2358,7 @@ fn sign_in_offered(home: &Path, offered: bool) {
     for issuer in ["https://api.impeccable.style", "https://api.impeccable-staging.style"] {
         let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
+        fs::write(dir.join("sign-in-open"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
     }
 }
 

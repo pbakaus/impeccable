@@ -2522,12 +2522,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service's answer as it came. Exit 1, with one line on stderr, when not
   signed in, when the service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
-  `places` list. Signed out, while the day's cached sign-in offer
-  (`impeccable_sign_in_offered`) is open, a second stderr line says what signing
-  in brings: `Signing in saves your taste and critiques across projects, and
-  brings your agents' questions to Loop.` It never waits on the network for this:
-  a missing or stale cache reads as closed and is refreshed in the background, as
-  `context`'s boot does.
+  `places` list. Signed out, the one stderr line is `Not signed in. Detection and
+  the skill work without an account.`, with no sign-in or Pro line (REN-3177).
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -2926,7 +2922,7 @@ Exact output strings:
 - `` Using a world needs your Impeccable account. Run `npx impeccable login`. ``
 - `` Your sign-in expired. Run `npx impeccable login`. ``
 - `` Using a world needs a fresh sign-in. Run `npx impeccable login`. ``
-- `The world <id> needs Pro. See impeccable.style/pricing`
+- ``The world <id> comes with Impeccable Pro and Team: `impeccable pro` says what they add.``
 - `No world has the id <id>. Copy the id from the world in the Impeccable worlds catalog.`
 - `Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.`
 
@@ -3170,34 +3166,26 @@ Exit 0; 1 for an unknown option or a missing folder. After printing, a
 signed-in CLI uploads the scan exactly as a full `detect` does (design health
 and foundations sync, same opt-outs, `--json` keeps notices off stderr).
 
-## `install` ends with the sign-in offer
+## `install` names no plan and asks no sign-in
 
-After the skills are installed, `impeccable install` on a terminal (stdin and
-stderr both TTYs, `CI` unset, no `-y`/`--yes`) with no sign-in stored offers
-one on stderr: what signing in unlocks, then `Sign in now? [Y/n]` (Enter is
-yes). No prints `Later: npx impeccable login`. Install's own output and exit code
-are unchanged by the offer and by everything after it.
+After the skills are installed, `impeccable install` ends with its own `Done!` line and, on a terminal, the one usage-data question. It names no account, plan or Pro feature and offers no sign-in, at a terminal or not, whatever the account service says (REN-3177: Impeccable is free and whole, and Pro is explained only when asked, by `impeccable pro`). `impeccable login` runs the follow-ups a sign-in earns: the setup report, the MCP server for each coding agent, the first scan, and Loop's offer.
 
-A yes runs `login`'s sign-in (its lines included). After a fresh sign-in, in
-order: the setup report is scheduled; the MCP server is added for each coding
-agent `loop connect` finds (an entry already there is kept); the repository's
-first scan runs as after `login`; then, on macOS when the setup answer's
-`plan.tier` is not `free` and Loop isn't installed, `Install Loop? [Y/n]`, and
-a yes runs `loop install --connect`. With Loop already installed, agents not
-yet connected to it are offered as after `login`. Install ends with the setup
-lines `login` ends with. Free gets no Loop offer.
+## `impeccable pro`
+
+While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `health`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
 
 ## Whether sign-in is offered at all
 
-Every invitation to sign in asks `sign_in_offered` first: install's offer and
-its hint, the once-a-day `Keep this critique's history` line, `loop connect`'s
+Every place that names sign-in or Pro asks `sign_in_offered` first: `impeccable pro` and help's `pro` row,
+`login` on a machine with no skill, `loop connect`'s
 `Sign in:` lines (and their `signIn` JSON), and `context`'s `PLAN:` line
 (below), which is printed only while sign-in is offered. It reads the boolean
-`impeccable_sign_in_offered` from the account service's
+`impeccable_sign_in_open` from the account service's
 `/.well-known/oauth-authorization-server` (the document `scopes_supported` comes
-from); the service sets it once sign-in is open. A missing field, another
+from); the service sets it once sign-in is open. (`impeccable_sign_in_offered`, which 4.13.4 and
+earlier read to pitch Pro at install, stays false for good.) A missing field, another
 issuer, no answer within 2 s or any error means not offered. The answer is kept
-per account in `<account dir>/sign-in-offered` for a day, or an hour after a
+per account in `<account dir>/sign-in-open` for a day, or an hour after a
 failed read. Install, a critique save and `loop connect` read it inline when
 it's stale. `context` never waits on the network: it uses the kept answer only,
 and a missing or stale one counts as not offered for that run while a detached
@@ -3800,7 +3788,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 
 ## Pro before it's on sale (17 Nov 2026)
 
-Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login`, `whoami` or install's sign-in offer, no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
+Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login` or `whoami` (install names no plan to anyone), no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
 
 ### Upload page receipts
 

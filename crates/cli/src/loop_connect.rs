@@ -1656,26 +1656,43 @@ fn post_add(agent: &Agent) -> Result<()> {
 }
 
 /// One `mcp add` or `mcp remove` through the agent's CLI, bounded so it can't hang connect.
-/// The agent's own messages go to stderr, leaving JSON stdout intact.
+/// The agent's own messages ("Added global MCP server…", "File modified: …") are kept out of
+/// connect's output, which says the outcome itself; a refusal ends with the agent's last line.
 fn run_cli(agent: &Agent, args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut child = cli(agent, &args)
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let log_path = std::env::temp_dir().join(format!("impeccable-connect-{}-{nanos}.log", std::process::id()));
+    let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    let spawned = cli(agent, &args)
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn();
+    let said = || {
+        let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&log_path);
+        text.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(|l| format!(": {l}")).unwrap_or_default()
+    };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            said();
+            return Err(e.to_string());
+        }
+    };
     let deadline = Instant::now() + ADD_WAIT;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let last = said();
             return if status.success() {
                 Ok(())
             } else {
-                Err(format!("{} refused to change its MCP server", agent.description.binary))
+                Err(format!("{} refused to change its MCP server{last}", agent.description.binary))
             };
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            said();
             return Err(format!("{} took too long to change its MCP server", agent.description.binary));
         }
         std::thread::sleep(Duration::from_millis(100));

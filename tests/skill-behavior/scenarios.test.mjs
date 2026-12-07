@@ -708,14 +708,14 @@ for (const modelId of resolveModelList()) {
 
     // Free needs no account (REN-3034), so init never sends anyone to sign in, even signed out with
     // sign-in open. The fixture keeps the day's offered answer, read from
-    // `<home>/account/<id>/sign-in-offered`, so no run reads production's.
+    // `<home>/account/<id>/sign-in-open`, so no run reads production's.
     it('scenario 25: init never sends the person to sign in', async () => {
       const workspace = prepareWorkspace({ files: {} });
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-home-'));
       const dir = path.join(home, 'account', crypto.createHash('sha256').update('https://api.impeccable.style').digest('hex').slice(0, 16));
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.chmodSync(home, 0o700);
-      fs.writeFileSync(path.join(dir, 'sign-in-offered'), '1 99999999999\n');
+      fs.writeFileSync(path.join(dir, 'sign-in-open'), '1 99999999999\n');
       try {
         const { trace, text } = await runTurn({
           workspace,

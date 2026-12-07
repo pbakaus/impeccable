@@ -232,6 +232,16 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "taste" => impeccable_account::taste::run(rest, io),
         "taste-refresh" => impeccable_account::taste::run_refresh(rest, io),
         "world" => impeccable_account::world::run(rest, io),
+        // What Pro and Team add, only when asked and only once sign-in is open (REN-3177);
+        // before launch it is unknown, as every other verb that would reveal Pro.
+        "pro" => {
+            if rest.is_empty() && impeccable_account::sign_in_offered(io) {
+                io.out(impeccable_detect::PRO_USAGE);
+                return 0;
+            }
+            io.err("Unknown command: \"pro\"\n\nTo see a list of supported commands, run:\n  impeccable --help\n");
+            1
+        }
         "critique-frames" => crate::critique_frames::run(rest, io),
         "critiques-refresh" => impeccable_account::critiques::run_refresh(rest, io),
         "critiques" => impeccable_account::critiques::run(rest, io),
@@ -270,10 +280,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         },
         "install" => {
             let code = impeccable_skills::run(args, io);
-            // Install ends by offering the sign-in, or naming it when an agent ran it (`crate::install_sign_in`).
+            // Install ends with the usage-data question at most: no account, no plan (REN-3177).
             if code == 0 {
                 register_browser_host(rest, io);
-                crate::install_sign_in::after_install(rest, io, &engines, pack.rule_pack);
+                crate::install_sign_in::after_install(rest, io);
             }
             code
         }
@@ -738,6 +748,7 @@ const KNOWN_VERBS: &[&str] = &[
     "ignore",
     "login",
     "logout",
+    "pro",
     "uploads",
     "whoami",
     "status",
@@ -1000,14 +1011,9 @@ mod receipt_tests {
     }
 }
 
-/// The commands `--help` lists only once sign-in is open: each is Pro (or Pro and Team), and says so
-/// there. `login` is one of them: there is no free account (REN-3034).
-/// Before launch nothing may reveal Pro, and an unlabelled Pro row would read as Free, so they
-/// stay out of the list (the verbs still run when typed).
-const PRO_ROWS: &[&str] = &["login", "taste", "walkthrough", "loop", "world", "health", "foundations", "journeys"];
-
-/// `impeccable --help`: the whole list once sign-in is open (the boot cache only, no network;
-/// missing or stale is closed), else without the Pro rows.
+/// `impeccable --help` lists only free commands (REN-3177): Pro's are explained by `impeccable pro`,
+/// whose row shows once sign-in is open (the boot cache only, no network; missing or stale is closed).
+/// Before launch nothing may reveal Pro.
 fn root_usage(io: &Io) -> String {
     help_for(impeccable_account::sign_in_offered_cached(io))
 }
@@ -1018,7 +1024,7 @@ fn help_for(open: bool) -> String {
     }
     impeccable_detect::ROOT_USAGE
         .lines()
-        .filter(|l| !PRO_ROWS.iter().any(|v| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) == Some(*v)))
+        .filter(|l| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) != Some("pro"))
         .map(|l| format!("{l}\n"))
         .collect()
 }

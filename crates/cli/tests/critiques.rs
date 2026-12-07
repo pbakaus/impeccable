@@ -759,39 +759,18 @@ fn every_save_links_its_critique_and_the_first_on_a_sign_in_says_how_to_stop() {
     assert_eq!(said(&write(&env, root)), "Saved to Impeccable.");
 }
 
+// Catches (REN-3177): a free, signed-out critique save followed by a Pro or sign-in pitch, even with sign-in open.
 #[test]
-fn signed_out_saves_suggest_signing_in_once_a_day_per_project() {
+fn signed_out_saves_say_nothing_about_pro_or_signing_in() {
     let fake = Fake::start();
     let env = fake.env("critique-signed-out");
-    let root = Path::new(&env["IMPECCABLE_HOME"]);
-    std::fs::create_dir_all(root).unwrap();
-    std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
-    let nudge = "With Impeccable Pro, keep this critique's history: npx impeccable login";
-    assert_eq!(said(&write(&env, root)), nudge);
-    assert_eq!(said(&write(&env, root)), "");
-    // Another project gets its own line the same day.
-    let other = root.join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("report.md"), "# Report\nCrowded header.").unwrap();
-    assert_eq!(said(&write(&env, &other)), nudge);
-    // Turned off, or in CI: nothing.
-    let mut ci = env.clone();
-    ci.insert("CI".into(), "1".into());
-    assert_eq!(said(&write(&ci, &other)), "");
-    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
-}
-
-#[test]
-fn signed_out_saves_suggest_nothing_while_the_service_has_sign_in_closed() {
-    let fake = Fake::start();
-    fake.knobs.lock().unwrap().sign_in_closed = true;
-    let env = fake.env("critique-sign-in-closed");
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("report.md"), "# Report\nCrowded header.").unwrap();
     let out = write(&env, root);
     assert!(out.status.success());
     assert_eq!(said(&out), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
 
 const STALE_NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.\n";
