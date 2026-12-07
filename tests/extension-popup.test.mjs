@@ -389,7 +389,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const changed = [];
   const activated = [];
   const updated = [];
-  let front = tab, at = url;
+  let front = tab, at = url, load = 'complete';
   const area = (kept) => ({ async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); }, async remove(key) { delete kept[key]; } });
   // The panel page's own events (`pagehide` as the panel closes), fired by `close`.
   const pageListeners = {};
@@ -401,7 +401,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
       runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return align; if (message.action === 'views') return views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
-      tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
+      tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
     },
   });
   // `mic`: a browser that hears (speech recognition, the microphone given) and whose mic level can be read; it counts
@@ -419,15 +419,18 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const acts = () => app.querySelectorAll('[data-act]').map((node) => node.attributes['data-act']);
   const show = async (next) => { for (const listener of changed) listener({ view: { newValue: next } }); await tick(); };
   const press = async (act) => { for (const listener of app.querySelector(`[data-act="${act}"]`).listeners.click) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  const switchTo = async (id, next = at) => { front = id; at = next; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
-  // The tab in front commits another address.
-  const navigate = async (next) => { at = next; for (const listener of updated) listener(front, { url: next }); await tick(); };
-  const reload = async () => { for (const listener of updated) listener(front, { status: 'complete' }); await tick(); };
+  const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
+  // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
+  // address if it is another, then { status: 'complete' }. A move of the #fragment is sent the same way.
+  const change = async (said) => { at = said.url ?? at; load = said.status ?? load; for (const listener of updated) listener(front, said); for (let n = 0; n < 5; n += 1) await tick(); };
+  const navigate = (next) => change({ status: 'loading', url: next });
+  const loaded = () => change({ status: 'complete' });
+  const reload = async () => { await change({ status: 'loading' }); await loaded(); };
   // Chrome has another tab in front, and the panel hasn't heard yet (its onActivated still to come).
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
   const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, navigate, reload, moveFront, close, focus };
+  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -1140,6 +1143,27 @@ test('Scan’s Views lens draws the three views of the front tab, lays one over 
     { action: 'views-clear', tabId: 1, dataUrl: undefined },
   ]);
   assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+// Catches the panel flickering as a page that marks its section in the address scrolls: the home drawn again at each
+// section, and the Views lens with it. Chromium sends that move with a status (its own test, internalAnchorNavigated).
+test('a page moving its own #fragment draws nothing again: the home, or the Views lens', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
+  const drawn = () => [h.app.children[0], h.sent.filter((m) => m.action === 'views').length];
+  const scroll = async (section) => { await h.navigate(`https://tidy.example/#${section}`); await h.loaded(); };
+  const home = drawn();
+  await scroll('one');
+  await h.change({ url: 'https://tidy.example/#two' });
+  assert.ok(drawn()[0] === home[0], 'the home stays as it was');
+  await h.navigate('https://tidy.example/pricing');
+  assert.ok(drawn()[0] !== home[0], 'another page is drawn');
+  await h.loaded();
+  await h.press('scan');
+  await h.press('lens-views');
+  const views = drawn();
+  await h.navigate('https://tidy.example/pricing#faq');
+  await h.loaded();
+  assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
 });
 
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.

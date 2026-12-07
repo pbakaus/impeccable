@@ -29,6 +29,8 @@ let signInFailed = false;
  */
 let here;
 let hereUrl = '';
+/** Whether that tab's page is loading: its `complete` is then a load's, not that of a move of its #fragment. */
+let pageLoading = false;
 /**
  * Before a walk: the personas, the one picked, the task, and where the person is (`home`, `make`, `planning`, `plan`).
  * `sees`: how the persona sees the page on this journey; Make a persona's description, and who it made.
@@ -1602,6 +1604,7 @@ async function look() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   here = tab?.id ?? null;
   hereUrl = tab?.url ?? '';
+  pageLoading = tab?.status === 'loading';
 }
 
 /**
@@ -1703,10 +1706,25 @@ async function start() {
     chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
     // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
+    // Chrome sends it with a status, as it does a load: `loading` and the address, then `complete`.
     // A page that loaded again (a reload keeps its address) took the views' overlay with it, and its thumbnails are of
     // the page before: the Views lens draws it again once it has loaded.
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
-    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (!change.status && change.url.split('#')[0] === hereUrl.split('#')[0]) { hereUrl = change.url; return; } if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((screen() === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render(); } });
+    chrome.tabs.onUpdated?.addListener((tabId, change) => {
+      if (tabId !== here) return;
+      const within = change.url && change.url !== hereUrl && pageOf(change.url) === pageOf(hereUrl);
+      if (change.status === 'loading' && !within) pageLoading = true;
+      if (change.status === 'complete' && pageLoading) {
+        pageLoading = false;
+        if (viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews();
+      }
+      if (within) hereUrl = change.url;
+      if (within || !change.url) return;
+      if (screen() === 'not-pro') relook();
+      const site = hostOf(hereUrl) !== hostOf(change.url);
+      hereUrl = change.url;
+      moved();
+      if ((screen() === 'home' || ((pre.screen === 'scan' || SCANS.has(screen())) && (site || (pre.lens ?? 'design') !== 'design'))) && !isLive(view)) render();
+    });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
     if (just === true) connect();
