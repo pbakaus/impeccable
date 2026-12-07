@@ -85,22 +85,22 @@
     "build:component-review": "bun scripts/build-component-review.mjs"
   },
   "optionalDependencies": {
-    "@impeccable/cli-darwin-arm64": "0.1.35",
-    "@impeccable/cli-darwin-x64": "0.1.35",
-    "@impeccable/cli-linux-x64": "0.1.35",
-    "@impeccable/cli-linux-arm64": "0.1.35",
-    "@impeccable/cli-windows-x64": "0.1.35"
+    "@impeccable/cli-darwin-arm64": "0.1.37",
+    "@impeccable/cli-darwin-x64": "0.1.37",
+    "@impeccable/cli-linux-x64": "0.1.37",
+    "@impeccable/cli-linux-arm64": "0.1.37",
+    "@impeccable/cli-windows-x64": "0.1.37"
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.7",
-    "@ai-sdk/google": "^4.0.8",
-    "@ai-sdk/openai": "^4.0.7",
-    "@anthropic-ai/claude-agent-sdk": "^0.3.165",
-    "@anthropic-ai/sdk": "^1.2.0",
-    "@babel/parser": "^8.0.4",
-    "ai": "^7.0.14",
+    "@ai-sdk/anthropic": "^4.0.114",
+    "@ai-sdk/google": "^4.0.132",
+    "@ai-sdk/openai": "^4.0.129",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.336",
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@babel/parser": "^8.1.5",
+    "ai": "^7.1.0",
     "archiver": "^8.0.0",
-    "playwright": "^1.59.1",
+    "playwright": "^1.65.2",
     "puppeteer": "^25.1.0",
     "svelte": "^5",
     "zod": "^4.3.6"
