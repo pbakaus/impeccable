@@ -248,9 +248,6 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             if code == 0 && rest.first().map(String::as_str) == Some("install") {
                 register_browser_host(&rest[1..], io);
             }
-            if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
-                crate::install_sign_in::telemetry_notice(&rest[1..], io);
-            }
             code
         }
         "loop" => crate::loop_install::run(rest, io),
@@ -277,14 +274,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             }
             code
         }
-        "update" => {
-            let code = impeccable_skills::run(args, io);
-            if code == 0 {
-                crate::install_sign_in::telemetry_notice(rest, io);
-            }
-            code
-        }
-        "help" | "link" | "check" => impeccable_skills::run(args, io),
+        "help" | "link" | "update" | "check" => impeccable_skills::run(args, io),
         // skill scripts
         // No ACCOUNT line: Free needs no account, so the skill never sends anyone to sign in (REN-3034).
         // A `PLAN:` line for a signed-in Pro or Team person, only while sign-in is offered. From

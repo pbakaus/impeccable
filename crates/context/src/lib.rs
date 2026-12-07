@@ -51,6 +51,7 @@ pub mod catalog;
 pub mod roll_selection;
 pub mod seed_text;
 pub mod telemetry;
+pub mod usage_question;
 pub use telemetry::run as run_telemetry;
 pub mod channel;
 pub mod concept_seed;

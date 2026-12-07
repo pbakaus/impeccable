@@ -65,9 +65,14 @@ pub fn user_config_path(env: &Env) -> String {
     jsp::join(&[&crate::util::homedir(env), ".impeccable", "config.json"])
 }
 
+/// A config file's true-or-false value for `key`, when it holds one.
+fn config_bool(path: &str, key: &str) -> Option<bool> {
+    safe_read(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get(key).and_then(Value::as_bool))
+}
+
 /// A config file's `"telemetry"` choice, when it holds one.
 fn config_choice(path: &str) -> Option<bool> {
-    safe_read(path).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("telemetry").and_then(Value::as_bool))
+    config_bool(path, "telemetry")
 }
 
 fn config_says_off(path: &str) -> bool {
@@ -80,15 +85,24 @@ fn config_says_off(path: &str) -> bool {
 /// `config.local.json` (a project may opt everyone out; nothing opts back in
 /// over an off anywhere).
 pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
-    for var in ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY"] {
-        if env_opts_out(env.get(var)) {
-            return Some(format!("{} is set", var));
-        }
+    if let Some(reason) = env_opt_out_reason(env) {
+        return Some(reason);
     }
     let user = user_config_path(env);
     if config_says_off(&user) {
         return Some(format!("\"telemetry\": false in {}", impeccable_common::jsp::to_posix(&user)));
     }
+    project_opt_out_reason(env, cwd)
+}
+
+fn env_opt_out_reason(env: &Env) -> Option<String> {
+    ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY"].into_iter().find(|var| env_opts_out(env.get(*var))).map(|var| format!("{} is set", var))
+}
+
+fn project_opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
+    // A project at the home directory shares its file with the user config, which
+    // is read as the person's own answer, never as the project's.
+    let user = jsp::resolve(&user_config_path(env), &[]);
     // The project config is read where `context` reads its defaults: the
     // working directory, the resolved project root, then the repo root.
     let project = crate::context::resolve_project(cwd, &crate::target_args::TargetOptions::default(), env);
@@ -105,7 +119,7 @@ pub fn opt_out_reason(env: &Env, cwd: &str) -> Option<String> {
     for root in &roots {
         for name in ["config.local.json", "config.json"] {
             let p = jsp::join(&[root, ".impeccable", name]);
-            if config_says_off(&p) {
+            if p != user && config_says_off(&p) {
                 // Shown with forward slashes on every platform, like every
                 // path the engine prints.
                 let shown = jsp::relative(cwd, cwd, &p);
@@ -120,35 +134,43 @@ pub fn telemetry_disabled(env: &Env, cwd: &str) -> bool {
     opt_out_reason(env, cwd).is_some()
 }
 
-/// Whether the user was already told about usage data: an opt-out (`off`, from
+/// Whether an opt-out also stops the daily update check. The environment variables
+/// and a project's `"telemetry": false` do. The person's own No does not, unless it
+/// was saved when No still meant both: `record_choice` writes `"updateCheck": true`
+/// beside a No given since, so one without it is an older answer and is kept as given.
+/// `"updateCheck": false` in the user config stops the check whatever the answer.
+pub fn opt_out_stops_update_check(env: &Env, cwd: &str) -> bool {
+    let user = user_config_path(env);
+    let user_stops = match config_bool(&user, "updateCheck") {
+        Some(check) => !check,
+        None => config_says_off(&user),
+    };
+    user_stops || env_opt_out_reason(env).is_some() || project_opt_out_reason(env, cwd).is_some()
+}
+
+/// Whether the user has answered the usage question: an opt-out (`off`, from
 /// `telemetry_disabled` for the roots in play), or a `telemetry` value in the
-/// user config, which install's answer or `context`'s notice writes.
+/// user config, which `telemetry on|off` writes (or an older `context` notice did).
 pub fn choice_recorded(env: &Env, off: bool) -> bool {
     off || config_choice(&user_config_path(env)).is_some()
 }
 
-/// What an install or update at a terminal prints, once, above its question.
-pub fn notice() -> &'static str {
-    "Impeccable learns which visual template your design was inspired by, if any,\nso it can suggest better ones and stay free. It never sends your code, files,\nor project names. Thanks for helping! Details: impeccable.style/privacy\n"
+/// Whether World Builder stops to have the agent ask the person the usage question
+/// (`usage_question::world_builder_ask`): nobody has answered it and no opt-out
+/// applies (`off`). Never in CI (`1`, `true`, `yes` or `on`). It records nothing, so
+/// it asks again until an answer is saved.
+pub fn must_ask(env: &Env, off: bool) -> bool {
+    !crate::util::truthy_env(env, "CI") && !choice_recorded(env, off)
 }
 
-/// What the agent says, once, for an install that never showed `notice`.
-pub const AGENT_NOTICE: &str = "Impeccable learns which visual template your design was inspired by, if any, so it can suggest better ones and stay free. It never sends your code, files, or project names. Thanks for helping! If you'd rather opt out, just tell me. That also turns off world building and auto updates (details at impeccable.style/privacy).";
-
-/// `context`'s one-time notice for a user nobody has told yet, `verb` being how
-/// this install runs `impeccable telemetry`. Printing it records the user as told
-/// (`"telemetry": true`), so no later boot repeats it and the agent never has to
-/// stop the user to ask. None in CI (`1`, `true`, `yes` or `on`, as install reads
-/// it), once told, or when an answer lands while it records. A config it cannot
-/// write still gets the notice, which then repeats until the file is fixed.
-pub fn notice_directive(env: &Env, off: bool, verb: &str) -> Option<String> {
-    if crate::util::truthy_env(env, "CI") || choice_recorded(env, off) {
-        return None;
-    }
-    if let Ok(Recorded::Kept) = record_choice(env, true, false) {
-        return None;
-    }
-    Some(format!("TELEMETRY_NOTICE: The user has not been told about the usage data Impeccable collects yet. End your first reply to the user with this paragraph, word for word, after your own content: \"{AGENT_NOTICE}\" Do not ask about it, wait for an answer, or say it again. Carry on with the task. If the user asks to opt out, run `{verb} off`."))
+/// Whether a request may go to the roll API (`/roll`, `/chosen`): telemetry is not
+/// off, and the person has answered the usage question (or this is CI). An answer
+/// that could not be saved counts for the design it was given for, the one rolled
+/// from `key` (`Ledger::usage_answer`), and never over an opt-out. The update check
+/// does not read this: it runs for someone not yet asked.
+pub fn may_send(env: &Env, cwd: &str, key: Option<&str>) -> bool {
+    let off = telemetry_disabled(env, cwd);
+    !off && (!must_ask(env, off) || key.filter(|k| !k.is_empty()).and_then(|k| Ledger::new(env, cwd).usage_answer(k)) == Some(true))
 }
 
 /// What `record_choice` did with the user config.
@@ -179,12 +201,17 @@ impl std::fmt::Display for RecordError {
 /// answer overwrites a choice already there; the notice's "told" marker never undoes
 /// an opt-out another process saved. The read and the write share the config's lock,
 /// and the file is replaced whole, so a concurrent `telemetry off` is never lost.
+/// A new No keeps the update check (`opt_out_stops_update_check`); repeating an older
+/// No, or an `updateCheck` the person set, changes nothing about it.
 pub fn record_choice(env: &Env, on: bool, overwrite: bool) -> Result<Recorded, RecordError> {
     update_user_config(env, |m| {
         if !overwrite && m.get("telemetry").is_some_and(Value::is_boolean) {
             return false;
         }
-        m.insert("telemetry".into(), Value::Bool(on));
+        let before = m.insert("telemetry".into(), Value::Bool(on));
+        if !on && before != Some(Value::Bool(false)) && !m.contains_key("updateCheck") {
+            m.insert("updateCheck".into(), Value::Bool(true));
+        }
         true
     })
 }
@@ -531,6 +558,23 @@ impl Ledger {
         self.prune();
     }
 
+    /// The person's answer to the usage question for the design rolled from `key`,
+    /// kept here only when it could not be saved to the user config
+    /// (`record_usage_answer`).
+    pub fn usage_answer(&self, key: &str) -> Option<bool> {
+        Self::read_file(&self.file(key))?.get("usageAnswer")?.as_bool()
+    }
+
+    /// Keeps an answer that could not be saved, for this design alone: its re-rolls
+    /// and choice pings read it by key, a new design has a new key and asks again,
+    /// and the ledger is never committed. Pruned with the rounds.
+    pub fn record_usage_answer(&self, key: &str, on: bool) {
+        self.update(key, |l| {
+            l.insert("key".into(), Value::String(key.to_string()));
+            l.insert("usageAnswer".into(), Value::Bool(on));
+        });
+    }
+
     /// Records an API-dealt round, replacing an earlier record of the same
     /// round (a reproduced roll is a new presentation, so it gets a fresh
     /// `pingId` and no sent state). Telemetry only.
@@ -640,7 +684,7 @@ impl Ledger {
                 continue;
             }
             let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
-            if !old || !Self::read_file(&path).is_some_and(|l| l.contains_key("rounds")) {
+            if !old || !Self::read_file(&path).is_some_and(|l| l.contains_key("rounds") || l.contains_key("usageAnswer")) {
                 continue;
             }
             if let Some(_guard) = lock(&path) {
@@ -649,7 +693,8 @@ impl Ledger {
                 let still_old = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_millis() as f64 > SEED_TTL_MS);
                 if let Some(mut l) = Self::read_file(&path).filter(|_| still_old) {
                     let pending = l.get("rounds").and_then(Value::as_object).is_some_and(|rs| rs.values().any(|r| r.get("recorded").and_then(Value::as_str) == Some("pending")));
-                    if !pending && l.remove("rounds").is_some() {
+                    let dropped = [l.remove("rounds"), l.remove("usageAnswer")];
+                    if !pending && dropped.iter().any(Option::is_some) {
                         self.write_file(&path, &l);
                     }
                 }
@@ -722,9 +767,10 @@ impl ChoicePing {
 }
 
 /// POSTs the ping to `/api/chosen` within `timeout`. Never fails the
-/// caller: any error is a false.
+/// caller: any error is a false. Nothing is sent when telemetry is off or
+/// the person has not answered the usage question (`may_send`).
 pub fn send_choice(env: &Env, cwd: &str, ping: &ChoicePing, timeout: Duration) -> bool {
-    if timeout.is_zero() {
+    if timeout.is_zero() || !may_send(env, cwd, ping.key.as_deref()) {
         return false;
     }
     let url = format!("{}/chosen", api_base(env));
@@ -853,21 +899,25 @@ pub fn picker_choice(seed: &Value, payload: &Value, option_id: &str, steer: Opti
     Some(ChoicePing { kind: kind.map(str::to_string), chosen_id, option, kind_source: Some("inferred"), ..base })
 }
 
-// ---- `impeccable telemetry off|on|status` -------------------------------------
+// ---- `impeccable telemetry off|on|status|ask` ---------------------------------
 
 pub const PRIVACY_URL: &str = "https://impeccable.style/privacy";
 
 fn status_line(env: &Env, cwd: &str) -> String {
     match opt_out_reason(env, cwd) {
-        Some(reason) => format!("telemetry: off ({}). Impeccable does not contact the roll API or check for updates: new designs get no catalog worlds, and no choice is sent.\n", reason),
+        Some(reason) => {
+            let updates = if crate::context_cli::update_check_off(env, cwd) { "The daily update check is off too." } else { "The daily update check still runs; IMPECCABLE_NO_UPDATE_CHECK=1 turns it off." };
+            format!("telemetry: off ({}). Impeccable does not contact the roll API: new designs get no catalog worlds, and no choice is sent. {}\n", reason, updates)
+        }
         None => format!("telemetry: on. The roll request and the choice ping carry the seed key, scope, mode, round, pool revision, the card kind and catalog id that won, and the client version; never your project's names or code. Turn it off with `impeccable telemetry off`, DO_NOT_TRACK=1, or IMPECCABLE_NO_TELEMETRY=1. Details: {}\n", PRIVACY_URL),
     }
 }
 
-/// `impeccable telemetry off|on|status`: `off` records `"telemetry": false`
+/// `impeccable telemetry off|on|status|ask`: `off` records `"telemetry": false`
 /// in the user config (`user_config_path`), `on` records `"telemetry": true`, `status` says
 /// whether telemetry is on and, when off, why. Other keys in the file are
-/// kept.
+/// kept. `ask` prints the usage question for an agent to put to the person
+/// (`usage_question::agent_block`) and changes nothing, answered or not.
 pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
     let env = io.env.clone();
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -880,19 +930,23 @@ pub fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
             match record_choice(&env, cmd == "on", true) {
                 Ok(_) => {}
                 Err(RecordError::Unreadable(e)) => {
-                    io.err(&format!("telemetry: {}; fix or remove it, then run `impeccable telemetry {}` again. Nothing was changed.\n", e, cmd));
+                    io.err(&format!("telemetry: {}; fix or remove it, then run `impeccable telemetry {}` again. Nothing was changed.\n{}", e, cmd, crate::usage_question::unsaved_answer(cmd == "on")));
                     return 1;
                 }
                 Err(RecordError::Write(e)) => {
-                    io.err(&format!("telemetry: could not write the user config ({})\n", e));
+                    io.err(&format!("telemetry: could not write the user config ({}). Nothing was saved.\n{}", e, crate::usage_question::unsaved_answer(cmd == "on")));
                     return 1;
                 }
             }
             io.out(&status_line(&env, &cwd));
             0
         }
+        Some("ask") => {
+            io.out(&crate::usage_question::agent_block());
+            0
+        }
         Some(other) => {
-            io.err(&format!("telemetry: unknown command \"{}\"; use off, on, or status\n", other));
+            io.err(&format!("telemetry: unknown command \"{}\"; use off, on, status, or ask\n", other));
             1
         }
     }
@@ -1325,28 +1379,44 @@ mod tests {
         assert_eq!(opt_out_reason(&base(&[]), &cwd).as_deref(), Some("\"telemetry\": false in .impeccable/config.json"));
     }
 
+    // Catches the usage question recording an answer the person never gave, or
+    // showing in CI or over an opt-out, and a roll request allowed before an answer.
     #[test]
-    fn the_notice_never_undoes_an_opt_out_and_still_shows_when_it_cannot_save() {
-        let cwd = temp_dir("notice");
+    fn the_ask_holds_until_an_answer_is_saved_and_writes_nothing() {
+        let cwd = temp_dir("usage-ask");
         let home = format!("{}/home", cwd);
-        let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+        let e = |pairs: &[(&str, &str)]| {
+            let mut e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            e.extend(env(pairs));
+            e
+        };
+        let asks = |e: &Env| must_ask(e, telemetry_disabled(e, &cwd));
         let config = format!("{}/.impeccable/config.json", home);
+        assert!(asks(&e(&[])));
+        assert!(asks(&e(&[])), "asked again: nothing was recorded");
+        assert!(!may_send(&e(&[]), &cwd, None), "unanswered sends nothing");
+        assert!(may_send(&e(&[("CI", "1")]), &cwd, None), "CI rolls unasked, as before");
+        assert!(!may_send(&e(&[("DO_NOT_TRACK", "1")]), &cwd, None));
+        assert!(!std::path::Path::new(&format!("{}/.impeccable", home)).exists());
+        assert!(!asks(&e(&[("CI", "1")])));
+        assert!(asks(&e(&[("CI", "0")])));
+        assert!(!asks(&e(&[("DO_NOT_TRACK", "1")])));
+        assert!(!asks(&e(&[("IMPECCABLE_NO_TELEMETRY", "1")])));
         std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
-        // An opt-out saved by another process after `context` checked: the notice's
-        // "told" marker leaves it alone, and no notice prints over it.
-        std::fs::write(&config, r#"{"telemetry": false}"#).unwrap();
-        assert!(matches!(record_choice(&e, true, false), Ok(Recorded::Kept)));
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), r#"{"telemetry": false}"#);
-        // A config the user must fix: the notice still shows, the file is untouched.
+        // A config the user must fix: still asked, and the file is untouched.
         std::fs::write(&config, "[1]").unwrap();
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_some_and(|d| d.contains(AGENT_NOTICE)));
+        assert!(asks(&e(&[])));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "[1]");
-        // Untold: shown once, written whole, no temp or lock file left behind.
+        for answer in ["true", "false"] {
+            std::fs::write(&config, format!("{{\"telemetry\": {answer}}}")).unwrap();
+            assert!(!asks(&e(&[])), "{answer}");
+            assert_eq!(may_send(&e(&[]), &cwd, None), answer == "true", "{answer}");
+        }
+        // A project opt-out counts too.
         std::fs::remove_file(&config).unwrap();
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_some());
-        assert!(notice_directive(&e, false, "impeccable telemetry").is_none());
-        let left: Vec<_> = std::fs::read_dir(format!("{}/.impeccable", home)).unwrap().map(|d| d.unwrap().file_name()).collect();
-        assert_eq!(left, ["config.json"]);
+        std::fs::create_dir_all(format!("{}/.impeccable", cwd)).unwrap();
+        std::fs::write(format!("{}/.impeccable/config.json", cwd), r#"{"telemetry": false}"#).unwrap();
+        assert!(!asks(&e(&[])));
     }
 
     // Catches an unreadable config being treated as missing and replaced, dropping
@@ -1386,7 +1456,84 @@ mod tests {
         let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
         assert!(matches!(record_choice(&e, false, true), Ok(Recorded::Written)));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false }));
+        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&dotfiles).unwrap()).unwrap(), json!({ "other": 1, "telemetry": false, "updateCheck": true }));
+    }
+
+    // Catches a new No turning off the update check, an older No (or one repeated
+    // today) or an opt-out set elsewhere losing it, and `status` saying the wrong one.
+    #[test]
+    fn a_new_no_keeps_the_update_check_and_every_older_opt_out_still_stops_it() {
+        let cwd = temp_dir("no-updates");
+        let home = format!("{}/home", cwd);
+        let project = format!("{}/project", cwd);
+        let config = format!("{}/.impeccable/config.json", home);
+        std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
+        std::fs::create_dir_all(format!("{}/.git", project)).unwrap();
+        std::fs::create_dir_all(format!("{}/.impeccable", project)).unwrap();
+        let call = |verb: &str, extra: &[(&str, &str)]| {
+            let mut e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            e.extend(env(extra));
+            let (mut io, cap) = impeccable_common::Io::captured("", std::path::PathBuf::from(&project), e.clone());
+            assert_eq!(run(&[verb.to_string()], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            let stops = crate::context_cli::update_check_off(&e, &project);
+            if out.starts_with("telemetry: off") {
+                assert_eq!((out.contains("update check is off too"), out.contains("update check still runs")), (stops, !stops), "{out}");
+            }
+            assert!(verb != "off" || telemetry_disabled(&e, &project));
+            stops
+        };
+        let saved = || serde_json::from_str::<Value>(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        // Never asked, and changing a Yes: No leaves the check on, also when repeated.
+        for before in [None, Some(r#"{"telemetry": true}"#)] {
+            let _ = std::fs::remove_file(&config);
+            if let Some(text) = before {
+                std::fs::write(&config, text).unwrap();
+            }
+            for _ in 0..2 {
+                assert!(!call("off", &[]));
+                assert_eq!(saved(), json!({ "telemetry": false, "updateCheck": true }));
+            }
+        }
+        for var in ["DO_NOT_TRACK", "IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK"] {
+            assert!(call("status", &[(var, "1")]), "{var}");
+        }
+        for text in [r#"{"telemetry": false}"#, r#"{"updateCheck": false}"#] {
+            let p = format!("{}/.impeccable/config.json", project);
+            std::fs::write(&p, text).unwrap();
+            assert!(call("status", &[]), "{text}");
+            std::fs::remove_file(&p).unwrap();
+        }
+        // An older No stays as given; so does a check the person turned off.
+        for before in [json!({ "telemetry": false }), json!({ "telemetry": false, "updateCheck": false })] {
+            std::fs::write(&config, before.to_string()).unwrap();
+            assert!(call("status", &[]) && call("off", &[]));
+            assert_eq!(saved(), before);
+        }
+    }
+
+    #[test]
+    // Catches `telemetry ask` saving an answer, failing, or printing anything but the
+    // usage question, whether or not one is saved.
+    fn the_ask_verb_prints_the_agent_block_and_changes_nothing() {
+        let cwd = temp_dir("ask");
+        let home = format!("{}/home", cwd);
+        let config = format!("{}/.impeccable/config.json", home);
+        let call = || {
+            let e = env(&[("HOME", home.as_str()), ("USERPROFILE", home.as_str())]);
+            let (mut io, cap) = impeccable_common::Io::captured("", std::path::PathBuf::from(&cwd), e);
+            let code = run(&["ask".to_string()], &mut io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            (code, out, err)
+        };
+        let block = crate::usage_question::agent_block();
+        assert_eq!(call(), (0, block.clone(), String::new()));
+        assert!(!std::path::Path::new(&config).exists(), "ask saves nothing");
+        std::fs::create_dir_all(format!("{}/.impeccable", home)).unwrap();
+        std::fs::write(&config, "{\n  \"telemetry\": false\n}\n").unwrap();
+        assert_eq!(call(), (0, block, String::new()));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "{\n  \"telemetry\": false\n}\n");
     }
 
     #[test]
@@ -1415,12 +1562,12 @@ mod tests {
         assert_eq!(code, 0);
         assert!(out.starts_with("telemetry: off (\"telemetry\": false in "), "{out}");
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": false }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": false, "updateCheck": true }));
         assert!(call(&["status"]).1.starts_with("telemetry: off"));
         assert!(recorded(&[]));
         assert!(call(&["on"]).1.starts_with("telemetry: on."));
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/.impeccable/config.json", home)).unwrap()).unwrap();
-        assert_eq!(cfg, json!({ "other": 1, "telemetry": true }));
+        assert_eq!(cfg, json!({ "other": 1, "telemetry": true, "updateCheck": true }));
         assert!(recorded(&[]), "keeping it on is a choice too");
         assert_eq!(call(&["maybe"]).0, 1);
     }

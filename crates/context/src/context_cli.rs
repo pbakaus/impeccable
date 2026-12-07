@@ -620,6 +620,15 @@ fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
 }
 
 /// One literal shell argument, quoted the way the launcher's own path is.
+/// An argument as a rerun line prints it: bare when it needs no quoting.
+pub(crate) fn shell_word(a: &str) -> String {
+    if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+        a.to_string()
+    } else {
+        shell_arg(a)
+    }
+}
+
 fn shell_arg(value: &str) -> String {
     if cfg!(windows) {
         // cmd.exe treats single quotes as literal filename characters.
@@ -887,12 +896,15 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
     value == Some(false)
 }
 
+/// Whether the daily update check is off for work in `cwd`: its own switches, or an
+/// opt-out that stops it too.
+pub fn update_check_off(env: &Env, cwd: &str) -> bool {
+    env.get("IMPECCABLE_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty()) || update_check_disabled_by_config(cwd) || crate::telemetry::opt_out_stops_update_check(env, cwd)
+}
+
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telemetry_off: bool) -> Option<String> {
-    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) {
-        return None;
-    }
-    if update_check_disabled_by_config(cwd) || telemetry_off {
+pub fn compute_update_directive(env: &Env, provider: &Provider, off: bool) -> Option<String> {
+    if off {
         return None;
     }
     let local = read_local_skill_version(provider)?;
@@ -1046,9 +1058,8 @@ pub fn run_with_hook_repair(
         }
     }
     // An opt-out where context runs, or in the workspace `--target` selects.
-    let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
-    let update_directive = compute_update_directive(&cwd, &env, &provider, telemetry_off);
-    let telemetry_directive = crate::telemetry::notice_directive(&env, telemetry_off, &provider.verb_cmd("telemetry"));
+    let update_off = update_check_off(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::opt_out_stops_update_check(&env, t));
+    let update_directive = compute_update_directive(&env, &provider, update_off);
     let cmd = &provider.command;
 
     if !ctx.has_product {
@@ -1097,9 +1108,6 @@ pub fn run_with_hook_repair(
         if let Some(u) = update_directive {
             parts.push(u);
         }
-        if let Some(t) = telemetry_directive {
-            parts.push(t);
-        }
         append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
         io.out(&parts.render());
         return 0;
@@ -1145,9 +1153,6 @@ pub fn run_with_hook_repair(
     }
     if let Some(u) = update_directive {
         parts.push(u);
-    }
-    if let Some(t) = telemetry_directive {
-        parts.push(t);
     }
     append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
     io.out(&parts.render());
@@ -2286,34 +2291,47 @@ mod seeded_world_tests {
 mod update_check_tests {
     use super::*;
 
-    // Catches an opt-out in the workspace `--target` selects still showing the
-    // notice or checking for updates, and the notice showing more than once.
+    // Catches an opt-out in the workspace `--target` selects still checking for
+    // updates, and `context` saying anything about usage data, recording an answer
+    // nobody gave, or holding the update check back from someone not yet asked:
+    // the question belongs to World Builder (`concept_seed`).
     #[test]
-    fn telemetry_notice_shows_once_and_never_over_an_opt_out() {
+    fn context_checks_for_updates_unanswered_and_never_asks_or_records() {
         let tmp = std::env::temp_dir().join(format!("impeccable-update-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join(".git")).unwrap();
         std::fs::create_dir_all(tmp.join("apps/web/.impeccable")).unwrap();
         std::fs::write(tmp.join("SKILL.md"), "---\nversion: 1.0.0\n---\n").unwrap();
         let cache = tmp.join("update-check.json").to_string_lossy().into_owned();
-        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
         let boot = || {
+            // Seeded afresh: an announced version is not announced again for a while.
+            std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
             let t = tmp.to_string_lossy().into_owned();
-            // Windows reads the home from USERPROFILE: without it the marker would land in the real profile.
+            // Windows reads the home from USERPROFILE: without it the test would read the real profile.
             let env = Env::from([("HOME".to_string(), t.clone()), ("USERPROFILE".to_string(), t.clone()), ("IMPECCABLE_SKILL_DIR".to_string(), t), ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.clone()), ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string())]);
             let (mut io, cap) = impeccable_common::Io::captured("", tmp.clone(), env);
             assert_eq!(super::run(&["--target".to_string(), "apps/web".to_string()], &mut io), 0);
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
-            (out.contains("UPDATE_AVAILABLE"), out.contains("TELEMETRY_NOTICE"))
+            let err = String::from_utf8(cap.stderr.borrow().clone()).unwrap();
+            let quiet = err.is_empty() && !out.contains("TELEMETRY_NOTICE") && !out.contains(crate::usage_question::QUESTION) && !out.contains("impeccable.style/privacy");
+            (out.contains("UPDATE_AVAILABLE"), quiet)
         };
+        let user_config = tmp.join(".impeccable/config.json");
         let project = tmp.join("apps/web/.impeccable/config.json");
         std::fs::write(&project, r#"{"telemetry": false}"#).unwrap();
-        assert_eq!(boot(), (false, false));
-        assert!(!tmp.join(".impeccable/config.json").exists(), "an opted-out user is not marked as told");
+        assert_eq!(boot(), (false, true));
         std::fs::remove_file(&project).unwrap();
-        assert_eq!(boot(), (true, true));
-        assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
-        assert!(!boot().1, "told once, never again");
+        // Unanswered: the update check runs, twice over, and nothing is asked or recorded.
+        for _ in 0..2 {
+            assert_eq!(boot(), (true, true));
+            assert!(!user_config.exists(), "context records no answer");
+        }
+        std::fs::create_dir_all(tmp.join(".impeccable")).unwrap();
+        // An older No (no `updateCheck` beside it) meant both, and stays that way.
+        for (config, checks) in [(r#"{"telemetry": true}"#, true), (r#"{"telemetry": false}"#, false), (r#"{"telemetry": false, "updateCheck": true}"#, true), (r#"{"telemetry": true, "updateCheck": false}"#, false)] {
+            std::fs::write(&user_config, config).unwrap();
+            assert_eq!(boot(), (checks, true), "{config}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
