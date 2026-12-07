@@ -1452,6 +1452,13 @@ test('the store build’s side panel shows no sign-in and no Pro while productio
   assert.doesNotMatch(readFileSync(path.join(store, 'popup/popup.js'), 'utf8') + readFileSync(path.join(store, 'shared/findings-list.js'), 'utf8'), /['"`][^'"`]*\b(Pro|Sign in)\b[^'"`]*['"`]/);
 });
 
+// The store build's Pro invite promises only what it carries: the agent's line to the CLI is off there (REN-2053).
+test('the store build’s Pro invite names Live and personas, not the agent in this browser', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true }, root: stagedStore() });
+  assert.match(words(h.body), /Live redesigns what you point at/);
+  assert.doesNotMatch(words(h.body), /your agent works in this browser/);
+});
+
 test('the Firefox popup shows no sign-in and no Pro', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-firefox-'));
   stages.push(dir);
