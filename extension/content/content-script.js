@@ -398,17 +398,20 @@
 
   // SPA navigation detection (pushState/replaceState don't fire events, but
   // popstate and hashchange cover back/forward and hash navigation)
-  let lastUrl = location.href;
+  // A move to a section of the same page (#pricing) is not one; an app's own route (#/pricing, #!pricing) is.
+  const pageUrl = () => location.href.replace(/#(?![/!]).*$/, '');
+  let lastUrl = pageUrl();
   function onPossibleNavigation() {
-    if (location.href === lastUrl) return;
-    lastUrl = location.href;
+    if (pageUrl() === lastUrl) return;
+    lastUrl = pageUrl();
     if (injected) {
       // Invalidate this run now; the worker assigns the replacement scan ID.
       scanGeneration += 1;
       scanId = null;
       void cancelScans().catch(() => {});
       disconnectLazy();
-      setTimeout(() => chrome.runtime.sendMessage({ action: 'scan' }).catch(() => {}), 500);
+      // Not when the side panel has already had this page scanned.
+      setTimeout(() => { if (!scanId) chrome.runtime.sendMessage({ action: 'scan' }).catch(() => {}); }, 500);
     }
   }
   window.addEventListener('popstate', onPossibleNavigation);

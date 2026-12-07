@@ -1719,6 +1719,13 @@ function render() {
   if (steps >= 0) drawn[steps] = keepSteps(list, drawn[steps]);
   app.replaceChildren(...drawn);
   wait(drawn.length === 0);
+  // While Slop check is open the detector scans each page it comes to by itself (popup/popup.js `auto`).
+  const detector = document.getElementById('panel-scan');
+  const auto = shown === 'signed-out' && pre.out === 'slop';
+  if (detector?.dataset && (detector.dataset.auto === 'yes') !== auto) {
+    if (auto) detector.dataset.auto = 'yes'; else delete detector.dataset.auto;
+    detector.dispatchEvent?.(new Event('auto'));
+  }
   read();
   const now = kept && app.querySelector('.sofar');
   if (now) now.scrollTop = kept.top + (now.scrollHeight - kept.height);

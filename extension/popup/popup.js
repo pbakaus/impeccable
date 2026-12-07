@@ -11,6 +11,8 @@
  *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page
  *   too-big   the page is past the capture's caps: one line saying so, as `loading` has it
  *   failed    the scan failed: one line why, and Scan again
+ * While Slop check is open in the side panel (`data-auto`, set by walks/panel/panel.js) there is no `rest`: a page with no
+ * scan yet is scanned by itself, once it has loaded, and shows `scanning` until then.
  * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
  * turned off (an opened rule's own Turn this rule off adds one). Each change is saved to chrome.storage.sync, which the
  * worker reads for every scan (background/service-worker.js `getSettings`), and scans again.
@@ -65,6 +67,25 @@ let tooBig = false;
  * press is one scan. Another tab or another page in front before then, and the press is forgotten.
  */
 let pressed = null;
+/** Slop check is open: every page it comes to is scanned as if Scan were pressed on it. Such a press goes when it closes. */
+const auto = () => root.dataset.auto === 'yes';
+/**
+ * A page that changes its own address says it has loaded at once, before it has drawn: such a scan waits until this long
+ * after the address moved. A little longer than the page's own rescan after Back (content/content-script.js), so the two
+ * don't both run.
+ */
+const SETTLE_MS = 700;
+let movedAt = 0;
+let settling = null;
+/** A scan asked for that the worker hasn't started: whatever it says of this tab meanwhile is about the one before. */
+let asked = false;
+/** How long a page may load under `scanning` before the line says that it is still loading. */
+const LOADING_MS = 10000;
+let loadingSince = 0;
+function unsettle() {
+  clearTimeout(settling);
+  settling = null;
+}
 const pressedHere = () => pressed?.id === activeTabId && samePage(pressed.url, tabUrl);
 /** The settings as saved (defaults as background/service-worker.js `getSettings` has them), and each rule's name by id. */
 const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
@@ -94,12 +115,14 @@ const whyNot = (tab) => (cantScan(tab?.url) ? CANT_SCAN : tab?.status === 'loadi
 let lookAgain = null;
 function show() {
   clearTimeout(lookAgain);
-  if (blocked === LOADING) lookAgain = setTimeout(loadState, 1000);
+  if (blocked === LOADING) lookAgain = setTimeout(() => loadState(), 1000);
+  loadingSince = blocked === LOADING ? loadingSince || Date.now() : 0;
+  const held = auto() && Date.now() - loadingSince < LOADING_MS;
   const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
-  const shown = blocked === LOADING ? 'loading' : blocked ? 'blocked' : tooBig ? 'too-big' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : 'rest';
+  const shown = blocked === LOADING ? (held ? 'scanning' : 'loading') : blocked ? 'blocked' : tooBig ? 'too-big' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : auto() ? 'scanning' : 'rest';
   root.dataset.state = shown;
-  btnScan.setAttribute('aria-busy', scanning ? 'true' : 'false');
-  scanLabel.textContent = scanning && count === 0 ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
+  btnScan.setAttribute('aria-busy', scanning || shown === 'scanning' ? 'true' : 'false');
+  scanLabel.textContent = shown === 'scanning' || (scanning && count === 0) ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
 }
 
 let copiedTimer = null;
@@ -176,24 +199,33 @@ function updateFromState(state) {
   updateFindings(state.findings || []);
 }
 
-/** A fresh start on the tab in front: nothing scanned, and why it can't be, if it can't. If Scan was pressed on it, it scans. */
+/** A fresh start on the tab in front: nothing scanned, and why it can't be, if it can't. If Scan was pressed on it, or Slop check is open, it scans. */
 function rest(tab) {
+  unsettle();
+  asked = false;
+  if (auto()) pressed = { id: activeTabId, url: tabUrl, auto: true };
+  else if (pressed?.auto) pressed = null;
   clearScan();
   blocked = whyNot(tab);
   showLine(blocked);
   btnScan.disabled = false;
   if (!pressedHere()) pressed = null;
   scanning = pressed !== null && !blocked;
-  if (blocked !== LOADING) pressed = null;
+  const wait = scanning && pressed.auto ? movedAt + SETTLE_MS - Date.now() : 0;
+  if (wait > 0) settling = setTimeout(() => rest({ url: tabUrl }), wait);
+  else if (blocked !== LOADING) pressed = null;
   show();
-  if (scanning) chrome.runtime.sendMessage({ action: 'scan', tabId: activeTabId });
+  if (!scanning || settling) return;
+  asked = true;
+  chrome.runtime.sendMessage({ action: 'scan', tabId: activeTabId });
 }
 
-async function loadState() {
+/** The front tab (`known`, when an event brought it) as the worker has it. */
+async function loadState(known) {
   const requestedAt = revision;
-  const tab = await getActiveTab();
-  // A scan or navigation broadcast may arrive before this answer, and before the worker's.
-  if (!tab || requestedAt !== revision) return;
+  const tab = known ?? await getActiveTab();
+  // A scan or navigation broadcast may arrive before this answer, and before the worker's. A press of Scan decides for itself.
+  if (!tab || requestedAt !== revision || root.dataset.asking) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
   if (pressedHere()) { rest(tab); return; }
@@ -203,9 +235,14 @@ async function loadState() {
   showLine(blocked);
   show();
   chrome.runtime.sendMessage({ action: 'get-state', tabId: tab.id }, state => {
-    if (requestedAt !== revision) return;
+    if (requestedAt !== revision || root.dataset.asking) return;
     // Overlay visibility belongs to the tab, independent of scan validity.
     const validScan = tab.status !== 'loading' && samePage(state?.url, tab.url);
+    // Slop check, on a page with no scan, none under way and none that failed: it scans. One still loading is looked at again.
+    if (auto() && !state?.scanning && !state?.scanError && !(validScan && (state.scanComplete || state.findings?.length))) {
+      if (!blocked) rest(tab);
+      return;
+    }
     updateFromState({ ...state, ...(!validScan && { findings: [], scanComplete: false }) });
   });
 }
@@ -214,12 +251,16 @@ chrome.runtime.onMessage.addListener((msg) => {
   // Unscoped messages and background tabs cannot supply this popup's report.
   if (activeTabId == null || msg.tabId !== activeTabId) return;
   if (msg.action === 'findings-updated') {
+    // The page before's, late: this one's scan is still to start.
+    if (auto() && (pressed || asked)) return;
     blocked = pressed = null;
     updateFromState({ ...msg, overlaysVisible, scanning: msg.scanComplete !== true });
     btnScan.disabled = false;
     showLine('');
   }
   if (msg.action === 'scan-started') {
+    unsettle();
+    asked = false;
     clearScan();
     blocked = pressed = null;
     scanning = true;
@@ -227,9 +268,10 @@ chrome.runtime.onMessage.addListener((msg) => {
     btnScan.disabled = false;
     show();
   }
-  // The page has loaded: only its address can be in the way now.
-  if (msg.action === 'navigated') rest({ url: tabUrl });
+  // The page has loaded: only its address can be in the way now. The worker drops the scans it had, not one it has yet to start.
+  if (msg.action === 'navigated' && !(auto() && asked)) rest({ url: tabUrl });
   if (msg.action === 'scan-failed') {
+    if (auto() && (pressed || asked)) return;
     clearScan();
     failed = true;
     tooBig = msg.tooBig === true;
@@ -254,12 +296,18 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url) tabUrl = change.url;
   const left = !within && (change.status === 'loading' || change.url);
   const loaded = change.status === 'complete' && (blocked || (!currentScan && !scanning && !failed));
-  if (left || loaded) rest(tab);
+  if (left) movedAt = Date.now();
+  // Slop check on a tab that was only found loading: the worker may have its results.
+  if (loaded && !left && auto() && !pressed) void loadState(tab);
+  else if (left || loaded) rest(tab);
 });
 
 // The side panel stays open as the person moves from tab to tab (walks/panel/panel.html): it shows the front tab's scan.
 chrome.tabs.onActivated?.addListener(() => {
   activeTabId = pressed = null;
+  asked = false;
+  movedAt = 0;
+  unsettle();
   clearScan();
   showLine('');
   btnScan.disabled = false;
@@ -269,12 +317,25 @@ chrome.tabs.onActivated?.addListener(() => {
 btnScan.addEventListener('click', async () => {
   // Pressed, and the tab in front not known yet: Slop check already shows this as scanning (walks/panel/panel.js `read`).
   root.dataset.asking = 'yes';
+  const from = auto();
   const tab = await getActiveTab().finally(() => { delete root.dataset.asking; });
-  if (!tab) return;
+  // Slop check was left meanwhile: nothing scans outside it.
+  if (!tab || (from && !auto())) return;
   activeTabId = tab.id;
   tabUrl = tab.url ?? '';
   pressed = { id: tab.id, url: tabUrl };
   rest(tab);
+});
+
+// Slop check opened or left (walks/panel/panel.js): what it would have scanned by itself goes with it.
+root.addEventListener('auto', () => {
+  if (auto()) void loadState();
+  else if (pressed?.auto) {
+    pressed = null;
+    if (settling) scanning = false;
+    unsettle();
+  }
+  show();
 });
 
 btnCopyAll.addEventListener('click', async () => {
@@ -287,7 +348,8 @@ btnCopyAll.addEventListener('click', async () => {
     if (scan !== currentScan) return;
     if (!tab || tab.id !== scan.tabId || !samePage(tab.url, scan.url) || tab.status === 'loading') {
       clearScan();
-      showCopyStatus('Page changed. Scan this page before copying.');
+      if (auto()) void loadState();
+      else showCopyStatus('Page changed. Scan this page before copying.');
       return;
     }
     await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(scan.findings, scan.url));
