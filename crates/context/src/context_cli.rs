@@ -1308,10 +1308,21 @@ fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
     if let Some((block, settled)) = crate::taste::block_and_settled(env, focus) {
         if settled {
             insert_before_documents(parts, TASTE_SETTLED.to_string());
+            // Directions are skipped only when the person asked for it and their Taste has settled
+            // (Paul, REN-3182); otherwise nothing more, and the skill goes wide as it always has.
+            if on.contains(&"skipdirections") {
+                if let Some(apply) = crate::taste::apply_for(env, focus) {
+                    insert_before_documents(parts, format!("{TASTE_APPLY}: {apply}"));
+                }
+            }
         }
         insert_before_documents(parts, block);
     }
 }
+
+/// The account's line on applying a settled Taste, printed only with `HOW_WE_BUILD: skip-directions`
+/// and `TASTE_SETTLED` both present.
+pub const TASTE_APPLY: &str = "TASTE_APPLY";
 
 fn insert_before_documents(parts: &mut Parts, block: String) {
     let index = parts.0.iter().position(|p| {
@@ -1424,6 +1435,52 @@ mod skill_version_tests {
                 assert_eq!(text.matches("PLAN:").count(), 1, "{text}");
                 assert!(text.starts_with(&part) || text.contains(&format!("\n\n---\n\n{part}")), "{text}");
                 if product { assert!(text.find("PLAN:").unwrap() < text.find("# PRODUCT.md").unwrap()); }
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn taste_apply_prints_only_with_skip_directions_and_a_settled_taste() {
+        // Catches (REN-3182, Paul: directions are skipped only when both hold; by default he goes wide):
+        // TASTE_APPLY with only one of skip-directions and a settled Taste, or the apply line left in the
+        // Taste block where the chooser would read it as settled.
+        let home = std::env::temp_dir().join(format!("context-taste-apply-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable.style".to_string()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for skip in [false, true] {
+            for settled in [false, true] {
+                std::fs::write(home.join("taste.json"), serde_json::json!({
+                    "version": 1, "fetchedAt": now, "etag": "\"t\"", "issuer": "https://api.impeccable.style",
+                    "state": "ready", "settled": settled, "repository": null, "apply": "Build in the settled\n look.",
+                    "rules": [{"id": "square", "direction": "prefer", "text": "Keep corners square."}],
+                }).to_string()).unwrap();
+                if skip { env.insert(super::HOW_WE_BUILD_ENV.into(), "skipdirections".into()); } else { env.remove(super::HOW_WE_BUILD_ENV); }
+                let text = out(&env);
+                let applies: Vec<&str> = text.lines().filter(|l| l.starts_with("TASTE_APPLY")).collect();
+                if skip && settled {
+                    assert_eq!(applies, ["TASTE_APPLY: Build in the settled look."], "{text}");
+                    assert!(text.find("TASTE_SETTLED").unwrap() < text.find("TASTE_APPLY").unwrap(), "{text}");
+                } else {
+                    assert!(applies.is_empty(), "skip {skip}, settled {settled}: {text}");
+                }
+                assert!(!text.contains("Build in the settled look.") || skip && settled, "{text}");
+                for word in ["Pro", "sign in", "Sign in", "login"] { assert!(!text.contains(word), "{word}: {text}"); }
             }
         }
         std::fs::remove_dir_all(home).unwrap();

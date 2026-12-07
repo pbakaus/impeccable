@@ -7648,3 +7648,7 @@ Loop answer 01a24f0a: Loop comes back to Antigravity with a background wait. Loo
 ## Recorded 2026-12-07: Loop's line tells the agent to start Live's designer (REN-2916)
 
 Paul (intent-20261207T220739Z-ffa42a9d): Live's designer starts itself; people never run `impeccable designer`. The loop switch's line, which Loop installs in each agent's rule file and Claude's session hook carries, gains one sentence: "If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop." `switches-catalog` is re-recorded, and only that line moved. The previous wording stays an alias, so an existing block still reads as `loop` and gets the new line on its next write. pristine's `src/agents/catalog.json` re-syncs from `impeccable switches --catalog` once this ships.
+
+## Recorded 2026-12-07: TASTE_APPLY only when directions are skipped and Taste is settled (REN-3182)
+
+Paul: directions are skipped only when both hold, and by default he goes wide. The new `context-taste-apply` case (skip-directions on, a settled Taste, an `apply` line in the cache) prints `TASTE_APPLY: <apply>` right after `TASTE_SETTLED`, before the `YOUR_TASTE` block. The apply line never joins that block. With either condition missing there is no `TASTE_APPLY`, which `context-taste-settled` and `context-how-we-build-*` already pin unchanged; a unit test covers all four combinations.
