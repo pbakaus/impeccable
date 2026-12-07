@@ -349,6 +349,14 @@
     return { ok: true, at };
   }
 
+  // The scan's outlines shown or put away, whatever they were (overlay.js only switches them).
+  function setOutlines(visible) {
+    if (!ui && !scanId) return;
+    if (!visible) ui?.unspotlight();
+    document.body?.classList.toggle('impeccable-hidden', !visible);
+    chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
+  }
+
   // Listen for commands from the service worker
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'align') {
@@ -361,6 +369,10 @@
         if (generation !== scanGeneration || (err && err.message === 'superseded')) return;
         reportError(err);
       });
+      if (typeof msg.outlines === 'boolean') setOutlines(msg.outlines);
+      sendResponse({ ok: true });
+    } else if (msg.action === 'set-overlays') {
+      setOutlines(msg.visible === true);
       sendResponse({ ok: true });
     } else if (msg.action === 'get-scan-id') {
       sendResponse({ scanId });

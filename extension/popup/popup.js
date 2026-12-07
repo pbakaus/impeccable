@@ -49,6 +49,8 @@ const LOADING = 'The page is still loading.';
 
 let overlaysVisible = true;
 let activeTabId = null;
+/** The window this is in, known from its tab: its pages' outlines go when Slop check does (`outlines`). */
+let windowId = null;
 /** The front tab's address as last heard, to tell a move of its #fragment (a section spy as the page scrolls) from a navigation. */
 let tabUrl = '';
 /** Whether two addresses are the same document: the same but for the #fragment. */
@@ -94,6 +96,7 @@ let ruleNames = new Map();
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  windowId = tab?.windowId ?? windowId;
   return tab;
 }
 
@@ -143,6 +146,12 @@ function showLine(message, from = 'scan') {
 function showOverlays(visible) {
   overlaysVisible = visible;
   toggleLabel.textContent = overlaysVisible ? 'Hide outlines' : 'Show outlines';
+}
+
+/** Slop check opened or left: the outlines on the window's scanned pages come back, or go (background/service-worker.js). */
+function outlines(visible) {
+  if (visible) showOverlays(true);
+  if (windowId !== null) Promise.resolve(chrome.runtime.sendMessage({ action: 'outlines', windowId, tabId: activeTabId, visible })).catch(() => {});
 }
 
 /** Outlines an element on the page (null: none), and brings one into view. */
@@ -269,6 +278,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     show();
   }
   // The page has loaded: only its address can be in the way now. The worker drops the scans it had, not one it has yet to start.
+  if (msg.action === 'navigated') showOverlays(true); // a new page's outlines start shown
   if (msg.action === 'navigated' && !(auto() && asked)) rest({ url: tabUrl });
   if (msg.action === 'scan-failed') {
     if (auto() && (pressed || asked)) return;
@@ -329,6 +339,7 @@ btnScan.addEventListener('click', async () => {
 
 // Slop check opened or left (walks/panel/panel.js): what it would have scanned by itself goes with it.
 root.addEventListener('auto', () => {
+  outlines(auto());
   if (auto()) void loadState();
   else if (pressed?.auto) {
     pressed = null;
@@ -371,7 +382,7 @@ btnToggle.addEventListener('click', async () => {
 // Leaving the list takes the outline off the page.
 findingsList.addEventListener('pointerleave', () => hover(null));
 // So does the popup or the panel closing, whatever had focus (a focused finding outlines its element).
-window.addEventListener?.('pagehide', () => hover(null));
+window.addEventListener?.('pagehide', () => { hover(null); if (auto()) outlines(false); });
 
 function showSettings() {
   const lax = settings.lineLengthMode === 'lax';

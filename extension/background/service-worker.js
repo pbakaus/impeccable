@@ -197,7 +197,24 @@ function reportScanFailure(tabId, raw, scanId) {
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
-async function sendScanToTab(tabId) {
+// The outlines show only while Slop check is open in the side panel (popup/popup.js `outlines`): the windows where it
+// was left, whose scanned pages have theirs put away. A scan still on its way when it is left draws hidden.
+const putAway = new Set();
+async function showOutlines({ windowId, tabId, visible }) {
+  if (visible) putAway.delete(windowId); else putAway.add(windowId);
+  // The tab in front at once: the panel asks for its state next.
+  if (tabState.has(tabId)) getState(tabId).overlaysVisible = visible;
+  for (const { id } of await chrome.tabs.query({ windowId })) {
+    const now = !putAway.has(windowId);
+    if (tabState.has(id)) getState(id).overlaysVisible = now;
+    // Only a page with the content script answers.
+    chrome.tabs.sendMessage(id, { action: 'set-overlays', visible: now }).catch(() => {});
+  }
+}
+
+/** `byHand`: Scan pressed in the side panel or the popup, which shows the outlines again on the tab. */
+async function sendScanToTab(tabId, byHand = false) {
+  const away = new Set(putAway);
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
@@ -230,7 +247,15 @@ async function sendScanToTab(tabId) {
     if (!isCurrent()) return;
     const config = await buildScanConfig();
     if (!isCurrent()) return;
-    await chrome.tabs.sendMessage(tabId, { action: 'scan', config, scanId });
+    const outlines = {};
+    if (away.size || putAway.size) {
+      const { windowId } = await chrome.tabs.get(tabId);
+      if (!isCurrent()) return;
+      // Away before the press, not since it.
+      if (byHand && away.has(windowId)) { putAway.delete(windowId); outlines.outlines = true; }
+      else if (putAway.has(windowId)) outlines.outlines = false;
+    }
+    await chrome.tabs.sendMessage(tabId, { action: 'scan', config, scanId, ...outlines });
   } catch (err) {
     reportScanFailure(tabId, `Couldn’t start the scan: ${err?.message || err}`, scanId);
   }
@@ -397,7 +422,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   else if (msg.action === 'scan' && tabId) {
-    sendScanToTab(tabId);
+    sendScanToTab(tabId, fromExtensionPage(sender));
+    sendResponse({ ok: true });
+  }
+
+  else if (msg.action === 'outlines') {
+    if (fromExtensionPage(sender) && Number.isInteger(msg.windowId)) void showOutlines({ windowId: msg.windowId, tabId: msg.tabId, visible: msg.visible === true }).catch(() => {});
     sendResponse({ ok: true });
   }
 
@@ -472,6 +502,7 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   state.scanError = null;
   state.injected = false;
   state.csInjected = false;
+  state.overlaysVisible = true;
   updateBadge(details.tabId);
   chrome.runtime.sendMessage({ action: 'navigated', tabId: details.tabId }).catch(() => {});
 });
