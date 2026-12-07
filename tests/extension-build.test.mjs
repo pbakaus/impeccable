@@ -865,6 +865,16 @@ describe('extension instruments', () => {
     assert.deepEqual(answer.rows.map((r) => r.box), [box]);
   });
 
+  it('lets a navigation during a pick\'s check clear the badge', async () => {
+    const h = checkHarness({ scanNever: true });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    void h.context.impeccableLooks.check(7, { selector: '.card' });
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    h.listeners.navigation({ frameId: 0, tabId: 7 });
+    assert.deepEqual(badges, [''], 'the new page shows unscanned');
+  });
+
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
     const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });

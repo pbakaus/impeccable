@@ -557,6 +557,8 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   // Always clear: the content script is gone after reload, full stop. A stale
   // csInjected: true would make the next scan no-op against a tab with no listener.
   state.scanId = null;
+  // A pick's check the navigation cut short no longer holds the badge: it shows the new page as unscanned.
+  state.quietBadge = false;
   state.findings = [];
   state.url = '';
   state.scanComplete = false;
