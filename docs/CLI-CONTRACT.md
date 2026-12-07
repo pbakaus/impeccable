@@ -2583,10 +2583,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   alone and is an error naming the file. `loop status` reports an entry that isn't exactly the
   local server for today's account as `different`, so Loop shows the agent as not connected,
   and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code and Codex
-  (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Cursor, GitHub Copilot CLI, opencode and
-  Antigravity (REN-2509: its TUI shows "Working…" through Loop's held Stop, and a resume can't reach the open
-  conversation) get none of Loop:
+- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
+  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
+  REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
+  its TUI. Cursor, GitHub Copilot CLI and opencode get none of Loop:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2817,10 +2817,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
   `mcpServers.impeccable: {command, args, env, disabled: false}`, in `config/mcp_config.json` (removed
   with the hooks on disconnect, the file too when connect created it). From the first Loop whose helper
-  knows the agent (0.2.3, and every station build `26.MMDD.HHMM`), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
+  waits for the agent in the background (the first station build containing pristine #10621, REN-3139), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
   design detector's `impeccable` stays): `SessionStart` `lifecycle` (10 s) and `context` (5 s),
-  `PostToolUse` grouped with matcher `call_mcp_tool|mcp_.*` and `register` (10 s), and `Stop`
-  `lifecycle` (3600 s), each `'<helper>' antigravity <kind>` in the guarded form; no presence hook yet, until Loop's helper handles Antigravity's prompt-submit event for Pair. Older Loops get the
+  `PreToolUse` grouped with matcher `run_command` and `permit` (10 s), `PostToolUse` grouped with matcher
+  `call_mcp_tool|mcp_.*` and `register` (10 s), and `Stop` `lifecycle` (30 s; it never holds), each
+  `'<helper>' antigravity <kind>` in the guarded form; no presence hook yet, until Loop's helper handles Antigravity's prompt-submit event for Pair. Older Loops get the
   server and the line but no hooks (`hooksRequired: false`). The Loop and taste lines go in
   `~/.gemini/GEMINI.md`. `antigravity-install.json` uses the Global layout: `{enabled, harness:
   "antigravity", executable}`, the app's `language_server` for an app-only install.

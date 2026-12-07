@@ -1321,10 +1321,10 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
-    // Catches (REN-3045): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity read, while Loop
-    // works in neither: the page's set gives it none, and `loop connect --agent antigravity` refuses and writes none.
-    // (While Antigravity was offered, a refresh kept its line there: `switch_sync::keeps_loop_line`, REN-2509.)
+fn a_refresh_keeps_antigravitys_loop_line_in_gemini_md_and_gives_gemini_cli_none() {
+    // Catches (REN-2509, Greptile on #1700): `loop connect --agent antigravity` writes the Loop line into
+    // ~/.gemini/GEMINI.md, and the next switches refresh, reading that file as Gemini CLI's alone, took it out.
+    // And (REN-3045): without Antigravity connected, the page's set gives that file no Loop line.
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -1366,12 +1366,14 @@ fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
     let mut connecting = with_agy.clone();
     connecting.remove("IMPECCABLE_ACCOUNT_URL");
     let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Loop doesn't support Antigravity yet."), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(read().contains(loop_line), "connect wrote the line: {}", read());
+
+    // The page still says only taste; the refresh keeps Antigravity's Loop line beside it.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
     let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(!read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
+    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }
 
 #[cfg(target_os = "macos")]
@@ -1519,6 +1521,12 @@ exit 0
         }
         traces.sort();
         traces.dedup();
+        // Gemini CLI reads Antigravity's ~/.gemini: Antigravity's Loop there is its own, not Gemini CLI's (REN-3139).
+        if !offered {
+            let offered_roots: Vec<_> = harnesses.iter().filter(|o| o["loop"]["offered"] == true)
+                .filter_map(|o| loop_roots.iter().find(|(r, _)| *r == o["id"]).map(|(_, d)| home.join(d))).collect();
+            traces.retain(|t| !offered_roots.iter().any(|r| std::path::Path::new(t).starts_with(r)));
+        }
         let tools = tools_for(&client_of(id));
         let loop_tools = tools.iter().any(|t| t.starts_with("loop") || t.starts_with("inbox"));
         let connect_line = connect_said.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("-").to_string();

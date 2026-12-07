@@ -198,25 +198,29 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
 }
 
 // Catches (REN-2509) Antigravity seeing Impeccable's tools with no parameters, since it drops the schema of any tool
-// whose name holds a dot; and (REN-3045) Loop's tools reaching it at all, while Loop doesn't work there: they are
-// left out of its list, and a call to one is refused by name without reaching the service.
+// whose name holds a dot, so it could never post a card; and an underscore call losing the claim, receipt and session
+// name the proxy gives `loop.post`. Loop is offered there again (REN-3139), under every name agy gives itself.
 #[test]
-fn antigravity_lists_underscore_names_without_loop_and_a_loop_call_is_refused() {
-    let (names, seen) = session_as("antigravity-client", &["taste_get", "apps_list", "loop_post", "loop.post"]);
-    assert_eq!(names, ["taste_get", "apps_list"]);
-    assert_eq!(seen[0]["name"], "taste.get");
-    assert_eq!(seen[1]["name"], "apps_list");
-    assert_eq!(seen[2], Value::Null, "a refused Loop call never reaches the service");
-    assert_eq!(seen[3], Value::Null);
+fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
+    for client in ["antigravity-client", "Google Antigravity", "agy"] {
+        let (names, seen) = session_as(client, &["loop_post", "taste_get", "loop.post", "apps_list"]);
+        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read"], "{client}");
+        assert_eq!(seen[0]["name"], "loop.post");
+        assert_eq!(seen[0]["arguments"]["from"], client, "an underscore Loop call is still named for its agent");
+        assert_eq!(seen[1]["name"], "taste.get");
+        assert_eq!(seen[2]["name"], "loop.post");
+        assert_eq!(seen[3]["name"], "apps_list");
+    }
 }
 
-// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code and Codex keeps Impeccable's other
-// tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when it calls one.
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex and Antigravity keeps
+// Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when
+// it calls one.
 #[test]
-fn only_claude_code_and_codex_are_listed_loops_tools() {
+fn only_claude_code_codex_and_antigravity_are_listed_loops_tools() {
     for (client, loop_listed) in [
         ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", false), ("gemini-cli-mcp-client", false),
+        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
