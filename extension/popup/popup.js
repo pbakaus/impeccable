@@ -12,7 +12,8 @@
  *   too-big   the page is past the capture's caps: one line saying so, as `loading` has it
  *   failed    the scan failed: one line why, and Scan again
  * While Slop check is open in the side panel (`data-auto`, set by walks/panel/panel.js) there is no `rest`: a page with no
- * scan yet is scanned by itself, once it has loaded, and shows `scanning` until then.
+ * scan yet is scanned by itself, once it has loaded, and shows `scanning` until then. Scan again says Rescan there,
+ * and Copy for your agent says Copy all issues.
  * Settings (found and clean) opens a section under the list: Longest line, the blur around a highlight, and the rules
  * turned off (an opened rule's own Turn this rule off adds one). Each change is saved to chrome.storage.sync, which the
  * worker reads for every scan (background/service-worker.js `getSettings`), and scans again.
@@ -125,15 +126,17 @@ function show() {
   const shown = blocked === LOADING ? (held ? 'scanning' : 'loading') : blocked ? 'blocked' : tooBig ? 'too-big' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : auto() ? 'scanning' : 'rest';
   root.dataset.state = shown;
   btnScan.setAttribute('aria-busy', scanning || shown === 'scanning' ? 'true' : 'false');
-  scanLabel.textContent = shown === 'scanning' || (scanning && count === 0) ? 'Scanning' : shown === 'rest' ? 'Scan this page' : 'Scan again';
+  scanLabel.textContent = shown === 'scanning' || (scanning && count === 0) ? 'Scanning' : shown === 'rest' ? 'Scan this page' : auto() ? 'Rescan' : 'Scan again';
+  if (!copiedTimer) copyLabel.textContent = copyName();
 }
 
 let copiedTimer = null;
+const copyName = () => auto() ? 'Copy all issues' : COPY_LABEL;
 /** `copied`: the button says so for a moment; `message`: what went wrong, on the line. */
 function showCopyStatus(message, copied = false) {
   clearTimeout(copiedTimer);
-  copyLabel.textContent = copied ? 'Copied' : COPY_LABEL;
-  if (copied) copiedTimer = setTimeout(() => { copyLabel.textContent = COPY_LABEL; }, 1500);
+  copiedTimer = copied ? setTimeout(() => showCopyStatus(''), 1500) : null;
+  copyLabel.textContent = copied ? 'Copied' : copyName();
   if (message || scanError.dataset.from === 'copy') showLine(message, 'copy');
 }
 

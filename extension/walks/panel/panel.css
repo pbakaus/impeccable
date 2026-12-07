@@ -575,19 +575,33 @@ b { font-weight: 500; }
 .reading .line::before { content: ""; position: absolute; left: -7.222%; top: -.4167%; width: 114.444%; height: .8333%; border-radius: 2px; background: var(--gold); }
 .reading p { grid-row: 3; font-size: 18px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; }
 /* Centred under the title: the number, then its word. */
-.out-slop .count { flex-direction: column; align-items: center; margin: 0 0 18px; gap: 10px; }
+.out-slop .count { flex-direction: column; align-items: center; margin: 30px 0 28px; gap: 10px; }
 .out-slop .scan:is([data-state="clean"], [data-state="failed"], [data-state="loading"], [data-state="too-big"]) :is(.scan-clean, .scan-line) { text-align: center; }
-.out-slop .scan[data-state="failed"] .scan-go { justify-self: center; margin-left: 0; }
 /* Its settings are in the cog: what stays under the list is the rules turned off, when there are any. */
 .out-slop .scan #btn-settings, .out-slop .scan .scan-prefs > .pref { display: none !important; }
 .out-slop .scan:is([data-state="found"], [data-state="clean"]) .scan-prefs:has(> .rules-off:not([hidden])) { display: block; }
 .out-slop .scan .scan-prefs:not(:has(> .rules-off:not([hidden]))) { display: none; }
 .out-slop .count-number { font-size: 72px; line-height: .8; }
 .out-slop .count-label { font-family: var(--font); font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--muted); }
-.out-slop #btn-copy-all { height: 48px; margin-top: 0; border-radius: 12px; font-size: 15px; box-shadow: 0 1px 1px oklch(13% 0 0 / .06), 0 4px 12px oklch(60% .15 80 / .22); transition: background-color .2s var(--ease); }
-.out-slop #btn-copy-all:not(:disabled):hover { background: var(--vivid); }
-.out-slop #btn-copy-all .ic { width: 17px; height: 17px; }
-.out-slop .findings-list { margin-top: 22px; padding-top: 0; border-top: 0; }
+/* The buttons, one centred group of a set width: Copy all issues (left out when nothing is found), and under it Hide outlines and Rescan, as wide
+   together as it is. Rescan has the row when nothing is outlined or found. The columns hold the width, whatever the
+   labels say (Show outlines, Copied). */
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 136px)) minmax(0, 1fr); column-gap: 8px; }
+.out-slop .scan[data-state="found"] { grid-template-areas: "count count count count" ". copy copy ." ". toggle go ." "line line line line" "list list list list" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="found"]:has(#btn-toggle[hidden]) { grid-template-areas: "count count count count" ". copy copy ." ". go go ." "line line line line" "list list list list" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="clean"] { grid-template-areas: "clean clean clean clean" ". go go ." "line line line line" "prefs prefs prefs prefs"; }
+.out-slop .scan[data-state="failed"] { grid-template-areas: "line line line line" ". go go ."; }
+.out-slop .scan[data-state="clean"] #btn-copy-all { display: none; }
+.out-slop .scan-clean { margin: 20px 0 16px; }
+.out-slop .scan[data-state="failed"] .scan-line { margin: 20px 0 16px; }
+.out-slop .scan #btn-copy-all { height: 46px; margin: 0; padding: 0 12px; border-radius: 12px; font-size: 15px; box-shadow: inset 0 1px 0 oklch(100% 0 0 / .4), inset 0 0 0 1px oklch(60% .13 75 / .35), 0 1px 2px oklch(13% 0 0 / .1); transition: background-color .2s var(--ease); }
+.out-slop .scan #btn-copy-all:not(:disabled):hover { background: var(--vivid); }
+.out-slop .scan #btn-copy-all:disabled { box-shadow: none; }
+.out-slop .scan #btn-copy-all .ic { width: 17px; height: 17px; }
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan, .out-slop .scan #btn-toggle { width: 100%; height: 40px; margin: 8px 0 0; padding: 0 8px; justify-self: stretch; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
+.out-slop .scan:is([data-state="found"], [data-state="clean"], [data-state="failed"]) #btn-scan:hover, .out-slop .scan #btn-toggle:not(:disabled):hover { background: var(--paper-deep); }
+.out-slop .scan:is([data-state="clean"], [data-state="failed"]) #btn-scan { margin: 0; }
+.out-slop .findings-list { margin-top: 32px; padding-top: 0; border-top: 0; }
 .out-slop .fl-group + .fl-group { margin-top: 20px; }
 .out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-slop .findings-list .fl-h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
