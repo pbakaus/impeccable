@@ -7642,3 +7642,5 @@ Product decision (Paul, 7 Dec, intent-20261207T193941Z-5ebb7326): Impeccable mus
 ## Recorded 2026-12-07: Loop is offered in Antigravity again (REN-3139)
 
 Loop answer 01a24f0a: Loop comes back to Antigravity with a background wait. Loop's helper waits without holding agy's TUI, and it wakes agy through its permission prompt (a new `PreToolUse` `run_command` → `permit` hook). Stop drops to 30 s, because it never holds now. Antigravity rejoins `FULL_LIFECYCLE`. Re-recorded from the binary and read by hand: `harnesses-catalog` (Antigravity's `loop.offered` turns `true`; nothing else moves), and `loop-help` and `loop-unknown-verb` (the connect usage line names `claude|codex|antigravity`; nothing else moves).
+
+`harnesses-catalog` re-recorded once loop-mac named the first Loop with the background wait: Antigravity's `wakes.since` is `0.2.6` (it was the `0.2.3` placeholder). Nothing else in the golden moved.
