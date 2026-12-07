@@ -28,18 +28,24 @@ export const COPY = {
     checking: 'Checking design, alignment and optical…',
     found: (n) => (n === 1 ? '1 thing to fix on this page.' : `${n} things to fix on this page.`),
     clean: 'Nothing to fix on this page.',
-    failed: 'Couldn’t check this page.',
+    /** Couldn't check at all: why, when it's one a person can act on. */
+    failed: (why) => (/chrome:|chrome-extension:|webstore|Cannot access|cannot be scripted/i.test(why ?? '') ? 'Chrome doesn’t let extensions check this page.'
+      : why === 'timeout' ? 'This page took too long to check. Check again once it has loaded.'
+        : /too big/i.test(why ?? '') ? 'This page is too big to check. Try a smaller page.' : 'Couldn’t check this page.'),
     /** Some of it couldn't run: said first, never a bare count. */
     missed: (kinds) => `Couldn’t check ${and(kinds)} on this page.`,
     checked: (kinds) => `Checked ${and(kinds)}.`,
     kinds: { design: 'Design', alignment: 'Alignment', optical: 'Optical' },
     copy: 'Copy for your agent',
     copied: 'Copied',
+    uncopied: 'Couldn’t copy',
     again: 'Check again',
+    /** A row as a screen reader says it: what, by how much, where; never the arrow glyphs. */
+    spoken: (r) => [r.what, r.fix ? r.fix.replace(/\s*[←→↑↓]$/, '').replace('px', ' pixels') + ({ '←': ' left', '→': ' right', '↑': ' up', '↓': ' down' }[r.fix.slice(-1)] ?? '') : '', r.where].filter(Boolean).join(', '),
     /** What the agent gets: the page, each row in page order, and what wasn't checked. */
     forAgent: (url, rows, missed) => [
       `Check on ${url}:`,
-      ...rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}${r.where ? ` at ${r.where}` : ''}`),
+      ...rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}${r.where ? ` at ${r.where}` : ''}${r.detail && r.detail !== r.what ? `\n   ${r.detail}` : ''}`),
       ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
     ].join('\n'),
   },

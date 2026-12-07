@@ -398,6 +398,7 @@ b { font-weight: 500; }
 .check-rows .align-name { grid-column: 2; }
 .check-rows .align-sel { grid-column: 2; }
 .check-rows .align-fix { grid-column: 3; }
+.check-detail { grid-column: 2 / span 2; margin-top: 2px; font-size: 12px; line-height: 17px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* The Views lens (REN-2750, pick A): the three views of what is on screen, one to a row and wide; one hovered lies over the page. */
 .views { flex: 1 0 auto; display: flex; flex-direction: column; }
 .views-hd { margin: 40px 0 20px; }

@@ -339,7 +339,7 @@ async function runCheck() {
   render();
   const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'check', tabId: tab.id })).catch(() => null);
   if (turn !== checkTurn) return;
-  if (answer?.ok !== true || !Array.isArray(answer.rows)) { checked = { ...checked, state: 'failed' }; render(); return; }
+  if (answer?.ok !== true || !Array.isArray(answer.rows)) { checked = { ...checked, state: 'failed', why: answer?.why ?? '' }; render(); return; }
   checked = { ...checked, state: answer.rows.length ? 'found' : 'clean', rows: answer.rows, missed: answer.missed ?? [] };
   render();
 }
@@ -358,24 +358,27 @@ function checkBox() {
   const rows = checked.rows ?? [];
   const missed = checked.missed ?? [];
   const partial = state !== 'checking' && state !== 'failed' && missed.length > 0;
-  const head = state === 'checking' ? COPY.check.checking : state === 'failed' ? COPY.check.failed
+  const head = state === 'checking' ? COPY.check.checking : state === 'failed' ? COPY.check.failed(checked.why)
     : partial ? COPY.check.missed(missed) : state === 'clean' ? COPY.check.clean : COPY.check.found(rows.length);
   const done = COPY.check.checked(LENS_KINDS.filter((kind) => !missed.includes(kind)));
   const copy = button('check-copy', COPY.check.copy, 'gold full', async () => {
-    try { await navigator.clipboard.writeText(COPY.check.forAgent(checked.url, rows, missed)); } catch { return; }
-    copy.textContent = COPY.check.copied;
+    let said = COPY.check.copied;
+    try { await navigator.clipboard.writeText(COPY.check.forAgent(checked.url, rows, missed)); } catch { said = COPY.check.uncopied; }
+    copy.textContent = said;
     setTimeout(() => { copy.textContent = COPY.check.copy; }, 1600);
   });
   return el('div', { class: 'align check', 'data-state': state },
     el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
     state === 'checking' || state === 'failed' ? null : el('p', { class: 'check-sub', text: done }),
     rows.length ? el('ul', { class: 'align-rows check-rows' }, rows.map((row, i) => el('li', {
-      tabindex: '0', 'data-row': String(row.n),
+      tabindex: '0', 'data-row': String(row.n), 'aria-label': COPY.check.spoken(row),
       onmouseenter: () => focusMiss(i, checked.tab), onmouseleave: () => blurMiss(checked.tab), onfocus: () => focusMiss(i, checked.tab), onblur: () => blurMiss(checked.tab),
     }, el('span', { class: 'check-n', text: String(row.n) }),
     el('span', { class: 'align-name', text: row.what }),
     el('span', { class: 'align-fix', text: row.fix }),
-    el('span', { class: 'align-sel', text: `${COPY.check.kinds[row.kind] ?? row.kind}${row.where ? ` · ${row.where}` : ''}` })))) : null,
+    el('span', { class: 'align-sel', text: `${COPY.check.kinds[row.kind] ?? row.kind}${row.where ? ` · ${row.where}` : ''}` }),
+    // A design rule says why in its own words; an instrument's row already does in its few.
+    row.kind === 'design' && row.detail ? el('span', { class: 'check-detail', text: row.detail }) : null))) : null,
     rows.length ? copy : null,
     state === 'checking' ? null : el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('check-again', COPY.check.again, 'quiet', () => { void runCheck(); })),
   );

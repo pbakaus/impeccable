@@ -318,7 +318,8 @@ function scanToEnd(tabId) {
 // Check (REN-3110): the detector, align and optical on one tab, as one list in page order (content/align-overlay.js puts
 // the rows in order, where their elements can be measured, and keeps them for the spotlight). `selector`: a pick alone
 // (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
-// `{ ok, rows: [{ n, kind, what, fix, where }], checked, missed }`: `missed` names what couldn't run, never hidden.
+// `{ ok, rows: [{ n, kind, what, fix, where, detail }], checked, missed }`: `detail` says why in the finding's own words;
+// `missed` names what couldn't run, never hidden.
 async function checkTab(tabId, { selector = '' } = {}) {
   const scan = await scanToEnd(tabId);
   const align = await measureTab(tabId, 'align', selector);
@@ -333,7 +334,7 @@ async function checkTab(tabId, { selector = '' } = {}) {
     return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
   });
   if (!Array.isArray(shown?.rows)) return { ok: false, why: 'page', checked, missed };
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where }) => ({ n, kind, what, fix, where })), checked, missed };
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail }) => ({ n, kind, what, fix, where, detail })), checked, missed };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.

@@ -160,10 +160,10 @@
     const spot = spots[index];
     if (!spot || !svg) return;
     blur();
-    const { s, a, gap: g, label, zoom = true, k: near = ZOOM } = spot;
+    const { s, a, gap: g, label, zoom = true, k: near = ZOOM, gutter = true } = spot;
     const pad = 10;
-    // Wide enough on the left to keep the miss's own tag, which sits in the gutter beside its edge, out of the dim.
-    const x = Math.min(a.x, s.x) - pad - 64;
+    // Wide enough on the left to keep an alignment miss's own tag, which sits in the gutter beside its edge, out of the dim.
+    const x = Math.min(a.x, s.x) - pad - (gutter ? 64 : 0);
     const y = Math.min(a.y, s.y) - pad;
     const r = Math.max(a.x + a.w, s.x + s.w) + pad;
     const b = Math.max(a.y + a.h, s.y + s.h) + pad;
@@ -249,21 +249,21 @@
       if (!inPick(item)) continue;
       for (const f of item.findings ?? []) {
         if (!rules.has(f.type)) rules.set(f.type, { name: f.name || f.type, detail: f.detail ?? '', els: [] });
-        rules.get(f.type).els.push({ selector: item.selector, box: item.isPageLevel || item.isHidden ? null : boxOf(query(item.selector)[0]) });
+        rules.get(f.type).els.push({ selector: item.selector, detail: f.detail ?? '', box: item.isPageLevel || item.isHidden ? null : boxOf(query(item.selector)[0]) });
       }
     }
     const before = (a, b) => (a.box && b.box ? a.box.y - b.box.y || a.box.x - b.box.x : a.box ? -1 : b.box ? 1 : 0);
     const rows = [...rules.values()].map((rule) => {
       const first = [...rule.els].sort(before)[0];
       const more = rule.els.length - 1;
-      return { kind: 'design', what: rule.name, fix: '', where: `${first.selector || 'Whole page'}${more ? ` and ${more} more` : ''}`, box: first.box, gap: null };
+      return { kind: 'design', what: rule.name, fix: '', where: `${first.selector || 'Whole page'}${more ? ` and ${more} more` : ''}`, detail: first.detail || rule.detail, box: first.box, gap: null };
     });
     for (const [instrument, list] of [['align', align], ['optical', optical]]) {
       for (const f of list) {
         const box = f.subject?.box ?? null;
         const g = instrument === 'align' && box ? geometry(f) : null;
         rows.push({
-          kind: KIND[instrument], what: WHAT[f.check] ?? f.summary ?? f.subject?.label ?? '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '',
+          kind: KIND[instrument], what: WHAT[f.check] ?? f.summary ?? f.subject?.label ?? '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '', detail: f.summary ?? '',
           box, anchor: g?.a ?? null, gap: g?.gap ?? (box && OPTICAL_GAP[f.check]?.(box)) ?? null, k: instrument === 'optical' ? ZOOM / 2 : ZOOM,
         });
       }
@@ -282,7 +282,7 @@
     blur();
     marks.replaceChildren();
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
-    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM } : null));
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
     return rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row);
   }
 
