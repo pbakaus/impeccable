@@ -2358,7 +2358,7 @@ fn sign_in_offered(home: &Path, offered: bool) {
     for issuer in ["https://api.impeccable.style", "https://api.impeccable-staging.style"] {
         let dir = impeccable_account::config::Account { issuer: issuer.into(), home: home.into() }.dir();
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("sign-in-offered"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
+        fs::write(dir.join("sign-in-open"), format!("{} 99999999999\n", u8::from(offered))).unwrap();
     }
 }
 

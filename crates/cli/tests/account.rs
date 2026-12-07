@@ -966,7 +966,7 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     let dir = account.dir();
     impeccable_account::store::private_dir(&dir).unwrap();
-    let offer = |line: &str| std::fs::write(dir.join("sign-in-offered"), line).unwrap();
+    let offer = |line: &str| std::fs::write(dir.join("sign-in-open"), line).unwrap();
     let plan_lines = || {
         let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         assert!(out.status.success());
@@ -1274,7 +1274,7 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
     let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
     std::fs::create_dir_all(&offer).unwrap();
-    std::fs::write(offer.join("sign-in-offered"), "0 99999999999\n").unwrap();
+    std::fs::write(offer.join("sign-in-open"), "0 99999999999\n").unwrap();
     let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
@@ -1303,8 +1303,10 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
     let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  journeys "];
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
+    // The cache 4.13.4 and earlier trust is not this CLI's: theirs saying open never opens it (Greptile on #1923).
+    std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();
     for open in [false, true] {
-        std::fs::write(account.dir().join("sign-in-offered"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+        std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
         let help = run(&["--help"]);
         assert!(help.contains("  detect ") && help.contains("  foundations "), "{help}");
         assert!(pro.iter().all(|row| !help.contains(row)), "{help}");
@@ -1312,6 +1314,7 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
         assert_eq!(help.contains("Pro"), open, "{help}");
         let explained = run(&["pro"]);
         assert_eq!(pro.iter().all(|row| explained.contains(row)), open, "{explained}");
+        assert_eq!(std::fs::read_to_string(account.dir().join("sign-in-offered")).unwrap(), "1 99999999999\n", "never written");
     }
     std::fs::remove_dir_all(root).unwrap();
 }

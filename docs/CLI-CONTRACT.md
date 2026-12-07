@@ -3185,7 +3185,7 @@ Every place that names sign-in or Pro asks `sign_in_offered` first: `impeccable 
 from); the service sets it once sign-in is open. (`impeccable_sign_in_offered`, which 4.13.4 and
 earlier read to pitch Pro at install, stays false for good.) A missing field, another
 issuer, no answer within 2 s or any error means not offered. The answer is kept
-per account in `<account dir>/sign-in-offered` for a day, or an hour after a
+per account in `<account dir>/sign-in-open` for a day, or an hour after a
 failed read. Install, a critique save and `loop connect` read it inline when
 it's stale. `context` never waits on the network: it uses the kept answer only,
 and a missing or stale one counts as not offered for that run while a detached

@@ -168,7 +168,7 @@ mod tests {
             let (io, _) = io_at(&dir);
             let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
             impeccable_account::store::private_dir(&account.dir()).unwrap();
-            std::fs::write(account.dir().join("sign-in-offered"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+            std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
         };
         offer(true);
         let (mut io, out) = io_at(&dir);

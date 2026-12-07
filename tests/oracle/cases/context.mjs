@@ -261,7 +261,7 @@ const cases = [
     env: env({ IMPECCABLE_HOME: '<WS>/.oracle-plan', IMPECCABLE_ACCOUNT_URL: PLAN_ISSUER, IMPECCABLE_NO_SIGN_IN_OFFER: null, IMPECCABLE_NO_SWITCH_SYNC: '1' }),
     setup: (ws) => {
       const dir = `.oracle-plan/account/${crypto.createHash('sha256').update(PLAN_ISSUER).digest('hex').slice(0, 16)}`;
-      write(ws, `${dir}/sign-in-offered`, `${offered ? 1 : 0} 99999999999\n`);
+      write(ws, `${dir}/sign-in-open`, `${offered ? 1 : 0} 99999999999\n`);
       write(ws, `${dir}/plan`, `${plan} 99999999999\n`);
       // The sign-in as recorded, with no credential beside it; the store reads only a private file.
       fs.chmodSync(write(ws, `${dir}/state.json`, JSON.stringify({

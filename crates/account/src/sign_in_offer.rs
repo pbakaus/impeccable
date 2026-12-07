@@ -106,7 +106,7 @@ fn now() -> u64 {
 
 /// The kept answer and whether it is still current.
 fn cached(account: &Account) -> Option<(bool, bool)> {
-    let s = std::fs::read_to_string(account.dir().join("sign-in-offered")).ok()?;
+    let s = std::fs::read_to_string(account.dir().join("sign-in-open")).ok()?;
     let (offered, until) = s.trim().split_once(' ')?;
     Some((offered == "1", now() < until.parse::<u64>().ok()?))
 }
@@ -126,7 +126,7 @@ fn refresh(account: &Account) -> bool {
 fn keep(dir: &Path, offered: bool, until: u64) {
     if crate::store::private_dir(dir).is_ok() {
         let line = format!("{} {until}\n", u8::from(offered));
-        let _ = crate::store::write_private(&dir.join("sign-in-offered"), line.as_bytes());
+        let _ = crate::store::write_private(&dir.join("sign-in-open"), line.as_bytes());
     }
 }
 
@@ -135,7 +135,7 @@ fn spawn_refresh(account: &Account) {
     if crate::store::private_dir(&account.dir()).is_err() {
         return;
     }
-    if !claim(&account.dir(), "sign-in-offered", now() / REFRESH_SPACING) {
+    if !claim(&account.dir(), "sign-in-open", now() / REFRESH_SPACING) {
         return;
     }
     let mut cmd = std::process::Command::new(me);
@@ -179,7 +179,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sign-in-offer-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let claim = |minute| claim(&dir, "sign-in-offered", minute);
+        let claim = |minute| claim(&dir, "sign-in-open", minute);
         assert!(claim(10));
         // A boot that read the clock in minute 9 claims after minute 10's boot did.
         assert!(claim(9));
@@ -189,7 +189,7 @@ mod tests {
         assert!(super::claim(&dir, "plan", 11));
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         left.sort();
-        assert_eq!(left, ["plan.started-11", "sign-in-offered.started-11"]);
+        assert_eq!(left, ["plan.started-11", "sign-in-open.started-11"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
