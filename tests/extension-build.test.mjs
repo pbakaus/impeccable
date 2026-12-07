@@ -202,12 +202,23 @@ describe('Live in the builds', () => {
       stageStore(source, path.join(dir, 'store'));
       stageFirefox(source, path.join(dir, 'firefox'));
       for (const build of ['store', 'firefox']) {
-        for (const file of ['worker', 'pill', 'capture', 'render']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
+        for (const file of ['worker', 'pill', 'capture', 'render', 'fence']) assert.equal(existsSync(path.join(dir, build, `account/live/${file}.js`)), false, `${build} ships ${file}.js`);
       }
       assert.doesNotMatch(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import .*account/m);
       assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: false/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // REN-2931: the fence is the page's first window listener only if Chrome loads it at document_start, in the top frame,
+  // on every loopback host Live runs on (the fence test in extension-live loads it by hand, so it can't see this).
+  it('loads the preview fence first on loopback apps, top frame only', () => {
+    const manifest = JSON.parse(readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
+    const entry = manifest.content_scripts.find((s) => s.js.includes('account/live/fence.js'));
+    assert.deepEqual([entry?.run_at, entry?.all_frames ?? false, entry?.js], ['document_start', false, ['account/live/fence.js']]);
+    for (const host of ['localhost', '*.localhost', '127.0.0.1', '[::1]']) {
+      for (const scheme of ['http', 'https']) assert.ok(entry.matches.includes(`${scheme}://${host}/*`), `${scheme}://${host}`);
     }
   });
 });

@@ -33,7 +33,7 @@ export const COPY = {
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
-  top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', live: 'Live', liveLocal: 'Live works on your local app.', back: 'Back' },
+  top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
   /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
   lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
