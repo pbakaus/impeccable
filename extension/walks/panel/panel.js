@@ -1736,6 +1736,8 @@ async function start() {
     // A page that loaded again (a reload keeps its address) took the views' overlay with it, and its thumbnails are of
     // the page before: the Views lens draws it again once it has loaded.
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && viewed?.state === 'drawn' && pre.lens === 'views' && screen() === 'scan') void drawViews(); });
+    // A reload at the same address takes the page's spots with it: Check's list goes too, and Check runs again.
+    chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.status === 'complete' && checked && checked.state !== 'checking' && pre.lens === 'check' && screen() === 'scan') { checked = null; render(); } });
     chrome.tabs.onUpdated?.addListener((tabId, change) => { if (tabId === here && change.url) { if (screen() === 'not-pro') relook(); const site = hostOf(hereUrl) !== hostOf(change.url); hereUrl = change.url; moved(); if ((pre.screen === 'home' || screen() === 'scan' || (SCANS.has(screen()) && site)) && !isLive(view)) render(); } });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;

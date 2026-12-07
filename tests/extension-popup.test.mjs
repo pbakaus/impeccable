@@ -1060,6 +1060,15 @@ test('Check says what it couldn’t check, and offers no Copy for a page it coul
   assert.deepEqual(failed.acts().filter((act) => act.startsWith('check')), ['check-again']);
 });
 
+// A reload at the same address destroys the page's spots: the old list would point at nothing.
+test('Check runs again when the page loads again at the same address', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
+  await h.press('scan');
+  await h.reload();
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check').length, 2);
+});
+
 test('Check runs again on each visit, and going back takes its spotlight off the page', async () => {
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
   for (let visit = 0; visit < 2; visit += 1) {

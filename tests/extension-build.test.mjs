@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure, answer } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -48,6 +48,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         if (deliverScan && message.action === 'scan') return deliverScan(message);
         if (measure && message.action === 'measure') return measure(message);
         if (message.action === 'get-scan-id') return { scanId: recoverScan ? await recoverScan() : null };
+        if (answer) return answer(message);
       },
     },
   };
@@ -62,7 +63,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, crypto: webcrypto });
+  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
@@ -821,6 +822,47 @@ describe('extension instruments', () => {
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, page), { ok: false, why: 'origin' });
     assert.deepEqual(h.tabMessages.filter(m => m.action === 'measure').map(m => m.instrument), ['align', 'optical']);
     assert.equal(h.tabMessages.some(m => m.action === 'scan'), false, 'measuring starts no scan');
+  });
+
+  // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
+  function checkHarness({ hold = null, scanNever = false } = {}) {
+    const h = scannerHarness({
+      existingHost: true,
+      deliverScan: (m) => {
+        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings: [] }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
+        return { ok: true };
+      },
+      // A scan that never ends holds the core: a measurement queued behind it never answers either.
+      measure: async (m) => { if (scanNever) await new Promise(() => {}); if (hold && m.instrument === 'align') await hold; return { measurement: { schema: 1, findings: [] } }; },
+      answer: (m) => (m.action === 'check-show' ? { ok: true, rows: [], unsure: false } : undefined),
+    });
+    return h;
+  }
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const until = async (ok) => { for (let n = 0; n < 200 && !ok(); n += 1) await new Promise((r) => setTimeout(r, 5)); };
+
+  it('puts an abandoned check on no page: leaving Check while it measures wins', async () => {
+    let release;
+    const h = checkHarness({ hold: new Promise((r) => { release = r; }) });
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'measure'));
+    h.listeners.message({ action: 'align-clear', tabId: 7 }, panel, () => {});
+    release();
+    assert.equal((await checking).why, 'replaced');
+    assert.equal(h.tabMessages.some((m) => m.action === 'check-show'), false, 'no rows put back on the page');
+  });
+
+  it('answers a check whose scan ran past the deadline as timed out, measuring nothing behind it', async () => {
+    const h = checkHarness({ scanNever: true });
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    now = 61_000;
+    const answer = await checking;
+    h.context.Date = real;
+    assert.deepEqual([answer.ok, answer.why], [false, 'timeout']);
   });
 
   it('measures one capture with its facts and the page\'s target', async () => {

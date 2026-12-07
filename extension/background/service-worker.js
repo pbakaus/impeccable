@@ -320,21 +320,40 @@ function scanToEnd(tabId) {
 // (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
 // `{ ok, rows: [{ n, kind, what, fix, where, detail }], checked, missed }`: `detail` says why in the finding's own words;
 // `missed` names what couldn't run, never hidden.
+// A tab's newest check: a newer check, or a clear of its marks (leaving Check), makes an older one's answer stale, so it
+// never puts its rows on the page.
+const checkTurns = new Map();
+const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
 async function checkTab(tabId, { selector = '' } = {}) {
+  const turn = nextCheckTurn(tabId);
+  // One deadline for the whole check: a scan that ran past it leaves the core busy, and align and optical would wait
+  // behind it, so what is left of the deadline bounds them too.
+  const started = Date.now();
+  const bounded = (work) => {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, why: 'timeout' }), Math.max(0, started + DETECTOR_MS - Date.now())); });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  };
   const scan = await scanToEnd(tabId);
-  const align = await measureTab(tabId, 'align', selector);
-  const optical = await measureTab(tabId, 'optical', selector);
+  const align = await bounded(measureTab(tabId, 'align', selector));
+  const optical = await bounded(measureTab(tabId, 'optical', selector));
   const ran = { design: scan.ok, alignment: align.ok, optical: optical.ok };
   const checked = Object.keys(ran).filter((kind) => ran[kind]);
   const missed = Object.keys(ran).filter((kind) => !ran[kind]);
   if (!checked.length) return { ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed };
   const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   const shown = await inLane(tabId, async () => {
+    if (checkTurns.get(tabId) !== turn) return null;
     await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
     return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
   });
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   if (!Array.isArray(shown?.rows)) return { ok: false, why: 'page', checked, missed };
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail }) => ({ n, kind, what, fix, where, detail })), checked, missed };
+  // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
+  const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
+  if (!vouched.checked.length) return { ok: false, why: 'page', ...vouched };
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail }) => ({ n, kind, what, fix, where, detail })), ...vouched };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
@@ -400,6 +419,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    if (msg.action === 'align-clear') nextCheckTurn(msg.tabId);
     alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }

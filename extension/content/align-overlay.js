@@ -239,14 +239,17 @@
    * from 1. The detector gives one row per rule, at the first of its elements on the page; align and optical give one
    * row per miss. Rows carry words and selectors only, never markup or style. With `scope` (a pick's selector), a
    * detector rule counts only its elements that are the pick or inside it; align and optical were measured inside it.
+   * `unsure`: a counted finding outside the pick ("(and 3 more)") may speak for elements inside it that the list doesn't
+   * name, so the detector can't vouch for the pick: its rows are left out and the caller says design wasn't checked.
    */
   function rowsOf({ detector = [], align = [], optical = [] }, scope = '') {
     const pick = scope ? query(scope)[0] ?? null : null;
-    if (scope && !pick) return [];
+    if (scope && !pick) return { rows: [], unsure: false };
     const inPick = (item) => !pick || (!item.isPageLevel && query(item.selector).some((node) => pick === node || pick.contains(node)));
+    const unsure = !!pick && detector.some((item) => !inPick(item) && (item.findings ?? []).some((f) => / \(and \d+ more\)$/.test(f.detail ?? '')));
     const rules = new Map();
     for (const item of detector) {
-      if (!inPick(item)) continue;
+      if (unsure || !inPick(item)) continue;
       for (const f of item.findings ?? []) {
         if (!rules.has(f.type)) rules.set(f.type, { name: f.name || f.type, detail: f.detail ?? '', els: [] });
         rules.get(f.type).els.push({ selector: item.selector, detail: f.detail ?? '', box: item.isPageLevel || item.isHidden ? null : boxOf(query(item.selector)[0]) });
@@ -268,13 +271,13 @@
         });
       }
     }
-    return rows.sort(before).map((row, i) => ({ ...row, n: i + 1 }));
+    return { rows: rows.sort(before).map((row, i) => ({ ...row, n: i + 1 })), unsure };
   }
 
   /** Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. */
   function showCheck(found, scope = '') {
     findings = [];
-    const rows = rowsOf(found, scope);
+    const { rows, unsure } = rowsOf(found, scope);
     mount();
     const { w, h } = size();
     svg.setAttribute('width', w);
@@ -283,7 +286,7 @@
     marks.replaceChildren();
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
     spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
-    return rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row);
+    return { rows: rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
   }
 
   /** A capture's own pixel width, for its scale: the worker passes the image alone. */
@@ -300,7 +303,7 @@
   // The side panel's Alignment lens, through the worker (background/service-worker.js `alignMarks`).
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
-    else if (msg?.action === 'check-show') reply({ ok: true, rows: showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
+    else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
     else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
     else if (msg?.action === 'align-focus') {

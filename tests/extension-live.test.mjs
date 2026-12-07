@@ -795,7 +795,7 @@ describe('Check list on the page', () => {
   };
 
   it('numbers one list in page order: a rule once, at its first element; a miss each; the whole page last', async () => {
-    const rows = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f), found);
+    const { rows } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f), found);
     assert.deepEqual(rows.map(({ n, kind, what, fix, where }) => [n, kind, what, fix, where]), [
       [1, 'optical', 'Icon sits off its text', '2px ↓', 'svg.mark'],
       [2, 'design', 'Label above a heading', '', '.hero .eyebrow and 1 more'],
@@ -807,8 +807,14 @@ describe('Check list on the page', () => {
   });
 
   it('keeps only the rules with an element inside a pick', async () => {
-    const rows = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
-    assert.deepEqual(rows.map((r) => [r.n, r.what, r.where]), [[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']]);
-    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), [], 'a pick no longer on the page checks nothing');
+    const { rows, unsure } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck({ detector: f.detector }, '.cards'), found);
+    assert.deepEqual([rows.map((r) => [r.n, r.what, r.where]), unsure], [[[1, 'Label above a heading', '.cards .eyebrow:nth-child(2)']], false]);
+    assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], unsure: false }, 'a pick no longer on the page checks nothing');
+  });
+
+  // A counted finding outside the pick ("(and 2 more)") may speak for elements inside it the list never names.
+  it('vouches for no design rule in a pick when a counted finding outside it may speak for elements inside', async () => {
+    const counted = { detector: [{ selector: '.hero h1', findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '3.1:1 (and 2 more)' }] }] };
+    assert.deepEqual(await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), counted), { rows: [], unsure: true });
   });
 });
