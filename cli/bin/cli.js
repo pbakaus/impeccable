@@ -129,11 +129,13 @@ if (!bin) {
   );
   process.exit(127);
 }
-// How the binary spells itself in the commands it prints. The package npm
-// publishes to the beta dist-tag (publishConfig on a release branch, REN-2897)
-// names `npx impeccable@beta`, because plain `npx impeccable` runs the stable
-// package, which may not have the verb at all (the designer in 4.13.3-beta).
-const SELF = pkg.publishConfig?.tag === 'beta' ? 'npx impeccable@beta' : 'npx impeccable';
+// How the binary spells itself in the commands it prints. A package published
+// to the beta dist-tag (publishConfig on a release branch, REN-2897) names its
+// own version, because plain `npx impeccable` runs the stable package, which may
+// not have the verb at all (the designer in 4.13.3-beta). Not `@beta`: promotion
+// moves `latest` to this same tarball, publishConfig and all, and a stable
+// install must never send its commands to whatever beta ships next.
+const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
 const result = spawnSync(bin, argv, {
   stdio: 'inherit',
   env: { IMPECCABLE_SELF: SELF, ...process.env },
