@@ -1330,6 +1330,27 @@ fn compute_styles(
         if layers_unknown {
             values.insert("backgroundLayersUnknown".to_string(), "1".to_string());
         }
+        if parent.is_none() && doc.element(node).is_some_and(|el| el.tag_lower() == "html") {
+            if let Some(px) = values.get("fontSize").map(|v| impeccable_core::js::parse_float(v)) {
+                if px.is_finite() && px > 0.0 {
+                    root_font_px = px;
+                    for prop in ["letterSpacing", "lineHeight"] {
+                        if let Some(decl) = specified_map.get(prop) {
+                            let next = normalize_static_css_value(
+                                prop,
+                                &decl.value,
+                                &custom_props,
+                                parent_style.as_deref(),
+                                Some(&values),
+                                root_font_px,
+                            );
+                            let (next, _) = shorthand_slot_or_default(prop, next);
+                            values.insert(prop.to_string(), next);
+                        }
+                    }
+                }
+            }
+        }
 
         // Hover pass: color / backgroundColor, plus the hover's own image.
         if let Some(hover_map) = hover_specified.get(&node) {
@@ -1496,13 +1517,6 @@ fn compute_styles(
             }
         }
 
-        if parent.is_none() && doc.element(node).is_some_and(|el| el.tag_lower() == "html") {
-            if let Some(px) = values.get("fontSize").map(|v| impeccable_core::js::parse_float(v)) {
-                if px.is_finite() && px > 0.0 {
-                    root_font_px = px;
-                }
-            }
-        }
         let style_rc = Rc::new(values);
         computed.insert(node, style_rc);
         customs.insert(node, Rc::new(custom_props));
