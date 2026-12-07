@@ -9,9 +9,9 @@ use std::path::Path;
 
 /// Bytes a document may take in `context` before it is carried as a map.
 pub const MAP_BUDGET: usize = 1600;
-/// Bytes the map itself may take (about 600 tokens): room for every rule of a large system, which the
-/// guardrails need more than the long tail of its palette (REN-2129 gate, 17 Nov).
-pub const MAP_SIZE: usize = 2400;
+/// Bytes the map itself may take (about 700 tokens): room for every rule of a large system plus a compact
+/// component index, without crowding out guardrails (REN-2129 gate, 17 Nov; REN-3109).
+pub const MAP_SIZE: usize = 2800;
 /// Marks a DESIGN.md that `design-compact` wrote as its map: `context` carries its body as written, never a map of a map.
 pub const MAP_MARKER: &str = "<!-- impeccable:design-map -->";
 const COLOR_LINE_BUDGET: usize = 240;
@@ -22,8 +22,10 @@ const SIDECAR: &str = ".impeccable/design.json";
 /// Colour roles in the order the map lists them; any other role follows in the sidecar's order.
 const ROLE_ORDER: [&str; 8] = ["primary", "interaction", "secondary", "tertiary", "surface", "neutral", "accent", "state"];
 const SCALE_LINE_BUDGET: usize = 200;
+/// Budget for the compact inline component list (`Components (N): Button, Dialog, ...`).
+const COMPONENTS_LINE_BUDGET: usize = 360;
 /// The longest any one line of the map may be.
-const LINE_MAX: usize = 280;
+const LINE_MAX: usize = 400;
 const MAX_MAP_PATHS: usize = 8;
 
 /// The map of `design`, whose file is `path`; mentioned files are checked under `root`.
@@ -47,17 +49,25 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
     }
     if let Some(type_roles) = fm.get("typography").and_then(Value::as_object) {
         let mut families: Vec<(String, Vec<&str>)> = Vec::new();
+        let mut sizes: Vec<String> = Vec::new();
         for (role, spec) in type_roles {
-            let Some(family) = spec.get("fontFamily").and_then(Value::as_str) else { continue };
-            let first = family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_string();
-            match families.iter_mut().find(|(f, _)| *f == first) {
-                Some((_, roles)) => roles.push(role),
-                None => families.push((first, vec![role])),
+            if let Some(family) = spec.get("fontFamily").and_then(Value::as_str) {
+                let first = family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_string();
+                match families.iter_mut().find(|(f, _)| *f == first) {
+                    Some((_, roles)) => roles.push(role),
+                    None => families.push((first, vec![role])),
+                }
+            }
+            if let Some(size) = spec.get("fontSize").and_then(Value::as_str) {
+                sizes.push(format!("{role} {size}"));
             }
         }
         if !families.is_empty() {
             let fonts: Vec<String> = families.iter().map(|(f, roles)| format!("{f} ({})", roles.join(", "))).collect();
             head.push(format!("Fonts: {}", fonts.join("; ")));
+        }
+        if !sizes.is_empty() {
+            head.push(capped_line("Type sizes: ", &sizes, ", ", SCALE_LINE_BUDGET, "in the frontmatter"));
         }
     }
 
@@ -78,10 +88,12 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
     let mut valued: Vec<bool> = Vec::new();
     let mut dos = Vec::new();
     let mut donts = Vec::new();
+    let mut components: Vec<String> = Vec::new();
     let mut paths: Vec<String> = Vec::new();
     let mut section = Section::Other;
     // The heading level of the shadow, elevation or depth section the line is in, if any.
     let mut depth_level: Option<usize> = None;
+    let mut comp_level: Option<usize> = None;
     for line in &body {
         let t = line.trim();
         if t.starts_with('#') {
@@ -94,6 +106,17 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
             } else if depth_level.is_some_and(|l| level <= l) {
                 depth_level = None;
             }
+            if section == Section::Components {
+                comp_level = Some(comp_level.map_or(level, |l| l.min(level)));
+            } else if let Some(cl) = comp_level {
+                if level <= cl {
+                    comp_level = None;
+                } else if let Some(name) = component_heading_name(heading) {
+                    if !components.contains(&name) {
+                        components.push(name);
+                    }
+                }
+            }
         }
         if let Some(star) = north_star(t) {
             head.push(format!("North Star: {star}"));
@@ -101,11 +124,17 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
             head.push(t.to_string());
         } else if let Some(rule) = named_rule(t) {
             rules.push(rule);
+        } else if comp_level.is_some() && !t.starts_with('#') {
+            if let Some(name) = component_item_name(t) {
+                if !components.contains(&name) {
+                    components.push(name);
+                }
+            }
         } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             let plain = item.replace("**", "");
             let kind = match section {
-                Section::Do | Section::Dont => section,
-                Section::Other => match plain.split_whitespace().next().map(|w| w.trim_end_matches([':', '.'])) {
+                Section::Do | Section::Dont | Section::Rules => section,
+                Section::Components | Section::Other => match plain.split_whitespace().next().map(|w| w.trim_end_matches([':', '.'])) {
                     Some("Don't" | "Don’t") => Section::Dont,
                     Some("Do") if plain.starts_with("Do not ") => Section::Dont,
                     Some("Do") => Section::Do,
@@ -116,12 +145,19 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
             match kind {
                 Section::Do => dos.push(lead),
                 Section::Dont => donts.push(lead),
+                Section::Rules => {
+                    if plain.starts_with("Do not ") || plain.starts_with("Don't") || plain.starts_with("Don’t") {
+                        donts.push(lead);
+                    } else {
+                        rules.push(lead);
+                    }
+                }
                 Section::Other if depth_level.is_some() && item.starts_with("**") => {
                     let (entry, has_value) = elevation_item(item, lead);
                     elevation.push(entry);
                     valued.push(has_value);
                 }
-                Section::Other => {}
+                Section::Components | Section::Other => {}
             }
         }
         for candidate in path_mentions(t) {
@@ -131,7 +167,18 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
         }
     }
 
-    let mut tail: Vec<String> = paths.iter().map(|p| format!("Map: {p}")).collect();
+    for name in sidecar_components(root) {
+        if !components.contains(&name) {
+            components.push(name);
+        }
+    }
+
+    let mut tail: Vec<String> = Vec::new();
+    if !components.is_empty() {
+        let label = format!("Components ({}): ", components.len());
+        tail.push(capped_line(&label, &components, ", ", COMPONENTS_LINE_BUDGET, "in DESIGN.md"));
+    }
+    tail.extend(paths.iter().map(|p| format!("Map: {p}")));
     tail.push(format!("Full: {path} (read a section when you need its detail)"));
     // Over the cap, the Do bullets give way first, to none (they restate the rules, and the `Full:` line covers them); then the elevation items that
     // give no value, the rules, the elevation values, and the Don'ts last. The last three keep at least their first
@@ -164,6 +211,8 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
 enum Section {
     Do,
     Dont,
+    Rules,
+    Components,
     Other,
 }
 
@@ -171,12 +220,73 @@ impl Section {
     fn of(heading: &str) -> Section {
         let h = heading.trim_end_matches(':').to_lowercase().replace('’', "'");
         let h = h.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ');
-        match h {
+        // Strip trailing count such as `components (38)`
+        let base = h.split('(').next().unwrap_or(h).trim();
+        match base {
             "do" | "do's" | "dos" => Section::Do,
             "don't" | "don'ts" | "do not" | "donts" => Section::Dont,
+            "rules" | "guardrails" => Section::Rules,
+            _ if base.contains("component") || base.contains("primitive") => Section::Components,
             _ => Section::Other,
         }
     }
+}
+
+/// Extract a clean component name from a bullet or markdown table row under `## Components`.
+pub(crate) fn component_item_name(line: &str) -> Option<String> {
+    if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        let item = item.trim();
+        if item.starts_with("(+") || item.starts_with("...") {
+            return None;
+        }
+        let raw = if let Some(rest) = item.strip_prefix("**") {
+            rest.split("**").next()?
+        } else if let Some(rest) = item.strip_prefix('`') {
+            rest.split('`').next()?
+        } else {
+            item.split(['|', ':', '—', '–']).next()?
+        };
+        return clean_component_name(raw);
+    }
+    if line.starts_with('|') && !line.contains("---") {
+        let first = line.split('|').nth(1)?.trim();
+        let lower = first.to_lowercase();
+        if matches!(lower.as_str(), "" | "component" | "name" | "primitive" | "control") {
+            return None;
+        }
+        return clean_component_name(first);
+    }
+    None
+}
+
+fn component_heading_name(heading: &str) -> Option<String> {
+    let lower = heading.to_lowercase();
+    if ["overview", "usage", "guidelines", "notes", "rules", "states"].iter().any(|w| lower == *w) {
+        return None;
+    }
+    clean_component_name(heading)
+}
+
+fn clean_component_name(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_matches(['*', '`', ':']).trim();
+    if s.is_empty() || s.len() > 48 || s.contains('/') || s.split_whitespace().count() > 3 {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn sidecar_components(root: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(root.join(SIDECAR)) else { return Vec::new() };
+    let Ok(sidecar) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    sidecar
+        .get("components")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| c.get("name").and_then(Value::as_str).and_then(clean_component_name))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The map within `MAP_SIZE` whatever its entries: whole lines up to the cap, then the `Full:` pointer, so long
@@ -421,7 +531,7 @@ mod tests {
     fn elevation_carries_the_shadow_sections_bold_items_and_gives_way_in_order() {
         let design = "## Elevation and Material\n\n### Shadow Vocabulary\n\n- **Lift:** `0 8px 24px oklch(0% 0 0 / 0.3)` for CTAs only.\n- **Halo** (`box-shadow: 0 0 0 1px gold`): rings.\n- **No Card Shadow:** Cards rest on borders. More.\n- plain bullet\n\n### Material Rules\n\n- **Grain:** kept, still under Elevation.\n\n## Components\n\n- **Button:** `0 1px 0 red`\n";
         let out = map(design, Path::new("/nonexistent"), "DESIGN.md");
-        assert!(out.starts_with("Elevation:\n- Lift: 0 8px 24px oklch(0% 0 0 / 0.3)\n- Halo: 0 0 0 1px gold\n- No Card Shadow: Cards rest on borders.\n- Grain: kept, still under Elevation.\nFull:"), "{out}");
+        assert!(out.starts_with("Elevation:\n- Lift: 0 8px 24px oklch(0% 0 0 / 0.3)\n- Halo: 0 0 0 1px gold\n- No Card Shadow: Cards rest on borders.\n- Grain: kept, still under Elevation.\nComponents (1): Button\nFull:"), "{out}");
         // Over the cap: Do goes first (to none), then elevation prose, then rules, then elevation values.
         let dos: String = (0..4).map(|i| format!("- Do d{i}.\n")).collect();
         let (mut prose_before_rules, mut rules_before_values) = (false, false);
@@ -451,5 +561,16 @@ mod tests {
         let out = map(design, &root, "DESIGN.md");
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(out, "Map: src/styles/tokens.css\nFull: DESIGN.md (read a section when you need its detail)");
+    }
+
+    #[test]
+    fn carries_compact_component_index_and_type_sizes_within_budget() {
+        let design = "---\nname: App\ntypography:\n  body:\n    fontFamily: \"Inter, sans-serif\"\n  sm:\n    fontSize: \"13px\"\n  base:\n    fontSize: \"15px\"\n---\n\n## Rules\n\n- Reuse listed components before authoring new controls.\n- Do not hardcode raw hex values.\n\n## Components (3)\n\n- **Button** | `src/ui/button.tsx:5` | variant: primary | ghost\n- `Dialog` | `src/ui/dialog.tsx:12` | Accessible modal\n- **EmptyState** | `src/ui/empty.tsx:1` | Zero-state panel\n";
+        let out = map(design, Path::new("/nonexistent"), "DESIGN.md");
+        assert!(out.len() <= MAP_SIZE, "{out}");
+        assert!(out.contains("Type sizes: sm 13px, base 15px"), "{out}");
+        assert!(out.contains("Components (3): Button, Dialog, EmptyState"), "{out}");
+        assert!(out.contains("- Reuse listed components before authoring new controls."), "{out}");
+        assert!(out.contains("- Do not hardcode raw hex values."), "{out}");
     }
 }

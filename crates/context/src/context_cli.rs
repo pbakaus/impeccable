@@ -1196,7 +1196,7 @@ fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Opti
     }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
     let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
-    let lookup = format!("Lookup: `{}{workspace} <term>` prints one token, component or section, with its file.", provider.verb_cmd("design-lookup"));
+    let lookup = format!("Lookup: run `{}{workspace} <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls.", provider.verb_cmd("design-lookup"));
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {

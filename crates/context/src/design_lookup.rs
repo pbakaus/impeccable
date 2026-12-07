@@ -6,7 +6,7 @@
 //! prints only what matches, each with where it lives.
 
 use crate::design_compact::ARCHIVE;
-use crate::design_map::{path_mentions, is_relative_path, MAP_MARKER};
+use crate::design_map::{component_item_name, is_relative_path, path_mentions, MAP_MARKER};
 use crate::design_parser::parse_design_md;
 use crate::jsp;
 use crate::util::safe_read;
@@ -233,6 +233,57 @@ fn sections(doc: &str, rel: &str, term: &str) -> Vec<String> {
     found
 }
 
+/// Alphanumeric lowercase key so `AlertDialog` and `alert-dialog` match each other.
+fn norm_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// Component bullets and table rows under `## Components` / `## Primitives` in DESIGN.md.
+fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
+    let mut comp_level: Option<usize> = None;
+    let mut fence = false;
+    for (idx, line) in doc.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            continue;
+        }
+        if t.starts_with('#') {
+            let level = t.chars().take_while(|&c| c == '#').count();
+            let heading = t[level..].trim().to_lowercase();
+            let base = heading.split('(').next().unwrap_or(&heading).trim();
+            if base.contains("component") || base.contains("primitive") {
+                comp_level = Some(comp_level.map_or(level, |l| l.min(level)));
+            } else if comp_level.is_some_and(|l| level <= l) {
+                comp_level = None;
+            }
+            continue;
+        }
+        if comp_level.is_some() {
+            if let Some(name) = component_item_name(t) {
+                let detail = t
+                    .trim_start_matches(['-', '*', '|'])
+                    .trim()
+                    .trim_start_matches("**")
+                    .trim_start_matches('`')
+                    .trim_start_matches(&name)
+                    .trim_start_matches("**")
+                    .trim_start_matches('`')
+                    .trim_start_matches(|c: char| matches!(c, ' ' | '|' | ':' | '-' | '—' | '–'))
+                    .trim();
+                out.push(Entry {
+                    name: format!("{name} (component)"),
+                    text: if detail.is_empty() { t.to_string() } else { detail.to_string() },
+                    at: format!("{rel}:{}", idx + 1),
+                });
+            }
+        }
+    }
+}
+
 /// What `terms` find in the design system DESIGN.md (`design`, at `rel` in `dir`) describes, within `OUT_SIZE`.
 pub fn lookup(design: &str, rel: &str, dir: &Path, terms: &[String]) -> String {
     // Files beside DESIGN.md are named from where the lookup ran, as `rel` is (`apps/web/styles/tokens.css`).
@@ -250,6 +301,7 @@ pub fn lookup(design: &str, rel: &str, dir: &Path, terms: &[String]) -> String {
         Some(full) => (full.as_str(), archive_rel.as_str()),
         None => (design, rel),
     };
+    component_entries(doc, doc_rel, &mut entries);
     // A link's `#fragment` or `?query` is not part of the file's name.
     let mut files: Vec<String> = [design, doc]
         .iter()
@@ -265,19 +317,32 @@ pub fn lookup(design: &str, rel: &str, dir: &Path, terms: &[String]) -> String {
         }
     }
 
-    let terms: Vec<String> = terms.iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
-    // Names that match come before values and descriptions that do.
+    let terms: Vec<(String, String)> = terms.iter().map(|t| (t.to_lowercase(), norm_key(t))).filter(|(t, _)| !t.is_empty()).collect();
+    // Names that match come before values and descriptions that do; kebab/PascalCase variants match via norm_key.
     let mut hits: Vec<(usize, &Entry)> = entries
         .iter()
         .filter_map(|e| {
             let (name, text) = (e.name.to_lowercase(), e.text.to_lowercase());
-            terms.iter().filter_map(|t| if name.contains(t.as_str()) { Some(0) } else if text.contains(t.as_str()) { Some(1) } else { None }).min().map(|rank| (rank, e))
+            let (name_n, text_n) = (norm_key(&e.name), norm_key(&e.text));
+            terms
+                .iter()
+                .filter_map(|(t, tn)| {
+                    if name.contains(t.as_str()) || (tn.len() >= 3 && name_n.contains(tn.as_str())) {
+                        Some(0)
+                    } else if text.contains(t.as_str()) || (tn.len() >= 3 && text_n.contains(tn.as_str())) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                })
+                .min()
+                .map(|rank| (rank, e))
         })
         .collect();
     hits.sort_by_key(|(rank, _)| *rank);
     // A section two terms both find prints once.
     let mut found_sections: Vec<String> = Vec::new();
-    for s in terms.iter().flat_map(|t| sections(doc, doc_rel, t)) {
+    for s in terms.iter().flat_map(|(t, _)| sections(doc, doc_rel, t)) {
         if !found_sections.contains(&s) {
             found_sections.push(s);
         }
@@ -312,7 +377,7 @@ pub fn lookup(design: &str, rel: &str, dir: &Path, terms: &[String]) -> String {
         }
         let (here, gone): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| dir.join(f).is_file());
         looked.extend(here.iter().map(|f| shown(f)));
-        out = format!("Nothing matches {} in {}.\n", terms.join(", "), looked.join(", "));
+        out = format!("Nothing matches {} in {}.\n", terms.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(", "), looked.join(", "));
         if !gone.is_empty() {
             out.push_str(&format!("DESIGN.md names token files that are not there: {}.\n", gone.iter().map(|f| shown(f)).collect::<Vec<_>>().join(", ")));
         }
@@ -465,5 +530,15 @@ mod tests {
         let out = lookup(DESIGN, "DESIGN.md", &dir, &["gold".into()]);
         assert!(out.len() <= OUT_SIZE + 60, "{}", out.len());
         assert!(out.trim_end().ends_with("more matches; use a narrower term."), "{out}");
+    }
+
+    #[test]
+    fn finds_markdown_components_and_normalizes_kebab_and_pascal_case() {
+        let design = "---\nname: Demo\n---\n\n# Demo\n\n## Components (2)\n\n- **AlertDialog** | `src/ui/alert-dialog.tsx:10` | Destructive confirm modal\n- `EmptyState` | `src/ui/empty-state.tsx:4` | Zero-state panel\n";
+        let dir = dir_with("comps", &[]);
+        let out = lookup(design, "DESIGN.md", &dir, &["alert-dialog".into()]);
+        assert!(out.contains("AlertDialog (component): `src/ui/alert-dialog.tsx:10` | Destructive confirm modal (DESIGN.md:9)"), "{out}");
+        let out2 = lookup(design, "DESIGN.md", &dir, &["emptystate".into()]);
+        assert!(out2.contains("EmptyState (component): `src/ui/empty-state.tsx:4` | Zero-state panel (DESIGN.md:10)"), "{out2}");
     }
 }
