@@ -765,6 +765,25 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
     let linked_css = build_linked_css_index(&files_to_scan, &mut detect_ctx);
 
+    // Phase 1 standalone CSS pairing (REN-2876): for `.css` files NOT linked from HTML,
+    // pair CSS Modules (`*.module.css`) and imported component/page stylesheets against
+    // their importing `.jsx`/`.tsx`/`.astro`/`.vue`/`.svelte` markup.
+    let standalone_css_candidates: Vec<PathBuf> = files_to_scan
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+                && !linked_css.contains_key(&canonical_or_raw(p))
+        })
+        .cloned()
+        .collect();
+    let paired_standalone_css =
+        impeccable_detect::css_graph::build_paired_standalone_css_for_paths(
+            &files_to_scan,
+            &standalone_css_candidates,
+        );
+
     struct FileResult {
         path: PathBuf,
         orig: String,
@@ -888,6 +907,14 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                 }
             }
             (rew, out)
+        } else if let Some(paired) = paired_standalone_css.get(&canon) {
+            process_paired_standalone_css(
+                &orig,
+                &path_str,
+                paired,
+                opts.rules.as_ref(),
+                &mut detect_ctx,
+            )
         } else {
             process_source_with_context(
                 &orig,
@@ -1503,6 +1530,256 @@ where
         .into_iter()
         .filter(|e| kept_rules.contains(&e.rule))
         .collect()
+}
+
+fn css_has_balanced_braces(css: &str) -> bool {
+    let mut depth: i32 = 0;
+    let bytes = css.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        } else {
+            match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    depth == 0
+}
+
+fn process_paired_standalone_css(
+    source: &str,
+    path_str: &str,
+    paired: &impeccable_detect::css_graph::PairedStandaloneCss,
+    rules: Option<&HashSet<String>>,
+    detect_ctx: &mut DetectContext,
+) -> (String, FileOutcome) {
+    use impeccable_detect::css_graph::PairedStandaloneCss;
+
+    // 1. Parse each synthesized importer HTML document and run the static CSS cascade.
+    let mut parsed_docs: Vec<StaticDocument> = Vec::with_capacity(paired.docs.len());
+    let mut before_diff_counts: Vec<HashMap<String, usize>> = Vec::with_capacity(paired.docs.len());
+    let mut baseline_doc_counts: Vec<HashMap<String, usize>> =
+        Vec::with_capacity(paired.docs.len());
+    let mut flagged: HashSet<String> = HashSet::new();
+
+    // Include findings `detect_text` itself reports directly on the `.css` file.
+    let before_text_counts = detect_reported_rule_counts(source, path_str, "css", detect_ctx);
+    for r in before_text_counts.keys() {
+        flagged.insert(r.clone());
+    }
+
+    // Plus differential DOM-backed findings strictly attributable to `source`
+    // (exact parity with directory-mode `impeccable detect`).
+    for doc_entry in &paired.docs {
+        let mut sdoc = StaticDocument::parse(&doc_entry.synthesized_html);
+        let dir = Path::new(&doc_entry.importer_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let (css, _) =
+            collect_static_css_text(&sdoc, dir, None, &doc_entry.importer_path, None, None);
+        build_static_style_map(&mut sdoc, &css, None, &doc_entry.importer_path);
+        parsed_docs.push(sdoc);
+
+        let with_counts = detect_reported_rule_counts(
+            &doc_entry.synthesized_html,
+            &doc_entry.importer_path,
+            "html",
+            detect_ctx,
+        );
+        let mut diff_map = HashMap::new();
+        let without_counts = if !with_counts.is_empty() {
+            let blanked = PairedStandaloneCss::splice_target_css(doc_entry, "");
+            let without =
+                detect_reported_rule_counts(&blanked, &doc_entry.importer_path, "html", detect_ctx);
+            for (rule_id, &w_cnt) in &with_counts {
+                let b_cnt = without.get(rule_id).copied().unwrap_or(0);
+                if w_cnt > b_cnt {
+                    diff_map.insert(rule_id.clone(), w_cnt - b_cnt);
+                    flagged.insert(rule_id.clone());
+                }
+            }
+            without
+        } else {
+            HashMap::new()
+        };
+        before_diff_counts.push(diff_map);
+        baseline_doc_counts.push(without_counts);
+    }
+
+    let effective = filter_effective_rules(&flagged, rules);
+    let mut verified_edits: Vec<SpanEdit> = Vec::new();
+    let mut skipped: Vec<SkipRecord> = Vec::new();
+
+    if !effective.is_empty() {
+        let doc_refs: Vec<&StaticDocument> = parsed_docs.iter().collect();
+        // Splice out the target CSS block from each synthesized doc before passing
+        // into `extra_sources` so the unedited target stylesheet inside `synthesized_html`
+        // does not falsely keep its own orphaned `@keyframes` alive.
+        let extra_sources: Vec<String> = paired
+            .docs
+            .iter()
+            .map(|d| {
+                let without_target =
+                    impeccable_detect::css_graph::PairedStandaloneCss::splice_target_css(d, "");
+                rewrite_css::strip_script_blocks(&without_target)
+            })
+            .collect();
+        let doc_ignores: Vec<Option<impeccable_core::inline_ignores::InlineIgnores>> =
+            vec![None; doc_refs.len()];
+        let guard = rewrite_css::StandaloneCssGuard {
+            is_css_module: paired.is_css_module,
+            module_closed_world: paired.module_closed_world,
+            module_bailout_reason: paired.module_bailout_reason.as_deref(),
+            closed_world_tokens: &paired.closed_world_tokens,
+            open_world_tokens: &paired.open_world_tokens,
+            project_has_multi_theme: paired.project_has_multi_theme,
+            conditional_only_classes: &paired.conditional_only_classes,
+            cotoggled_class_groups: &paired.cotoggled_class_groups,
+        };
+
+        let (raw_edits_unfiltered, raw_skipped) =
+            rewrite_css::rewrite_css_file_with_standalone_guard(
+                source,
+                &doc_refs,
+                &extra_sources,
+                &paired.project_other_css,
+                &doc_ignores,
+                &guard,
+                Some(&effective),
+            );
+        skipped.extend(raw_skipped);
+        let raw_edits = if detect_ctx.inline_ignores_enabled {
+            filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped)
+        } else {
+            raw_edits_unfiltered
+        };
+
+        // Per-rule post-edit verification: CSS stays syntactically balanced AND
+        // finding count strictly drops on either `detect_text` or a paired synthesized doc.
+        let mut rules_present: Vec<String> = Vec::new();
+        for e in &raw_edits {
+            if !rules_present.contains(&e.rule) {
+                rules_present.push(e.rule.clone());
+            }
+        }
+        let mut kept_rules: HashSet<String> = HashSet::new();
+        for rule_id in rules_present {
+            let rule_edits: Vec<SpanEdit> = raw_edits
+                .iter()
+                .filter(|e| e.rule == rule_id)
+                .cloned()
+                .collect();
+            let (tentative_css, _) = apply_span_edits(source, rule_edits.clone());
+            if tentative_css == source || !css_has_balanced_braces(&tentative_css) {
+                continue;
+            }
+            let mut cleared_any = false;
+            let before_txt = before_text_counts.get(&rule_id).copied().unwrap_or(0);
+            if before_txt > 0 {
+                let after_txt = detect_reported_rule_counts(
+                    &tentative_css,
+                    path_str,
+                    "css",
+                    detect_ctx,
+                )
+                .get(&rule_id)
+                .copied()
+                .unwrap_or(0);
+                if after_txt < before_txt {
+                    cleared_any = true;
+                }
+            }
+            if !cleared_any {
+                for ((doc_entry, b_diff), base_counts) in paired
+                    .docs
+                    .iter()
+                    .zip(before_diff_counts.iter())
+                    .zip(baseline_doc_counts.iter())
+                {
+                    let before_d = b_diff.get(&rule_id).copied().unwrap_or(0);
+                    if before_d == 0 {
+                        continue;
+                    }
+                    let patched_after =
+                        PairedStandaloneCss::splice_target_css(doc_entry, &tentative_css);
+                    let after_with = detect_reported_rule_counts(
+                        &patched_after,
+                        &doc_entry.importer_path,
+                        "html",
+                        detect_ctx,
+                    )
+                    .get(&rule_id)
+                    .copied()
+                    .unwrap_or(0);
+                    let base = base_counts.get(&rule_id).copied().unwrap_or(0);
+                    let after_d = after_with.saturating_sub(base);
+                    if after_d < before_d {
+                        cleared_any = true;
+                        break;
+                    }
+                }
+            }
+            if cleared_any {
+                kept_rules.insert(rule_id);
+            } else if let Some(first) = rule_edits.first() {
+                skipped.push(SkipRecord {
+                    rule: rule_id,
+                    line: first.line,
+                    snippet: first.detail.clone(),
+                    reason: "rewrite did not clear any detector finding for this rule".to_string(),
+                });
+            }
+        }
+
+        verified_edits = raw_edits
+            .into_iter()
+            .filter(|e| kept_rules.contains(&e.rule))
+            .collect();
+    }
+
+    let (rewritten, applied) = apply_span_edits(source, verified_edits);
+    let changed = rewritten != source;
+    let diff = if changed {
+        unified_diff(path_str, source, &rewritten)
+    } else {
+        String::new()
+    };
+    (
+        rewritten,
+        FileOutcome {
+            path: path_str.to_string(),
+            changed,
+            edits: applied,
+            skipped,
+            diff,
+        },
+    )
 }
 
 fn process_linked_css(
@@ -5130,5 +5407,380 @@ body { background: #070b14; }
             !r_dyn.changed,
             "orb with runtime-only ancestor state class (.is-dragging) must refuse whole-element removal"
         );
+    }
+
+    #[test]
+    fn ren_2876_phase1_standalone_css_closed_world_and_safety_guards() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-ren2876-unit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. CSS Module closed-world: dark-glow, gradient-text, codex-grid-background,
+        // and extreme-negative-tracking all fix cleanly; JSX component file stays untouched!
+        let mod_dir = base.join("css-module-ok");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        let mod_css = mod_dir.join("Hero.module.css");
+        let mod_tsx = mod_dir.join("Hero.tsx");
+        std::fs::write(
+            &mod_css,
+            r#".wrap { background: #0b1120; color: #f8fafc; }
+.gridBg { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 32px 32px; }
+.title { font-size: 48px; letter-spacing: -0.09em; background-image: linear-gradient(90deg, #94a3b8, #f8fafc); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.card { background: #131c31; border: 1px solid #334155; box-shadow: 0 0 28px rgba(99, 102, 241, 0.6); }
+"#,
+        )
+        .unwrap();
+        let tsx_src = r#"import styles from './Hero.module.css';
+export function Hero() {
+  return (
+    <section className={styles.wrap}>
+      <div className={styles.gridBg} />
+      <h1 className={styles.title}>Ship cleaner interfaces faster</h1>
+      <article className={styles.card}><p>Metrics</p></article>
+    </section>
+  );
+}
+"#;
+        std::fs::write(&mod_tsx, tsx_src).unwrap();
+
+        let run1 = execute(&DistillOptions {
+            paths: vec![mod_dir.clone()],
+            write: true,
+            ..Default::default()
+        })
+        .expect("execute on css-module-ok");
+        assert_eq!(run1.summary.files_changed, 1, "files={:?}", run1.files);
+        let after_css = std::fs::read_to_string(&mod_css).unwrap();
+        assert!(!after_css.contains("box-shadow:"), "dark-glow must be removed: {after_css}");
+        assert!(!after_css.contains("background-clip: text;"), "gradient-text must be removed: {after_css}");
+        assert!(after_css.contains("color: #f8fafc;"), "contrast-checked fallback color must be set: {after_css}");
+        assert!(after_css.contains("letter-spacing: -0.04em;"), "extreme tracking must be clamped: {after_css}");
+        assert!(!after_css.contains("linear-gradient("), "codex-grid-background must be removed: {after_css}");
+        // CSS-only v1: JSX file must NOT be mutated across files.
+        assert_eq!(std::fs::read_to_string(&mod_tsx).unwrap(), tsx_src);
+
+        // 2. CSS Module dynamic styles[kind] bailout + PascalCase <ThemeCard> unknown-bg guard.
+        let dyn_dir = base.join("css-module-dyn");
+        std::fs::create_dir_all(&dyn_dir).unwrap();
+        let dyn_css = dyn_dir.join("Btn.module.css");
+        let dyn_tsx = dyn_dir.join("Btn.tsx");
+        std::fs::write(
+            &dyn_css,
+            ".glow { background: #111827; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.6); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &dyn_tsx,
+            "import styles from './Btn.module.css';\nexport function Btn({ kind }: { kind: string }) { return <button className={styles[kind]}>Go</button>; }\n",
+        )
+        .unwrap();
+        let run2 = execute(&DistillOptions {
+            paths: vec![dyn_dir.clone()],
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(run2.summary.files_changed, 0, "dynamic CSS Module must skip safely");
+
+        let comp_dir = base.join("css-module-unknown-comp");
+        std::fs::create_dir_all(&comp_dir).unwrap();
+        std::fs::write(
+            comp_dir.join("Grad.module.css"),
+            ".grad { background-image: linear-gradient(90deg, #94a3b8, #f8fafc); -webkit-background-clip: text; background-clip: text; color: transparent; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            comp_dir.join("Grad.tsx"),
+            "import styles from './Grad.module.css';\nexport function Grad() { return <ThemeCard><h1 className={styles.grad}>Hi</h1></ThemeCard>; }\n",
+        )
+        .unwrap();
+        let run3 = execute(&DistillOptions {
+            paths: vec![comp_dir.clone()],
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(run3.summary.files_changed, 0, "gradient-text inside unknown PascalCase component must skip");
+
+        // 3. Global `.css` imported by `.astro`: closed-world `.hero-only` fixes, while
+        // open-world `.shared-card` (referenced in `other.hbs`) skips cleanly!
+        let astro_dir = base.join("astro-global");
+        std::fs::create_dir_all(&astro_dir).unwrap();
+        let astro_css = astro_dir.join("home.css");
+        std::fs::write(
+            &astro_css,
+            r#"body { background: #0b1120; color: #f8fafc; }
+.hero-only { background: #131c31; border: 1px solid #334155; box-shadow: 0 0 28px rgba(99, 102, 241, 0.6); }
+.shared-card { background: #131c31; border: 1px solid #334155; box-shadow: 0 0 28px rgba(99, 102, 241, 0.6); }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            astro_dir.join("index.astro"),
+            "---\nimport './home.css';\n---\n<main><section class=\"hero-only\">A</section><section class=\"shared-card\">B</section></main>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            astro_dir.join("other.hbs"),
+            "<div class=\"shared-card\">Used in Handlebars too</div>\n",
+        )
+        .unwrap();
+        let run4 = execute(&DistillOptions {
+            paths: vec![astro_dir.clone()],
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(run4.summary.files_changed, 1);
+        let after_astro_css = std::fs::read_to_string(&astro_css).unwrap();
+        // `.hero-only` had its glow stripped; `.shared-card` kept its glow!
+        let hero_line = after_astro_css.lines().find(|l| l.contains(".hero-only")).unwrap();
+        let shared_line = after_astro_css.lines().find(|l| l.contains(".shared-card")).unwrap();
+        assert!(!hero_line.contains("box-shadow:"), "closed-world .hero-only should fix: {hero_line}");
+        assert!(shared_line.contains("box-shadow:"), "open-world .shared-card must stay untouched: {shared_line}");
+
+        // 4. Multi-theme project (`.dark` in `tokens.css`) skips `gradient-text` on themed root surface,
+        // AND cross-file `:hover` glow in another stylesheet reverts base `dark-glow`.
+        let theme_dir = base.join("multi-theme-cross-file");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(
+            theme_dir.join("tokens.css"),
+            ":root { --bg: #0f172a; }\n.dark { --bg: #020617; }\nbody { background: var(--bg); color: #f8fafc; }\n.btn:hover { box-shadow: var(--hover-glow); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            theme_dir.join("page.css"),
+            ".themed-grad { background-image: linear-gradient(90deg, #94a3b8, #f8fafc); -webkit-background-clip: text; background-clip: text; color: transparent; }\n.btn { background: #1e293b; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.6); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            theme_dir.join("index.astro"),
+            "---\nimport './tokens.css';\nimport './page.css';\n---\n<main><h1 class=\"themed-grad\">Hello</h1><button class=\"btn\">Go</button></main>\n",
+        )
+        .unwrap();
+        let run5 = execute(&DistillOptions {
+            paths: vec![theme_dir.clone()],
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            run5.summary.files_changed, 0,
+            "multi-theme gradient-text and cross-file :hover dark-glow must both skip safely"
+        );
+
+        // 5. Synthesized standalone component with NO explicit ancestor background must NOT
+        // assume browser-default white (#ffffff) for `gradient-text` (real-repo catch: code_challenge_and_quiz).
+        let no_bg_dir = base.join("css-module-no-explicit-bg");
+        std::fs::create_dir_all(&no_bg_dir).unwrap();
+        std::fs::write(
+            no_bg_dir.join("Page.module.css"),
+            ".title { background: linear-gradient(90deg, #ffd700, #532eb2); background-clip: text; -webkit-text-fill-color: transparent; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            no_bg_dir.join("Page.tsx"),
+            "import styles from './Page.module.css';\nexport function Page() { return <main><h1 className={styles.title}>Quiz</h1></main>; }\n",
+        )
+        .unwrap();
+        let run6 = execute(&DistillOptions {
+            paths: vec![no_bg_dir.clone()],
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            run6.summary.files_changed, 0,
+            "standalone component without explicit ancestor bg must skip gradient-text"
+        );
+
+        // 6. Earlier fallback `background: #4285f4;` clipped to text must be deleted with the gradient
+        // (never unmasked into a solid box behind the heading; real-repo catch: fitbit-sleep-vis).
+        let fb_html = r#"<!doctype html><html><head><style>
+body { background: #ffffff; color: #111111; }
+.title { font-weight: bold; background: #4285f4; background: linear-gradient(to right, #d1f01f, #11fdf1); background-clip: text; color: transparent; }
+</style></head><body><h1 class="title">Sleep</h1></body></html>"#;
+        let grad_only: HashSet<String> = ["gradient-text".to_string()].into_iter().collect();
+        let (fb_out, fb_res) = process_source(fb_html, "fallback-bg.html", "html", Some(&grad_only));
+        assert!(fb_res.changed, "expected gradient-text rewrite");
+        assert!(!fb_out.contains("background: #4285f4;"), "fallback background must not be unmasked: {fb_out}");
+
+        // 7. 3D perspective synthwave floor grid (`transform: perspective(...) rotateX(...)`) skips
+        // `codex-grid-background` (real-repo catch: neonav-client-web).
+        let persp_html = r#"<!doctype html><html><head><style>
+body { background: #090910; }
+.floor::after { content: ""; position: absolute; inset: 0; transform: perspective(200px) rotateX(40deg); background-size: 40px 40px; background-image: linear-gradient(to right, #7a04eb 2px, transparent 2px), linear-gradient(to bottom, #7a04eb 2px, transparent 2px); }
+</style></head><body><div class="floor"></div></body></html>"#;
+        let grid_only: HashSet<String> = ["codex-grid-background".to_string()].into_iter().collect();
+        let (p_out, p_res) = process_source(persp_html, "persp.html", "html", Some(&grid_only));
+        assert!(!p_res.changed, "3D perspective floor grid must be preserved: {p_out}");
+
+        // 8. Multi-layer `text-shadow` strips companion zero-offset inner chromatic halo (0 0 6px)
+        // and leading orphaned inline comment while preserving the dark drop shadow (real-repo catch: bengoEOZZ/portfolio).
+        let ts_html = r#"<!doctype html><html><head><style>
+body { background: #0b1120; color: #d4af37; }
+.label {
+  text-shadow:
+    0 0 0.75rem rgba(212, 175, 55, 0.8), /* 12px */
+    0 0 0.375rem rgba(244, 228, 188, 0.6), /* 6px */
+    0 0.125rem 0.25rem rgba(0, 0, 0, 0.8);
+}
+</style></head><body><span class="label">Vault</span></body></html>"#;
+        let glow_only: HashSet<String> = ["dark-glow".to_string()].into_iter().collect();
+        let (ts_out, ts_res) = process_source(ts_html, "ts.html", "html", Some(&glow_only));
+        assert!(ts_res.changed, "expected text-shadow glow stripped");
+        assert!(!ts_out.contains("0.375rem rgba(244"), "companion inner chromatic text-shadow halo must be stripped: {ts_out}");
+        assert!(!ts_out.contains("/* 12px */"), "orphaned leading comment must not leak onto kept layer: {ts_out}");
+        assert!(ts_out.contains("0 0.125rem 0.25rem rgba(0, 0, 0, 0.8)"), "neutral dark drop shadow must stay: {ts_out}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ren_2876_phase1_round2_module_keyframes_cotoggled_and_docusaurus_guards() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-ren2876-r2-guards-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. CSS Module orphan `@keyframes` cleanup: `Hero.module.css` repaints `.gradient`
+        // AND deletes its now-orphaned `@keyframes gradientShift` even when a sibling CSS Module
+        // `Highlights.module.css` defines its own private `@keyframes gradientShift`.
+        let kf_dir = base.join("kf-mod");
+        std::fs::create_dir_all(&kf_dir).unwrap();
+        std::fs::write(
+            kf_dir.join("Hero.module.css"),
+            r#".hero { background: #ffffff; color: #111827; }
+.title { font-size: 3.5rem; font-weight: 700; color: #111827; }
+.gradient {
+  background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 50%, #06b6d4 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-size: 200% 200%;
+  animation: gradientShift 3s ease-in-out infinite;
+}
+
+@keyframes gradientShift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kf_dir.join("Hero.tsx"),
+            r#"import styles from './Hero.module.css';
+export function Hero() {
+  return <section className={styles.hero}><h1 className={styles.title}>Automate <span className={styles.gradient}>everything</span></h1></section>;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kf_dir.join("Highlights.module.css"),
+            r#".hl { animation: gradientShift 5s linear infinite; }
+@keyframes gradientShift { 0% { opacity: 0.8; } 100% { opacity: 1; } }
+"#,
+        )
+        .unwrap();
+        let kf_res = execute(&DistillOptions {
+            paths: vec![kf_dir.clone()],
+            write: true,
+            rules: Some(["gradient-text".to_string()].into_iter().collect()),
+            ..Default::default()
+        })
+        .unwrap();
+        let hero_css = std::fs::read_to_string(kf_dir.join("Hero.module.css")).unwrap();
+        assert!(kf_res.summary.files_changed >= 1, "Hero.module.css should repaint: {:?}", kf_res);
+        assert!(hero_css.contains("color: #8b5cf6"), ".gradient should repaint to solid accent #8b5cf6: {hero_css}");
+        assert!(!hero_css.contains("@keyframes gradientShift"), "module-local orphaned @keyframes gradientShift must be deleted: {hero_css}");
+
+        // 2. JSX conditional state-flag & co-toggled sibling (`isGhostActive` toggles both
+        // `ghostGlow` with `@keyframes` glow and `panelInputGhost` static glow -> skip both).
+        let ghost_dir = base.join("ghost-mod");
+        std::fs::create_dir_all(&ghost_dir).unwrap();
+        let ghost_css_orig = r#".wrapper { background: #0d1117; color: #f8fafc; }
+.panelCard { border: 1px solid #30363d; }
+.ghostGlow { animation: pulse-border-glow 2s ease-in-out infinite; }
+.panelInput { background: #161b22; border: 1px solid #30363d; }
+.panelInputGhost { border-color: #a855f7; box-shadow: 0 0 18px rgba(168, 85, 247, 0.55); }
+@keyframes pulse-border-glow {
+  0%, 100% { box-shadow: 0 0 16px rgba(168, 85, 247, 0.5); }
+  50% { box-shadow: 0 0 28px rgba(168, 85, 247, 0.85); }
+}
+"#;
+        std::fs::write(ghost_dir.join("DemoWizard.module.css"), ghost_css_orig).unwrap();
+        std::fs::write(
+            ghost_dir.join("DemoWizard.tsx"),
+            r#"import styles from './DemoWizard.module.css';
+export function DemoWizard({ isGhostActive }: { isGhostActive: boolean }) {
+  return (
+    <div className={styles.wrapper}>
+      <div className={`${styles.panelCard} ${isGhostActive ? styles.ghostGlow : ''}`}>
+        <input className={`${styles.panelInput} ${isGhostActive ? styles.panelInputGhost : ''}`} />
+      </div>
+    </div>
+  );
+}
+"#,
+        )
+        .unwrap();
+        let ghost_res = execute(&DistillOptions {
+            paths: vec![ghost_dir.clone()],
+            write: true,
+            rules: Some(["dark-glow".to_string()].into_iter().collect()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            ghost_res.summary.files_changed, 0,
+            "conditionally toggled state-flag / co-toggled sibling must not be edited: {:?}",
+            ghost_res
+        );
+
+        // 3. Docusaurus `--ifm-` multi-theme background (`background: var(--ifm-color-background-base, #ffffff)`):
+        // must skip rather than hardcode a single-theme hex onto a theme-switching surface.
+        let doc_dir = base.join("docusaurus-mod");
+        std::fs::create_dir_all(&doc_dir).unwrap();
+        std::fs::write(
+            doc_dir.join("Hero.module.css"),
+            r#".hero { background: var(--ifm-color-background-base, #ffffff); }
+.title { font-size: 3.5rem; font-weight: 700; color: var(--ifm-color-text-base); }
+.gradient {
+  background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 50%, #06b6d4 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            doc_dir.join("Hero.tsx"),
+            r#"import styles from './Hero.module.css';
+export function Hero() {
+  return <section className={styles.hero}><h1 className={styles.title}>Docs <span className={styles.gradient}>Portal</span></h1></section>;
+}
+"#,
+        )
+        .unwrap();
+        let doc_res = execute(&DistillOptions {
+            paths: vec![doc_dir.clone()],
+            write: true,
+            rules: Some(["gradient-text".to_string()].into_iter().collect()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            doc_res.summary.files_changed, 0,
+            "Docusaurus --ifm- theme-dependent background must skip gradient-text: {:?}",
+            doc_res
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

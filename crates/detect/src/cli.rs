@@ -1510,6 +1510,32 @@ fn scan_targets(
                     }
                 }
             }
+            // Directory-mode standalone CSS parity (REN-2876 Phase 1): pair imported `.css`
+            // files with their importing component/page markup so DOM-backed CSS rules
+            // (`dark-glow`, `radial-halo`, `radial-spotlight-glow`, `extreme-negative-tracking`,
+            // `codex-grid-background`, `gradient-text`) are surfaced on the `.css` file.
+            // Strictly directory-only (zero overhead when no `.css` is imported by components,
+            // and never invoked by `crates/hook`).
+            let paired_css_targets: Vec<String> = files
+                .iter()
+                .filter(|f| {
+                    f.to_ascii_lowercase().ends_with(".css")
+                        && !unreadable_files.contains(f)
+                        && imported_by_map.iter().any(|(k, imps)| {
+                            k == *f
+                                && imps.iter().any(|imp| {
+                                    crate::css_graph::is_importer_markup_file(imp)
+                                        || imp.to_ascii_lowercase().ends_with(".css")
+                                })
+                        })
+                })
+                .cloned()
+                .collect();
+            let paired_css_map = if paired_css_targets.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                crate::css_graph::build_paired_standalone_css(&paired_css_targets, &graph)
+            };
             for file in &files {
                 if unreadable_files.contains(file) {
                     continue;
@@ -1539,6 +1565,31 @@ fn scan_targets(
                         continue;
                     }
                 };
+                if file.to_ascii_lowercase().ends_with(".css") && !paired_css_map.is_empty() {
+                    let canon = std::fs::canonicalize(file)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| jsp::resolve(file, &[]));
+                    if let Some(paired) = paired_css_map.get(&canon) {
+                        if let Ok(css_src) = std::fs::read_to_string(file) {
+                            let extra = scan_paired_standalone_css_findings(
+                                ctx.engines.html,
+                                file,
+                                &css_src,
+                                paired,
+                                &opts,
+                            );
+                            for ef in extra {
+                                let already = file_findings.iter().any(|f| {
+                                    f.antipattern == ef.antipattern
+                                        && (f.line - ef.line).abs() <= 2.0
+                                });
+                                if !already {
+                                    file_findings.push(ef);
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some((_, importers)) = imported_by_map.iter().find(|(k, _)| k == file) {
                     if !importers.is_empty() {
                         let names: Vec<Value> = importers
@@ -1572,6 +1623,93 @@ fn scan_targets(
         }
     }
     Ok(())
+}
+
+/// Differential DOM-backed detection for a standalone `.css` file paired with its
+/// importing component/page markup (REN-2876 Phase 1). Only findings strictly
+/// attributable to `css_file` (absent when `css_file`'s rules are blanked out) are
+/// returned, mapped to `css_file` and filtered through `css_file`'s inline ignores.
+pub fn scan_paired_standalone_css_findings(
+    html_engine: &dyn crate::engines::HtmlEngine,
+    css_file: &str,
+    css_src: &str,
+    paired: &crate::css_graph::PairedStandaloneCss,
+    options: &ScanOptions,
+) -> Vec<Finding> {
+    use crate::css_graph::{find_rule_line_in_css, PairedStandaloneCss, PAIRED_CSS_RULE_IDS};
+    use std::collections::HashMap;
+
+    let mut collected: Vec<Finding> = Vec::new();
+    let virtual_opts = ScanOptions {
+        inline_ignores: false,
+        design_system: options.design_system.clone(),
+        profile: options.profile.clone(),
+        ignored_linked_stylesheet: options.ignored_linked_stylesheet.clone(),
+        rule_pack: options.rule_pack,
+        image_samples: options.image_samples,
+        ..Default::default()
+    };
+
+    for doc in &paired.docs {
+        let Ok(raw_with) = html_engine.detect_html_source(
+            &doc.synthesized_html,
+            &doc.importer_path,
+            &virtual_opts,
+            &mut std::io::sink(),
+        ) else {
+            continue;
+        };
+        let with_target: Vec<Finding> = raw_with
+            .into_iter()
+            .filter(|f| PAIRED_CSS_RULE_IDS.contains(&f.antipattern.as_str()))
+            .collect();
+        if with_target.is_empty() {
+            continue;
+        }
+
+        // Differential baseline: blank out the target `.css` content inside the synthesized doc
+        // so findings originating from sibling sheets or inline classes are never misattributed.
+        let blanked_html = PairedStandaloneCss::splice_target_css(doc, "");
+        let mut baseline_counts: HashMap<String, usize> = HashMap::new();
+        if let Ok(raw_without) = html_engine.detect_html_source(
+            &blanked_html,
+            &doc.importer_path,
+            &virtual_opts,
+            &mut std::io::sink(),
+        ) {
+            for f in raw_without {
+                if PAIRED_CSS_RULE_IDS.contains(&f.antipattern.as_str()) {
+                    *baseline_counts.entry(f.antipattern).or_insert(0) += 1;
+                }
+            }
+        }
+
+        let mut skipped_baseline: HashMap<String, usize> = HashMap::new();
+        for mut f in with_target {
+            let base_n = baseline_counts.get(&f.antipattern).copied().unwrap_or(0);
+            let seen_n = skipped_baseline.entry(f.antipattern.clone()).or_insert(0);
+            if *seen_n < base_n {
+                *seen_n += 1;
+                continue;
+            }
+            f.file = css_file.to_string();
+            f.line = find_rule_line_in_css(css_src, &f.antipattern);
+            let dup = collected.iter().any(|c| {
+                c.antipattern == f.antipattern
+                    && c.snippet == f.snippet
+                    && (c.line - f.line).abs() <= 2.0
+            });
+            if !dup {
+                collected.push(f);
+            }
+        }
+    }
+
+    if options.inline_ignores && !collected.is_empty() {
+        impeccable_core::inline_ignores::apply_inline_ignores(collected, Some(css_src))
+    } else {
+        collected
+    }
 }
 
 /// JS `confirm(question)`: readline on a TTY stdin, prompt to stderr.

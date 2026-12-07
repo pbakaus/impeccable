@@ -14,6 +14,7 @@ pub mod cdp_endpoint;
 pub mod changed;
 pub mod cli;
 pub mod config;
+pub mod css_graph;
 pub mod design_system;
 pub mod detect_text;
 pub mod engines;

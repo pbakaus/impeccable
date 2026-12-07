@@ -53,6 +53,19 @@ static REPEATING_GRADIENT_RE: Lazy<Regex> = Lazy::new(|| {
         .expect("REPEATING_GRADIENT_RE")
 });
 
+/// Closed-world & cross-file safety metadata for standalone `.css` files paired
+/// via the static project import graph (REN-2876 Phase 1). `None` for HTML-linked CSS.
+pub struct StandaloneCssGuard<'a> {
+    pub is_css_module: bool,
+    pub module_closed_world: bool,
+    pub module_bailout_reason: Option<&'a str>,
+    pub closed_world_tokens: &'a HashSet<String>,
+    pub open_world_tokens: &'a HashSet<String>,
+    pub project_has_multi_theme: bool,
+    pub conditional_only_classes: &'a HashSet<String>,
+    pub cotoggled_class_groups: &'a [Vec<String>],
+}
+
 /// Configuration passed into the CSS rewriter.
 pub struct CssRewriteCtx<'a> {
     pub file_source: &'a str,
@@ -75,6 +88,8 @@ pub struct CssRewriteCtx<'a> {
     /// Parsed `impeccable-disable*` comment waivers aligned 1-to-1 with `docs`,
     /// so HTML comment ignores above an element also waive CSS rules matching it.
     pub doc_ignores: &'a [Option<InlineIgnores>],
+    /// Present when rewriting a standalone `.css` file paired with importing components.
+    pub standalone_guard: Option<&'a StandaloneCssGuard<'a>>,
 }
 
 impl<'a> CssRewriteCtx<'a> {
@@ -160,12 +175,68 @@ pub fn rewrite_css_file_with_context(
         stylesheet_rules: &parsed,
         extra_sources,
         doc_ignores,
+        standalone_guard: None,
     };
     let mut edits = Vec::new();
     let mut skipped = Vec::new();
     rewrite_css_rules(&parsed, &ctx, &mut edits, &mut skipped);
     cleanup_empty_at_rules(source, &[(0, source.len())], &mut edits);
     cleanup_orphan_keyframes(source, &[(0, source.len())], extra_sources, &mut edits);
+    (edits, skipped)
+}
+
+/// Rewrite a standalone `.css` file verified against synthesized component/page DOMs
+/// and project-wide closed-world / cross-sheet guards (REN-2876 Phase 1).
+pub fn rewrite_css_file_with_standalone_guard(
+    source: &str,
+    docs: &[&StaticDocument],
+    extra_sources: &[String],
+    project_other_css: &[String],
+    doc_ignores: &[Option<InlineIgnores>],
+    guard: &StandaloneCssGuard<'_>,
+    rules_filter: Option<&HashSet<String>>,
+) -> (Vec<SpanEdit>, Vec<SkipRecord>) {
+    let parsed = parse_css_rules_spanned(source, 0);
+    // Combine target rules + all other project stylesheet rules so cross-file
+    // `var(--...)` resolution, gradient override checks, and state-series guards
+    // see the entire project's stylesheets.
+    let mut all_project_rules: Vec<CssRuleSpan> = parsed.clone();
+    for other_css in project_other_css {
+        all_project_rules.extend(parse_css_rules_spanned(other_css, 0));
+    }
+    let dark_page = if docs.is_empty() {
+        infer_dark_page_from_css(&all_project_rules)
+    } else {
+        docs.iter().any(|d| infer_dark_page_from_doc(d))
+            || infer_dark_page_from_css(&all_project_rules)
+    };
+    let mut all_extra: Vec<String> = extra_sources.to_vec();
+    all_extra.extend(project_other_css.iter().cloned());
+
+    let ctx = CssRewriteCtx {
+        file_source: source,
+        rules_filter,
+        docs,
+        dark_page,
+        full_css: source,
+        is_inline: false,
+        stylesheet_rules: &all_project_rules,
+        extra_sources: &all_extra,
+        doc_ignores,
+        standalone_guard: Some(guard),
+    };
+    let mut edits = Vec::new();
+    let mut skipped = Vec::new();
+    rewrite_css_rules(&parsed, &ctx, &mut edits, &mut skipped);
+    cleanup_empty_at_rules(source, &[(0, source.len())], &mut edits);
+    // CSS Modules scope `@keyframes` locally to the module file; another `.module.css`
+    // defining its own same-named `@keyframes` cannot reference this module's keyframe.
+    let kf_extra: &[String] = if guard.is_css_module {
+        extra_sources
+    } else {
+        &all_extra
+    };
+    cleanup_orphan_keyframes(source, &[(0, source.len())], kf_extra, &mut edits);
     (edits, skipped)
 }
 
@@ -201,6 +272,7 @@ pub fn rewrite_inline_css_rule(
         stylesheet_rules: ctx.stylesheet_rules,
         extra_sources: ctx.extra_sources,
         doc_ignores: ctx.doc_ignores,
+        standalone_guard: ctx.standalone_guard,
     };
     let matched_els = [*el];
     let empty_set: HashSet<String> = HashSet::new();
@@ -376,14 +448,54 @@ pub fn rewrite_css_rules(
     for rule in rules {
         let matched_els = match_rule_elements(ctx.docs, &rule.selector);
 
-        // Safety gate (c): never guess on CSS with no page DOM behind it, or on
-        // CSS selectors that match zero elements in the page DOM. Record clean
-        // skip entries for any candidate rewrite that would otherwise fire.
-        if !ctx.has_dom() || matched_els.is_empty() {
-            let reason = if !ctx.has_dom() {
-                "no page DOM to verify CSS rewrite safely"
+        // Safety gate (c): never guess on CSS with no page DOM behind it, on CSS
+        // selectors that match zero elements in the page DOM, or on standalone CSS
+        // selectors that fail closed-world proof (REN-2876 Phase 1).
+        let standalone_skip_reason: Option<String> = ctx.standalone_guard.and_then(|g| {
+            if g.is_css_module {
+                if !g.module_closed_world {
+                    return Some(
+                        g.module_bailout_reason
+                            .unwrap_or("CSS Module cannot prove closed-world elements")
+                            .to_string(),
+                    );
+                }
+                if rule.selector.to_ascii_lowercase().contains(":global") {
+                    return Some(
+                        "CSS Module selector uses :global(...); cannot prove closed-world elements"
+                            .to_string(),
+                    );
+                }
+                None
             } else {
-                "selector matches no element in page DOM"
+                let anchors =
+                    impeccable_detect::css_graph::extract_single_selector_anchors(&rule.selector);
+                if anchors.is_empty() {
+                    return Some(
+                        "global CSS tag-only selector has no class/ID anchor; cannot prove closed-world elements"
+                            .to_string(),
+                    );
+                }
+                if anchors
+                    .iter()
+                    .any(|a| g.open_world_tokens.contains(a) || !g.closed_world_tokens.contains(a))
+                {
+                    return Some(
+                        "global CSS selector has unobserved or dynamic references outside parsed importers"
+                            .to_string(),
+                    );
+                }
+                None
+            }
+        });
+
+        if !ctx.has_dom() || matched_els.is_empty() || standalone_skip_reason.is_some() {
+            let reason = if !ctx.has_dom() {
+                "no page DOM to verify CSS rewrite safely".to_string()
+            } else if let Some(r) = standalone_skip_reason {
+                r
+            } else {
+                "selector matches no element in page DOM".to_string()
             };
             let mut probe_edits = Vec::new();
             let mut probe_skips = Vec::new();
@@ -404,7 +516,7 @@ pub fn rewrite_css_rules(
                         rule: pe.rule,
                         line: pe.line,
                         snippet: rule.selector.clone(),
-                        reason: reason.to_string(),
+                        reason: reason.clone(),
                     });
                 }
             }
@@ -839,9 +951,26 @@ fn revert_partial_dark_glow_state_series(
             break;
         }
         // Collect `(family_key, prop_lower)` pairs touched by remaining `dark-glow` edits.
+        let rule_family_keys = |selector: &str| -> Vec<String> {
+            let mut keys = extract_state_family_keys(selector);
+            if let Some(g) = ctx.standalone_guard {
+                if !g.cotoggled_class_groups.is_empty() {
+                    let anchors = impeccable_detect::css_graph::extract_single_selector_anchors(selector);
+                    for (g_idx, group) in g.cotoggled_class_groups.iter().enumerate() {
+                        if anchors.iter().any(|a| group.iter().any(|m| m == a)) {
+                            let k = format!("cotoggle:{g_idx}");
+                            if !keys.contains(&k) {
+                                keys.push(k);
+                            }
+                        }
+                    }
+                }
+            }
+            keys
+        };
         let mut touched_families: HashSet<(String, &'static str)> = HashSet::new();
         for rule in rules {
-            let keys = extract_state_family_keys(&rule.selector);
+            let keys = rule_family_keys(&rule.selector);
             if keys.is_empty() {
                 continue;
             }
@@ -863,12 +992,12 @@ fn revert_partial_dark_glow_state_series(
 
         let mut rules_to_revert: Vec<(usize, usize, String, &'static str)> = Vec::new();
         for (key, prop) in touched_families {
-            let is_full_key = key.starts_with("full:");
+            let is_full_key = key.starts_with("full:") || key.starts_with("cotoggle:");
             let mut animated_state_glow = false;
             let family: Vec<&CssRuleSpan> = rules
                 .iter()
                 .filter(|r| {
-                    let keys = extract_state_family_keys(&r.selector);
+                    let keys = rule_family_keys(&r.selector);
                     if !keys.iter().any(|k| k == &key) {
                         return false;
                     }
@@ -902,6 +1031,45 @@ fn revert_partial_dark_glow_state_series(
                     false
                 })
                 .collect();
+            // Cross-file sibling state check for standalone CSS (REN-2876): if another
+            // stylesheet in `ctx.stylesheet_rules` defines a sibling state/variant rule
+            // sharing `stem` that keeps a glow, `var(...)` shadow, or `@keyframes` glow,
+            // revert this family too.
+            let external_sibling_keeps_glow = ctx.standalone_guard.is_some()
+                && ctx.stylesheet_rules.iter().any(|other| {
+                    if rule_matches_in_slice(other, rules) {
+                        return false;
+                    }
+                    if !rule_family_keys(&other.selector)
+                        .iter()
+                        .any(|s| s == &key)
+                    {
+                        return false;
+                    }
+                    let is_state_pseudo =
+                        strip_all_state_pseudos(other.selector.trim()) != other.selector.trim();
+                    let direct_keep = other.decls.iter().any(|d| {
+                        if d.prop_lower != prop
+                            || d.value_raw.eq_ignore_ascii_case("none")
+                            || is_all_zero_box_shadow(&d.value_raw)
+                        {
+                            return false;
+                        }
+                        if is_state_pseudo || is_full_key {
+                            decl_has_unresolved_or_chromatic_glow(prop, &d.value_raw, ctx.dark_page)
+                        } else {
+                            true
+                        }
+                    });
+                    if direct_keep {
+                        return true;
+                    }
+                    if rule_animates_glow_in_keyframes(other, prop, ctx) {
+                        animated_state_glow = true;
+                        return true;
+                    }
+                    false
+                });
             // Also revert if an edited rule itself runs a `@keyframes` animation painting a glow
             // (removing the static shadow while keeping an animated glow leaves the glow active).
             let self_animates_glow = family.iter().any(|r| {
@@ -910,13 +1078,14 @@ fn revert_partial_dark_glow_state_series(
             if self_animates_glow {
                 animated_state_glow = true;
             }
-            // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`), unless the edited rule itself runs a glow `@keyframes`.
+            // Only a multi-variant series (at least 2 distinct selectors sharing `stem`, e.g. `.uniq-pct` + `.uniq-pct.mid` or `.hp-btn-primary` + `.hp-btn-primary:hover`), unless the edited rule itself runs a glow `@keyframes` or an external sibling keeps one.
             let distinct_sels: HashSet<&str> = family.iter().map(|r| r.selector.trim()).collect();
-            if distinct_sels.len() < 2 && !self_animates_glow {
+            if distinct_sels.len() < 2 && !self_animates_glow && !external_sibling_keeps_glow {
                 continue;
             }
-            let all_edited =
-                !self_animates_glow && family.iter().all(|r| rule_prop_edited(r, prop, edits));
+            let all_edited = !self_animates_glow
+                && !external_sibling_keeps_glow
+                && family.iter().all(|r| rule_prop_edited(r, prop, edits));
             if !all_edited {
                 let reason = if animated_state_glow {
                     "partial state/variant glow series (paired @keyframes animation paints glow; remove all or none)"
@@ -4104,6 +4273,12 @@ fn is_non_color_tw_bg_utility(spec: &str) -> bool {
 }
 
 fn element_own_bg_probe(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> AncBg {
+    // Synthesized PascalCase component wrapper (e.g. `<ThemeCard>`) whose real
+    // background lives inside another module: never read through it to `body`.
+    if el.get_attribute("data-impeccable-unknown-bg").is_some() {
+        return AncBg::Unresolved;
+    }
+
     let is_text_clipped = el
         .style()
         .get("backgroundClip")
@@ -4305,6 +4480,17 @@ fn element_authored_text_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) ->
     None
 }
 
+/// Like [`resolve_bg_for_text`], but NEVER falls back to the browser's implicit
+/// white canvas (`#ffffff`) when no ancestor explicitly declares a solid background.
+/// Required for synthesized standalone component DOMs (`REN-2876`), where the
+/// synthetic `<body>` wrapper has no knowledge of `layout.tsx` / `globals.css`.
+fn resolve_explicit_bg_for_text(
+    el: &StaticElement<'_>,
+    rules: &[CssRuleSpan],
+) -> Option<Rgba> {
+    resolve_bg_for_text_inner(el, rules, false)
+}
+
 /// Resolve a **proven** opaque background color behind `el` for text readability checks.
 /// Returns `None` whenever an ancestor paints a gradient/image/unresolvable custom color,
 /// an ancestor contains a full-bleed positioned backdrop sibling, the resolved background
@@ -4313,6 +4499,14 @@ fn element_authored_text_color(el: &StaticElement<'_>, rules: &[CssRuleSpan]) ->
 pub fn resolve_bg_for_text(
     el: &StaticElement<'_>,
     rules: &[CssRuleSpan],
+) -> Option<Rgba> {
+    resolve_bg_for_text_inner(el, rules, true)
+}
+
+fn resolve_bg_for_text_inner(
+    el: &StaticElement<'_>,
+    rules: &[CssRuleSpan],
+    allow_default_canvas: bool,
 ) -> Option<Rgba> {
     let mut resolved: Option<Rgba> = None;
     let mut child_id = el.id();
@@ -4338,7 +4532,7 @@ pub fn resolve_bg_for_text(
     }
     let bg = match resolved {
         Some(c) => c,
-        None => {
+        None if allow_default_canvas => {
             let parent = el.parent_element()?;
             let info = resolve_background_info(&parent, None);
             if info.unresolved {
@@ -4346,6 +4540,7 @@ pub fn resolve_bg_for_text(
             }
             info.color?
         }
+        None => return None,
     };
     // Sanity check: if an explicitly authored ancestor ink color (e.g. `h2.text-white`)
     // would be virtually invisible against `bg` (< 2.0:1), a non-ancestor backdrop layer
@@ -4613,6 +4808,76 @@ pub fn extreme_lightness_bg_note(chosen: &Rgba, bg: &Rgba) -> Option<String> {
     }
 }
 
+/// In a multi-theme project (`.dark`, `[data-theme=...]`, `prefers-color-scheme`),
+/// returns `true` if `el`'s effective background depends on a CSS custom property,
+/// a `dark:bg-*` class, or the root `body`/`html` surface (as opposed to a local
+/// hardcoded theme-invariant container surface like `background: #0f172a`).
+fn ancestor_bg_is_theme_dependent(el: &StaticElement<'_>, rules: &[CssRuleSpan]) -> bool {
+    let mut cur = el.parent_element();
+    while let Some(anc) = cur {
+        let tag = anc.tag_lower();
+        if matches!(tag.as_str(), "body" | "html") {
+            return true;
+        }
+        if let Some(cls) = anc.get_attribute("class") {
+            if cls.split_whitespace().any(|t| t.starts_with("dark:bg-")) {
+                return true;
+            }
+            // Check whether any stylesheet rule targeting one of `anc`'s classes declares
+            // a CSS-variable background (e.g. Docusaurus `background: var(--ifm-color-background-base, #ffffff)`),
+            // which may have resolved its fallback hex in `anc.style()` while still switching themes at runtime.
+            let cls_set: HashSet<&str> = cls.split_whitespace().collect();
+            for r in rules {
+                let sets_var_bg = r.decls.iter().any(|d| {
+                    matches!(d.prop_lower.as_str(), "background" | "background-color")
+                        && d.value_raw.to_ascii_lowercase().contains("var(")
+                });
+                if !sets_var_bg {
+                    continue;
+                }
+                let anchors = impeccable_detect::css_graph::extract_single_selector_anchors(&r.selector);
+                if !anchors.is_empty() && anchors.iter().any(|a| cls_set.contains(a.as_str())) {
+                    return true;
+                }
+            }
+        }
+        if let Some(raw) = anc.style().get("backgroundColor") {
+            let trimmed = raw.trim();
+            if trimmed.to_ascii_lowercase().contains("var(") {
+                return true;
+            }
+            if !trimmed.is_empty()
+                && !matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "transparent" | "none" | "initial" | "inherit" | "unset" | "rgba(0, 0, 0, 0)" | "rgba(0,0,0,0)"
+                )
+            {
+                if let Some(c) = parse_color_or_var_fallback(trimmed) {
+                    if c.alpha_or_one() >= 0.85 {
+                        return false;
+                    }
+                }
+            }
+        }
+        match element_own_bg_probe(&anc, rules) {
+            AncBg::Solid(_) => {
+                // Check if inline style used `var(`
+                if anc
+                    .get_attribute("style")
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("var("))
+                {
+                    return true;
+                }
+                return false;
+            }
+            AncBg::Unresolved => return true,
+            AncBg::None => {}
+        }
+        cur = anc.parent_element();
+    }
+    true
+}
+
 fn decide_css_gradient_fallback_color(
     rule: &CssRuleSpan,
     matched_els: &[StaticElement<'_>],
@@ -4623,9 +4888,25 @@ fn decide_css_gradient_fallback_color(
     }
 
     // Every matched element must have a proven resolvable background (R8 #37).
+    // In multi-theme standalone CSS projects (`.dark`, `[data-theme=...]`,
+    // `prefers-color-scheme: dark`), also reject any element whose surface relies
+    // on a theme-variable (`var(--...)`) or root `body`/`html` background so a
+    // single hardcoded fallback hex cannot break the opposite theme.
+    let multi_theme = ctx
+        .standalone_guard
+        .is_some_and(|g| g.project_has_multi_theme);
+    let require_explicit_bg = ctx.standalone_guard.is_some();
     let mut resolved_bgs: Vec<(Rgba, f64)> = Vec::with_capacity(matched_els.len());
     for el in matched_els {
-        let Some(ebg) = resolve_bg_for_text(el, ctx.stylesheet_rules) else {
+        if multi_theme && ancestor_bg_is_theme_dependent(el, ctx.stylesheet_rules) {
+            return Err(());
+        }
+        let bg_opt = if require_explicit_bg {
+            resolve_explicit_bg_for_text(el, ctx.stylesheet_rules)
+        } else {
+            resolve_bg_for_text(el, ctx.stylesheet_rules)
+        };
+        let Some(ebg) = bg_opt else {
             return Err(());
         };
         resolved_bgs.push((
@@ -5091,6 +5372,19 @@ fn check_rule_gradient_text(
                     "gradient-text",
                     "remove-css-decl",
                     format!("remove text gradient `{}` on {}", d.prop_lower, rule.selector),
+                    edits,
+                );
+            }
+            // Any earlier non-gradient `background` / `background-color` fallback on the same
+            // `background-clip: text` rule was clipped to the text glyphs; removing `background-clip: text`
+            // would unmask it as a solid rectangle behind the heading (e.g. `fitbit-sleep-vis`).
+            "background" | "background-color" => {
+                push_decl_delete(
+                    ctx.file_source,
+                    d,
+                    "gradient-text",
+                    "remove-css-decl",
+                    format!("remove fallback `{}` previously clipped to text on {}", d.prop_lower, rule.selector),
                     edits,
                 );
             }
@@ -6659,6 +6953,19 @@ fn selector_is_state_flag_or_variant(
     all_rules: &[CssRuleSpan],
     ctx: &CssRewriteCtx<'_>,
 ) -> Option<&'static str> {
+    if let Some(g) = ctx.standalone_guard {
+        if !g.conditional_only_classes.is_empty() {
+            let anchors =
+                impeccable_detect::css_graph::extract_single_selector_anchors(&rule.selector);
+            if !anchors.is_empty()
+                && anchors
+                    .iter()
+                    .any(|a| g.conditional_only_classes.contains(a))
+            {
+                return Some("conditionally toggled state or variant class in component");
+            }
+        }
+    }
     let lower = rule.selector.to_ascii_lowercase();
     for attr in [
         "[data-state",
@@ -9905,6 +10212,19 @@ fn selector_is_named_grid_variant(
     matched_els: &[StaticElement<'_>],
     ctx: &CssRewriteCtx<'_>,
 ) -> bool {
+    if let Some(g) = ctx.standalone_guard {
+        if !g.conditional_only_classes.is_empty() {
+            let anchors =
+                impeccable_detect::css_graph::extract_single_selector_anchors(&rule.selector);
+            if !anchors.is_empty()
+                && anchors
+                    .iter()
+                    .any(|a| g.conditional_only_classes.contains(a))
+            {
+                return true;
+            }
+        }
+    }
     let lower = rule.selector.to_ascii_lowercase();
     if lower.contains("--grid")
         || lower.contains("[data-variant")
@@ -10054,7 +10374,18 @@ fn check_rule_grid_background(
         });
         return;
     }
+    // Refuse 3D perspective synthwave floor grids (`transform: perspective(...) rotateX(...)`).
+    let is_3d_perspective_grid = rule.decls.iter().any(|d| {
+        d.prop_lower == "transform" && {
+            let lower = d.value_raw.to_ascii_lowercase();
+            lower.contains("perspective(")
+                && (lower.contains("rotatex(")
+                    || lower.contains("rotatey(")
+                    || lower.contains("rotate3d("))
+        }
+    });
     if is_framed_content_canvas
+        || is_3d_perspective_grid
         || guards::selector_is_functional_grid(&rule.selector)
         || matched_els.iter().any(guards::element_is_functional_grid)
     {

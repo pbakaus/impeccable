@@ -1,0 +1,1857 @@
+//! Static project CSS-consumer graph for standalone `.css` files (REN-2876 Phase 1).
+//!
+//! Pairs standalone `.css` files (CSS Modules `*.module.css` and direct component/page
+//! CSS imports in `.jsx`, `.tsx`, `.astro`, `.vue`, `.svelte`) with synthesized static
+//! HTML documents representing their importing components/pages, plus project-wide
+//! closed-world / cross-sheet / multi-theme metadata.
+//!
+//! Strictly offline, bounded (same limits as [`crate::project_tokens`]), and NEVER used
+//! by the per-file edit hook (`crates/hook`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+
+use crate::file_system::{resolve_import, SKIP_DIRS};
+use crate::jsp;
+use crate::project_tokens::project_roots;
+
+const MAX_PROJECT_FILES: usize = 2000;
+const MAX_FILE_BYTES: u64 = 512 * 1024;
+const SKIP_TOO: &[&str] = &["target", "vendor", "coverage", "out", "build", "dist", ".next", ".nuxt", ".svelte-kit", ".astro"];
+
+/// Extensions scanned for project-wide class/ID token references when proving
+/// whether a global `.css` selector is closed-world.
+const PROJECT_REF_EXTS: &[&str] = &[
+    ".html", ".htm", ".jsx", ".tsx", ".js", ".ts", ".mjs", ".cjs",
+    ".astro", ".vue", ".svelte", ".hbs", ".handlebars", ".erb", ".twig",
+    ".php", ".mdx", ".njk", ".ejs", ".pug",
+];
+
+/// Component/page extensions whose static markup can be synthesized into a `StaticDocument`.
+const IMPORTER_MARKUP_EXTS: &[&str] = &[".jsx", ".tsx", ".js", ".ts", ".astro", ".vue", ".svelte"];
+
+/// CSS-backed rules that directory-mode `detect` surfaces from paired standalone `.css` files.
+pub const PAIRED_CSS_RULE_IDS: &[&str] = &[
+    "codex-grid-background",
+    "dark-glow",
+    "extreme-negative-tracking",
+    "gradient-text",
+    "radial-halo",
+    "radial-spotlight-glow",
+];
+
+/// Synthesized HTML document pairing one importing component/page with the target `.css`.
+#[derive(Debug, Clone)]
+pub struct PairedCssDoc {
+    pub importer_path: String,
+    pub synthesized_html: String,
+    /// Byte span `(start, end)` of the target `.css` content inside `synthesized_html`,
+    /// enabling exact apples-to-apples differential detection and post-edit verification.
+    pub target_css_span: (usize, usize),
+    /// Sibling stylesheets imported by the same component/page (excluding target `.css`).
+    pub sibling_css_sources: Vec<String>,
+}
+
+/// Complete static pairing and closed-world proof metadata for one standalone `.css` file.
+#[derive(Debug, Clone)]
+pub struct PairedStandaloneCss {
+    pub css_path: String,
+    pub is_css_module: bool,
+    pub module_closed_world: bool,
+    pub module_bailout_reason: Option<String>,
+    pub docs: Vec<PairedCssDoc>,
+    /// All other `.css` sources in the project root (for cross-sheet state-series,
+    /// override, custom-property, and `@keyframes` safety checks).
+    pub project_other_css: Vec<String>,
+    /// True when the target or any project stylesheet defines light/dark theme switches
+    /// (`.dark`, `[data-theme=...]`, `@media (prefers-color-scheme: dark)`).
+    pub project_has_multi_theme: bool,
+    /// Anchor class/ID tokens of the target `.css` proved to appear ONLY in statically
+    /// parsed markup of `docs` across the entire project root.
+    pub closed_world_tokens: HashSet<String>,
+    /// Anchor class/ID tokens found in unobserved files, unparsed templates, or dynamic
+    /// string expressions (global `.css` selectors touching these are open-world -> skip).
+    pub open_world_tokens: HashSet<String>,
+    /// Class names that are ONLY applied conditionally in importing components
+    /// (e.g. `isGhostActive ? styles.panelInputGhost : ""`, `variant === 'grid' && styles.grid`),
+    /// never unconditionally — state-flag or variant classes.
+    pub conditional_only_classes: HashSet<String>,
+    /// Groups of `>= 2` classes toggled by the same condition expression in an importing
+    /// component (e.g. `isGhostActive` toggling both `ghostGlow` and `panelInputGhost`).
+    pub cotoggled_class_groups: Vec<Vec<String>>,
+}
+
+impl PairedStandaloneCss {
+    /// Splice replacement CSS into `doc.synthesized_html` at `doc.target_css_span`.
+    pub fn splice_target_css(doc: &PairedCssDoc, replacement_css: &str) -> String {
+        let (s, e) = doc.target_css_span;
+        let mut out = String::with_capacity(doc.synthesized_html.len() + replacement_css.len());
+        out.push_str(&doc.synthesized_html[..s]);
+        out.push_str(replacement_css);
+        out.push_str(&doc.synthesized_html[e..]);
+        out
+    }
+}
+
+pub fn is_css_module_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".module.css")
+}
+
+pub fn is_importer_markup_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    IMPORTER_MARKUP_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn canonical_str(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| jsp::resolve(path, &[]))
+}
+
+fn walk_project_files(
+    root: &str,
+    out: &mut Vec<String>,
+    budget: &mut usize,
+    truncated: &mut bool,
+) {
+    if *budget == 0 {
+        *truncated = true;
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut entries: Vec<(String, bool)> = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        entries.push((name, ft.is_dir()));
+    }
+    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut subdirs = Vec::new();
+    for (name, is_dir) in entries {
+        if is_dir {
+            if SKIP_DIRS.contains(&name.as_str())
+                || SKIP_TOO.contains(&name.as_str())
+                || name.starts_with('.')
+            {
+                continue;
+            }
+            subdirs.push(jsp::join(&[root, &name]));
+        } else {
+            let lower = name.to_ascii_lowercase();
+            let relevant = lower.ends_with(".css")
+                || PROJECT_REF_EXTS.iter().any(|ext| lower.ends_with(ext));
+            if relevant {
+                if *budget == 0 {
+                    *truncated = true;
+                    return;
+                }
+                let full = jsp::join(&[root, &name]);
+                match std::fs::metadata(&full) {
+                    Ok(m) if m.len() <= MAX_FILE_BYTES => {
+                        out.push(full);
+                        *budget = budget.saturating_sub(1);
+                    }
+                    Ok(_) => {
+                        // A >512 KB `.js`/`.mjs`/`.cjs` file is almost always a compiled/vendored
+                        // bundle (e.g. wasm/vendor asset), not a hand-authored CSS Module importer.
+                        // Still mark truncated if an oversized component/template file is skipped.
+                        let is_js_bundle = lower.ends_with(".js")
+                            || lower.ends_with(".mjs")
+                            || lower.ends_with(".cjs");
+                        if !is_js_bundle {
+                            *truncated = true;
+                        }
+                    }
+                    Err(_) => {
+                        *truncated = true;
+                    }
+                }
+            }
+        }
+    }
+    for sub in subdirs {
+        if *budget == 0 {
+            *truncated = true;
+            break;
+        }
+        walk_project_files(&sub, out, budget, truncated);
+    }
+}
+
+/// Extract `.class` and `#id` anchor tokens referenced in CSS rule selectors.
+pub fn extract_css_selector_anchors(css: &str) -> HashSet<String> {
+    static COMMENT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
+    static SELECTOR_ANCHOR_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"([.#])([A-Za-z_-][A-Za-z0-9_-]*)").unwrap());
+
+    let stripped = COMMENT_RE.replace_all(css, " ");
+    let mut out = HashSet::new();
+    // Walk top-level/nested selector headers (text before `{` outside declaration bodies).
+    let bytes = stripped.as_bytes();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    let mut in_rule_body_depth = 0usize;
+    let mut brace_kinds: Vec<bool> = Vec::new(); // true = at-rule block (nested selectors), false = decl block
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                let header = stripped[seg_start..i].trim();
+                let is_at_block = header.starts_with('@')
+                    && !header.to_ascii_lowercase().starts_with("@font-face")
+                    && !header.to_ascii_lowercase().starts_with("@page")
+                    && !header.to_ascii_lowercase().starts_with("@keyframes")
+                    && !header.to_ascii_lowercase().starts_with("@-webkit-keyframes");
+                if in_rule_body_depth == 0 && !header.starts_with('@') && !header.is_empty() {
+                    for cap in SELECTOR_ANCHOR_RE.captures_iter(header) {
+                        out.insert(cap[2].to_string());
+                    }
+                }
+                if is_at_block {
+                    brace_kinds.push(true);
+                } else {
+                    brace_kinds.push(false);
+                    in_rule_body_depth += 1;
+                }
+                seg_start = i + 1;
+            }
+            b'}' => {
+                if let Some(is_at) = brace_kinds.pop() {
+                    if !is_at && in_rule_body_depth > 0 {
+                        in_rule_body_depth -= 1;
+                    }
+                }
+                seg_start = i + 1;
+            }
+            b';' if in_rule_body_depth == 0 => {
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Extract `.class` and `#id` anchor names from a single CSS selector string.
+pub fn extract_single_selector_anchors(selector: &str) -> Vec<String> {
+    static ANCHOR_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"[.#]([A-Za-z_-][A-Za-z0-9_-]*)").unwrap());
+    let mut out = Vec::new();
+    for cap in ANCHOR_RE.captures_iter(selector) {
+        let name = cap[1].to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn css_has_multi_theme_markers(css: &str) -> bool {
+    static MULTI_THEME_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?i)(prefers-color-scheme\s*:\s*dark|\[data-theme\s*=|\.dark\b|\.theme-dark\b|--ifm-)"#)
+            .unwrap()
+    });
+    MULTI_THEME_RE.is_match(css)
+}
+
+#[derive(Debug, Clone)]
+enum ModuleImportBinding {
+    /// `import styles from './X.module.css'` or `import * as styles from './X.module.css'`
+    Namespace(String),
+    /// `import { foo, bar as baz } from './X.module.css'` -> `(local_ident, css_class_name)`
+    Named(Vec<(String, String)>),
+}
+
+fn parse_module_imports_for_css(
+    importer_src: &str,
+    importer_dir: &str,
+    target_css_canon: &str,
+    all_files: &[String],
+) -> (Vec<ModuleImportBinding>, Option<String>) {
+    static DEFAULT_OR_NS_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?m)^\s*import\s+(?:\*\s+as\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]"#)
+            .unwrap()
+    });
+    static NAMED_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?m)^\s*import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]"#).unwrap()
+    });
+    static REEXPORT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?m)^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]"#).unwrap()
+    });
+    static DYNAMIC_IMPORT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)"#).unwrap()
+    });
+
+    let resolves_to_target = |spec: &str| -> bool {
+        if let Some(res) = resolve_import(spec, importer_dir, all_files) {
+            canonical_str(&res) == target_css_canon
+        } else {
+            let candidate = jsp::resolve(importer_dir, &[spec]);
+            canonical_str(&candidate) == target_css_canon
+        }
+    };
+
+    for cap in REEXPORT_RE.captures_iter(importer_src) {
+        if resolves_to_target(&cap[1]) {
+            return (
+                Vec::new(),
+                Some("CSS Module is re-exported; cannot prove closed-world elements".to_string()),
+            );
+        }
+    }
+    for cap in DYNAMIC_IMPORT_RE.captures_iter(importer_src) {
+        if resolves_to_target(&cap[1]) {
+            return (
+                Vec::new(),
+                Some("CSS Module is dynamically imported/required; cannot prove closed-world elements".to_string()),
+            );
+        }
+    }
+
+    let mut bindings = Vec::new();
+    for cap in DEFAULT_OR_NS_RE.captures_iter(importer_src) {
+        if resolves_to_target(&cap[2]) {
+            bindings.push(ModuleImportBinding::Namespace(cap[1].to_string()));
+        }
+    }
+    for cap in NAMED_RE.captures_iter(importer_src) {
+        if resolves_to_target(&cap[2]) {
+            let mut pairs = Vec::new();
+            for item in cap[1].split(',') {
+                let t = item.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some((orig, alias)) = t.split_once(" as ") {
+                    pairs.push((alias.trim().to_string(), orig.trim().to_string()));
+                } else {
+                    pairs.push((t.to_string(), t.to_string()));
+                }
+            }
+            if !pairs.is_empty() {
+                bindings.push(ModuleImportBinding::Named(pairs));
+            }
+        }
+    }
+
+    // Validate namespace bindings have zero dynamic `styles[expr]` or escape-as-value usage.
+    for b in &bindings {
+        if let ModuleImportBinding::Namespace(ns) = b {
+            if let Some(reason) = check_namespace_binding_escapes(importer_src, ns) {
+                return (bindings, Some(reason));
+            }
+        }
+    }
+
+    (bindings, None)
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+/// Verify every occurrence of `ns` outside its `import` line is either `ns.ident`
+/// or `ns['ident']` / `ns["ident"]` (never dynamic `ns[expr]` or passing `ns` as a value).
+fn check_namespace_binding_escapes(src: &str, ns: &str) -> Option<String> {
+    let bytes = src.as_bytes();
+    let ns_bytes = ns.as_bytes();
+    let mut i = 0usize;
+    while i + ns_bytes.len() <= bytes.len() {
+        if &bytes[i..i + ns_bytes.len()] == ns_bytes {
+            let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            let end = i + ns_bytes.len();
+            let next_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+            // Ignore property access on another object (`foo.styles`)
+            let after_dot = i > 0 && bytes[i - 1] == b'.';
+            if prev_ok && next_ok && !after_dot {
+                // Skip the `import ...` declaration line itself.
+                let line_start = src[..i].rfind('\n').map(|p| p + 1).unwrap_or(0);
+                let line_prefix = src[line_start..i].trim_start();
+                if line_prefix.starts_with("import ") || line_prefix.starts_with("import\t") {
+                    i = end;
+                    continue;
+                }
+                // Skip single-line comments `// ...`
+                if line_prefix.contains("//") {
+                    i = end;
+                    continue;
+                }
+                let rest = src[end..].trim_start();
+                if rest.starts_with('.') {
+                    let after = rest[1..].trim_start();
+                    if after.as_bytes().first().is_some_and(|&c| is_ident_char(c)) {
+                        i = end;
+                        continue;
+                    }
+                } else if rest.starts_with('[') {
+                    let inner = rest[1..].trim_start();
+                    let quote = inner.as_bytes().first().copied();
+                    if matches!(quote, Some(b'\'' | b'"')) {
+                        let q = quote.unwrap() as char;
+                        if let Some(close_q) = inner[1..].find(q) {
+                            let lit = &inner[1..1 + close_q];
+                            let after_q = inner[2 + close_q..].trim_start();
+                            if after_q.starts_with(']')
+                                && !lit.is_empty()
+                                && lit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                            {
+                                i = end;
+                                continue;
+                            }
+                        }
+                    }
+                    return Some(format!(
+                        "CSS Module uses dynamic `{ns}[...]` lookup; cannot prove closed-world elements"
+                    ));
+                }
+                return Some(format!(
+                    "CSS Module binding `{ns}` escapes as a value/prop/export; cannot prove closed-world elements"
+                ));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Convert camelCase CSS property name (`backgroundColor`) to kebab-case (`background-color`).
+fn camel_to_kebab(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Extract static class tokens from a JSX `className={...}` expression, resolving
+/// CSS Module `styles.foo` / `styles['foo']` and named bindings to their CSS class names.
+fn extract_jsx_class_tokens(expr: &str, bindings: &[ModuleImportBinding]) -> String {
+    static DOT_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_-][A-Za-z0-9_-]*)").unwrap());
+    static BRACKET_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\[\s*['"]([A-Za-z_-][A-Za-z0-9_-]*)['"]\s*\]"#)
+            .unwrap()
+    });
+    static STR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"['"`]([^'"`$\{\}]+)['"`]"#).unwrap());
+
+    let mut tokens: Vec<String> = Vec::new();
+    let ns_names: HashSet<&str> = bindings
+        .iter()
+        .filter_map(|b| match b {
+            ModuleImportBinding::Namespace(n) => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    let named_map: HashMap<&str, &str> = bindings
+        .iter()
+        .flat_map(|b| match b {
+            ModuleImportBinding::Named(pairs) => pairs
+                .iter()
+                .map(|(l, c)| (l.as_str(), c.as_str()))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+
+    for cap in DOT_RE.captures_iter(expr) {
+        if ns_names.contains(&cap[1]) {
+            let cls = cap[2].to_string();
+            if !tokens.contains(&cls) {
+                tokens.push(cls);
+            }
+        }
+    }
+    for cap in BRACKET_RE.captures_iter(expr) {
+        if ns_names.contains(&cap[1]) {
+            let cls = cap[2].to_string();
+            if !tokens.contains(&cls) {
+                tokens.push(cls);
+            }
+        }
+    }
+    if !named_map.is_empty() {
+        for word in expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')) {
+            if let Some(&cls) = named_map.get(word) {
+                let s = cls.to_string();
+                if !tokens.contains(&s) {
+                    tokens.push(s);
+                }
+            }
+        }
+    }
+    // Also keep static literal classes inside template literals or `clsx('page', styles.card)`.
+    // Strip `${...}` first so template literal pieces parse cleanly.
+    static INTERP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\$\{[^}]*\}").unwrap());
+    let cleaned = INTERP_RE.replace_all(expr, " ");
+    for cap in STR_RE.captures_iter(&cleaned) {
+        for tok in cap[1].split_whitespace() {
+            if tok
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'/' | b'[' | b']' | b'#' | b'.' | b'%'))
+            {
+                let s = tok.to_string();
+                if !tokens.contains(&s) {
+                    tokens.push(s);
+                }
+            }
+        }
+    }
+    tokens.join(" ")
+}
+
+/// Extract class names from a single JSX/JS branch expression (e.g. `styles.panelInputGhost`,
+/// `styles['foo']`, named binding `foo`, or string literal `'is-active'`).
+fn extract_branch_class_names(expr: &str, bindings: &[ModuleImportBinding]) -> Vec<String> {
+    let raw = extract_jsx_class_tokens(expr, bindings);
+    raw.split_whitespace()
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// Normalize a JS condition expression (`isGhostActive`, `variant === 'grid'`, `!disabled`)
+/// into a canonical key so co-toggled elements in the same component group together.
+fn normalize_condition_key(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['(', '{', '[', ',', '?', ':'])
+        .trim_end_matches([')', '}', ']'])
+        .trim();
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Inspect a JSX `className={expr}` expression to classify conditional vs unconditional
+/// classes and record groups of classes toggled by the same condition expression
+/// (e.g. `isGhostActive ? styles.panelInputGhost : ""` + `isGhostActive ? styles.ghostGlow : ""`).
+fn analyze_jsx_class_expr_conditionals(
+    expr: &str,
+    bindings: &[ModuleImportBinding],
+    cond_classes: &mut HashSet<String>,
+    uncond_classes: &mut HashSet<String>,
+    cotoggled: &mut HashMap<String, Vec<String>>,
+) {
+    let mut local_cond: HashSet<String> = HashSet::new();
+
+    // Helper: scan a JS sub-expression for ternary (`cond ? a : b`) and logical-AND (`cond && a`).
+    let mut scan_subexpr = |sub: &str| {
+        static TERNARY_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r"([A-Za-z0-9_$.!()'&|=\s<>-]+?)\s*\?\s*([^:?]+?)\s*:\s*([^,;}`\)]+)").unwrap()
+        });
+        static AND_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r"([A-Za-z0-9_$.!()'=\s<>-]+?)\s*&&\s*([^,;}`\)]+)").unwrap()
+        });
+        for cap in TERNARY_RE.captures_iter(sub) {
+            let cond_key = normalize_condition_key(&cap[1]);
+            let mut branch_classes = extract_branch_class_names(&cap[2], bindings);
+            for c in extract_branch_class_names(&cap[3], bindings) {
+                if !branch_classes.contains(&c) {
+                    branch_classes.push(c);
+                }
+            }
+            for cls in branch_classes {
+                local_cond.insert(cls.clone());
+                cond_classes.insert(cls.clone());
+                if !cond_key.is_empty() {
+                    let entry = cotoggled.entry(cond_key.clone()).or_default();
+                    if !entry.contains(&cls) {
+                        entry.push(cls);
+                    }
+                }
+            }
+        }
+        for cap in AND_RE.captures_iter(sub) {
+            let cond_key = normalize_condition_key(&cap[1]);
+            for cls in extract_branch_class_names(&cap[2], bindings) {
+                local_cond.insert(cls.clone());
+                cond_classes.insert(cls.clone());
+                if !cond_key.is_empty() {
+                    let entry = cotoggled.entry(cond_key.clone()).or_default();
+                    if !entry.contains(&cls) {
+                        entry.push(cls);
+                    }
+                }
+            }
+        }
+    };
+
+    // Scan template-literal `${...}` interpolations individually first, then top-level `expr`.
+    static INTERP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\$\{([^}]*)\}").unwrap());
+    let mut had_interp = false;
+    for cap in INTERP_RE.captures_iter(expr) {
+        had_interp = true;
+        let inner = &cap[1];
+        if inner.contains('?') || inner.contains("&&") {
+            scan_subexpr(inner);
+        } else {
+            for cls in extract_branch_class_names(inner, bindings) {
+                uncond_classes.insert(cls);
+            }
+        }
+    }
+    if !had_interp {
+        if expr.contains('?') || expr.contains("&&") {
+            scan_subexpr(expr);
+        }
+    }
+
+    // Any token in `expr` that wasn't seen inside a conditional branch here is unconditional.
+    for cls in extract_branch_class_names(expr, bindings) {
+        if !local_cond.contains(&cls) {
+            uncond_classes.insert(cls);
+        }
+    }
+}
+
+/// Scan an importer file (JSX/TSX/Vue/Svelte) for conditional vs unconditional classes
+/// and co-toggled class groups.
+fn collect_importer_conditional_classes(
+    importer_path: &str,
+    src: &str,
+    bindings: &[ModuleImportBinding],
+    cond_classes: &mut HashSet<String>,
+    uncond_classes: &mut HashSet<String>,
+    cotoggled: &mut HashMap<String, Vec<String>>,
+) {
+    let lower = importer_path.to_ascii_lowercase();
+    if lower.ends_with(".svelte") {
+        static SVELTE_DIR_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r"\bclass:([A-Za-z_-][A-Za-z0-9_-]*)(?:\s*=\s*\{([^}]*)\})?").unwrap()
+        });
+        for cap in SVELTE_DIR_RE.captures_iter(src) {
+            let cls = cap[1].to_string();
+            let cond_key = cap
+                .get(2)
+                .map(|m| normalize_condition_key(m.as_str()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cls.clone());
+            cond_classes.insert(cls.clone());
+            let entry = cotoggled.entry(cond_key).or_default();
+            if !entry.contains(&cls) {
+                entry.push(cls);
+            }
+        }
+    }
+    if lower.ends_with(".vue") {
+        static VUE_OBJ_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"(?::class|v-bind:class)\s*=\s*["']\s*\{([^}]*)\}\s*["']"#).unwrap()
+        });
+        static KV_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"['"]?([A-Za-z_-][A-Za-z0-9_-]*)['"]?\s*:\s*([^,}]+)"#).unwrap()
+        });
+        for cap in VUE_OBJ_RE.captures_iter(src) {
+            for kv in KV_RE.captures_iter(&cap[1]) {
+                let cls = kv[1].to_string();
+                let cond_key = normalize_condition_key(&kv[2]);
+                cond_classes.insert(cls.clone());
+                if !cond_key.is_empty() {
+                    let entry = cotoggled.entry(cond_key).or_default();
+                    if !entry.contains(&cls) {
+                        entry.push(cls);
+                    }
+                }
+            }
+        }
+    }
+
+    // Static string `class="..."` / `className="..."` attributes are unconditional.
+    static STATIC_CLS_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"\b(?:className|class)\s*=\s*["']([^"']+)["']"#).unwrap());
+    for cap in STATIC_CLS_RE.captures_iter(src) {
+        for tok in cap[1].split_whitespace() {
+            if tok
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                uncond_classes.insert(tok.to_string());
+            }
+        }
+    }
+
+    // JSX `className={...}` / `class={...}` expressions.
+    let bytes = src.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let next = src[pos..]
+            .find("className=")
+            .map(|r| (pos + r, "className=".len()))
+            .into_iter()
+            .chain(
+                src[pos..]
+                    .find("class=")
+                    .map(|r| (pos + r, "class=".len())),
+            )
+            .min_by_key(|(p, _)| *p);
+        let Some((idx, kw_len)) = next else {
+            break;
+        };
+        let prev_ok = idx == 0 || !is_ident_char(bytes[idx - 1]);
+        let mut j = idx + kw_len;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if prev_ok && j < bytes.len() && bytes[j] == b'{' {
+            if let Some(close) = find_balanced_brace(src, j) {
+                let expr = &src[j + 1..close];
+                analyze_jsx_class_expr_conditionals(
+                    expr,
+                    bindings,
+                    cond_classes,
+                    uncond_classes,
+                    cotoggled,
+                );
+                pos = close + 1;
+                continue;
+            }
+        }
+        pos = idx + kw_len;
+    }
+}
+
+/// Convert a static JSX `style={{ backgroundColor: '#0f172a', fontSize: 48 }}` object
+/// literal into a CSS inline style string.
+fn extract_jsx_inline_style(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    static PROP_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"([A-Za-z_][A-Za-z0-9_-]*|['"][^'"]+['"])\s*:\s*(?:['"]([^'"]+)['"]|(-?\d+(?:\.\d+)?))"#)
+            .unwrap()
+    });
+    let mut decls = Vec::new();
+    for cap in PROP_RE.captures_iter(inner) {
+        let raw_key = cap[1].trim_matches(|c| c == '\'' || c == '"');
+        let prop = if raw_key.starts_with("--") {
+            raw_key.to_string()
+        } else {
+            camel_to_kebab(raw_key)
+        };
+        if let Some(s) = cap.get(2) {
+            decls.push(format!("{prop}: {}", s.as_str()));
+        } else if let Some(n) = cap.get(3) {
+            let val = if matches!(
+                prop.as_str(),
+                "opacity" | "z-index" | "font-weight" | "line-height" | "flex" | "flex-grow" | "flex-shrink"
+            ) {
+                n.as_str().to_string()
+            } else {
+                format!("{}px", n.as_str())
+            };
+            decls.push(format!("{prop}: {val}"));
+        }
+    }
+    if decls.is_empty() {
+        None
+    } else {
+        Some(decls.join("; "))
+    }
+}
+
+fn is_void_html_tag(tag_lower: &str) -> bool {
+    matches!(
+        tag_lower,
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr"
+    )
+}
+
+/// Synthesize clean static HTML markup from a JSX/TSX source file by scanning JSX
+/// opening/closing tags, normalizing `className`/`style`, expanding non-void self-closing
+/// tags, and marking PascalCase component wrappers with `data-impeccable-unknown-bg="1"`
+/// so CSS background resolution never falsely reads through opaque child components.
+fn synthesize_jsx_markup(src: &str, bindings: &[ModuleImportBinding]) -> String {
+    // Only scan markup regions starting at the first JSX `<Tag` after imports/top-level code.
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len / 2);
+    let mut i = 0usize;
+    let mut tag_stack: Vec<(String, bool)> = Vec::new(); // (emitted_tag, was_component)
+    let mut in_jsx = false;
+
+    while i < len {
+        // Skip JS single-line / block comments when not inside JSX text.
+        if !in_jsx && i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if !in_jsx && i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+
+        if bytes[i] == b'<' {
+            // Closing tag `</Tag>` or `</>`
+            if i + 1 < len && bytes[i + 1] == b'/' {
+                let start = i + 2;
+                let mut j = start;
+                while j < len && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-' | b'.')) {
+                    j += 1;
+                }
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'>' {
+                    let close_name = &src[start..j];
+                    if close_name.is_empty() {
+                        // Fragment `</>`
+                        if let Some((emitted, _)) = tag_stack.pop() {
+                            out.push_str(&format!("</{emitted}>"));
+                        }
+                    } else if let Some((emitted, _)) = tag_stack.pop() {
+                        out.push_str(&format!("</{emitted}>"));
+                    }
+                    in_jsx = !tag_stack.is_empty();
+                    i = j + 1;
+                    continue;
+                }
+            }
+            // Fragment open `<>`
+            if i + 1 < len && bytes[i + 1] == b'>' {
+                tag_stack.push(("div".to_string(), false));
+                out.push_str("<div>");
+                in_jsx = true;
+                i += 2;
+                continue;
+            }
+            // Opening tag `<Tag ...>`
+            if i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
+                // Guard against TS generic `<T>` or comparison `a < b`: require previous
+                // non-whitespace char (when not already in_jsx) to be one that can precede JSX.
+                let prev_non_ws = src[..i].bytes().rev().find(|b| !b.is_ascii_whitespace());
+                let jsx_ctx_ok = in_jsx
+                    || matches!(
+                        prev_non_ws,
+                        None | Some(b'(' | b'=' | b':' | b'?' | b',' | b'[' | b'{' | b'>' | b'&' | b'|' | b'\n')
+                    )
+                    || src[..i].trim_end().ends_with("return")
+                    || src[..i].trim_end().ends_with("=>");
+                if jsx_ctx_ok {
+                    if let Some((tag_name, attrs, self_closing, next_i)) =
+                        parse_jsx_open_tag(src, i, bindings)
+                    {
+                        let is_component = tag_name
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|b| b.is_ascii_uppercase())
+                            || tag_name.contains('.');
+                        let emitted = if is_component {
+                            "div".to_string()
+                        } else {
+                            tag_name.to_ascii_lowercase()
+                        };
+                        out.push('<');
+                        out.push_str(&emitted);
+                        if is_component {
+                            out.push_str(" data-impeccable-unknown-bg=\"1\"");
+                        }
+                        for (k, v) in &attrs {
+                            let esc = v.replace('&', "&amp;").replace('"', "&quot;");
+                            out.push(' ');
+                            out.push_str(k);
+                            out.push_str("=\"");
+                            out.push_str(&esc);
+                            out.push('"');
+                        }
+                        out.push('>');
+                        if self_closing {
+                            if !is_void_html_tag(&emitted) {
+                                out.push_str(&format!("</{emitted}>"));
+                            }
+                        } else if !is_void_html_tag(&emitted) {
+                            tag_stack.push((emitted, is_component));
+                            in_jsx = true;
+                        }
+                        i = next_i;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if in_jsx {
+            // Inside JSX text: emit plain text, skip `{expr}` unless it contains nested JSX `<`.
+            if bytes[i] == b'{' {
+                // Find balanced `}`; if it contains `<`, step inside so nested JSX tags are parsed!
+                if let Some(close) = find_balanced_brace(src, i) {
+                    let inner = &src[i + 1..close];
+                    if inner.contains('<') {
+                        i += 1;
+                        continue;
+                    } else {
+                        // Emit short placeholder text if expression looks like dynamic text content
+                        // inside a heading/paragraph so typography rules see non-empty text.
+                        if !inner.trim().is_empty() && !inner.trim_start().starts_with("/*") {
+                            out.push_str("Text");
+                        }
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            if bytes[i] != b'}' {
+                out.push(bytes[i] as char);
+            }
+        }
+        i += 1;
+    }
+
+    while let Some((emitted, _)) = tag_stack.pop() {
+        out.push_str(&format!("</{emitted}>"));
+    }
+    out
+}
+
+fn find_balanced_brace(src: &str, open_pos: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_pos;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_jsx_open_tag(
+    src: &str,
+    start: usize,
+    bindings: &[ModuleImportBinding],
+) -> Option<(String, Vec<(String, String)>, bool, usize)> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = start + 1;
+    let name_start = i;
+    while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.')) {
+        i += 1;
+    }
+    if i == name_start {
+        return None;
+    }
+    let tag_name = src[name_start..i].to_string();
+    // Reject obvious TypeScript generic like `Array<string>` where immediately followed by `,` or `>`
+    // with no JSX body: wait — `<div>` IS immediately followed by `>`. For PascalCase `<T>` with
+    // single uppercase letter and no space/attrs, avoid false-matching TS generics.
+    if tag_name.len() == 1 && tag_name.as_bytes()[0].is_ascii_uppercase() {
+        return None;
+    }
+
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            return None;
+        }
+        if bytes[i] == b'>' {
+            return Some((tag_name, attrs, false, i + 1));
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'>' {
+            return Some((tag_name, attrs, true, i + 2));
+        }
+        if bytes[i] == b'{' {
+            // Spread `{...props}` — skip cleanly
+            let close = find_balanced_brace(src, i)?;
+            i = close + 1;
+            continue;
+        }
+        let attr_start = i;
+        while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_' | b':')) {
+            i += 1;
+        }
+        if i == attr_start {
+            return None;
+        }
+        let attr_name = &src[attr_start..i];
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            return None;
+        }
+        let raw_val: String;
+        let mut is_expr = false;
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            let vs = i;
+            while i < len && bytes[i] != q {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            if i >= len {
+                return None;
+            }
+            raw_val = src[vs..i].to_string();
+            i += 1;
+        } else if bytes[i] == b'{' {
+            let close = find_balanced_brace(src, i)?;
+            raw_val = src[i + 1..close].to_string();
+            is_expr = true;
+            i = close + 1;
+        } else {
+            return None;
+        }
+
+        let val = raw_val;
+        match attr_name {
+            "className" | "class" => {
+                let cls = if is_expr {
+                    extract_jsx_class_tokens(&val, bindings)
+                } else {
+                    val
+                };
+                if !cls.trim().is_empty() {
+                    attrs.push(("class".to_string(), cls));
+                }
+            }
+            "style" => {
+                let css = if is_expr {
+                    extract_jsx_inline_style(&val)
+                } else {
+                    Some(val)
+                };
+                if let Some(s) = css {
+                    attrs.push(("style".to_string(), s));
+                }
+            }
+            "id" | "role" | "href" | "src" | "aria-label" | "type" | "data-impeccable-ignore"
+                if !is_expr =>
+            {
+                attrs.push((attr_name.to_string(), val));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Extract static HTML markup + embedded `<style>` text from `.astro`, `.vue`, `.svelte`,
+/// or `.jsx`/`.tsx` importer files.
+fn extract_importer_markup_and_styles(
+    importer_path: &str,
+    src: &str,
+    bindings: &[ModuleImportBinding],
+) -> (String, Vec<String>) {
+    let lower = importer_path.to_ascii_lowercase();
+    if lower.ends_with(".astro") {
+        // Strip leading `--- ... ---` frontmatter fence.
+        let body = if let Some(rest) = src.trim_start().strip_prefix("---") {
+            if let Some(end) = rest.find("\n---") {
+                &rest[end + 4..]
+            } else {
+                src
+            }
+        } else {
+            src
+        };
+        return extract_html_template_and_styles(body);
+    }
+    if lower.ends_with(".vue") {
+        static TEMPLATE_RE: Lazy<Regex> =
+            Lazy::new(|| Regex::new(r"(?is)<template[^>]*>([\s\S]*?)</template>").unwrap());
+        let markup = TEMPLATE_RE
+            .captures(src)
+            .map(|c| c[1].to_string())
+            .unwrap_or_default();
+        let (_, styles) = extract_html_template_and_styles(src);
+        return (markup, styles);
+    }
+    if lower.ends_with(".svelte") {
+        static SCRIPT_RE: Lazy<Regex> =
+            Lazy::new(|| Regex::new(r"(?is)<script\b[^>]*>[\s\S]*?</script>").unwrap());
+        let no_script = SCRIPT_RE.replace_all(src, "");
+        return extract_html_template_and_styles(&no_script);
+    }
+    (synthesize_jsx_markup(src, bindings), Vec::new())
+}
+
+fn extract_html_template_and_styles(src: &str) -> (String, Vec<String>) {
+    static STYLE_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?is)<style\b[^>]*>([\s\S]*?)</style>").unwrap());
+    static SCRIPT_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?is)<script\b[^>]*>[\s\S]*?</script>").unwrap());
+    let mut styles = Vec::new();
+    for cap in STYLE_RE.captures_iter(src) {
+        let s = cap[1].trim();
+        if !s.is_empty() {
+            styles.push(s.to_string());
+        }
+    }
+    let without_styles = STYLE_RE.replace_all(src, "");
+    let without_scripts = SCRIPT_RE.replace_all(&without_styles, "");
+    // Mark PascalCase Astro/Vue/Svelte component tags as unknown-bg wrappers so
+    // `gradient-text` does not falsely read through an imported component's background.
+    static COMP_OPEN_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"<([A-Z][A-Za-z0-9_.-]*)(\s[^>]*)?>").unwrap());
+    static COMP_CLOSE_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"</[A-Z][A-Za-z0-9_.-]*\s*>").unwrap());
+    let marked = COMP_OPEN_RE.replace_all(&without_scripts, |caps: &regex::Captures| {
+        let rest = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        if rest.trim_end().ends_with('/') {
+            "<div data-impeccable-unknown-bg=\"1\"></div>".to_string()
+        } else {
+            "<div data-impeccable-unknown-bg=\"1\">".to_string()
+        }
+    });
+    let marked = COMP_CLOSE_RE.replace_all(&marked, "</div>");
+    (marked.into_owned(), styles)
+}
+
+/// Collect transitive CSS `@import` targets for a stylesheet (cycle-safe, max depth 8).
+fn collect_transitive_css_imports(
+    css_path: &str,
+    all_files: &[String],
+    visited: &mut HashSet<String>,
+    out_sources: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let canon = canonical_str(css_path);
+    if !visited.insert(canon) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(css_path) else {
+        return;
+    };
+    static CSS_IMPORT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"@import\s+(?:url\(\s*)?['"]?([^'");\s]+)['"]?\s*\)?"#).unwrap()
+    });
+    let dir = jsp::dirname(css_path);
+    for cap in CSS_IMPORT_RE.captures_iter(&text) {
+        let spec = &cap[1];
+        if let Some(resolved) = resolve_import(spec, &dir, all_files) {
+            if resolved.to_ascii_lowercase().ends_with(".css") {
+                if let Ok(imp_text) = std::fs::read_to_string(&resolved) {
+                    out_sources.push(imp_text);
+                }
+                collect_transitive_css_imports(&resolved, all_files, visited, out_sources, depth + 1);
+            }
+        }
+    }
+}
+
+/// Build the synthesized HTML document wrapping `markup`, `sibling_css`, and `target_css`,
+/// returning `(synthesized_html, target_css_span)`.
+fn build_synthesized_html(
+    markup: &str,
+    sibling_css: &[String],
+    target_css: &str,
+) -> (String, (usize, usize)) {
+    let mut html = String::with_capacity(markup.len() + target_css.len() + 256);
+    let already_has_doc = markup.to_ascii_lowercase().contains("<html")
+        && markup.to_ascii_lowercase().contains("<body");
+    if already_has_doc {
+        let mut head_styles = String::new();
+        for s in sibling_css {
+            head_styles.push_str("<style>\n");
+            head_styles.push_str(s);
+            head_styles.push_str("\n</style>\n");
+        }
+        head_styles.push_str("<style>\n");
+        let target_offset_in_head = head_styles.len();
+        head_styles.push_str(target_css);
+        let target_end_in_head = head_styles.len();
+        head_styles.push_str("\n</style>\n");
+
+        let lower = markup.to_ascii_lowercase();
+        if let Some(pos) = lower.find("</head>") {
+            html.push_str(&markup[..pos]);
+            let base = html.len();
+            html.push_str(&head_styles);
+            html.push_str(&markup[pos..]);
+            return (html, (base + target_offset_in_head, base + target_end_in_head));
+        }
+        let base = 0;
+        html.push_str(&head_styles);
+        html.push_str(markup);
+        return (html, (base + target_offset_in_head, base + target_end_in_head));
+    }
+
+    html.push_str("<!doctype html><html><head>\n");
+    for s in sibling_css {
+        html.push_str("<style>\n");
+        html.push_str(s);
+        html.push_str("\n</style>\n");
+    }
+    html.push_str("<style>\n");
+    let target_start = html.len();
+    html.push_str(target_css);
+    let target_end = html.len();
+    html.push_str("\n</style>\n</head><body>\n");
+    html.push_str(markup);
+    html.push_str("\n</body></html>\n");
+    (html, (target_start, target_end))
+}
+
+fn contains_word_token(haystack: &str, token: &str) -> bool {
+    if token.is_empty() || haystack.len() < token.len() {
+        return false;
+    }
+    let hb = haystack.as_bytes();
+    let tb = token.as_bytes();
+    let is_tok_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(token) {
+        let pos = start + rel;
+        let end = pos + tb.len();
+        let before_ok = pos == 0 || !is_tok_char(hb[pos - 1]);
+        let after_ok = end == hb.len() || !is_tok_char(hb[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+/// Detect dynamic template-prefix concatenation inside an importer (e.g. `` `hero-${kind}` ``)
+/// that could synthesize `token` (e.g. `hero-card`).
+fn has_dynamic_prefix_for_token(src: &str, token: &str) -> bool {
+    static DYN_PREFIX_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"([A-Za-z_][A-Za-z0-9_-]*-)\$\{").unwrap());
+    for cap in DYN_PREFIX_RE.captures_iter(src) {
+        if token.starts_with(&cap[1]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Nearest app/package root for `css_file`: prefers a nearer framework config
+/// (`next.config.*`, `astro.config.*`, `vite.config.*`, `nuxt.config.*`, `svelte.config.*`)
+/// inside the owning `project_roots` boundary so nested apps and standalone fixtures
+/// do not walk an entire surrounding repository.
+fn nearest_app_root(css_file: &str) -> String {
+    const APP_MARKERS: &[&str] = &[
+        "next.config.mjs",
+        "next.config.js",
+        "next.config.ts",
+        "next.config.cjs",
+        "astro.config.mjs",
+        "astro.config.ts",
+        "astro.config.js",
+        "nuxt.config.ts",
+        "nuxt.config.js",
+        "svelte.config.js",
+        "svelte.config.ts",
+        "vite.config.ts",
+        "vite.config.js",
+        "vite.config.mjs",
+    ];
+    let roots = project_roots(css_file);
+    let base_root = roots
+        .first()
+        .cloned()
+        .unwrap_or_else(|| jsp::dirname(css_file));
+    let mut dir = jsp::dirname(&jsp::resolve(css_file, &[]));
+    while dir.len() > base_root.len() && dir.starts_with(&base_root) {
+        if APP_MARKERS
+            .iter()
+            .any(|m| std::path::Path::new(&jsp::join(&[&dir, m])).exists())
+        {
+            return dir;
+        }
+        let parent = jsp::dirname(&dir);
+        if parent == dir {
+            break;
+        }
+        dir = parent;
+    }
+    base_root
+}
+
+/// Build Phase 1 standalone CSS pairings for the target `.css` files discovered in a directory scan.
+///
+/// `target_css_files`: candidate `.css` files (not already linked from HTML `<link>`).
+/// `import_graph`: `(importer_file, Vec<imported_file>)` from `build_import_graph_reporting`.
+/// Returns a map from canonical CSS file path -> [`PairedStandaloneCss`].
+pub fn build_paired_standalone_css(
+    target_css_files: &[String],
+    import_graph: &[(String, Vec<String>)],
+) -> HashMap<String, PairedStandaloneCss> {
+    let mut result = HashMap::new();
+    if target_css_files.is_empty() {
+        return result;
+    }
+
+    // Build reverse lookup: canonical css path -> Vec<importer file path>
+    // Also follow CSS `@import` transitively (if `index.astro` imports `main.css` which `@import`s `sub.css`).
+    let mut direct_importers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut forward_imports: HashMap<String, Vec<String>> = HashMap::new();
+    for (importer, imports) in import_graph {
+        let imp_canon = canonical_str(importer);
+        forward_imports.insert(imp_canon.clone(), imports.clone());
+        for target in imports {
+            let t_canon = canonical_str(target);
+            let slot = direct_importers.entry(t_canon).or_default();
+            if !slot.contains(importer) {
+                slot.push(importer.clone());
+            }
+        }
+    }
+
+    // Collect project files once per unique project root for cross-sheet & closed-world checks.
+    let mut root_files_cache: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+    let mut get_root_files = |css_file: &str| -> (Vec<String>, bool) {
+        let root = nearest_app_root(css_file);
+        if let Some(cached) = root_files_cache.get(&root) {
+            return cached.clone();
+        }
+        let mut files = Vec::new();
+        let mut budget = MAX_PROJECT_FILES;
+        let mut truncated = false;
+        walk_project_files(&root, &mut files, &mut budget, &mut truncated);
+        root_files_cache.insert(root, (files.clone(), truncated));
+        (files, truncated)
+    };
+
+    // File contents cache to avoid re-reading project files across multiple target `.css` files.
+    let mut file_text_cache: HashMap<String, String> = HashMap::new();
+    let mut read_cached = |path: &str| -> Option<String> {
+        if let Some(s) = file_text_cache.get(path) {
+            return Some(s.clone());
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        file_text_cache.insert(path.to_string(), text.clone());
+        Some(text)
+    };
+
+    for css_file in target_css_files {
+        let css_canon = canonical_str(css_file);
+        let Some(target_css_src) = read_cached(css_file) else {
+            continue;
+        };
+        let is_css_module = is_css_module_path(css_file);
+
+        // Find all markup importers (direct, or via CSS `@import` chain of length <= 4).
+        let mut importer_files: Vec<String> = Vec::new();
+        let mut queue: Vec<String> = vec![css_canon.clone()];
+        let mut seen_css: HashSet<String> = HashSet::new();
+        let mut steps = 0usize;
+        while let Some(cur) = queue.pop() {
+            if steps > 16 || !seen_css.insert(cur.clone()) {
+                continue;
+            }
+            steps += 1;
+            if let Some(imps) = direct_importers.get(&cur) {
+                for imp in imps {
+                    if imp.to_ascii_lowercase().ends_with(".css") {
+                        queue.push(canonical_str(imp));
+                    } else if is_importer_markup_file(imp) && !importer_files.contains(imp) {
+                        importer_files.push(imp.clone());
+                    }
+                }
+            }
+        }
+
+        // Always scan project files outside the scanned subset too so partial-dir or
+        // single-file invocations still find sibling/cross-dir importers (e.g. a second
+        // page importing the same `.module.css` with dynamic `styles[kind]`).
+        let (project_files, project_walk_truncated) = get_root_files(css_file);
+        let mut seen_importer_canons: HashSet<String> =
+            importer_files.iter().map(|p| canonical_str(p)).collect();
+        for pf in &project_files {
+            if !is_importer_markup_file(pf) {
+                continue;
+            }
+            let pf_canon = canonical_str(pf);
+            if seen_importer_canons.contains(&pf_canon) {
+                continue;
+            }
+            let Some(text) = read_cached(pf) else {
+                continue;
+            };
+            if !text.contains(".css") {
+                continue;
+            }
+            let pf_dir = jsp::dirname(pf);
+            static SPEC_RE: Lazy<Regex> =
+                Lazy::new(|| Regex::new(r#"['"]([^'"]+\.css)['"]"#).unwrap());
+            for cap in SPEC_RE.captures_iter(&text) {
+                let spec = &cap[1];
+                let resolved_canon = if let Some(res) = resolve_import(spec, &pf_dir, &project_files)
+                {
+                    canonical_str(&res)
+                } else if spec.starts_with('.') {
+                    canonical_str(&jsp::resolve(&pf_dir, &[spec]))
+                } else {
+                    continue;
+                };
+                if resolved_canon == css_canon && seen_importer_canons.insert(pf_canon.clone()) {
+                    importer_files.push(pf.clone());
+                    break;
+                }
+            }
+        }
+
+        if importer_files.is_empty() {
+            continue;
+        }
+
+        // Collect all other CSS files in the project root for cross-sheet checks & multi-theme detection.
+        let mut project_other_css: Vec<String> = Vec::new();
+        let mut project_has_multi_theme = css_has_multi_theme_markers(&target_css_src);
+        for pf in &project_files {
+            if pf.to_ascii_lowercase().ends_with(".css") && canonical_str(pf) != css_canon {
+                if let Some(s) = read_cached(pf) {
+                    if !project_has_multi_theme && css_has_multi_theme_markers(&s) {
+                        project_has_multi_theme = true;
+                    }
+                    project_other_css.push(s);
+                }
+            }
+        }
+
+        // For each importer, parse bindings / bailouts and synthesize its HTML doc.
+        let mut module_closed_world = is_css_module && !project_walk_truncated;
+        let mut module_bailout_reason: Option<String> = if is_css_module && project_walk_truncated {
+            Some("project file walk hit file/size cap; cannot prove all CSS Module importers are observed".to_string())
+        } else {
+            None
+        };
+        let mut docs: Vec<PairedCssDoc> = Vec::new();
+        let mut parsed_importer_canons: HashSet<String> = HashSet::new();
+        let mut cond_classes: HashSet<String> = HashSet::new();
+        let mut uncond_classes: HashSet<String> = HashSet::new();
+        let mut cotoggled_map: HashMap<String, Vec<String>> = HashMap::new();
+
+        for imp in &importer_files {
+            let Some(imp_src) = read_cached(imp) else {
+                if is_css_module {
+                    module_closed_world = false;
+                    module_bailout_reason = Some(format!("could not read CSS Module importer {imp}"));
+                }
+                continue;
+            };
+            let imp_dir = jsp::dirname(imp);
+            let bindings = if is_css_module {
+                let (b, bailout) =
+                    parse_module_imports_for_css(&imp_src, &imp_dir, &css_canon, &project_files);
+                if let Some(reason) = bailout {
+                    module_closed_world = false;
+                    if module_bailout_reason.is_none() {
+                        module_bailout_reason = Some(reason);
+                    }
+                }
+                if b.is_empty() && module_bailout_reason.is_none() {
+                    module_closed_world = false;
+                    module_bailout_reason = Some(format!(
+                        "CSS Module imported without static binding in {}",
+                        jsp::basename(imp)
+                    ));
+                }
+                b
+            } else {
+                Vec::new()
+            };
+
+            collect_importer_conditional_classes(
+                imp,
+                &imp_src,
+                &bindings,
+                &mut cond_classes,
+                &mut uncond_classes,
+                &mut cotoggled_map,
+            );
+            let (markup, inline_styles) = extract_importer_markup_and_styles(imp, &imp_src, &bindings);
+            if markup.trim().is_empty() {
+                continue;
+            }
+
+            // Collect sibling CSS imported by this importer + transitive `@import`s + inline `<style>`.
+            let mut sibling_css: Vec<String> = inline_styles;
+            let imp_canon = canonical_str(imp);
+            if let Some(imp_targets) = forward_imports.get(&imp_canon) {
+                for t in imp_targets {
+                    if t.to_ascii_lowercase().ends_with(".css") && canonical_str(t) != css_canon {
+                        if let Some(s) = read_cached(t) {
+                            sibling_css.push(s);
+                        }
+                    }
+                }
+            }
+            let mut visited_css = HashSet::new();
+            collect_transitive_css_imports(
+                css_file,
+                &project_files,
+                &mut visited_css,
+                &mut sibling_css,
+                0,
+            );
+            // Include shallow token sheets (`tokens.css` / `variables.css` / `theme.css`) so
+            // `var(--...)` custom properties cascade cleanly inside synthesized docs.
+            for pf in &project_files {
+                let base = jsp::basename(pf).to_ascii_lowercase();
+                if (base.contains("token") || base.contains("variable") || base == "theme.css")
+                    && base.ends_with(".css")
+                    && canonical_str(pf) != css_canon
+                {
+                    if let Some(s) = read_cached(pf) {
+                        if !sibling_css.contains(&s) {
+                            sibling_css.push(s);
+                        }
+                    }
+                }
+            }
+
+            let (synthesized_html, target_css_span) =
+                build_synthesized_html(&markup, &sibling_css, &target_css_src);
+            parsed_importer_canons.insert(imp_canon);
+            docs.push(PairedCssDoc {
+                importer_path: imp.clone(),
+                synthesized_html,
+                target_css_span,
+                sibling_css_sources: sibling_css,
+            });
+        }
+
+        if docs.is_empty() {
+            continue;
+        }
+
+        // For global `.css` files, classify each selector anchor token as closed-world vs open-world
+        // by scanning every non-CSS source/template file in the project root.
+        let mut closed_world_tokens = HashSet::new();
+        let mut open_world_tokens = HashSet::new();
+        if !is_css_module {
+            let anchors = extract_css_selector_anchors(&target_css_src);
+            if project_walk_truncated {
+                // Incomplete project scan cannot prove global selectors are closed-world.
+                open_world_tokens.extend(anchors);
+            } else if !anchors.is_empty() {
+                for token in &anchors {
+                    let mut is_open = false;
+                    // Check for dynamic template prefixes inside parsed importers themselves.
+                    for imp in &importer_files {
+                        if let Some(imp_src) = read_cached(imp) {
+                            if has_dynamic_prefix_for_token(&imp_src, token) {
+                                is_open = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !is_open {
+                        for pf in &project_files {
+                            if pf.to_ascii_lowercase().ends_with(".css") {
+                                continue;
+                            }
+                            if parsed_importer_canons.contains(&canonical_str(pf)) {
+                                continue;
+                            }
+                            if let Some(text) = read_cached(pf) {
+                                if contains_word_token(&text, token)
+                                    || has_dynamic_prefix_for_token(&text, token)
+                                {
+                                    is_open = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if is_open {
+                        open_world_tokens.insert(token.clone());
+                    } else {
+                        closed_world_tokens.insert(token.clone());
+                    }
+                }
+            }
+        }
+
+        let conditional_only_classes: HashSet<String> = cond_classes
+            .into_iter()
+            .filter(|c| !uncond_classes.contains(c))
+            .collect();
+        let mut cotoggled_class_groups: Vec<Vec<String>> = cotoggled_map
+            .into_values()
+            .filter(|g| g.len() >= 2)
+            .collect();
+        cotoggled_class_groups.sort();
+        cotoggled_class_groups.dedup();
+
+        result.insert(
+            css_canon.clone(),
+            PairedStandaloneCss {
+                css_path: css_file.clone(),
+                is_css_module,
+                module_closed_world,
+                module_bailout_reason,
+                docs,
+                project_other_css,
+                project_has_multi_theme,
+                closed_world_tokens,
+                open_world_tokens,
+                conditional_only_classes,
+                cotoggled_class_groups,
+            },
+        );
+    }
+
+    result
+}
+
+/// Convenience helper for `impeccable-distill` (given `PathBuf` slice).
+pub fn build_paired_standalone_css_for_paths(
+    all_scan_files: &[PathBuf],
+    standalone_css_files: &[PathBuf],
+) -> HashMap<PathBuf, PairedStandaloneCss> {
+    if standalone_css_files.is_empty() {
+        return HashMap::new();
+    }
+    let all_strs: Vec<String> = all_scan_files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let target_strs: Vec<String> = standalone_css_files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let graph = crate::file_system::build_import_graph(&all_strs);
+    build_paired_standalone_css(&target_strs, &graph)
+        .into_iter()
+        .map(|(k, v)| (PathBuf::from(k), v))
+        .collect()
+}
+
+/// Map a paired-HTML finding's rule ID + snippet back to an approximate 1-indexed line
+/// number in the standalone `.css` source file.
+pub fn find_rule_line_in_css(css_src: &str, rule_id: &str) -> f64 {
+    let needle_pats: &[&str] = match rule_id {
+        "gradient-text" => &["background-clip", "-webkit-background-clip"],
+        "dark-glow" => &["box-shadow", "text-shadow"],
+        "extreme-negative-tracking" => &["letter-spacing"],
+        "codex-grid-background" => &["linear-gradient", "background-size"],
+        "radial-halo" | "radial-spotlight-glow" => &["radial-gradient"],
+        _ => &[],
+    };
+    for (idx, line) in css_src.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with("//") {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if needle_pats.iter().any(|p| lower.contains(p)) {
+            return (idx + 1) as f64;
+        }
+    }
+    1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_module_jsx_synthesis_and_closed_world_proof() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-mod-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let css_path = dir.join("Card.module.css");
+        let jsx_path = dir.join("Card.tsx");
+        std::fs::write(
+            &css_path,
+            ".wrap { background: #0f172a; color: #f8fafc; }\n.glowCard { background: #1e293b; border: 1px solid #334155; box-shadow: 0 0 24px rgba(99, 102, 241, 0.55); }\n.gridBg { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: 32px 32px; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &jsx_path,
+            "import styles from './Card.module.css';\nexport function Card() {\n  return (\n    <section className={styles.wrap}>\n      <div className={styles.gridBg} />\n      <article className={`box ${styles.glowCard}`}><h2>Metrics</h2></article>\n    </section>\n  );\n}\n",
+        )
+        .unwrap();
+
+        let files = vec![
+            css_path.to_string_lossy().into_owned(),
+            jsx_path.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&files);
+        let paired = build_paired_standalone_css(&[files[0].clone()], &graph);
+        let info = paired.values().next().expect("CSS module should be paired");
+        assert!(info.is_css_module);
+        assert!(info.module_closed_world, "bailout: {:?}", info.module_bailout_reason);
+        assert_eq!(info.docs.len(), 1);
+        let html = &info.docs[0].synthesized_html;
+        assert!(html.contains("<section class=\"wrap\">"), "html={html}");
+        assert!(html.contains("<div class=\"gridBg\"></div>"), "self-closing div must expand: {html}");
+        assert!(html.contains("class=\"glowCard box\"") || html.contains("class=\"box glowCard\""), "html={html}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn css_module_dynamic_lookup_bails_out_of_closed_world() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-dyn-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let css_path = dir.join("Btn.module.css");
+        let jsx_path = dir.join("Btn.tsx");
+        std::fs::write(&css_path, ".primary { box-shadow: 0 0 24px rgba(99,102,241,0.6); }\n").unwrap();
+        std::fs::write(
+            &jsx_path,
+            "import styles from './Btn.module.css';\nexport function Btn({ kind }: { kind: string }) {\n  return <button className={styles[kind]}>Go</button>;\n}\n",
+        )
+        .unwrap();
+
+        let files = vec![
+            css_path.to_string_lossy().into_owned(),
+            jsx_path.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&files);
+        let paired = build_paired_standalone_css(&[files[0].clone()], &graph);
+        let info = paired.values().next().expect("paired");
+        assert!(!info.module_closed_world, "dynamic styles[kind] must bail out");
+        assert!(info.module_bailout_reason.as_deref().unwrap_or("").contains("dynamic"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_css_detects_open_world_reference_in_unparsed_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-global-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let css_path = dir.join("home.css");
+        let astro_path = dir.join("index.astro");
+        let other_hbs = dir.join("partial.hbs");
+        std::fs::write(
+            &css_path,
+            ".hero-only { color: #fff; }\n.shared-card { box-shadow: 0 0 24px rgba(99,102,241,0.6); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &astro_path,
+            "---\nimport './home.css';\n---\n<main><h1 class=\"hero-only\">Hi</h1><div class=\"shared-card\">Card</div></main>\n",
+        )
+        .unwrap();
+        std::fs::write(&other_hbs, "<div class=\"shared-card\">Other</div>\n").unwrap();
+
+        let files = vec![
+            css_path.to_string_lossy().into_owned(),
+            astro_path.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&files);
+        let paired = build_paired_standalone_css(&[files[0].clone()], &graph);
+        let info = paired.values().next().expect("paired");
+        assert!(!info.is_css_module);
+        assert!(info.closed_world_tokens.contains("hero-only"), "closed={:?}", info.closed_world_tokens);
+        assert!(info.open_world_tokens.contains("shared-card"), "open={:?}", info.open_world_tokens);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pascal_case_component_wrapper_gets_unknown_bg_marker() {
+        let html = synthesize_jsx_markup(
+            "export function App() { return <ThemeCard><h1 className={styles.title}>Hi</h1></ThemeCard>; }",
+            &[ModuleImportBinding::Namespace("styles".to_string())],
+        );
+        assert!(html.contains("data-impeccable-unknown-bg=\"1\""), "html={html}");
+        assert!(html.contains("<h1 class=\"title\">Hi</h1>"), "html={html}");
+    }
+
+    #[test]
+    fn partial_scan_still_discovers_sibling_dynamic_css_module_importer() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-css-graph-partial-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let css_path = dir.join("Card.module.css");
+        let safe_jsx = dir.join("Card.tsx");
+        let dyn_jsx = dir.join("DynamicConsumer.tsx");
+        std::fs::write(&css_path, ".card { box-shadow: 0 0 24px rgba(99,102,241,0.6); }\n").unwrap();
+        std::fs::write(
+            &safe_jsx,
+            "import styles from './Card.module.css';\nexport function Card() { return <div className={styles.card}>Hi</div>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &dyn_jsx,
+            "import styles from './Card.module.css';\nexport function Dyn({ k }: { k: string }) { return <div className={styles[k]}>Hi</div>; }\n",
+        )
+        .unwrap();
+
+        // Simulate a partial scan that only passed Card.module.css + Card.tsx (not DynamicConsumer.tsx).
+        let scanned = vec![
+            css_path.to_string_lossy().into_owned(),
+            safe_jsx.to_string_lossy().into_owned(),
+        ];
+        let graph = crate::file_system::build_import_graph(&scanned);
+        let paired = build_paired_standalone_css(&[scanned[0].clone()], &graph);
+        let info = paired.values().next().expect("paired");
+        assert!(
+            !info.module_closed_world,
+            "unscanned sibling DynamicConsumer.tsx with styles[k] must still bail out closed-world"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
