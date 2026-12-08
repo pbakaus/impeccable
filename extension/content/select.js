@@ -3,7 +3,7 @@
 // holds on any page, on Focus check's gray and on Heat map's colors. What a check found has its own marks, not these.
 //
 // `frames(root)` puts the two frames in the check's own shadow root, and the check places them. `picker` hears the pointer
-// and the clicks, and `describe` says what was picked, for the panel.
+// and the clicks, and `describe` says what was picked, for the panel. On a dark website the pointing tag is a light one.
 //
 // The frames never take a click. A classic script for the content world; sets globalThis.__impeccableSelect.
 (() => {
@@ -19,8 +19,97 @@
     span { position:absolute; left:0; bottom:calc(100% + 5px); box-sizing:border-box; max-width:260px; height:24px; padding:0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-radius:5px; background:#171614; color:#fff; font:500 12.5px/24px system-ui, sans-serif; }
     .low span { bottom:auto; top:calc(100% + 5px); }
     .low.tall span { top:8px; margin-left:8px; }
+    .dark span { background:#fff; color:#000; box-shadow:0 0 0 1px #000; }
     .set span { background:oklch(84% .19 80.46); color:oklch(14% .018 95); box-shadow:0 0 0 1px #000; }
   `;
+
+  /* ---------------------------------- a dark website ---------------------------------- */
+
+  const DARK_UNDER = 0.18; // as bright as this, black and white words read equally well on it
+  const ink = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  /** `color`, in any notation, laid over the solid color `under`: what is seen, as `rgb()`. */
+  function over(color, under) {
+    ink.clearRect(0, 0, 1, 1);
+    for (const layer of [under, color]) { ink.fillStyle = layer; ink.fillRect(0, 0, 1, 1); }
+    return `rgb(${[...ink.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(' ')})`;
+  }
+  function bright(rgb) {
+    const [r, g, b] = rgb.match(/\d+/g).map((v) => ((v / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  /** An element's own background over `under`. A gradient counts as its middle color; a picture, by whether the words on it are light. */
+  function painted(css, under) {
+    const base = over(css.backgroundColor, under);
+    const image = css.backgroundImage;
+    if (!image || image === 'none' || css.backgroundClip === 'text') return base;
+    if (image.includes('gradient(')) {
+      const colors = image.match(/(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\([^()]*\)/g);
+      return colors ? over(colors[colors.length >> 1], base) : base;
+    }
+    return seeThrough(css.backgroundColor) ? (bright(over(css.color, base)) > 0.4 ? 'rgb(0 0 0)' : 'rgb(255 255 255)') : base;
+  }
+  /** What is laid out in an element: through `display: contents`, slots and open shadow roots, without our own. */
+  function inside(el) {
+    const kids = el.localName === 'slot' && el.assignedElements().length ? el.assignedElements() : [...(el.shadowRoot ?? el).children];
+    return kids.flatMap((kid) => {
+      if (ours(kid) || /(^|\s)impeccable-/.test(kid.getAttribute('class') ?? '')) return [];
+      const { width, height } = kid.getBoundingClientRect();
+      const area = width * height;
+      if (area && area < innerWidth * innerHeight * 0.02) return []; // too small to count, on a page of thousands
+      const css = getComputedStyle(kid);
+      if (css.display === 'contents') return inside(kid);
+      if (css.display === 'none' || css.visibility === 'hidden' || css.opacity < 0.5) return [];
+      return [{ kid, css, area }];
+    });
+  }
+  /**
+   * How much of `el`, 0 to 1, is dark, by how big its parts are and never by where they are: the same wherever the page is
+   * scrolled to. `part`: how much of the website `el` is; what is under a twentieth of it counts as what it is on.
+   */
+  function darkIn(el, css, area, color, part) {
+    let on = painted(css, color);
+    const whole = Math.max(1, el === document.body ? Math.max(area, innerWidth * innerHeight) : /auto|scroll/.test(css.overflowY) ? Math.max(area, el.scrollWidth * el.scrollHeight) : area);
+    const kids = [];
+    for (const one of inside(el)) {
+      const loose = one.css.position === 'fixed' || one.css.position === 'absolute';
+      const room = one.css.position === 'fixed' ? innerWidth * innerHeight : whole;
+      // A backdrop laid behind everything, or a whole app pinned to the window.
+      if (loose && one.area >= room * 0.9 && !seeThrough(one.css.backgroundColor)) on = painted(one.css, on);
+      if (one.css.position !== 'fixed' || one.area >= room * 0.9) kids.push({ ...one, share: Math.min(1, one.area / room) });
+    }
+    const big = kids.filter(({ share }) => share * part >= 0.05);
+    const taken = Math.max(1, big.reduce((sum, { share }) => sum + share, 0));
+    let dark = 0;
+    let left = 1;
+    for (const { kid, css: its, area: size, share } of big) {
+      dark += share / taken * darkIn(kid, its, size, on, part * share / taken);
+      left -= share / taken;
+    }
+    return dark + Math.max(0, left) * (bright(on) < DARK_UNDER ? 1 : 0);
+  }
+  let dark = null;
+  let darkAt = 0;
+  /**
+   * Whether the website as a whole is dark: most of its area, by the page's own backgrounds, so nothing of ours laid over
+   * it and no setting of the person's counts. Looked at again twice a second, for a page that switches its theme; one
+   * that is about half and half stays as it was. `plain`: an element of ours whose color is `Canvas`.
+   */
+  function siteIsDark(plain) {
+    if (dark !== null && performance.now() - darkAt < 500) return dark;
+    darkAt = performance.now();
+    const { body, documentElement: html } = document;
+    if (!body) return false;
+    // With no background of its own the page has the browser's: white, or dark where the page asks for its dark scheme.
+    plain.style.colorScheme = getComputedStyle(html).colorScheme;
+    const bare = over(getComputedStyle(plain).color, '#fff');
+    const css = getComputedStyle(body);
+    const { width, height } = body.getBoundingClientRect();
+    const share = darkIn(body, css, width * height, painted(getComputedStyle(html), bare), 1);
+    dark = share > (dark === null ? 0.5 : dark ? 0.4 : 0.6);
+    return dark;
+  }
+
+  /* ---------------------------------- the frames ---------------------------------- */
 
   /** A frame around `r`, a box in the window (none: hidden), with `name` over it, held inside the window. */
   function put(mark, r, name) {
@@ -46,10 +135,12 @@
       made.append(...['i', 'i', 'i', 'i', 'span'].map((tag) => document.createElement(tag)));
       return made;
     };
-    const over = mark('over');
+    const pointed = mark('over');
+    const plain = document.createElement('b');
+    plain.style.color = 'Canvas';
     const set = mark('set');
-    root.append(Object.assign(document.createElement('style'), { textContent: STYLE }), over, set);
-    return { point: (r, name) => put(over, r, name), select: (r, name) => put(set, r, name) };
+    root.append(Object.assign(document.createElement('style'), { textContent: STYLE }), plain, pointed, set);
+    return { point(r, name) { if (r) pointed.classList.toggle('dark', siteIsDark(plain)); put(pointed, r, name); }, select: (r, name) => put(set, r, name) };
   }
 
   /* ---------------------------------- what is picked ---------------------------------- */
