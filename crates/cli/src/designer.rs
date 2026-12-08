@@ -1336,6 +1336,10 @@ mod imp {
             });
             let (mut agent, mut serve) = UnixStream::pair().unwrap();
             send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            // Close `serve`'s write side before dropping `agent`: on macOS `socketpair` has no
+            // `SOCK_CLOEXEC`, so a sibling test spawning `lsof`/`ps` can inherit `agent`'s fd
+            // before `FIOCLEX` and keep `serve` writable across `drop(agent)`.
+            serve.shutdown(std::net::Shutdown::Write).unwrap();
             drop(agent);
             let draw = json!({ "t": "draw", "drawId": "d1", "txId": "t1" });
             let keep = json!({ "t": "keep", "drawId": "d1", "txId": "t2" });
@@ -1367,6 +1371,10 @@ mod imp {
             });
             let (mut agent, mut serve) = UnixStream::pair().unwrap();
             send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            // Close `serve`'s write side before dropping `agent`: on macOS `socketpair` has no
+            // `SOCK_CLOEXEC`, so a sibling test spawning `lsof`/`ps` can inherit `agent`'s fd
+            // before `FIOCLEX` and keep `serve` writable across `drop(agent)`.
+            serve.shutdown(std::net::Shutdown::Write).unwrap();
             drop(agent);
             {
                 let mut st = shared.state.lock().unwrap();
