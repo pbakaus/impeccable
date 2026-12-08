@@ -39,7 +39,7 @@ Web items (`app-icons`, `not-found-page`, `social-previews`, `legal-pages`, `err
 - **reversible-migrations**: every migration has a runnable down step (knex/Sequelize/TypeORM/umzug export `down`, Rails `def change`/`def down`, Laravel `down()`, golang-migrate paired `.down.sql`, dbmate/goose non-empty down section).
 - **no-giant-files**: no hand-written source file exceeds 1,000 lines; split along seams without changing behavior.
 - **current-dependencies**: no direct npm dependency range is over one major behind latest (0.x: one minor); upgrade one at a time and test each.
-- **infrastructure-as-code**: hosting config lives in the repo (`wrangler.toml`, `vercel.json`, `Dockerfile`, Terraform, etc.; Expo needs `eas.json`; libraries/notes repos skip).
+- **infrastructure-as-code**: hosting config lives in the repo (`wrangler.toml`, `vercel.json`, `Dockerfile`, Terraform, etc.; Expo needs `eas.json`; libraries skip when no hosting config exists; notes-only repos skip).
 - **https-enforced**: `http://` redirects to `https://` on the same host (or www twin) with `Strict-Transport-Security` `max-age` >= 15552000.
 - **certificate-renews**: TLS certificate has >= 14 days remaining.
 - **security-headers**: home page sends `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options` or CSP `frame-ancestors`.
