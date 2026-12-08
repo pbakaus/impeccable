@@ -6689,5 +6689,118 @@ export function Banner({ flag }: { flag: boolean }) {
                 .any(|s| s.reason.contains("preprocessor"))),
             "expected preprocessor refusal: {preproc_res:?}"
         );
+
+        // 5. Tier 2 unique fingerprint fixture (no source map, minified built CSS): rewrites cleanly.
+        let fp_unique = fixtures_root.join("fingerprint-unique");
+        let fp_unique_res = execute(&DistillOptions {
+            paths: vec![fp_unique.join("src")],
+            rendered: Some(fp_unique.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(fp_unique_res.summary.files_changed, 1, "fingerprint-unique: {fp_unique_res:?}");
+        assert!(fp_unique_res.summary.edits_by_rule.contains_key("codex-grid-background"));
+        assert!(fp_unique_res.summary.edits_by_rule.contains_key("gradient-text"));
+        assert!(fp_unique_res.summary.edits_by_rule.contains_key("extreme-negative-tracking"));
+
+        // 6. Tier 2 ambiguous fingerprint fixture (same rule in src/a.css and src/b.css): skips cleanly.
+        let fp_amb = fixtures_root.join("fingerprint-ambiguous");
+        let fp_amb_res = execute(&DistillOptions {
+            paths: vec![fp_amb.join("src")],
+            rendered: Some(fp_amb.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(fp_amb_res.summary.files_changed, 0, "fingerprint-ambiguous: {fp_amb_res:?}");
+        assert!(
+            fp_amb_res.files.iter().any(|f| f
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("ambiguous rendered CSS fingerprint"))),
+            "expected ambiguous fingerprint skip reason: {fp_amb_res:?}"
+        );
+    }
+
+    #[test]
+    fn rendered_tier2_respects_inline_script_dynamic_class_and_multitheme_guards() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-rendered-t2-guards-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let dist_dir = base.join("dist");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dist_dir).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"name":"t2-guards"}"#).unwrap();
+
+        // 1. Dynamic class toggled in an inline `<script>` inside rendered HTML -> skipped!
+        let src_css = src_dir.join("home.css");
+        let orig_css = ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n";
+        std::fs::write(&src_css, orig_css).unwrap();
+        std::fs::write(
+            dist_dir.join("bundle.css"),
+            ".hero-title{font-size:56px;letter-spacing:-.12em}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1><script>document.querySelector('h1').classList.toggle('hero-title');</script></body></html>"#,
+        )
+        .unwrap();
+
+        let res_dyn = execute(&DistillOptions {
+            paths: vec![src_dir.clone()],
+            rendered: Some(dist_dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_dyn.summary.files_changed, 0, "inline script dynamic class must skip: {res_dyn:?}");
+        assert_eq!(std::fs::read_to_string(&src_css).unwrap(), orig_css);
+
+        // 2. Multi-theme project CSS (`[data-theme="dark"]`) protects `gradient-text` fallback color!
+        let mt_base = base.join("multitheme");
+        let mt_src = mt_base.join("src");
+        let mt_dist = mt_base.join("dist");
+        std::fs::create_dir_all(&mt_src).unwrap();
+        std::fs::create_dir_all(&mt_dist).unwrap();
+        std::fs::write(mt_base.join("package.json"), r#"{"name":"mt-demo"}"#).unwrap();
+        std::fs::write(
+            mt_src.join("theme.css"),
+            "[data-theme=\"dark\"] body { background: #0f172a; color: #f8fafc; }\n",
+        )
+        .unwrap();
+        let mt_css = mt_src.join("hero.css");
+        let mt_orig = ".hero-grad {\n  font-size: 56px;\n  background: linear-gradient(135deg, #38bdf8, #818cf8);\n  -webkit-background-clip: text;\n  background-clip: text;\n  -webkit-text-fill-color: transparent;\n}\n";
+        std::fs::write(&mt_css, mt_orig).unwrap();
+        std::fs::write(
+            mt_dist.join("hero.min.css"),
+            ".hero-grad{font-size:56px;background:linear-gradient(135deg,#38bdf8,#818cf8);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mt_dist.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="hero.min.css"></head><body style="background:#0f172a;color:#f8fafc"><h1 class="hero-grad">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+
+        let res_mt = execute(&DistillOptions {
+            paths: vec![mt_css.clone()],
+            rendered: Some(mt_dist.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        // Multi-theme guard forbids hardcoding a single-theme hex color fallback for gradient-text.
+        let mt_after = std::fs::read_to_string(&mt_css).unwrap();
+        assert!(
+            !mt_after.contains("color: #"),
+            "multi-theme guard must not hardcode single-theme hex fallback on gradient-text: {res_mt:?}\n{mt_after}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

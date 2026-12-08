@@ -1,11 +1,13 @@
-//! Built rendered-page CSS resolution via Source Map v3 (REN-2876 Phase 2, Tier 1).
+//! Built rendered-page CSS resolution via Source Map v3 (Tier 1) and
+//! exact unique normalized rule fingerprinting (Tier 2) (REN-2876 Phase 2).
 //!
 //! Offline, zero-browser, zero-external-crate resolution for `impeccable detect --fix --rendered <dir>`:
 //! walks compiled HTML + CSS inside `<rendered_dir>`, resolves relative and web-root-relative
 //! `<link rel="stylesheet">` hrefs plus inline `<style>` blocks, decodes Source Map v3
 //! (`/*# sourceMappingURL=... */`, inline base64 or external `.css.map`) with strict repository
-//! containment and symlink refusal, and binds built CSS rules back to exact `CssRuleSpan`s
-//! in scanned source `.css` files.
+//! containment and symlink refusal (Tier 1), and for sheets without source maps performs
+//! exact normalized fingerprint matching requiring a single unambiguous source match across
+//! the entire repository (Tier 2).
 
 use crate::css_spans::{parse_css_rules_spanned, CssRuleSpan};
 use crate::edit::{apply_span_edits, line_of_offset, SpanEdit};
@@ -87,11 +89,22 @@ pub struct RenderedPage {
     pub inlined_html: String,
 }
 
-/// One built CSS rule span inside a `RenderedPage::inlined_html` bound via Source Map v3
-/// to an exact `CssRuleSpan` in a target source `.css` file.
+/// How a built CSS rule was bound back to its source `CssRuleSpan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchTier {
+    /// Tier 1: ECMA-426 Source Map v3 (`/*# sourceMappingURL=... */`).
+    SourceMap,
+    /// Tier 2: exact normalized rule fingerprint with a single repo-wide source match.
+    Fingerprint,
+}
+
+/// One built CSS rule span inside a `RenderedPage::inlined_html` bound via Tier 1
+/// (Source Map v3) or Tier 2 (unique normalized fingerprint) to an exact `CssRuleSpan`
+/// in a target source `.css` file.
 #[derive(Debug, Clone)]
 pub struct MappedBuiltRule {
     pub page_idx: usize,
+    pub match_tier: MatchTier,
     pub inlined_rule_start: usize,
     pub inlined_rule_end: usize,
     pub built_selector: String,
@@ -99,6 +112,319 @@ pub struct MappedBuiltRule {
     pub source_rule_end: usize,
     pub source_block_open: usize,
     pub source_block_close: usize,
+}
+
+/// Canonical normalized fingerprint of a single CSS style rule for Tier 2 matching.
+/// Equality requires identical normalized selector AND identical ordered list of
+/// `(property_lower, normalized_value, important)` declarations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RuleFingerprint {
+    pub selector: String,
+    pub decls: Vec<(String, String, bool)>,
+}
+
+fn strip_css_comments_preserving_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                i += 1;
+                if let Some(ch) = src[i..].chars().next() {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push(' ');
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Normalize a CSS selector for exact Tier 2 fingerprint equality.
+/// Preserves class/ID/attribute identifier case and descendant combinator spaces;
+/// normalizes whitespace around combinators/delimiters (`>`, `+`, `~`, `,`, `=`, `(`, `)`, `[`, `]`)
+/// and normalizes simple single-quoted attribute values to double-quoted.
+pub fn normalize_selector(raw: &str) -> String {
+    let cleaned = strip_css_comments_preserving_strings(raw);
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0usize;
+    let mut pending_space = false;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            if pending_space && !out.is_empty() && !matches!(out.chars().last(), Some('(' | '[' | ',' | '>' | '+' | '~' | '=')) {
+                out.push(' ');
+            }
+            pending_space = false;
+            let q = c;
+            let mut inner = String::new();
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    inner.push(chars[j]);
+                    inner.push(chars[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == q {
+                    j += 1;
+                    break;
+                }
+                inner.push(chars[j]);
+                j += 1;
+            }
+            if q == '\'' && !inner.contains('"') {
+                out.push('"');
+                out.push_str(&inner);
+                out.push('"');
+            } else {
+                out.push(q);
+                out.push_str(&inner);
+                out.push(q);
+            }
+            i = j;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            pending_space = true;
+            i += 1;
+            continue;
+        }
+        let strip_before = matches!(c, ',' | '>' | '+' | '~' | '=' | ')' | ']');
+        if pending_space
+            && !strip_before
+            && !out.is_empty()
+            && !matches!(out.chars().last(), Some('(' | '[' | ',' | '>' | '+' | '~' | '='))
+        {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn is_value_num_boundary_before(prev: Option<char>) -> bool {
+    matches!(prev, None | Some(' ' | '(' | ',' | '/' | '+' | '-' | ':'))
+}
+
+fn is_ident_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Normalize a CSS declaration value for exact Tier 2 fingerprint equality.
+/// Performs only lossless syntactic canonicalization across minifiers:
+/// comment stripping, whitespace collapse, punctuation spacing around `(`, `)`, `,`,
+/// simple quote normalization, ASCII lowercasing outside strings and `--custom-props`,
+/// 3-digit hex expansion (`#fff` -> `#ffffff`), leading-zero decimal normalization
+/// (`0.06` -> `.06`, `-0.12em` -> `-.12em`), and zero-length unit stripping (`0px`/`0em`/`0rem` -> `0`).
+pub fn normalize_css_value(raw: &str) -> String {
+    let cleaned = strip_css_comments_preserving_strings(raw);
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut pass1 = String::with_capacity(cleaned.len());
+    let mut i = 0usize;
+    let mut pending_space = false;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            if pending_space && !pass1.is_empty() && !matches!(pass1.chars().last(), Some('(' | ',')) {
+                pass1.push(' ');
+            }
+            pending_space = false;
+            let q = c;
+            let mut inner = String::new();
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    inner.push(chars[j]);
+                    inner.push(chars[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == q {
+                    j += 1;
+                    break;
+                }
+                inner.push(chars[j]);
+                j += 1;
+            }
+            if q == '\'' && !inner.contains('"') {
+                pass1.push('"');
+                pass1.push_str(&inner);
+                pass1.push('"');
+            } else {
+                pass1.push(q);
+                pass1.push_str(&inner);
+                pass1.push(q);
+            }
+            i = j;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            pending_space = true;
+            i += 1;
+            continue;
+        }
+        // Preserve CSS custom property case (`--BrandAccent` stays `--BrandAccent`).
+        if c == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            if pending_space && !pass1.is_empty() && !matches!(pass1.chars().last(), Some('(' | ',')) {
+                pass1.push(' ');
+            }
+            pending_space = false;
+            pass1.push('-');
+            pass1.push('-');
+            i += 2;
+            while i < chars.len() && is_ident_continue(chars[i]) {
+                pass1.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        let strip_before = matches!(c, ',' | ')');
+        if pending_space
+            && !strip_before
+            && !pass1.is_empty()
+            && !matches!(pass1.chars().last(), Some('(' | ','))
+        {
+            pass1.push(' ');
+        }
+        pending_space = false;
+        pass1.push(c.to_ascii_lowercase());
+        i += 1;
+    }
+
+    // Pass 2: lossless token-level normalization outside quoted strings:
+    // 3-digit hex -> 6-digit hex, `0.x` -> `.x`, `0px`/`0em`/`0rem` -> `0`.
+    let pchars: Vec<char> = pass1.chars().collect();
+    let mut out = String::with_capacity(pass1.len());
+    let mut k = 0usize;
+    let mut in_quote: Option<char> = None;
+    while k < pchars.len() {
+        let c = pchars[k];
+        if let Some(q) = in_quote {
+            if c == '\\' && k + 1 < pchars.len() {
+                out.push(c);
+                out.push(pchars[k + 1]);
+                k += 2;
+                continue;
+            }
+            if c == q {
+                in_quote = None;
+            }
+            out.push(c);
+            k += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            in_quote = Some(c);
+            out.push(c);
+            k += 1;
+            continue;
+        }
+        // 3-digit hex expansion: `#abc` -> `#aabbcc`.
+        if c == '#'
+            && k + 3 < pchars.len()
+            && pchars[k + 1].is_ascii_hexdigit()
+            && pchars[k + 2].is_ascii_hexdigit()
+            && pchars[k + 3].is_ascii_hexdigit()
+            && !pchars.get(k + 4).is_some_and(|&nc| is_ident_continue(nc))
+        {
+            out.push('#');
+            for &hx in &pchars[k + 1..k + 4] {
+                out.push(hx);
+                out.push(hx);
+            }
+            k += 4;
+            continue;
+        }
+        let prev = out.chars().last();
+        // Leading-zero decimal: `0.06` -> `.06` (also handles `-0.12` -> `-.12`).
+        if c == '0'
+            && is_value_num_boundary_before(prev)
+            && pchars.get(k + 1) == Some(&'.')
+            && pchars.get(k + 2).is_some_and(|nc| nc.is_ascii_digit())
+        {
+            k += 1;
+            continue;
+        }
+        // Zero length unit stripping: `0px` / `0em` / `0rem` -> `0`.
+        if c == '0' && is_value_num_boundary_before(prev) {
+            let unit_len = if pchars.get(k + 1..k + 3) == Some(&['p', 'x'])
+                || pchars.get(k + 1..k + 3) == Some(&['e', 'm'])
+            {
+                Some(2)
+            } else if pchars.get(k + 1..k + 4) == Some(&['r', 'e', 'm']) {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(ulen) = unit_len {
+                let after = pchars.get(k + 1 + ulen).copied();
+                if !after.is_some_and(|nc| is_ident_continue(nc) || nc == '%') {
+                    out.push('0');
+                    k += 1 + ulen;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        k += 1;
+    }
+    out
+}
+
+/// Build a canonical Tier 2 fingerprint for `rule`, returning `None` if the rule is
+/// empty or lacks a class/ID selector anchor (tag-only rules never match by fingerprint).
+pub fn rule_fingerprint(rule: &CssRuleSpan) -> Option<RuleFingerprint> {
+    if rule.decls.is_empty() {
+        return None;
+    }
+    if extract_single_selector_anchors(&rule.selector).is_empty() {
+        return None;
+    }
+    let selector = normalize_selector(&rule.selector);
+    if selector.is_empty() {
+        return None;
+    }
+    let decls = rule
+        .decls
+        .iter()
+        .map(|d| (d.prop_lower.clone(), normalize_css_value(&d.value_raw), d.important))
+        .collect();
+    Some(RuleFingerprint { selector, decls })
 }
 
 /// Aggregated Tier 1 rendered-DOM binding and safety metadata for one target source `.css` file.
@@ -796,11 +1122,13 @@ fn walk_project_source_files(
     skip_canon: &Path,
     out: &mut Vec<PathBuf>,
     budget: &mut usize,
+    truncated: &mut bool,
 ) {
-    if *budget == 0 {
+    if *truncated {
         return;
     }
     let Ok(rd) = std::fs::read_dir(root) else {
+        *truncated = true;
         return;
     };
     let mut entries: Vec<(String, PathBuf, bool)> = Vec::new();
@@ -830,23 +1158,35 @@ fn walk_project_source_files(
             subdirs.push(path);
         } else {
             let lower = name.to_ascii_lowercase();
-            let relevant =
-                lower.ends_with(".css") || JS_TS_EXTS.iter().any(|ext| lower.ends_with(ext));
-            if relevant && std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_PROJECT_FILE_BYTES)
-            {
+            let relevant = lower.ends_with(".css")
+                || PREPROCESSOR_EXTS.iter().any(|ext| lower.ends_with(ext))
+                || JS_TS_EXTS.iter().any(|ext| lower.ends_with(ext));
+            if relevant {
                 if *budget == 0 {
+                    *truncated = true;
                     return;
                 }
-                out.push(path);
-                *budget = budget.saturating_sub(1);
+                match std::fs::metadata(&path) {
+                    Ok(m) if m.len() <= MAX_PROJECT_FILE_BYTES => {
+                        out.push(path);
+                        *budget = budget.saturating_sub(1);
+                    }
+                    _ => {
+                        if lower.ends_with(".css")
+                            || PREPROCESSOR_EXTS.iter().any(|ext| lower.ends_with(ext))
+                        {
+                            *truncated = true;
+                        }
+                    }
+                }
             }
         }
     }
     for sub in subdirs {
-        if *budget == 0 {
+        if *truncated {
             break;
         }
-        walk_project_source_files(&sub, skip_canon, out, budget);
+        walk_project_source_files(&sub, skip_canon, out, budget, truncated);
     }
 }
 
@@ -1137,16 +1477,20 @@ pub fn build_rendered_css_index(
         );
     }
 
-    // Walk project source files once for cross-sheet CSS, multi-theme, and dynamic JS guards.
+    // Walk project source files once for cross-sheet CSS, multi-theme, dynamic JS guards,
+    // and repo-wide Tier 2 fingerprint uniqueness.
     let mut project_files = Vec::new();
     let mut budget = MAX_PROJECT_FILES;
+    let mut project_walk_truncated = false;
     walk_project_source_files(
         &repo_root_canon,
         &rendered_root_canon,
         &mut project_files,
         &mut budget,
+        &mut project_walk_truncated,
     );
     let mut project_css_sheets: Vec<(PathBuf, String)> = Vec::new();
+    let mut project_preproc_texts: Vec<String> = Vec::new();
     let mut project_js_texts: Vec<String> = Vec::new();
     let mut project_has_multi_theme = false;
     for pf in &project_files {
@@ -1159,9 +1503,93 @@ pub fn build_rendered_css_index(
                 }
                 project_css_sheets.push((canon, text));
             }
+        } else if PREPROCESSOR_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+            if let Ok(text) = std::fs::read_to_string(pf) {
+                if css_has_multi_theme_markers(&text) {
+                    project_has_multi_theme = true;
+                }
+                project_preproc_texts.push(text);
+            }
         } else if JS_TS_EXTS.iter().any(|ext| lower.ends_with(ext)) {
             if let Ok(text) = std::fs::read_to_string(pf) {
                 project_js_texts.push(text);
+            }
+        }
+    }
+
+    // Build repo-wide Tier 2 fingerprint index: a fingerprint binds ONLY if it matches
+    // exactly one source rule across ALL scanned target `.css` files, all other project
+    // `.css` files, and all preprocessor stylesheets in the repository.
+    enum FingerprintSlot {
+        UniqueTarget(PathBuf, usize),
+        Ambiguous(Vec<PathBuf>),
+    }
+    let mut fingerprint_index: HashMap<RuleFingerprint, FingerprintSlot> = HashMap::new();
+    if !project_walk_truncated {
+        for (canon, parsed) in &parsed_targets {
+            for (r_idx, sr) in parsed.rules.iter().enumerate() {
+                let Some(fp) = rule_fingerprint(sr) else {
+                    continue;
+                };
+                match fingerprint_index.get_mut(&fp) {
+                    None => {
+                        fingerprint_index
+                            .insert(fp, FingerprintSlot::UniqueTarget(canon.clone(), r_idx));
+                    }
+                    Some(slot) => match slot {
+                        FingerprintSlot::UniqueTarget(prev, _) => {
+                            let mut targets = vec![prev.clone()];
+                            if !targets.contains(canon) {
+                                targets.push(canon.clone());
+                            }
+                            *slot = FingerprintSlot::Ambiguous(targets);
+                        }
+                        FingerprintSlot::Ambiguous(targets) => {
+                            if !targets.contains(canon) {
+                                targets.push(canon.clone());
+                            }
+                        }
+                    },
+                }
+            }
+        }
+        // Any collision with a non-target project `.css` file marks the fingerprint ambiguous.
+        for (canon, text) in &project_css_sheets {
+            if parsed_targets.contains_key(canon) {
+                continue;
+            }
+            for sr in parse_css_rules_spanned(text, 0) {
+                let Some(fp) = rule_fingerprint(&sr) else {
+                    continue;
+                };
+                match fingerprint_index.get_mut(&fp) {
+                    None => {
+                        fingerprint_index.insert(fp, FingerprintSlot::Ambiguous(Vec::new()));
+                    }
+                    Some(slot) => {
+                        let prev_targets = match slot {
+                            FingerprintSlot::UniqueTarget(p, _) => vec![p.clone()],
+                            FingerprintSlot::Ambiguous(v) => v.clone(),
+                        };
+                        *slot = FingerprintSlot::Ambiguous(prev_targets);
+                    }
+                }
+            }
+        }
+        // Any collision with a preprocessor stylesheet (`.scss`, `.less`, etc.) also marks
+        // the fingerprint ambiguous so a compiled preprocessor rule can never hijack a `.css` file.
+        for text in &project_preproc_texts {
+            for sr in parse_css_rules_spanned(text, 0) {
+                let Some(fp) = rule_fingerprint(&sr) else {
+                    continue;
+                };
+                if let Some(slot) = fingerprint_index.get_mut(&fp) {
+                    let prev_targets = match slot {
+                        FingerprintSlot::UniqueTarget(p, _) => vec![p.clone()],
+                        FingerprintSlot::Ambiguous(v) => v.clone(),
+                    };
+                    *slot = FingerprintSlot::Ambiguous(prev_targets);
+                }
             }
         }
     }
@@ -1202,6 +1630,64 @@ pub fn build_rendered_css_index(
             all_rendered_css.push(sheet.css_text.clone());
 
             let Some(map_url) = extract_source_mapping_url(&sheet.css_text) else {
+                // Tier 2 (no `sourceMappingURL`): exact normalized fingerprint matching,
+                // binding ONLY when the fingerprint occurs once in the built sheet AND
+                // matches exactly one source rule across the entire repository.
+                if project_walk_truncated || fingerprint_index.is_empty() {
+                    continue;
+                }
+                let built_rules = parse_css_rules_spanned(&sheet.css_text, 0);
+                let mut built_fps: Vec<Option<RuleFingerprint>> =
+                    Vec::with_capacity(built_rules.len());
+                let mut built_fp_counts: HashMap<RuleFingerprint, usize> = HashMap::new();
+                for br in &built_rules {
+                    let fp = rule_fingerprint(br);
+                    if let Some(ref f) = fp {
+                        *built_fp_counts.entry(f.clone()).or_insert(0) += 1;
+                    }
+                    built_fps.push(fp);
+                }
+                for (br, fp_opt) in built_rules.iter().zip(built_fps.into_iter()) {
+                    let Some(fp) = fp_opt else {
+                        continue;
+                    };
+                    if built_fp_counts.get(&fp).copied().unwrap_or(0) != 1 {
+                        continue;
+                    }
+                    match fingerprint_index.get(&fp) {
+                        Some(FingerprintSlot::UniqueTarget(src_canon, src_rule_idx)) => {
+                            let parsed = &parsed_targets[src_canon];
+                            let sr = &parsed.rules[*src_rule_idx];
+                            per_target_rules
+                                .entry(src_canon.clone())
+                                .or_default()
+                                .push(MappedBuiltRule {
+                                    page_idx,
+                                    match_tier: MatchTier::Fingerprint,
+                                    inlined_rule_start: sheet.inlined_content_start + br.rule_start,
+                                    inlined_rule_end: sheet.inlined_content_start + br.rule_end,
+                                    built_selector: br.selector.clone(),
+                                    source_rule_start: sr.rule_start,
+                                    source_rule_end: sr.rule_end,
+                                    source_block_open: sr.block_open,
+                                    source_block_close: sr.block_close,
+                                });
+                        }
+                        Some(FingerprintSlot::Ambiguous(targets)) => {
+                            for src_canon in targets {
+                                let msg = format!(
+                                    "ambiguous rendered CSS fingerprint for selector '{}' (multiple matching source rules)",
+                                    br.selector
+                                );
+                                let entry = per_target_refusals.entry(src_canon.clone()).or_default();
+                                if !entry.contains(&msg) {
+                                    entry.push(msg);
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 continue;
             };
 
@@ -1367,6 +1853,7 @@ pub fn build_rendered_css_index(
                     .or_default()
                     .push(MappedBuiltRule {
                         page_idx,
+                        match_tier: MatchTier::SourceMap,
                         inlined_rule_start: sheet.inlined_content_start + br.rule_start,
                         inlined_rule_end: sheet.inlined_content_start + br.rule_end,
                         built_selector: br.selector.clone(),
@@ -1963,5 +2450,154 @@ mod tests {
         let mut open2 = HashSet::new();
         find_dynamic_js_open_tokens("el.className = 'card-' + variant;", &anchors, &mut open2);
         assert!(open2.contains("card-glow"));
+    }
+
+    #[test]
+    fn fingerprint_normalization_handles_minification_without_false_equivalences() {
+        // Combinators & attribute quotes normalize; descendant space & class case preserved.
+        assert_eq!(
+            normalize_selector(".card > .title, .hero + .sub"),
+            ".card>.title,.hero+.sub"
+        );
+        assert_eq!(
+            normalize_selector("a[data-x = 'hero']"),
+            r#"a[data-x="hero"]"#
+        );
+        assert_ne!(
+            normalize_selector(".card [data-active]"),
+            normalize_selector(".card[data-active]")
+        );
+        assert_ne!(normalize_selector(".HeroTitle"), normalize_selector(".herotitle"));
+
+        // Value normalization: whitespace, 0.x -> .x, -0.x -> -.x, 0px -> 0, #fff -> #ffffff.
+        assert_eq!(
+            normalize_css_value(
+                "linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px)"
+            ),
+            normalize_css_value(
+                "linear-gradient(to right,rgba(255,255,255,.06) 1px,transparent 1px)"
+            )
+        );
+        assert_eq!(normalize_css_value("-0.12em"), normalize_css_value("-.12em"));
+        assert_eq!(
+            normalize_css_value("0px 0px 24px 0px rgba(56, 189, 248, 0.55)"),
+            normalize_css_value("0 0 24px 0 rgba(56,189,248,.55)")
+        );
+        assert_eq!(
+            normalize_css_value("linear-gradient(135deg, #38BDF8, #FFF)"),
+            normalize_css_value("linear-gradient(135deg,#38bdf8,#ffffff)")
+        );
+        // Must NOT mangle `10.06`, `10px`, custom property case, or quoted strings.
+        assert_eq!(normalize_css_value("10.06px"), "10.06px");
+        assert_eq!(normalize_css_value("10px"), "10px");
+        assert_eq!(normalize_css_value("var(--HeroAccent)"), "var(--HeroAccent)");
+        assert_ne!(normalize_css_value("var(--HeroAccent)"), normalize_css_value("var(--heroaccent)"));
+        assert_eq!(normalize_css_value("content: '0px #FFF'"), r#"content: "0px #FFF""#);
+
+        // Tag-only rules return None (never match by fingerprint).
+        let tag_rules = parse_css_rules_spanned("h1 { letter-spacing: -0.12em; }", 0);
+        assert!(rule_fingerprint(&tag_rules[0]).is_none());
+    }
+
+    #[test]
+    fn tier2_binds_unique_fingerprint_and_skips_ambiguous_or_preproc_collisions() {
+        // 1. Unique fingerprint across minified built CSS (no source map).
+        let repo = mk_tmp("tier2-unique");
+        fs::write(repo.join("package.json"), r#"{"name":"t2-unique"}"#).unwrap();
+        let src_dir = repo.join("src");
+        let dist_dir = repo.join("dist");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dist_dir).unwrap();
+
+        let src_css = src_dir.join("landing.css");
+        fs::write(
+            &src_css,
+            ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n  color: #FFF;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dist_dir.join("bundle.css"),
+            ".hero-title{font-size:56px;letter-spacing:-.12em;color:#ffffff}\n",
+        )
+        .unwrap();
+        fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+
+        let idx = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        let binding = idx
+            .bindings
+            .get(&fs::canonicalize(&src_css).unwrap())
+            .expect("expected Tier 2 binding");
+        assert_eq!(binding.mapped_rules.len(), 1);
+        assert_eq!(binding.mapped_rules[0].match_tier, MatchTier::Fingerprint);
+
+        // 2. Adding a second `.css` file (or `.scss` file) with the identical rule MUST make it ambiguous!
+        let dup_css = src_dir.join("other.css");
+        fs::write(
+            &dup_css,
+            ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n  color: #ffffff;\n}\n",
+        )
+        .unwrap();
+        // Even when only `src_css` is in target_css_files, repo-wide uniqueness catches `other.css`!
+        let idx_amb = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        let amb_binding = idx_amb.bindings.get(&fs::canonicalize(&src_css).unwrap());
+        assert!(
+            amb_binding.is_none_or(|b| b.mapped_rules.is_empty()),
+            "ambiguous fingerprint across repo must bind 0 rules: {amb_binding:?}"
+        );
+
+        // 3. Remove `other.css` and add `.scss` collision -> still ambiguous (0 bound rules)!
+        let _ = fs::remove_file(&dup_css);
+        fs::write(
+            src_dir.join("brand.scss"),
+            ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n  color: #fff;\n}\n",
+        )
+        .unwrap();
+        let idx_scss = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        let scss_binding = idx_scss.bindings.get(&fs::canonicalize(&src_css).unwrap());
+        assert!(
+            scss_binding.is_none_or(|b| b.mapped_rules.is_empty()),
+            "collision with .scss file must prevent Tier 2 binding: {scss_binding:?}"
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn tier2_never_bypasses_refused_sourcemap() {
+        let outer = mk_tmp("tier2-no-bypass");
+        let repo = outer.join("repo");
+        let src_dir = repo.join("src");
+        let dist_dir = repo.join("dist");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dist_dir).unwrap();
+        fs::write(repo.join("package.json"), r#"{"name":"no-bypass"}"#).unwrap();
+
+        let src_css = src_dir.join("home.css");
+        fs::write(&src_css, ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n").unwrap();
+        // Built sheet has identical fingerprint to `src/home.css`, BUT carries a refused sourceMappingURL!
+        fs::write(
+            dist_dir.join("bundle.css"),
+            ".hero-title{font-size:56px;letter-spacing:-.12em}\n/*# sourceMappingURL=../../evil.map */\n",
+        )
+        .unwrap();
+        fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+
+        let idx = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        assert!(!idx.refusals.is_empty());
+        assert!(
+            idx.bindings
+                .get(&fs::canonicalize(&src_css).unwrap())
+                .is_none_or(|b| b.mapped_rules.is_empty()),
+            "refused sourceMappingURL must never fall back to Tier 2"
+        );
+        let _ = fs::remove_dir_all(&outer);
     }
 }
