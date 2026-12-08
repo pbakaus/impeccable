@@ -127,25 +127,34 @@ fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture
     if !inside(&file) {
         return Err(outside());
     }
-    if bytes.len() as u64 <= MAX_PICTURE {
+    if bytes.len() as u64 <= MAX_PICTURE && !over_box(&bytes) {
         return Ok(Picture { bytes, format, content_type });
     }
-    // A generated picture is two or three megabytes (REN-3203): sent smaller, whole, never cut.
-    let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (1.5 MB), so {}.", page(path)))?;
+    // A generated picture is two or three megabytes (REN-3203), and a Retina shot of a 1440-wide page is 2880 x 1800,
+    // past the card's 2560 x 1600: either is sent smaller, whole, never cut.
+    let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (2560 x 1600, 1.5 MB), so {}.", page(path)))?;
     Ok(Picture { bytes, format: "webp", content_type: "image/webp" })
 }
 
 /// The largest picture read to be made smaller. A card's own cap is [`MAX_PICTURE`].
 const MAX_SOURCE: u64 = 20_000_000;
-/// The long edges tried, largest first, after the picture's own size.
-const EDGES: [u32; 6] = [2048, 1600, 1280, 1024, 800, 640];
+/// The boxes a picture is fitted into, largest first: the card's own 2560 x 1600 (the service refuses anything wider
+/// or taller), then smaller ones of the same shape for a picture still over 1.5 MB.
+const BOXES: [(u32, u32); 7] = [(2560, 1600), (2048, 1280), (1600, 1000), (1280, 800), (1024, 640), (800, 500), (640, 400)];
 
-/// `bytes` as a lossless webp within the card's cap: at its own size when that fits, else scaled down whole to the
-/// first long edge that does. None when it can't be read as a picture or nothing fits.
+/// Whether a picture is wider or taller than the card takes, read from its header alone. One whose header can't be
+/// read is left to the service to judge.
+fn over_box(bytes: &[u8]) -> bool {
+    let size = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    size.is_some_and(|(w, h)| w > BOXES[0].0 || h > BOXES[0].1)
+}
+
+/// `bytes` as a lossless webp within the card's caps: at its own size when that fits the card's box and 1.5 MB, else
+/// scaled down whole, aspect kept, into the first box that does. None when it can't be read as a picture or nothing fits.
 fn fitted(bytes: &[u8]) -> Option<Vec<u8>> {
     // The reader's own limits refuse a file that would decode to more memory than a picture needs.
     let picture = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
-    let long = picture.width().max(picture.height());
+    let (w, h) = (picture.width(), picture.height());
     let encoded = |p: &image::DynamicImage| {
         let mut out = Vec::new();
         let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
@@ -158,8 +167,9 @@ fn fitted(bytes: &[u8]) -> Option<Vec<u8>> {
         };
         done.ok().map(|()| out).filter(|o| o.len() as u64 <= MAX_PICTURE)
     };
-    encoded(&picture).or_else(|| {
-        EDGES.iter().filter(|edge| **edge < long).find_map(|edge| encoded(&picture.resize(*edge, *edge, image::imageops::FilterType::Lanczos3)))
+    let own = (w <= BOXES[0].0 && h <= BOXES[0].1).then(|| encoded(&picture)).flatten();
+    own.or_else(|| {
+        BOXES.iter().filter(|(bw, bh)| w > *bw || h > *bh).find_map(|(bw, bh)| encoded(&picture.resize(*bw, *bh, image::imageops::FilterType::Lanczos3)))
     })
 }
 
@@ -412,6 +422,29 @@ mod tests {
         assert_eq!((seen.width() * 10 / seen.height(), seen.width() < 1000), (16, true), "{}x{}", seen.width(), seen.height());
         // One that already fits is sent as it is, byte for byte.
         assert_eq!((round.looks[1].picture.bytes.as_slice(), round.looks[1].picture.format), (b"picture".as_slice(), "png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_retina_shot_is_fitted_to_the_cards_box() {
+        // Catches: a 2880 x 1800 capture (a 1440-wide page at 2x) under 1.5 MB sent as it is, which the card refuses
+        // with a 400 for being wider than 2560 or taller than 1600.
+        let dir = folder("retina");
+        image::RgbImage::from_pixel(2880, 1800, image::Rgb([240, 236, 228])).save(dir.join("round/retina.png")).unwrap();
+        assert!(std::fs::metadata(dir.join("round/retina.png")).unwrap().len() <= MAX_PICTURE);
+        // A tall full-page shot is fitted by its height.
+        image::RgbImage::from_pixel(1440, 4000, image::Rgb([20, 20, 20])).save(dir.join("round/tall.png")).unwrap();
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("round/retina.png"), look("round/tall.png")] }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let size = |i: usize| {
+            let sent = &round.looks[i].picture;
+            assert!(sent.bytes.len() as u64 <= MAX_PICTURE && sent.format == "webp");
+            let seen = image::load_from_memory(&sent.bytes).unwrap();
+            (seen.width(), seen.height())
+        };
+        assert_eq!(size(0), (2560, 1600));
+        assert_eq!(size(1), (576, 1600));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

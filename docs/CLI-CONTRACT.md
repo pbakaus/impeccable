@@ -3898,11 +3898,13 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
     symlink) of 1 byte to 20 MB, whose resolved path sits inside the payload
     file's own folder (a subfolder counts). It is named from the working folder
     or, when no file is there, from the payload's folder. One over the card's
-    1.5 MB (a generated picture is 2 to 3 MB, REN-3203) is sent smaller and
-    whole, as a lossless webp: at its own size when that fits, else scaled down,
-    aspect kept, to the first long edge of 2048, 1600, 1280, 1024, 800 or 640
-    that does. One that can't be read as a picture or fits at none is refused,
-    naming the decision page command. One within the cap is sent byte for
+    1.5 MB (a generated picture is 2 to 3 MB, REN-3203) or wider than 2560 or
+    taller than 1600 (a Retina shot of a 1440-wide page is 2880 x 1800) is sent
+    smaller and whole, as a lossless webp: at its own size when that fits both,
+    else scaled down, aspect kept, into the first box of 2560 x 1600,
+    2048 x 1280, 1600 x 1000, 1280 x 800, 1024 x 640, 800 x 500 or 640 x 400
+    that does. One that can't be read as a picture or fits in none is refused,
+    naming the decision page command. One within both caps is sent byte for
     byte. Nothing is inferred
     from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
