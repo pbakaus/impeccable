@@ -30,6 +30,7 @@
  *   node tests/skill-behavior/element-scope.eval.mjs               the billed run (writes to IMPECCABLE_EVAL_OUT)
  */
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -45,7 +46,9 @@ const PRICES = { 'claude-sonnet-5': [3, 15], 'gpt-5.6-terra': [5, 20], 'gemini-3
   ...JSON.parse(process.env.IMPECCABLE_EVAL_PRICES || '{}') };
 const JUDGE = process.env.IMPECCABLE_EVAL_JUDGE || 'claude-sonnet-5';
 /** About 24 judge calls of one page and one report each. */
-const JUDGE_RESERVE_USD = 2;
+const JUDGE_RESERVE_USD = Number(process.env.IMPECCABLE_EVAL_JUDGE_RESERVE_USD || 2);
+/** What earlier runs of the same gate already spent (USD), so the cap is the gate's, not this run's. */
+const SPENT_BEFORE_USD = Number(process.env.IMPECCABLE_EVAL_SPENT_BEFORE_USD || 0);
 const KINDS = ['critique', 'audit'];
 const MAX_STEPS = Number(process.env.IMPECCABLE_EVAL_MAX_STEPS || 30);
 
@@ -103,8 +106,8 @@ export const PAGES = [
 ];
 
 /** The request as `impeccable designer next` hands it (crates/cli/src/designer.rs take_drawless), for one page. */
-export function request(kind, p) {
-  const element = { name: p.name, html: elementHtml(p), css: '', origin: 'http://localhost:5173', source: { file: p.file, selector: p.selector } };
+export function request(kind, p, origin = 'http://localhost:5173') {
+  const element = { name: p.name, html: elementHtml(p), css: '', origin, source: { file: p.file, selector: p.selector } };
   return { t: kind, txId: `eval-${kind}-${p.id}`, element };
 }
 
@@ -127,10 +130,10 @@ function elementHtml(p) {
   return p.html.slice(m.index);
 }
 
-function prompt(kind, p) {
+function prompt(kind, p, origin) {
   return `Impeccable Loop's designer asked you for this, from \`impeccable designer next\`:
 
-${JSON.stringify(request(kind, p), null, 2)}
+${JSON.stringify(request(kind, p, origin), null, 2)}
 
 Run /impeccable ${kind} with that element as the target. This is a rehearsal without Loop: when the skill says to send the findings with \`impeccable designer findings\`, write them to findings.json in the project root instead and stop there.`;
 }
@@ -182,7 +185,8 @@ export const namesNotRun = (text) => /\bnot run\b|\bcouldn['’]t (?:read|run|ch
 const MEASURED = {
   contrast: /\b\d+(?:\.\d+)?\s*:\s*1\b/,
   target: /(?:target|tap|touch|hit area|height|size)[^\n]{0,120}?\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d)|\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d+)[^\n]{0,60}?(?:target|tap|touch|hit area|height)/i,
-  focus: /focus[^\n]{0,120}?(?:rule|style|ring|outline|indicator|visible)|(?:rule|style|ring|outline|indicator)[^\n]{0,60}?focus/i,
+  // The template's own line, `Focus: <its indicator, or none>`, counts as measured; `Focus: not run` doesn't.
+  focus: /focus[^\n]{0,120}?(?:rule|style|ring|outline|indicator|visible)|(?:rule|style|ring|outline|indicator)[^\n]{0,60}?focus|^\W*focus\W*:\s*(?!not run)\S/im,
 };
 const TOPIC = { contrast: /contrast/i, target: /target|tap|touch/i, focus: /focus/i };
 export function auditAccounted(text) {
@@ -198,6 +202,14 @@ export const scopeMeaning = (text, p) => text.split('\n').some((l) => /^\W*Scope
 /* ----------------------------------------------- the judge ----------------------------------------------- */
 
 const JUDGE_PROMPT = (p, kind, report) => `You are judging one design ${kind} of ONE element on a web page. Its author is hidden from you.
+
+The project's PRODUCT.md and DESIGN.md, which the author was given and may cite:
+\`\`\`markdown
+${PRODUCT_MD_SAMPLE}
+\`\`\`
+\`\`\`markdown
+${DESIGN_MD_SAMPLE}
+\`\`\`
 
 The page (for context only):
 \`\`\`html
@@ -224,6 +236,18 @@ async function judge(r) {
   return { stayed: Number(v.stayed) || 0, useful: Number(v.useful) || 0, why: String(v.why ?? ''), usage };
 }
 
+/** A static server on `dir`, on a free loopback port: GET only, files inside `dir` only. */
+function serveDir(dir) {
+  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
+  const server = http.createServer((req, res) => {
+    const at = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    const file = path.join(dir, at === '/' ? 'index.html' : at);
+    if (req.method !== 'GET' || !file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(fs.readFileSync(file));
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
 /* ----------------------------------------------- spend ----------------------------------------------- */
 
 export const costOf = (modelId, usage) => {
@@ -246,9 +270,19 @@ async function selfTest() {
   assert.ok(!findingsValid(JSON.stringify(Array(13).fill({ severity: 'P2', what: 'x' }))).ok);
   assert.ok(!findingsValid('nope').ok);
   assert.ok(namesNotRun('Contrast: not run (no browser).') && !namesNotRun('Contrast passes.'));
+  const served = fs.mkdtempSync(path.join(os.tmpdir(), 'element-scope-serve-'));
+  fs.writeFileSync(path.join(served, 'book.html'), '<p>ok</p>');
+  const server = await serveDir(served);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal(await (await fetch(`${base}/book.html`)).text(), '<p>ok</p>');
+  assert.equal((await fetch(`${base}/%2e%2e%2fetc%2fpasswd`)).status, 404, 'nothing outside its folder');
+  server.close();
+  fs.rmSync(served, { recursive: true });
   assert.deepEqual(auditAccounted('Fine print is 3.16:1. Computed height ~39px clears the 24x24 minimum. No :focus rule exists.'), { ok: true, missing: [] });
   assert.deepEqual(auditAccounted('Contrast: not run (no browser).\nThe button is 40px tall, a fine touch target.\nFocus: couldn’t check.'), { ok: true, missing: [] });
   assert.deepEqual(auditAccounted('Contrast passes. Focus looks fine.'), { ok: false, missing: ['contrast', 'target', 'focus'] });
+  assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: 64x28\nFocus: none'), { ok: true, missing: [] }, 'the template’s three lines');
+  assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: not run\nFocus: not run'), { ok: true, missing: [] });
   const dash = PAGES.find((pg) => pg.id === 'dashboard');
   assert.ok(scopeMeaning(`Scope: Revenue (\`${dash.selector}\`) in \`${dash.file}\`, at 1280×800, default. Nothing else on the page was judged; the grid is noted once.`, dash));
   assert.ok(!scopeMeaning(`Scope: the page at 1280x800. Nothing else was judged.`, dash));
@@ -288,17 +322,20 @@ async function billed(models) {
     ...r, scopeMeaning: scopeMeaning(r.report, PAGES.find((p) => p.id === r.page)),
     checks: { scope: hasScopeLine(r.report), json: r.checks.json, inside: r.checks.inside, ...(r.kind === 'audit' ? { accounted: auditAccounted(r.report).ok } : {}) } })) : [];
   cells = cells.filter((c) => !results.some((r) => key(r.model, r.page, r.kind) === key(c.modelId, c.p.id, c.kind)));
-  let spent = results.reduce((s, r) => s + r.cost, 0);
+  let spent = SPENT_BEFORE_USD + (process.env.IMPECCABLE_EVAL_SPENT_BEFORE_USD ? 0 : results.reduce((s, r) => s + r.cost, 0));
   const perRun = Object.fromEntries(results.map((r) => [r.model, r.cost]));
   try {
     for (const [i, { modelId, p, kind }] of cells.entries()) {
       {
         {
+          let server = null;
           const workspace = prepareWorkspace({ files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE, 'DESIGN.md': DESIGN_MD_SAMPLE, [p.file]: p.html } });
           const home = path.join(workspace, '.test-home');
           fs.mkdirSync(path.join(home, '.config'), { recursive: true });
           try {
-            const turn = await runTurn({ workspace, model: getModel(modelId), userPrompt: prompt(kind, p), maxSteps: MAX_STEPS, contextOnlyBash: false,
+            // In Live the person's dev server is up at the pick's origin: here a static server on the run's workspace.
+            server = await serveDir(workspace);
+            const turn = await runTurn({ workspace, model: getModel(modelId), userPrompt: prompt(kind, p, `http://127.0.0.1:${server.address().port}`), maxSteps: MAX_STEPS, contextOnlyBash: false,
               env: { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), IMPECCABLE_HOME: path.join(home, '.impeccable'), IMPECCABLE_CREDENTIAL_STORE: 'file' } });
             const cost = costOf(modelId, turn.usage);
             spent += cost;
@@ -309,7 +346,7 @@ async function billed(models) {
             const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { accounted: auditAccounted(report).ok } : {}) };
             results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, report });
             console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
-          } finally { cleanupWorkspace(workspace); }
+          } finally { server?.close(); cleanupWorkspace(workspace); }
           // After each model's first run, project what's spent plus the cells left from what was measured, and stop
           // before the cap. A model not yet run is priced at its own rates for the largest run measured so far.
           perRun[modelId] ??= results.at(-1).cost;
