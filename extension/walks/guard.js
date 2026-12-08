@@ -58,7 +58,8 @@
 //     walk drives, REN-3192). The persona never sees or touches it. How much gets out in a person's Chrome is not
 //     measured: the test browser holds new tabs.
 //   - frames inside the page reading where they like. An embedded frame may be on any origin, as on the open web; only
-//     the top-level document is held to the site. A frame Chrome runs in a process of its own (most frames on another
+//     the top-level document is held to the site. The persona's hand never reaches into a frame on another site, as its
+//     keys don't (driver.js `frameAt`). A frame Chrome runs in a process of its own (most frames on another
 //     site) is a debugger target of its own, which Chrome hands the walk waiting before it runs (`arm`, REN-3192): the
 //     same hold goes on it first, so its writes go only to the walk's own origins, held as the walk's are, and a sign-in
 //     page it goes to pauses the walk. Measured on Chrome for Testing 158: such a frame's POST, refused on its own

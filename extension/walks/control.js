@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -188,7 +188,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: `Submit "${control}"` }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : `Submit "${control}"` }, false];
           continue;
         }
         if (!agreed) {

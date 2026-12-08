@@ -1079,7 +1079,15 @@ function submitsAt(at, enter) {
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const changes = /\b(?:approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer)\b|\bcancel [a-z]/;
   const shops = /\b(?:add|buy|order|checkout|book|post|like|follow|subscribe)\b/;
+  // What can't be read here is asked about, never taken for harmless (cross-model floor read on #1948): a frame under the
+  // pointer (what it holds isn't this page's), or an element whose own inside is a closed shadow root (a custom element
+  // with none open: its button can't be named).
+  const UNREAD = '\u0000unread';
   let el = at ? document.elementFromPoint(at.x, at.y) : document.activeElement;
+  for (; at && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
+  if (at && el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME' || el.tagName === 'EMBED' || el.tagName === 'OBJECT')) return UNREAD;
+  // (Its own registry isn't this world's, so any element named as a custom one, hit itself with no root open.)
+  if (at && el && el.tagName.includes('-') && !el.shadowRoot) return UNREAD;
   // A key goes to the control focus is on, through shadow roots and same-site frames, as signin.js `lookInPage` follows
   // it; in another site's frame it can't be named, as a button with none can't: the server asks about that one.
   for (; !at;) {
@@ -1087,7 +1095,7 @@ function submitsAt(at, enter) {
     if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
-      if (!inner) return null;
+      if (!inner) return UNREAD;
       el = inner.activeElement;
       continue;
     }
@@ -1129,8 +1137,13 @@ export async function submitIn(name, req, around = (look) => look()) {
   if (!clicks && !keys) return null;
   const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
   const found = await around(() => inLookout(`(${submitsAt})(${JSON.stringify(at)}, ${keys && req.key !== ' ' && req.key !== 'Space'})`));
-  return typeof found?.value === 'string' && found.value ? found.value : null;
+  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
+  if (!found || found.value === '\u0000unread') return UNREADABLE;
+  return typeof found.value === 'string' && found.value ? found.value : null;
 }
+
+/** What `submitIn` names a press it can't read: control.js asks about it plainly. */
+export const UNREADABLE = Symbol('unreadable');
 
 /*
  * A native list (a `<select>` showing one option) opens a menu of Chrome's own, drawn outside the page: no picture the
@@ -1139,6 +1152,69 @@ export async function submitIn(name, req, around = (look) => look()) {
  * gives it focus, and an arrow key, Home or End on a focused one steps its choice the way Chrome does on Windows,
  * with the `input` and `change` a person's choice fires. Space and Enter, which only open the menu, do nothing there.
  */
+/** The elements that hold a frame. */
+const FRAME_HOLDERS = ['IFRAME', 'FRAME', 'EMBED', 'OBJECT'];
+
+/**
+ * Where a frame is now, by its frame id: one of this process by Chrome's frame tree, one in a process of its own by its
+ * guarded target's latest address (`frameEvent`), never by the address its element was opened on (a frame can move
+ * since). `'null'` for one that can't be named now.
+ */
+async function framesNow() {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  const origins = new Map();
+  const note = (tree) => { origins.set(tree.frame.id, tree.frame.securityOrigin || webOrigin(tree.frame.url) || 'null'); for (const child of tree.childFrames ?? []) note(child); };
+  note(frameTree);
+  return (frameId) => {
+    if (!frameId) return 'null';
+    if (origins.has(frameId)) return origins.get(frameId);
+    for (const own of walk?.frameTargets?.values() ?? []) if (own.targetId === frameId) return webOrigin(own.url) || 'null';
+    return 'null';
+  };
+}
+
+/**
+ * What is at (x, y) of the walked page, as Chrome itself hit-tests it (REN-3192): through closed shadow roots and CSS
+ * transforms, down into frames of this process. `off`: `null` when it is the page or a frame on the walk's own sites,
+ * else the origin of the frame on another site it is in or over (`'null'` when that can't be named now: refused).
+ * `node`: what Chrome hit, so a press can be checked against it again just before it is made.
+ */
+async function frameAt(x, y) {
+  await cmd('DOM.getDocument', { depth: 0 });
+  const at = await cmd('DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: true });
+  const originOf = await framesNow();
+  const here = originOf(at.frameId);
+  if (!walk.allowed.includes(here)) return { off: here, node: at.backendNodeId };
+  const { node } = await cmd('DOM.describeNode', { backendNodeId: at.backendNodeId });
+  if (!FRAME_HOLDERS.includes(node.nodeName)) return { off: null, node: at.backendNodeId };
+  const inner = originOf(node.frameId);
+  return { off: walk.allowed.includes(inner) ? null : inner, node: at.backendNodeId };
+}
+
+/**
+ * Whether a key would go somewhere the walk can't see: the deepest element focus is on (through open shadow roots) holds
+ * a closed shadow root, whose inside no page script can read (a card field, a frame), or is a frame not on the walk's
+ * own sites now. Read through Chrome's own DOM, which sees closed roots. Unknown is hidden.
+ */
+async function focusHidden() {
+  const tab = walk;
+  let objectId = null;
+  try {
+    await inLookout('0');
+    const deepest = '(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el; })()';
+    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
+    if (!objectId) return false;
+    const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
+    if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
+    if (FRAME_HOLDERS.includes(node.nodeName)) return !walk.allowed.includes((await framesNow())(node.frameId));
+    return false;
+  } catch {
+    return true;
+  } finally {
+    if (objectId) await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+  }
+}
+
 function focusListAt(x, y) {
   const list = document.elementFromPoint(x, y)?.closest('select');
   if (!list || list.multiple || list.size > 1 || list.disabled) return false;
@@ -1806,6 +1882,9 @@ async function typable(key) {
   const seen = await look();
   if (!seen) throw fail('NotAllowed', 'a journey types only where it can see the focus');
   if (seen.focus && !MOVES.has(key)) throw fail('NotAllowed', `a journey does not type into ${UNTYPABLE[seen.focus] ?? 'this field'}`);
+  // Behind a closed shadow root, or in a frame on another site now, focus can't be seen: only keys that leave it
+  // (cross-model floor read on #1948). Not for the person's own agent, trusted at the agent (REN-2053).
+  if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
 }
 
 async function press(name) {
@@ -2155,13 +2234,27 @@ export const ops = {
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
+      // The persona's hand never reaches into a frame on another site (REN-3192), not by a move, a wheel, a press or a
+      // release: each point is checked before anything is sent there, by Chrome's own hit test, so a closed shadow root
+      // or a scaled frame hides nothing. One it can't answer is refused. The person's own agent is trusted at the agent
+      // (REN-2053), as the origin boundary leaves it be (net-hold.js).
+      const onOwnSite = async (px, py) => {
+        if (walk.agent) return null;
+        const hit = await frameAt(px, py).catch(() => ({ off: 'null' }));
+        if (hit.off !== null) throw fail('NotAllowed', 'a journey never reaches into a frame on another site');
+        return hit.node;
+      };
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
       if (action === 'wheel') {
-        if (Number.isFinite(x) && Number.isFinite(y)) [m.x, m.y] = [x, y];
+        const [wx, wy] = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : [m.x, m.y];
+        await onOwnSite(wx, wy);
+        [m.x, m.y] = [wx, wy];
         await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: m.x, y: m.y, deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
         return {};
       }
+      let aimed;
       if (action === 'move' || action === 'click') {
+        aimed = await onOwnSite(x, y);
         m.x = x;
         m.y = y;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
@@ -2169,12 +2262,17 @@ export const ops = {
       // A native list is focused, never opened (`focusListAt`).
       if (action === 'click' && (await inLookout(`(${focusListAt})(${Number(x)}, ${Number(y)})`))?.value === true) return {};
       if (action === 'down' || action === 'click') {
+        // Checked again just before the press: what the page moved under the pointer since is not pressed. Chrome gives no
+        // way to check and press as one, so the network boundary is what holds a frame that slips in between (net-hold.js).
+        const under = await onOwnSite(m.x, m.y);
+        if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
       }
       if (action === 'up' || action === 'click') {
+        if (action === 'up') await onOwnSite(m.x, m.y);
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
