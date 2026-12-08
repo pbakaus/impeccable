@@ -1453,7 +1453,7 @@ test('the store build’s side panel shows no sign-in and no Pro while productio
 });
 
 // The Options page (right-click the toolbar icon) is in the store build too: it offers no sign-in until the server does.
-async function optionsPage(sources, status) {
+async function storeOptionsPage(sources, status) {
   const els = {};
   const el = (id) => (els[id] ??= { id, hidden: false, textContent: '', value: '', listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, setAttribute() {} });
   const context = {
@@ -1474,17 +1474,16 @@ async function optionsPage(sources, status) {
 test('the store build’s Options page shows no account while production offers no sign-in, and Sign in with Pro once it does', async () => {
   const store = stagedStore();
   const sources = ['popup/words.js', 'popup/settings.js'].map((file) => readFileSync(path.join(store, file), 'utf8'));
-  const off = await optionsPage(sources, { ok: true, available: false });
+  const off = await storeOptionsPage(sources, { ok: true, available: false });
   assert.deepEqual([off('account-label').hidden, off('btn-account').hidden], [true, true]);
-  const on = await optionsPage(sources, { ok: true, available: true });
+  const on = await storeOptionsPage(sources, { ok: true, available: true });
   assert.deepEqual([on('account-label').hidden, on('btn-account').hidden, on('btn-account').textContent], [false, false, 'Sign in with Pro']);
 });
 
-// The store build's Pro invite promises only what it carries: the agent's line to the CLI is off there (REN-2053).
-test('the store build’s Pro invite names Live and personas, not the agent in this browser', async () => {
+// The store build's Pro invite promises what it carries: Live, personas, and the agent's line to the CLI (ruled 8 Dec).
+test('the store build’s Pro invite names your agent in this browser, Live and personas', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true }, root: stagedStore() });
-  assert.match(words(h.body), /Live redesigns what you point at/);
-  assert.doesNotMatch(words(h.body), /your agent works in this browser/);
+  assert.match(words(h.body), /your agent works in this browser, Live redesigns what you point at, personas try your app/);
 });
 
 test('the Firefox popup shows no sign-in and no Pro', async () => {
