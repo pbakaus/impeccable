@@ -223,6 +223,8 @@ hooks.opened.push(async (tab) => {
   const open = (await list().catch(() => null)) ?? (await list().catch(() => null));
   if (!open) { console.warn('walk network rules: the person’s tabs could not be listed', 'tabs'); note('tab-query'); }
   theirs = (open ?? []).map((one) => one.id).filter((id) => Number.isInteger(id) && id !== tab.tabId);
+  // New tabs a last walk was still placing aren't this walk's to place.
+  pending.clear();
   await sync();
 });
 hooks.closed.push(() => sync());
