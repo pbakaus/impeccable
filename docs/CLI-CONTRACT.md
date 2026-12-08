@@ -3928,11 +3928,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   replaced by that line and "Then withdraw this card.", and no `loop.answer`
   follows. The service refuses the post for a reason no second post fixes (its
   `structuredContent` has `kind` `plan` or `limit`, or `reason`
-  `personal-space`, which keeps no pictures): its own error text is kept and a
-  second text part adds the line. Any other refusal (no workspace named, a
-  `question_key` another session holds) is passed on as it came. A picture's
-  upload fails: the tool's error says the card is posted but not shown, to post
-  again with the same `question_key`, and the line for when that fails too.
+  `personal-space`, `storage-full`, or `pictures-soon`): its own error text is
+  kept and a second text part adds the line. Any other refusal (no workspace
+  named, a `question_key` another session holds) is passed on as it came. A
+  picture's upload fails: the tool's error says the card is posted but not
+  shown, to post again with the same `question_key`, and the line for when that
+  fails too.
   The call has the upload's time allowance. The picture bytes and upload
   addresses never pass through the agent.
 - **Scopes.** `impeccable login` asks for the MCP scopes (Needs you read and

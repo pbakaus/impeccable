@@ -249,14 +249,14 @@ pub fn closed(sent: &Value) -> bool {
     sent.pointer("/loop/connected") == Some(&Value::Bool(false))
 }
 
-/// The service refused the post. A refusal no second post can fix (pictures a personal space can't keep, a plan
-/// without Loop, a limit reached) gets its own line and then where the round goes instead, so the person still has
-/// pictures to choose from and not a list of words. Any other refusal (no workspace named, a question_key another
-/// session holds) is the agent's to fix and post again, and is passed on as it came.
+/// The service refused the post. A refusal no second post can fix (a full space, pictures a personal space can't keep
+/// yet, a plan without Loop, a limit reached) gets its own line and then where the round goes instead, so the person
+/// still has pictures to choose from and not a list of words. Any other refusal (no workspace named, a question_key
+/// another session holds) is the agent's to fix and post again, and is passed on as it came.
 pub fn refused(mut reply: Value, path: &str) -> Value {
     let kind = reply.pointer("/result/structuredContent/kind").and_then(Value::as_str);
     let reason = reply.pointer("/result/structuredContent/reason").and_then(Value::as_str);
-    if !(matches!(kind, Some("plan" | "limit")) || reason == Some("personal-space")) {
+    if !(matches!(kind, Some("plan" | "limit")) || matches!(reason, Some("personal-space" | "storage-full" | "pictures-soon"))) {
         return reply;
     }
     if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
@@ -449,14 +449,20 @@ mod tests {
         assert!(text.contains("serve-question --start --payload r/payload.json") && !text.contains("in your reply"), "{text}");
         let refusal = |text: &str, detail: Value| json!({ "result": { "isError": true, "content": [{ "type": "text", "text": text }], "structuredContent": detail } });
         let personal = "Pictures are not kept in a personal space yet. Post without them.";
-        for detail in [json!({ "kind": "invalid", "reason": "personal-space" }), json!({ "kind": "plan" }), json!({ "kind": "limit" })] {
+        for detail in [
+            json!({ "kind": "invalid", "reason": "personal-space" }),
+            json!({ "kind": "forbidden", "reason": "storage-full" }),
+            json!({ "kind": "unsupported", "reason": "pictures-soon" }),
+            json!({ "kind": "plan" }),
+            json!({ "kind": "limit" }),
+        ] {
             let said = refused(refusal(personal, detail), "r/payload.json");
             assert_eq!(said["result"]["content"][0]["text"], personal);
             assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --payload r/payload.json"));
         }
         // Catches (walked): a refusal the agent fixes by posting again (no workspace named, a question_key another
         // session holds) sending the round to the page instead.
-        for detail in [json!({ "kind": "invalid" }), json!({ "kind": "invalid", "reason": "workspace" }), json!({ "kind": "conflict" }), Value::Null] {
+        for detail in [json!({ "kind": "invalid" }), json!({ "kind": "invalid", "reason": "workspace" }), json!({ "kind": "forbidden" }), json!({ "kind": "conflict" }), Value::Null] {
             let fixable = refusal("Name the workspace this folder's repository belongs to.", detail);
             assert_eq!(refused(fixable.clone(), "r/payload.json"), fixable);
         }
