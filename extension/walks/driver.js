@@ -2552,4 +2552,3 @@ const screenshotOnce = ops.screenshot;
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
 
-/** Whether the walk under way is a journey the person's agent started with no press (REN-3189): its writes open only on the person's Yes. */
