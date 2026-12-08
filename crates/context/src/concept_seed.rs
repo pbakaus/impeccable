@@ -295,24 +295,23 @@ fn vs(v: &Value, key: &str) -> String {
 }
 
 /// JS: renderChallenger
-fn render_challenger(env: &Env, concept: &Value, index: usize) -> String {
+fn render_challenger(concept: &Value, index: usize, id: &str, board: &str, hero: &str) -> String {
     let system: Vec<String> = concept
         .get("system")
         .and_then(|s| s.as_array())
         .map(|a| a.iter().map(|r| fill(t::RENDER_CHALLENGER_RULE, &[("RULE", &value_str(r))])).collect())
         .unwrap_or_default();
-    let (id, board, hero) = challenger_card(env, concept);
     fill(
         t::RENDER_CHALLENGER,
         &[
             ("INDEX_PLUS_ONE", &(index + 1).to_string()),
             ("CONCEPT_FORM", &vs(concept, "form")),
-            ("CONCEPT_ID", &id),
+            ("CONCEPT_ID", id),
             ("CONCEPT_SPARK", &vs(concept, "spark")),
             ("SYSTEM", &system.join("\n")),
             ("CONCEPT_WEBLEVERAGE", &vs(concept, "webLeverage")),
-            ("BOARD", &board),
-            ("HERO", &hero),
+            ("BOARD", board),
+            ("HERO", hero),
         ],
     )
 }
@@ -691,7 +690,19 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
             let (id, board, hero) = challenger_card(env, c);
             worlds.push(serde_json::json!({ "id": id, "board": board, "hero": hero }));
         }
-        let rendered: Vec<String> = data.challengers.iter().enumerate().map(|(i, c)| render_challenger(env, c, i)).collect();
+        // Cache dealt world cards under .impeccable/reference/ on API rolls
+        // (which already use the network) so QUALITY BAR prints workspace-
+        // relative paths. Local-catalog rolls stay offline while still reusing
+        // already-kept workspace files. roll.json keeps canonical URLs so
+        // serve-question can retry transient failures and match telemetry.
+        let resolved = crate::world_refs::resolve_world_cards(env, cwd, &worlds, data.source == "api");
+        let rendered: Vec<String> = data
+            .challengers
+            .iter()
+            .zip(resolved.iter())
+            .enumerate()
+            .map(|(i, (c, (id, board, hero)))| render_challenger(c, i, id, board, hero))
+            .collect();
         fill(
             t::CHALLENGER_SECTION,
             &[
@@ -1347,6 +1358,7 @@ mod tests {
             ("IMPECCABLE_SKILL_DIR".into(), skill.to_string_lossy().into_owned()),
             ("IMPECCABLE_CATALOG_DIR".into(), proj.join("no-such-catalog").to_string_lossy().into_owned()),
             ("IMPECCABLE_API_URL".into(), base.to_string()),
+            ("IMPECCABLE_CARD_BASE".into(), "http://127.0.0.1:9/cards".into()),
             ("IMPECCABLE_API_TIMEOUT".into(), "3000".into()),
             ("IMPECCABLE_TELEMETRY_CHANNEL".into(), "test".into()),
             ("HOME".into(), proj.join("home").to_string_lossy().into_owned()),
@@ -1618,6 +1630,7 @@ mod tests {
                     ("IMPECCABLE_SKILL_DIR".into(), skill.to_string_lossy().into_owned()),
                     ("IMPECCABLE_CATALOG_DIR".into(), proj.join("no-such-catalog").to_string_lossy().into_owned()),
                     ("IMPECCABLE_API_URL".into(), base.clone()),
+                    ("IMPECCABLE_CARD_BASE".into(), "http://127.0.0.1:9/cards".into()),
                     ("IMPECCABLE_API_TIMEOUT".into(), "3000".into()),
                     ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
                     ("IMPECCABLE_SELF".into(), "impeccable".into()),
@@ -1684,5 +1697,103 @@ mod tests {
         let key = tl(&proj).resolve(&reference).unwrap();
         assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
         assert_eq!(tl(&proj).reference(&key).unwrap(), reference, "the searched path agrees with the fresh one");
+    }
+
+    #[test]
+    fn api_roll_caches_quality_bar_cards_in_reference_dir_and_prints_relative_paths() {
+        let _proxy_lock = crate::http::PROXY_ENV_LOCK.lock().unwrap();
+        const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 01234567";
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-png";
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+        let api_base = format!("{origin}/api");
+        let card_base = format!("{origin}/cards");
+        let card_hits: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let hits = card_hits.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let url = req.url().to_string();
+                if url.starts_with("/api/roll") {
+                    let roll = serde_json::json!({
+                        "poolRevision": "0123456789ab",
+                        "handId": "00112233445566778899aabbccddeeff",
+                        "approvedCount": 2,
+                        "catalogCount": 3,
+                        "challengers": [
+                            { "id": "teletext-service", "form": "Teletext", "spark": "s", "system": ["r"], "webLeverage": "w" },
+                            { "id": "microfiche-reader", "form": "Microfiche", "spark": "s", "system": ["r"], "webLeverage": "w" }
+                        ]
+                    });
+                    let _ = req.respond(tiny_http::Response::from_string(roll.to_string()));
+                } else if url.starts_with("/cards/") {
+                    hits.lock().unwrap().push(url.clone());
+                    let resp = match url.as_str() {
+                        "/cards/teletext-service.webp" => tiny_http::Response::from_data(WEBP.to_vec()),
+                        "/cards/teletext-service-hero.webp" => tiny_http::Response::from_data(PNG.to_vec()),
+                        "/cards/microfiche-reader.webp" => tiny_http::Response::from_data(WEBP.to_vec()),
+                        _ => tiny_http::Response::from_string("missing").with_status_code(404),
+                    };
+                    let _ = req.respond(resp);
+                } else {
+                    let _ = req.respond(tiny_http::Response::from_string("{}"));
+                }
+            }
+        });
+        let (proj, skill) = fixture("api-roll-refs", &[("mode-persuade", MODE_FILE)]);
+        let run_roll = || {
+            let env = Env::from([
+                ("IMPECCABLE_NO_TELEMETRY".into(), "1".into()),
+                ("IMPECCABLE_SKILL_DIR".into(), skill.to_string_lossy().into_owned()),
+                ("IMPECCABLE_CATALOG_DIR".into(), proj.join("no-such-catalog").to_string_lossy().into_owned()),
+                ("IMPECCABLE_API_URL".into(), api_base.clone()),
+                ("IMPECCABLE_CARD_BASE".into(), card_base.clone()),
+                ("IMPECCABLE_API_TIMEOUT".into(), "3000".into()),
+                ("IMPECCABLE_SEED_SALT".into(), "test-salt".into()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
+                ("IMPECCABLE_SELF".into(), "impeccable".into()),
+            ]);
+            let (mut io, cap) = Io::captured("", proj.clone(), env);
+            let argv: Vec<String> = ["--scope", "direction", "--mode", "persuade", "--from", "k1"].iter().map(|s| s.to_string()).collect();
+            assert_eq!(run(&argv, &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let out = run_roll();
+        // Successful downloads print workspace-relative paths under .impeccable/reference/
+        // (with sniffed extensions); the 404 hero falls back to its URL without failing.
+        assert!(out.contains("QUALITY BAR: board .impeccable/reference/teletext-service-board.webp · hero .impeccable/reference/teletext-service-hero.png"), "{out}");
+        assert!(out.contains(&format!("QUALITY BAR: board .impeccable/reference/microfiche-reader-board.webp · hero {card_base}/microfiche-reader-hero.webp")), "{out}");
+        assert_eq!(std::fs::read(proj.join(".impeccable/reference/teletext-service-board.webp")).unwrap(), WEBP);
+        assert_eq!(std::fs::read(proj.join(".impeccable/reference/teletext-service-hero.png")).unwrap(), PNG);
+        assert!(std::fs::read_to_string(proj.join(".impeccable/reference/.gitignore")).unwrap().ends_with("\n*\n"));
+        // roll.json retains canonical URLs so serve-question can still retry or match telemetry.
+        let record: Value = serde_json::from_str(&std::fs::read_to_string(proj.join(".impeccable/questions/roll.json")).unwrap()).unwrap();
+        let worlds = record["worlds"].as_array().unwrap();
+        assert_eq!(worlds[0]["board"].as_str(), Some(format!("{card_base}/teletext-service.webp").as_str()));
+        assert_eq!(worlds[0]["hero"].as_str(), Some(format!("{card_base}/teletext-service-hero.webp").as_str()));
+        // Re-running the roll reuses the three cached files and only retries the one missing hero.
+        card_hits.lock().unwrap().clear();
+        let out2 = run_roll();
+        assert_eq!(out2, out);
+        assert_eq!(*card_hits.lock().unwrap(), vec!["/cards/microfiche-reader-hero.webp".to_string()]);
+    }
+
+    #[test]
+    fn local_roll_reuses_kept_reference_and_legacy_cards_without_network() {
+        let (proj, skill) = fixture("local-roll-refs", &[("mode-persuade", MODE_FILE)]);
+        let (code, initial) = seed(&proj, &skill, true, &["--scope", "direction", "--mode", "persuade", "--from", "k1"]);
+        assert_eq!(code, 0, "{initial}");
+        let record: Value = serde_json::from_str(&std::fs::read_to_string(proj.join(".impeccable/questions/roll.json")).unwrap()).unwrap();
+        let first_id = record["worlds"][0]["id"].as_str().unwrap().to_string();
+        std::fs::create_dir_all(proj.join(".impeccable/reference")).unwrap();
+        std::fs::create_dir_all(proj.join(".impeccable/mocks/worlds")).unwrap();
+        std::fs::write(proj.join(format!(".impeccable/reference/{first_id}-board.webp")), b"board").unwrap();
+        std::fs::write(proj.join(format!(".impeccable/mocks/worlds/{first_id}-hero.png")), b"hero").unwrap();
+        let (code, cached) = seed(&proj, &skill, true, &["--scope", "direction", "--mode", "persuade", "--from", "k1"]);
+        assert_eq!(code, 0, "{cached}");
+        assert!(
+            cached.contains(&format!("QUALITY BAR: board .impeccable/reference/{first_id}-board.webp · hero .impeccable/mocks/worlds/{first_id}-hero.png")),
+            "{cached}"
+        );
     }
 }
