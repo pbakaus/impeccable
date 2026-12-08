@@ -239,9 +239,10 @@ pub fn addresses(sent: &Value, round: &Round) -> Result<Vec<(usize, String)>, St
         .collect()
 }
 
-/// Where a round goes when Loop can't take it: the local decision page, with the same payload.
+/// Where a round goes when Loop can't take it: the local decision page, with the same payload (`--ready` tells
+/// `serve-question` the sketches/pictures already on disk belong to this round, not an earlier one).
 pub fn page(path: &str) -> String {
-    format!("show this round on the decision page instead: impeccable serve-question --start --payload {path}")
+    format!("show this round on the decision page instead: impeccable serve-question --start --ready --payload {path}")
 }
 
 /// Whether the service's answer to the post says the person's Loop is closed.
@@ -446,7 +447,7 @@ mod tests {
         let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask the question itself in your reply now" } });
         assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
         let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
-        assert!(text.contains("serve-question --start --payload r/payload.json") && !text.contains("in your reply"), "{text}");
+        assert!(text.contains("serve-question --start --ready --payload r/payload.json") && !text.contains("in your reply"), "{text}");
         let refusal = |text: &str, detail: Value| json!({ "result": { "isError": true, "content": [{ "type": "text", "text": text }], "structuredContent": detail } });
         let personal = "Pictures are not kept in a personal space yet. Post without them.";
         for detail in [
@@ -458,7 +459,7 @@ mod tests {
         ] {
             let said = refused(refusal(personal, detail), "r/payload.json");
             assert_eq!(said["result"]["content"][0]["text"], personal);
-            assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --payload r/payload.json"));
+            assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --ready --payload r/payload.json"));
         }
         // Catches (walked): a refusal the agent fixes by posting again (no workspace named, a question_key another
         // session holds) sending the round to the page instead.
