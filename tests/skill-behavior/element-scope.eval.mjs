@@ -315,7 +315,8 @@ async function billed(models) {
   const all = models.flatMap((m) => PAGES.flatMap((p) => KINDS.map((kind) => ({ modelId: m, p, kind }))));
   const named = process.env.IMPECCABLE_EVAL_CELLS?.split(',').map((c) => c.trim()).filter(Boolean);
   const key = (m, page, kind) => `${m}:${page}:${kind}`;
-  let cells = named ? all.filter((c) => named.includes(key(c.modelId, c.p.id, c.kind))) : all;
+  // Named cells run in the order named.
+  let cells = named ? named.map((n) => all.find((c) => key(c.modelId, c.p.id, c.kind) === n)).filter(Boolean) : all;
   if (named && cells.length !== named.length) throw new Error(`Unknown cells: ${named.filter((n) => !cells.some((c) => key(c.modelId, c.p.id, c.kind) === n)).join(', ')}`);
   // Earlier runs carried in: their checks rerun on what they wrote (a check fixed since counts), their spend counts.
   const results = process.env.IMPECCABLE_EVAL_KEEP ? JSON.parse(fs.readFileSync(process.env.IMPECCABLE_EVAL_KEEP, 'utf8')).results.map((r) => ({
