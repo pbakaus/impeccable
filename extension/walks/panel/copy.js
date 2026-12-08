@@ -32,8 +32,8 @@ export const COPY = {
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
-    /** Slop check, under its picture while it scans. */
-    scanning: 'Scanning',
+    /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
+    scanning: { slop: 'Scanning', align: 'Checking alignment and optical', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
@@ -119,7 +119,6 @@ export const COPY = {
   },
   /** Align check, signed out: Check's words, but for these, true of alignment and optical (an icon by its text, a corner in a corner). */
   alignCheck: {
-    checking: 'Checking alignment and optical…',
     clean: 'Edges, icons and corners all line up.',
   },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */

@@ -647,8 +647,8 @@ b { font-weight: 500; }
 .out-body .scan[data-state="blocked"] { grid-template-rows: 28px; }
 .out-body .scan-open { margin-top: 26px; font-family: var(--font); font-weight: 700; font-size: 18px; line-height: 1.15; letter-spacing: -.01em; }
 .out-body .scan[data-state="blocked"] .scan-line { margin-top: 5px; font-size: 13.5px; }
-/* Scanning: a page being read (panel.js `read`) over the detector, which is there but not seen: its button keeps the focus. */
-.out-slop { position: relative; }
+/* A check at work: a page being read (panel.js `read`). On Slop check it is over the detector, which is there but not seen: its button keeps the focus. */
+.out-body { position: relative; }
 .out-slop .scan:is([data-state="scanning"], [data-asking]) { opacity: 0; pointer-events: none; }
 .out-slop .scan[data-state="scanning"] .rule-chips { display: none; }
 .reading { position: absolute; inset: 0 0 auto; height: min(560px, 100vh - 140px); overflow: clip; display: grid; grid-template-rows: 1fr auto auto 1.5fr; justify-items: center; color: var(--ink); opacity: 0; pointer-events: none; }

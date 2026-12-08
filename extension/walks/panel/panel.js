@@ -363,6 +363,8 @@ function scan() {
  * Signed out, Align check is the same without the detector (`alignOnly`): Alignment's plain rows, and its marks on the page.
  */
 const alignOnly = () => screen() === 'signed-out';
+/** Signed out, a check that fails on a page still loading goes on showing as at work (`held`): it runs again once the page has loaded. */
+const stillLoading = () => pageLoading && screen() === 'signed-out';
 let checked = null;
 let checkTurn = 0;
 
@@ -382,7 +384,9 @@ async function runCheck() {
   if (turn !== checkTurn) return;
   // The page loaded while it was checked, which can cut a part of the check short: once more, on the page as it is now.
   if (loads !== pageLoads && (answer?.ok !== true || answer.missed?.length)) { void runCheck(); return; }
-  if (answer?.ok !== true || !Array.isArray(answer.rows)) { checked = { ...checked, state: 'failed', why: answer?.why ?? '' }; render(); return; }
+  const failed = answer?.ok !== true || !Array.isArray(answer.rows);
+  if (failed && stillLoading()) { checked.held = true; return; }
+  if (failed) { checked = { ...checked, state: 'failed', why: answer?.why ?? '' }; render(); return; }
   checked = { ...checked, state: answer.rows.length ? 'found' : 'clean', rows: answer.rows, missed: answer.missed ?? [] };
   render();
 }
@@ -413,7 +417,7 @@ function checkBox() {
     setTimeout(() => { copy.textContent = COPY.check.copy; }, 1600);
   });
   return el('div', { class: 'align check', 'data-state': state },
-    el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
+    only && state === 'checking' ? null : el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
     state === 'checking' || state === 'failed' || (only && !partial) ? null : el('p', { class: 'check-sub', text: done }),
     rows.length ? el('ul', { class: only ? 'align-rows' : 'align-rows check-rows' }, rows.map((row, i) => el('li', {
       tabindex: '0', 'data-row': String(row.n), 'aria-label': COPY.check.spoken(row),
@@ -540,6 +544,7 @@ async function drawViews() {
   if (turn !== viewsTurn) return;
   const drawn = answer?.ok === true && answer.views?.length;
   if (!drawn && loads !== pageLoads) { void drawViews(); return; }
+  if (!drawn && stillLoading()) { viewed.held = true; return; }
   viewed = drawn ? { ...viewed, state: 'drawn', views: answer.views, shot: answer.shot } : { ...viewed, state: 'failed' };
   render();
 }
@@ -585,7 +590,7 @@ function viewsBox(kinds = null) {
   if (moved) { viewed = { ...viewed, state: 'drawing', views: null }; queueMicrotask(() => void drawViews()); }
   const state = viewed?.state ?? 'drawing';
   return el('div', { class: 'views', 'data-state': state },
-    el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
+    kinds && state === 'drawing' ? null : el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
     state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.filter((view) => !kinds || kinds.includes(view.kind)).map((view) => {
       const [name, line] = COPY.views.kinds[view.kind] ?? [view.kind, ''];
       return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view.kind), onmouseleave: offPage, onfocus: () => overPage(view.kind), onblur: offPage },
@@ -1833,9 +1838,10 @@ function outScreen() {
 }
 
 /**
- * Slop check while it scans: a line reading down a page, over the detector (hidden by panel.css), from the press of Scan
- * until the detector has anything else to say. Nothing shows for the first half second, so a quick scan goes straight to
- * its results. How long a scan takes isn't known: the line only goes round. One element, moved by script and put back
+ * A signed-out check while it works: a line reading down a page, with the check's own words (`COPY.out.scanning`). Slop
+ * check's is over the detector (hidden by panel.css), from the press of Scan until the detector has anything else to say;
+ * Align check and Heat map draw nothing under it. Nothing shows for the first half second, so a quick check goes straight
+ * to its results. How long one takes isn't known: the line only goes round. One element, moved by script and put back
  * after a redraw, so a redraw restarts neither the line nor the wait.
  * The rule core runs in the extension's offscreen document, which can share this page's thread and hold it for most of a
  * scan: only transform and opacity on layers of their own go on moving then, never a mask or anything stepped from here.
@@ -1843,8 +1849,8 @@ function outScreen() {
 const reading = { box: null, on: false, moves: [], back: null };
 const EASE_OUT = 'cubic-bezier(.333, 1, .667, 1)';
 function read() {
-  const at = app.querySelector('.out-slop');
-  const scan = document.getElementById('panel-scan');
+  const at = COPY.out.scanning[pre.out] ? app.querySelector('.out-body') : null;
+  const scan = pre.out === 'slop' ? document.getElementById('panel-scan') : at?.firstElementChild ?? app;
   if (typeof scan?.animate !== 'function') return;
   const stop = () => { for (const move of reading.moves) move.cancel(); reading.moves = []; };
   const rest = () => { reading.box.classList.remove('on'); reading.box.querySelector('p').textContent = ''; };
@@ -1859,14 +1865,14 @@ function read() {
   }
   const { box } = reading;
   if (box.parentElement !== at) at.append(box);
-  const on = scan.dataset.state === 'scanning' || 'asking' in scan.dataset;
+  const on = ['scanning', 'checking', 'drawing'].includes(scan.dataset.state) || 'asking' in scan.dataset;
   if (on === reading.on) return;
   reading.on = on;
   if (on) {
     stop();
     reading.back?.cancel();
     box.classList.add('on');
-    box.querySelector('p').textContent = COPY.out.scanning;
+    box.querySelector('p').textContent = COPY.out.scanning[pre.out];
     reading.moves = [box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still() ? 1 : 350, delay: 500, easing: EASE_OUT, fill: 'both' })];
     if (still()) return;
     // Down in 2.6 s, and the ink runs on out of the page before the next pass, at 3.1 s. Each layer by its own height.
@@ -2178,9 +2184,9 @@ async function start() {
       if (change.status === 'complete' && pageLoading) {
         pageLoading = false;
         pageLoads += 1;
-        if (checked && checked.state !== 'checking') void runCheck();
+        if (checked && (checked.state !== 'checking' || checked.held)) void runCheck();
         if (aligned?.state === 'failed') void checkAlign();
-        if (viewed?.state === 'drawn' || viewed?.state === 'failed') void drawViews();
+        if (viewed?.state === 'drawn' || viewed?.state === 'failed' || viewed?.held) void drawViews();
         if (focus?.state === 'failed' || (focus?.state === 'on' && !focus.port)) void openFocus(); else lookOver();
       }
       if (within) hereUrl = change.url;
