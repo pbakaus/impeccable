@@ -332,14 +332,19 @@ pub(crate) fn run(
         .iter()
         .find(|(id, ..)| items.get(*id).map(String::as_str) == Some("failing"))
         .map(|(id, ..)| *id);
+    // What doesn't apply to this project, never also in `items` (REN-3206).
+    // The detector's own states (contrast, generic AI patterns) win over the scanner's no-ui.
+    let not_applicable: Vec<(&'static str, &'static str)> =
+        local.not_applicable.iter().filter(|(id, _)| !items.contains_key(**id)).map(|(id, why)| (*id, *why)).collect();
     if json {
-        let body = serde_json::json!({ "items": items, "next": next });
+        let na: Vec<serde_json::Value> = not_applicable.iter().map(|(id, why)| serde_json::json!({ "id": id, "why": why })).collect();
+        let body = serde_json::json!({ "items": items, "notApplicable": na, "next": next });
         io.out(&format!(
             "{}\n",
             serde_json::to_string_pretty(&body).unwrap_or_default()
         ));
     } else {
-        print_roadmap(io, &items, next, &local, &registry);
+        print_roadmap(io, &items, &not_applicable, next, &local, &registry);
     }
     // Upload exactly as a full `detect` does: only a real full scan, and
     // only of a git work tree's top (health checks both).
@@ -362,6 +367,7 @@ const USAGE: &str = "Usage: impeccable foundations [path] [--json] [--recheck]\n
 fn print_roadmap(
     io: &mut Io,
     items: &BTreeMap<String, String>,
+    not_applicable: &[(&'static str, &'static str)],
     next: Option<&str>,
     local: &local::Report,
     registry: &registry::Report,
@@ -404,8 +410,9 @@ fn print_roadmap(
         io.out("\nEverything checked is in place.\n");
     }
     io.out("\n");
+    let skipped = |id: &str| not_applicable.iter().any(|(i, _)| *i == id);
     for (id, title, _) in ITEMS {
-        if Some(*id) == next {
+        if Some(*id) == next || skipped(id) {
             continue;
         }
         let line = match state(id) {
@@ -414,5 +421,37 @@ fn print_roadmap(
             None => format!("· {title}  (not checked)"),
         };
         io.out(&format!("{line}\n"));
+    }
+    // One line per reason, in the roadmap's order, instead of a row each that could never be checked.
+    let mut reasons: Vec<&str> = Vec::new();
+    for (id, ..) in ITEMS {
+        if let Some((_, why)) = not_applicable.iter().find(|(i, _)| i == id) {
+            if !reasons.contains(why) {
+                reasons.push(why);
+            }
+        }
+    }
+    if !reasons.is_empty() {
+        io.out("\n");
+    }
+    for why in reasons {
+        let titles: Vec<&str> = ITEMS
+            .iter()
+            .filter(|(id, ..)| not_applicable.iter().any(|(i, w)| i == id && *w == why))
+            .map(|(_, title, _)| *title)
+            .collect();
+        io.out(&format!("Not applicable here ({}): {}\n", not_applicable_reason(why), titles.join(", ")));
+    }
+}
+
+/// Why an item doesn't apply, in the person's words.
+fn not_applicable_reason(why: &str) -> &'static str {
+    match why {
+        "no-web-app" => "no web app",
+        "no-migrations" => "no database migrations",
+        "library" => "a library, with nothing of its own to deploy",
+        "notes-only" => "notes only, no code",
+        "no-ui" => "no interface files",
+        _ => "doesn't apply",
     }
 }

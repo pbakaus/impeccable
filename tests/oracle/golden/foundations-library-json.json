@@ -1,0 +1,7 @@
+{
+  "stdout": "{\n  \"items\": {\n    \"ci-runs-tests\": \"failing\",\n    \"dependency-scanning\": \"failing\",\n    \"no-giant-files\": \"checked\",\n    \"readme-runs\": \"checked\",\n    \"secrets-out-of-repo\": \"checked\"\n  },\n  \"notApplicable\": [\n    {\n      \"id\": \"app-icons\",\n      \"why\": \"no-web-app\"\n    },\n    {\n      \"id\": \"design-tokens\",\n      \"why\": \"no-ui\"\n    },\n    {\n      \"id\": \"error-tracking\",\n      \"why\": \"no-web-app\"\n    },\n    {\n      \"id\": \"infrastructure-as-code\",\n      \"why\": \"library\"\n    },\n    {\n      \"id\": \"legal-pages\",\n      \"why\": \"no-web-app\"\n    },\n    {\n      \"id\": \"no-generic-ai-patterns\",\n      \"why\": \"no-ui\"\n    },\n    {\n      \"id\": \"not-found-page\",\n      \"why\": \"no-web-app\"\n    },\n    {\n      \"id\": \"readable-contrast\",\n      \"why\": \"no-ui\"\n    },\n    {\n      \"id\": \"reduced-motion\",\n      \"why\": \"no-ui\"\n    },\n    {\n      \"id\": \"reversible-migrations\",\n      \"why\": \"no-migrations\"\n    },\n    {\n      \"id\": \"social-previews\",\n      \"why\": \"no-web-app\"\n    }\n  ],\n  \"next\": \"ci-runs-tests\"\n}\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
