@@ -333,16 +333,9 @@ pub(crate) fn run(
         .find(|(id, ..)| items.get(*id).map(String::as_str) == Some("failing"))
         .map(|(id, ..)| *id);
     // What doesn't apply to this project, never also in `items` (REN-3206).
-    let mut not_applicable: Vec<(&'static str, &'static str)> =
+    // The detector's own states (contrast, generic AI patterns) win over the scanner's no-ui.
+    let not_applicable: Vec<(&'static str, &'static str)> =
         local.not_applicable.iter().filter(|(id, _)| !items.contains_key(**id)).map(|(id, why)| (*id, *why)).collect();
-    // The detector's two items judge interface files too: with none, they can't apply either.
-    if local.not_applicable.get("design-tokens") == Some(&"no-ui") {
-        for id in ["readable-contrast", "no-generic-ai-patterns"] {
-            if !items.contains_key(id) {
-                not_applicable.push((id, "no-ui"));
-            }
-        }
-    }
     if json {
         let na: Vec<serde_json::Value> = not_applicable.iter().map(|(id, why)| serde_json::json!({ "id": id, "why": why })).collect();
         let body = serde_json::json!({ "items": items, "notApplicable": na, "next": next });

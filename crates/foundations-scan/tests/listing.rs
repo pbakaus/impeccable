@@ -237,12 +237,15 @@ fn what_doesnt_apply_is_named_with_why_and_never_also_checked() {
     assert_eq!(na.get("infrastructure-as-code").map(String::as_str), Some("library"));
     assert_eq!(na.get("design-tokens").map(String::as_str), Some("no-ui"));
     assert_eq!(na.get("reduced-motion").map(String::as_str), Some("no-ui"));
+    // The detector's items too, so the GitHub scan (which runs no detector) never shows them for a library.
+    assert_eq!(na.get("readable-contrast").map(String::as_str), Some("no-ui"));
+    assert_eq!(na.get("no-generic-ai-patterns").map(String::as_str), Some("no-ui"));
     assert!(na.keys().all(|id| !out.items.contains_key(id)), "overlap: {na:?} / {:?}", out.items);
 
     // A web app: its own items apply (checked or couldn't-check, never not applicable).
     let (out, _) = settle(TREE, ListingOptions::default());
     let na = not_applicable(&out);
-    for id in ["app-icons", "not-found-page", "social-previews", "legal-pages", "error-tracking", "design-tokens", "reduced-motion"] {
+    for id in ["app-icons", "not-found-page", "social-previews", "legal-pages", "error-tracking", "design-tokens", "reduced-motion", "readable-contrast", "no-generic-ai-patterns"] {
         assert!(!na.contains_key(id), "{id}: {na:?}");
     }
     assert!(na.keys().all(|id| !out.items.contains_key(id)));

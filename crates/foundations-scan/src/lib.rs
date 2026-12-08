@@ -942,9 +942,12 @@ pub fn scan(src: &dyn Source) -> Report {
     if p.is_library() {
         doesnt_apply("infrastructure-as-code", "library");
     }
+    // With no interface file, nothing to judge for tokens, motion, contrast or generic AI patterns (the last two are
+    // the detector's: a host that runs it adds its own states, which win).
     if !p.has_ui() {
-        doesnt_apply("design-tokens", "no-ui");
-        doesnt_apply("reduced-motion", "no-ui");
+        for id in ["design-tokens", "reduced-motion", "readable-contrast", "no-generic-ai-patterns"] {
+            doesnt_apply(id, "no-ui");
+        }
     }
     r.not_applicable = not_applicable;
     let (secrets, secret_state, walked) = p.secrets();
