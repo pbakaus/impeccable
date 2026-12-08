@@ -10,13 +10,19 @@ export function later(a, b) {
   return false;
 }
 
-/** `{ version, link }` when `latest` is later than `version` and links somewhere of ours (`site`, `issuer`); else null. */
+/**
+ * `{ version, link }` when `latest` is later than `version` and links somewhere of ours: the website `site`, the account
+ * server `issuer`, or the app beside it (its `api.` host as `app.`, where the server puts the steps and the download);
+ * else null.
+ */
 export function newerFrom(latest, version, site, issuer) {
+  const app = new URL(issuer);
+  app.hostname = app.hostname.replace(/^api\./, 'app.');
   const ours = (url) => {
     if (typeof url !== 'string') return null;
     try {
       const at = new URL(url, site);
-      return at.protocol === 'https:' || at.hostname === 'localhost' ? ([new URL(site).origin, new URL(issuer).origin].includes(at.origin) ? at.href : null) : null;
+      return at.protocol === 'https:' || /(^|\.)localhost$/.test(at.hostname) ? ([new URL(site).origin, new URL(issuer).origin, app.origin].includes(at.origin) ? at.href : null) : null;
     } catch { return null; }
   };
   const link = ours(latest?.page) ?? ours(latest?.url);
