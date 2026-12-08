@@ -959,6 +959,66 @@ describe('extension instruments', () => {
   });
 });
 
+// Heat map: the worker takes the page alone, the core scores it at CSS size, and the page gets the scores.
+describe('Heat map’s scores', () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const grid = { cell: 4, cols: 2, rows: 1, scores: 'AP8=' };
+  function heat({ capture = async () => 'data:shot', scores = grid, still = true, active = () => true } = {}) {
+    const h = scannerHarness({ existingHost: true, answer: (m) => ({ 'heat-prepare': { width: 8, height: 4, shot: 3 }, 'views-ready': { ok: true }, 'heat-scores': { ok: still } })[m.action] });
+    const injected = [];
+    h.context.chrome.tabs.get = async () => ({ id: 7, windowId: 1, active: active(h) });
+    h.context.chrome.tabs.captureVisibleTab = capture;
+    h.context.chrome.scripting.executeScript = async ({ files }) => { injected.push(...files); };
+    const send = h.context.chrome.runtime.sendMessage;
+    h.context.chrome.runtime.sendMessage = async (m) => (m.action === 'scores' ? (h.runtimeMessages.push(m), scores) : send(m));
+    return { ...h, injected, ask: (action, sender = panel) => new Promise((resolve) => h.listeners.message({ action, tabId: 7 }, sender, resolve)).then(plain), steps: () => h.tabMessages.map((m) => m.action) };
+  }
+
+  it('come from one capture of the page alone, and go to the page with its number', async () => {
+    const h = heat();
+    assert.deepEqual([await h.ask('heat-open'), h.injected.map((file) => path.basename(file))], [{ ok: true }, ['views-overlay.js', 'select.js', 'heat-overlay.js']]);
+    assert.deepEqual(await h.ask('heat'), { ok: true });
+    assert.deepEqual(h.steps(), ['heat-prepare', 'views-ready', 'heat-scores']);
+    assert.deepEqual(plain(h.runtimeMessages.find((m) => m.action === 'scores')), { target: 'impeccable-offscreen', action: 'scores', dataUrl: 'data:shot', width: 8, height: 4 });
+    assert.deepEqual(plain(h.tabMessages.at(-1)), { tabId: 7, action: 'heat-scores', shot: 3, grid });
+  });
+
+  for (const [label, options, why, steps] of [
+    ['a capture Chrome refuses', { capture: async () => { throw new Error('too many a second'); } }, 'capture', ['heat-prepare', 'views-ready']],
+    ['a core that could not score it', { scores: { error: 'no scores' } }, 'draw', ['heat-prepare', 'views-ready']],
+    ['a page that moved meanwhile', { still: false }, 'moved', ['heat-prepare', 'views-ready', 'heat-scores']],
+    ['another tab in front', { active: () => false }, 'hidden', []],
+    ['a switch of tab during the capture', { active: (h) => !h.tabMessages.some((m) => m.action === 'views-ready') }, 'hidden', ['heat-prepare', 'views-ready']],
+  ]) {
+    it(`are not shown after ${label}, and our own marks come back`, async () => {
+      const h = heat(options);
+      assert.deepEqual([await h.ask('heat'), h.steps()], [{ ok: false, why }, steps]);
+    });
+  }
+
+  it('are for the panel alone', async () => {
+    const h = heat();
+    assert.deepEqual([await h.ask('heat', { id: 'test', url: 'https://example.test/', tab: { id: 7 } }), h.steps()], [{ ok: false, why: 'origin' }, []]);
+  });
+
+  for (const [label, out, answer] of [['the scores', JSON.stringify(grid), grid], ['an empty answer as a failure', '', { error: 'no scores' }]]) {
+    it(`the core’s host draws the capture at CSS size and passes on ${label}`, async () => {
+      let listener;
+      const calls = [];
+      const context = vm.createContext({
+        performance, __impeccableLoadCore: async () => ({ weight_scores_json: (w, h, rgba) => { calls.push([w, h, rgba.length]); return out; } }),
+        fetch: async () => ({ blob: async () => ({}) }), createImageBitmap: async () => ({ width: 16, height: 8, close() {} }),
+        OffscreenCanvas: class { getContext() { return { drawImage: (_, ...at) => calls.push(at), getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) }; } },
+        chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } } } },
+      });
+      vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
+      const said = await new Promise((resolve) => listener({ target: 'impeccable-offscreen', action: 'scores', dataUrl: 'data:shot', width: 8, height: 4 }, {}, resolve));
+      assert.deepEqual([plain(said), calls], [answer, [[0, 0, 8, 4], [8, 4, 128]]]);
+    });
+  }
+});
+
 describe('outlines on the page while Slop check is open', () => {
   const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
   const settle = async () => { for (let n = 0; n < 30; n += 1) await new Promise((r) => setImmediate(r)); };
@@ -1027,7 +1087,7 @@ describe('outlines on the page while Slop check is open', () => {
  * A page scrolled to 1,200 px for the scripts that draw over it: every way to scroll it, and anything written on its own
  * root or body, is recorded in `touched`. `paint` runs the frames asked for; `fire` sends a window event.
  */
-function scrolledPage(script) {
+function scrolledPage(...scripts) {
   const touched = [];
   const frames = [];
   const events = {};
@@ -1044,6 +1104,7 @@ function scrolledPage(script) {
       append(...kids) { for (const kid of kids) { kid.isConnected = true; kid.parent = this; this.children.push(kid); } },
       remove() { this.isConnected = false; if (this.parent) this.parent.children = this.parent.children.filter((kid) => kid !== this); },
       attachShadow() { return element('#shadow'); },
+      getContext: () => ({}),
       focus() { touched.push(`${tag}.focus`); },
     };
     for (const scroll of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll']) node[scroll] = () => touched.push(`${tag}.${scroll}`);
@@ -1063,11 +1124,11 @@ function scrolledPage(script) {
     document, innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 1200,
     scrollTo: () => touched.push('scrollTo'), scrollBy: () => touched.push('scrollBy'), scroll: () => touched.push('scroll'),
     requestAnimationFrame: (callback) => frames.push(callback), cancelAnimationFrame: (id) => { frames[id - 1] = () => {}; },
-    setTimeout: (callback, ms) => { const id = timers.size + 1; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id) => timers.delete(id),
+    setTimeout: (callback, ms) => { const id = timers.size + 1; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id) => timers.delete(id), setInterval: () => 1, clearInterval() {}, location: new URL('https://example.test/'),
     addEventListener: (type, callback) => { events[type] = callback; }, removeEventListener: (type) => { delete events[type]; },
     chrome: { runtime: { onConnect: on('connect'), onMessage: on('message'), async sendMessage(message) { sent.push(message); } } },
   });
-  vm.runInContext(readFileSync(path.join(ROOT, 'extension/content', script), 'utf8'), context);
+  for (const script of scripts) vm.runInContext(readFileSync(path.join(ROOT, 'extension/content', script), 'utf8'), context);
   const paint = () => { for (let n = 0; n < frames.length; n += 1) { const frame = frames[n]; frames[n] = () => {}; frame(); } };
   return {
     context, root, touched, heard, sent, made, events, timers, paint,
@@ -1081,7 +1142,7 @@ function scrolledPage(script) {
 // The page seemed to jump as Squint or Notan came on: a picture of the top of the page was laid over one scrolled down.
 describe('Squint and Notan keep the page where it is scrolled', () => {
   it('Focus check: on, switched, off and let go, with a live filter and never a picture', async () => {
-    const page = scrolledPage('focus-overlay.js');
+    const page = scrolledPage('select.js', 'focus-overlay.js');
     const { touched, at } = page;
     const port = { name: 'impeccable-focus', onMessage: { addListener(callback) { port.say = callback; } }, onDisconnect: { addListener(callback) { port.drop = callback; } } };
     assert.deepEqual({ ...(await page.ask({ action: 'focus-prepare' })) }, { width: 1280, height: 800 });
@@ -1095,7 +1156,7 @@ describe('Squint and Notan keep the page where it is scrolled', () => {
     const hosts = page.root.children;
     assert.deepEqual(hosts.map((host) => host.tag), ['impeccable-focus'], 'one host for every look');
     assert.match(hosts[0].style.cssText, /position:fixed.*pointer-events:none/, 'out of the page’s flow, and the page still scrolls under it');
-    assert.equal(page.made.some((node) => ['img', 'canvas'].includes(node.tag)), false);
+    assert.equal(hosts[0].children.some((node) => ['img', 'canvas'].includes(node.tag)), false);
     page.scroll(1500);
     assert.deepEqual(veils(), ['notan'], 'the look stays on as the page scrolls');
     port.drop();

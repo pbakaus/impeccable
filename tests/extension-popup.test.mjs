@@ -355,9 +355,9 @@ const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' } } = {}) {
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
   const make = (tag) => ({
-    tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
+    tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, style: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
     get classList() {
@@ -371,6 +371,9 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     replaceChildren(...kids) { for (const kid of this.children) kid.parentElement = null; this.children = []; this.append(...kids); },
     remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((k) => k !== this); this.parentElement = null; },
     focus() { document.activeElement = this; },
+    // `animates`: a browser that can, for the line that reads down the page while a check works.
+    ...(animates ? { animate: () => ({ cancel() {}, finished: new Promise(() => {}) }), insertAdjacentHTML() {} } : {}),
+    get firstElementChild() { return this.children[0] ?? null; },
     *nodes() { for (const kid of this.children) { yield kid; yield* kid.nodes(); } },
     // Enough of a selector for the panel: `tag`, `.class` and `[attr]` / `[attr="value"]`, one of each at most, and one
     // of those within another.
@@ -398,6 +401,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const changed = [];
   const activated = [];
   const updated = [];
+  const messaged = [];
   let front = tab, at = url, load = 'complete';
   const area = (kept) => ({ async get(key) { return { [key]: kept[key] }; }, async set(values) { Object.assign(kept, values); }, async remove(key) { delete kept[key]; } });
   // The panel page's own events (`pagehide` as the panel closes), fired by `close`.
@@ -407,11 +411,11 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
-      // Focus check's hold on a page: every look sent over it, and whether the panel has let go.
-      tabs: { connect(id, { name }) { const port = { id, name, looks: [], held: true, postMessage(look) { this.looks.push(look); }, disconnect() { this.held = false; }, onDisconnect: { addListener() {} } }; ports.push(port); return port; }, async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
+      // Focus check's or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
+      tabs: { connect(id, { name }) { const port = { id, name, looks: [], held: true, postMessage(look) { this.looks.push(look); }, disconnect() { this.held = false; }, onMessage: { addListener(callback) { port.tell = async (message) => { callback(message); await tick(); }; } }, onDisconnect: { addListener(callback) { port.gone = async () => { port.held = false; callback(); for (let n = 0; n < 5; n += 1) await tick(); }; } } }; ports.push(port); return port; }, async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
     },
   });
   // `mic`: a browser that hears (speech recognition, the microphone given) and whose mic level can be read; it counts
@@ -440,7 +444,9 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
   const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  return { app, body: document.body, scanBox, ports, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
+  // What the worker or a page sends the panel.
+  const message = async (said, sender) => { for (const listener of messaged) listener(said, sender); for (let n = 0; n < 5; n += 1) await tick(); };
+  return { app, body: document.body, message, scanBox, ports, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -1246,9 +1252,9 @@ test('Focus check holds one look on the page: Squint, Notan, the page as it is, 
   const looks = () => h.ports.map((port) => [port.name, port.id, port.held, port.looks.map((look) => look.view)]);
   const seen = () => h.app.querySelectorAll('[data-for]').filter((each) => each.classList.contains('on')).map((each) => each.dataset.for);
   const pressed = () => ['squint', 'notan'].map((kind) => h.app.querySelector(`[data-act="focus-${kind}"]`).attributes['aria-pressed']);
-  assert.deepEqual([looks(), pressed(), seen()], [[['impeccable-focus', 1, true, ['squint']]], ['true', 'false'], ['squint', 'squint', 'squint', 'squint']]);
+  assert.deepEqual([looks(), pressed(), seen()], [[['impeccable-focus', 1, true, ['squint']]], ['true', 'false'], ['squint', 'squint']]);
   await h.press('focus-notan');
-  assert.deepEqual([looks()[0][3], pressed(), seen(), h.ports[0].looks.at(-1).tones], [['squint', 'notan'], ['false', 'true'], ['notan', 'notan', 'notan', 'notan'], [70, 160]]);
+  assert.deepEqual([looks()[0][3], pressed(), seen(), h.ports[0].looks.at(-1).tones], [['squint', 'notan'], ['false', 'true'], ['notan', 'notan'], [70, 160]]);
   await h.press('focus-off');
   assert.deepEqual([h.ports[0].looks.at(-1).view, pressed(), h.app.querySelector('[data-act="focus-off"]').textContent], [null, ['false', 'false'], 'Turn check back on']);
   await h.press('focus-off');
@@ -1256,6 +1262,176 @@ test('Focus check holds one look on the page: Squint, Notan, the page as it is, 
   assert.deepEqual([h.ports.length, h.sent.filter((m) => m.action === 'focus').length, h.sent.some((m) => String(m.action).startsWith('views'))], [1, 1, false], 'one hold, one capture, no picture laid over');
   await h.press('out-back');
   assert.deepEqual([h.ports[0].held, h.ports.length, h.acts().includes('out-focus')], [false, 1, true]);
+});
+
+const OUT = { ok: true, available: true, signedIn: false };
+/** What the box under a check says: what to click, or what was and what comes next, with its button. */
+const asked = (h) => [...h.app.querySelector('.fc-next').nodes()].filter((node) => ['B', 'P', 'BUTTON', 'SMALL'].includes(node.tagName) && node.textContent).map((node) => node.textContent);
+const clipboard = (fails = false) => { const copied = []; navigator.clipboard = { async writeText(text) { if (fails) throw new Error('no'); copied.push(text); } }; return copied; };
+
+test('Focus check asks for a click on the page, then says what was picked, with a request to copy; each look has its own', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, focusCheck: { ok: true, tones: [70, 160] } });
+  await h.press('out-focus');
+  const [port] = h.ports;
+  assert.deepEqual(asked(h), ['What should people notice first?', 'Click it on your page. Your agent can help it stand out.']);
+  const pick = { kind: 'Button', text: 'See the lamps', selector: 'button.buy', now: '140 × 44px' };
+  await port.tell({ look: 'squint', pick });
+  assert.deepEqual(asked(h), ['Button', '“See the lamps”', 'Ask your agent to make this the first thing people notice.', 'Copy for your agent']);
+  const copied = clipboard();
+  await h.press('focus-copy');
+  assert.deepEqual([copied.length, copied[0].split('\n').slice(0, 3), asked(h).slice(2)], [1, ['Page: https://tidy.example/', 'Element: button.buy (Button “See the lamps”)', 'Now: 140 × 44px'], ['Now paste it into your agent.', 'Copied']]);
+  clipboard(true);
+  await h.press('focus-copy');
+  assert.equal(asked(h)[2], 'Couldn’t copy it. Try again.');
+  await h.press('focus-notan');
+  assert.deepEqual(asked(h)[0], 'Which one is your main button?');
+  await h.press('focus-squint');
+  await h.press('focus-clear');
+  assert.deepEqual([port.looks.at(-1), asked(h)[0]], [{ clear: 'squint' }, 'What should people notice first?']);
+  await h.press('focus-off');
+  assert.equal(asked(h)[1], 'Turn the check back on to pick something.');
+});
+
+// Heat map: the panel holds it on the page and asks for the scores; the page says what is pointed at and picked.
+const heatMap = async (options = {}) => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, heat: { ok: true }, ...options });
+  await h.press('out-heat');
+  const mark = (cls) => { const node = h.app.querySelector(`span.${cls}`); return node.classList.contains('on') ? node.style.left : null; };
+  return Object.assign(h, { ring: () => mark('hm-ring'), pin: () => mark('hm-pin'), works: () => h.sent.filter((m) => m.action === 'heat').length, state: () => h.app.querySelector('.out-body').children[0].dataset.state });
+};
+const strong = (t, more = {}) => ({ kind: 'Button', text: 'Buy', selector: 'button.buy', now: '', t, color: [1, 2, 3], ...more });
+
+test('Heat map is on as it opens; pointing slides a ring along the bar, and a click pins it and says how it stands', async () => {
+  const h = await heatMap();
+  const [port] = h.ports;
+  assert.deepEqual([h.ports.length, port.name, port.looks, h.state(), h.works(), h.sent.some((m) => m.action === 'views')], [1, 'impeccable-heat', [{ on: true }], 'drawn', 1, false]);
+  assert.deepEqual([asked(h), h.ring(), h.pin()], [['What matters most here?', 'Click it on your page to see how much it stands out.'], null, null]);
+  await port.tell({ over: { t: 0.5, color: [1, 2, 3] } });
+  assert.deepEqual([h.ring(), h.pin()], ['calc(13px + (100% - 26px) * 0.500)', null]);
+  // The two cut-offs, from both sides.
+  for (const [t, says] of [[0.34, 'It blends in right now. Ask your agent to help it stand out.'], [0.35, 'It’s in the middle. Ask your agent to help it stand out more.'], [0.59, 'It’s in the middle. Ask your agent to help it stand out more.'], [0.6, 'It already stands out. Ask your agent to keep the rest calmer.']]) {
+    await port.tell({ pick: strong(t) });
+    assert.deepEqual([t, asked(h), h.pin()], [t, ['Button', '“Buy”', says, 'Copy for your agent'], `calc(13px + (100% - 26px) * ${t.toFixed(3)})`]);
+  }
+  const copied = clipboard();
+  await h.press('heat-copy');
+  assert.deepEqual([copied[0].split('\n')[2], /already stands out/.test(copied[0]), asked(h).at(-1)], ['How much it stands out on this screen: 60 of 100', true, 'Copied']);
+  await port.tell({ pick: strong(0.7) });
+  assert.equal(asked(h).at(-1), 'Copied', 'the same thing at another score, as the page scrolls');
+  await h.press('heat-clear');
+  assert.deepEqual([port.looks.at(-1), h.pin(), asked(h)[0]], [{ clear: true }, null, 'What matters most here?']);
+  const how = h.app.querySelector('a.hm-how');
+  assert.deepEqual([how.attributes.href, how.attributes.target], ['https://impeccable.style/heat-map', '_blank']);
+  await h.press('out-back');
+  assert.deepEqual([port.held, h.acts().includes('out-heat')], [false, true]);
+});
+
+test('Show original page turns Heat map off without working out what is not seen, and back on where the page is now', async () => {
+  const h = await heatMap();
+  const moved = () => h.message({ action: 'views-moved' }, { id: 'ext', tab: { id: 1 } });
+  await moved();
+  assert.equal(h.works(), 2, 'the page moved: worked out again');
+  await h.press('heat-off');
+  assert.deepEqual([h.ports[0].looks.at(-1), h.app.querySelector('[data-act="heat-off"]').textContent, asked(h)[1]], [{ on: false }, 'Turn heat map back on', 'Turn the heat map back on to pick something.']);
+  await moved();
+  assert.equal(h.works(), 2);
+  await h.press('heat-off');
+  assert.deepEqual([h.ports[0].looks.at(-1), h.works(), h.ports.length], [{ on: true }, 3, 1]);
+});
+
+test('Heat map waits out Chrome’s limit on captures, says so when it can’t be made, and Try again makes it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  const answers = [{ ok: false, why: 'capture' }, { ok: true }];
+  const h = await heatMap({ heat: () => answers.shift() ?? { ok: false, why: 'draw' } });
+  assert.deepEqual([h.state(), h.works()], ['drawing', 1]);
+  await wait(550);
+  assert.deepEqual([h.state(), h.works()], ['drawn', 2]);
+  await h.message({ action: 'views-moved' }, { id: 'ext', tab: { id: 1 } });
+  for (let n = 0; n < 4; n += 1) await wait(550);
+  assert.deepEqual([h.state(), h.works(), h.ports[0].held, h.app.querySelector('div.hm-none').children[0].textContent], ['failed', 6, false, 'Couldn’t make a heat map of this page']);
+  answers.push({ ok: true });
+  await h.press('heat-again');
+  assert.deepEqual([h.state(), h.ports.length], ['drawn', 2]);
+});
+
+test('Heat map goes to the next page, and to another tab in front, and starts on the first page it can read', async (t) => {
+  const watching = [];
+  globalThis.MutationObserver = class { constructor(callback) { watching.push(callback); } observe() {} };
+  t.after(() => { delete globalThis.MutationObserver; });
+  const h = await heatMap();
+  const detector = async (state) => { h.scanBox.dataset.state = state; for (const callback of watching) callback(); for (let n = 0; n < 5; n += 1) await tick(); };
+  await h.ports[0].tell({ pick: strong(0.2) });
+  await h.navigate('https://tidy.example/next');
+  await h.ports[0].gone();
+  assert.equal(h.state(), 'drawing');
+  await h.loaded();
+  assert.deepEqual([h.state(), h.ports.length, asked(h)[0]], ['drawn', 2, 'What matters most here?']);
+  await h.switchTo(2, 'https://other.example/');
+  assert.deepEqual([h.ports.map((port) => [port.id, port.held])], [[[1, false], [1, false], [2, true]]]);
+  await h.navigate('chrome://extensions/');
+  await detector('blocked');
+  assert.deepEqual([h.ports.at(-1).held, h.app.querySelectorAll('section[id="panel-scan"]').length], [false, 1]);
+  await h.navigate('https://tidy.example/');
+  await detector('rest');
+  await h.loaded();
+  assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
+});
+
+// Align check's own page, with the cards as a stand-in that keeps what it was given (the real ones: extension-checks.test.mjs).
+const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
+async function alignCheck(t, check) {
+  const drawn = {};
+  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on) { Object.assign(drawn, { groups: kind.group(rows), on }); }, letGo() {}, leave() {} }) };
+  t.after(() => { delete globalThis.ImpeccableIssueCards; });
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check });
+  await h.press('out-align');
+  return Object.assign(h, { drawn });
+}
+
+test('Align check’s page: how many small things to fix, one message for all, and a card for each kind of miss', async (t) => {
+  const rows = [miss('side', 'title', '4px too far left'), miss('icon', 'cart', '2px too low'), miss('side', 'note', '3px too far right')];
+  const h = await alignCheck(t, { ok: true, rows, missed: [], url: 'https://tidy.example/' });
+  assert.equal(h.sent.find((m) => m.action === 'check').design, false, 'without the detector');
+  assert.deepEqual(asked(h), ['3 small things to fix', 'One message covers all of them.', 'Copy all 3 for your agent']);
+  assert.deepEqual(h.drawn.groups.map(({ label, count, rules }) => [label, count, rules.map(({ name, items }) => [name, items.map((item) => item.label)])]), [
+    ['Edges', 2, [['A little too far left or right', ['4px too far left: “title”', '3px too far right: “note”']]]],
+    ['Icons and corners', 1, [['Icons a little high or low', ['2px too low: “cart”']]]],
+  ]);
+  const copied = clipboard();
+  await h.press('check-copy');
+  assert.deepEqual([copied[0].match(/^\d\. .*$/gm), asked(h).slice(1)], [['1. “title” (4px too far left). title is off.', '2. “cart” (2px too low). cart is off.', '3. “note” (3px too far right). note is off.'], ['Now paste it into your agent.', 'Copied']]);
+  await h.drawn.on.onCopy('icon');
+  assert.equal(copied[1].includes('title'), false, 'a card’s Copy is its own misses');
+  h.drawn.on.onLight('.note', 'held', { index: 2 });
+  h.drawn.on.onLight(null);
+  assert.deepEqual(h.sent.slice(-2), [{ action: 'align-focus', tabId: 1, index: 2, as: 'held' }, { action: 'align-blur', tabId: 1 }]);
+});
+
+test('Align check says everything lines up only for the parts that ran', async (t) => {
+  const all = await alignCheck(t, { ok: true, rows: [], missed: [], url: 'https://tidy.example/' });
+  assert.deepEqual(asked(all), ['Everything lines up', 'We checked your edges, icons and corners.']);
+  const edges = await alignCheck(t, { ok: true, rows: [], missed: ['optical'], url: 'https://tidy.example/' });
+  assert.deepEqual(asked(edges), ['Your edges line up', 'We checked your edges.']);
+});
+
+test('Align check and Heat map show the same scanning screen while they work, each in its own words, and it goes once they are done', async (t) => {
+  // With matchMedia there, the home's Journeys picture plays for as long as the panel lives: on a clock that ends with this.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.getComputedStyle = () => ({ opacity: '1' });
+  t.after(() => { delete globalThis.matchMedia; delete globalThis.getComputedStyle; });
+  for (const [tool, says, answer] of [['align', 'Checking edges, icons and corners', { ok: true, rows: [], missed: [], url: 'https://tidy.example/' }], ['heat', 'Finding what stands out', { ok: true }]]) {
+    let done;
+    const working = new Promise((resolve) => { done = resolve; });
+    const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, animates: true, check: () => working, heat: () => working });
+    const seen = () => { const box = h.app.querySelector('div.reading'); return box.classList.contains('on') && box.querySelector('p').textContent; };
+    await h.press(`out-${tool}`);
+    assert.equal(seen(), says);
+    done(answer);
+    for (let n = 0; n < 5; n += 1) await tick();
+    assert.equal(seen(), false);
+  }
 });
 
 // Every screen with a way back has the home's top row: the chevron, the site, then the cog.
