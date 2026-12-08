@@ -44,7 +44,7 @@ pub struct Round {
 /// whose service lists `loop.post` reads it, so no one free or signed out is told of it (REN-3177).
 const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
 Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
-First shoot each sketch (impeccable shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>) and name that png as the card's picture. \
+First shoot each sketch (impeccable shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>) and set that card's picture to the png it writes. \
 Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer; words alone ask for three more: re-roll and post again with the same question_key. \
 When the answer says loop.connected false, or the post is refused, open the decision page as usual. A round with comps stays on the decision page.";
@@ -108,7 +108,9 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
 fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
-    let file = cwd.join(named);
+    // Named from the working folder, as the payload's other files are, or from the payload's own folder, where
+    // agents put a shot's path first (walked): either way it must resolve inside that folder.
+    let file = Some(cwd.join(named)).filter(|f| f.exists()).unwrap_or_else(|| folder.join(named));
     let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let (format, content_type) = match ext.as_str() {
         "png" => ("png", "image/png"),
@@ -204,12 +206,36 @@ pub fn addresses(sent: &Value, round: &Round) -> Result<Vec<(usize, String)>, St
         .collect()
 }
 
+/// Where a round goes when Loop can't take it: the local decision page, with the same payload.
+pub fn page(path: &str) -> String {
+    format!("show this round on the decision page instead: impeccable serve-question --start --payload {path}")
+}
+
+/// Whether the service's answer to the post says the person's Loop is closed.
+pub fn closed(sent: &Value) -> bool {
+    sent.pointer("/loop/connected") == Some(&Value::Bool(false))
+}
+
+/// The service refused the post (pictures a personal space can't keep, a plan without Loop): its own line, then
+/// where the round goes instead, so the person still gets pictures to choose from and not a list of words.
+pub fn refused(mut reply: Value, path: &str) -> Value {
+    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+        content.push(json!({ "type": "text", "text": format!("Loop can't take this round here: {}.", page(path)) }));
+    }
+    reply
+}
+
 /// What the agent reads once the card is up: the service's own answer without the upload addresses, and which letter
 /// is which look, so a pick of `B` names a card id.
-pub fn done(mut sent: Value, round: &Round) -> Value {
+pub fn done(mut sent: Value, round: &Round, path: &str) -> Value {
+    let shut = closed(&sent);
     if let Some(o) = sent.as_object_mut() {
         for key in ["attachmentUploads", "thumbnailUpload", "upload"] {
             o.remove(key);
+        }
+        // The service's own next step for a closed Loop is to ask in the reply. A round has a better place to go.
+        if shut {
+            o["loop"]["next"] = json!(format!("Loop is closed, so this card won't reach them: {}. Then withdraw this card.", page(path)));
         }
         let looks: Map<String, Value> = round.looks.iter().enumerate().map(|(at, l)| (LETTERS[at].to_string(), json!(l.id))).collect();
         o.insert("looks".into(), Value::Object(looks));
@@ -343,8 +369,36 @@ mod tests {
         let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
         assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
         assert!(addresses(&json!({ "attachmentUploads": [{ "id": "look-a", "url": "u" }] }), &round).is_err());
-        let text = done(sent, &round)["content"][0]["text"].as_str().unwrap().to_string();
+        let text = done(sent, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
         assert!(!text.contains("token") && !text.contains("attachmentUploads"), "{text}");
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["looks"], json!({ "A": "assigned", "B": "canon" }));
+    }
+
+    #[test]
+    fn a_round_loop_cannot_show_is_sent_to_the_decision_page() {
+        // Catches (walked): a closed Loop or a refused post leaving the person a list of words, or nothing, to choose from.
+        let round = Round { title: None, looks: vec![] };
+        let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask the question itself in your reply now" } });
+        assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
+        let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("serve-question --start --payload r/payload.json") && !text.contains("in your reply"), "{text}");
+        let reply = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "Pictures are not kept in a personal space yet. Post without them." }] } });
+        let said = refused(reply, "r/payload.json");
+        assert_eq!(said["result"]["content"][0]["text"], "Pictures are not kept in a personal space yet. Post without them.");
+        assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --payload r/payload.json"));
+    }
+
+    #[test]
+    fn a_picture_may_be_named_from_the_payloads_own_folder() {
+        // Catches (walked): an agent naming the shot beside its payload and being told there is no such file.
+        let dir = folder("beside");
+        std::fs::create_dir_all(dir.join("round/a")).unwrap();
+        for name in ["a/1440x900.png", "b.png"] {
+            std::fs::write(dir.join("round").join(name), b"picture").unwrap();
+        }
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("a/1440x900.png"), look("round/b.png")] }));
+        assert_eq!(read(&dir, "round/payload.json").unwrap().looks.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

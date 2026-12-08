@@ -748,11 +748,11 @@ fn rounded(
 ) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let args = request.pointer("/params/arguments").and_then(Value::as_object).cloned().unwrap_or_default();
-    let Some(path) = args.get(round::FIELD).and_then(Value::as_str) else {
+    let Some(path) = args.get(round::FIELD).and_then(Value::as_str).map(str::to_string) else {
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
     let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read(&here, path) {
+    let looks = match round::read(&here, &path) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -767,9 +767,10 @@ fn rounded(
     let reply = held(&ask, key, tx, upstream);
     let Some(result) = reply.get("result") else { return reply };
     if result.get("isError") == Some(&Value::Bool(true)) {
-        return reply;
+        return round::refused(reply, &path);
     }
-    let again = "The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key.";
+    // Walked: after three failed tries an agent sent the looks as a list of words. The page is the better second place.
+    let again = &format!("The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key. If that fails too: {}.", round::page(&path));
     let Some(sent) = result.pointer("/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok()) else {
         return said(&id, request, again);
     };
@@ -784,8 +785,10 @@ fn rounded(
         }
     }
     let card = sent["id"].clone();
-    let mut done = round::done(sent, &looks);
-    if let (Some(wait), true) = (wait, card.is_string()) {
+    // Nobody answers a card Loop isn't open to show: the agent goes to the decision page at once.
+    let open = !round::closed(&sent);
+    let mut done = round::done(sent, &looks, &path);
+    if let (Some(wait), true) = (wait, card.is_string() && open) {
         let mut read = json!({ "id": card, "wait_seconds": wait });
         for (name, value) in [("from", from), ("workspace", workspace)] {
             if let Some(v) = value {

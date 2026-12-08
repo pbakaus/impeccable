@@ -3227,6 +3227,17 @@ price and nothing to buy. Skill text about a paid feature keys on it.
 It is a hint for skill text only: nothing paid unlocks from it, and the service
 decides every Pro call.
 
+With the plan part, and only with it, `context` prints one more part right after
+it, fixed text:
+
+```
+LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload and every sketch first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.
+```
+
+The skill's steps name only the decision page, and a walked agent that follows
+them never reads the `round` field's description on its own; this line sends it
+there. How to post stays in that description (`mcp`, below).
+
 The kept plan is `<account dir>/plan`, one line `<free|pro|team> <unix seconds
 it lapses>`, mode 0600, replaced atomically. It holds no token, account id or
 email. Every successful `/cli/v1/entitlement` read writes it (`login`, `whoami`,
@@ -3872,10 +3883,11 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   list without `loop.post` gains nothing. The property's description is the
   whole instruction for when to send a round here (a direction or layout round
   whose cards are HTML sketches with no generated comp: shoot each sketch with
-  `impeccable shot`, name the png as the card's `picture`, post once; fall back
-  to the decision page when the answer says `loop.connected` false or the post
-  is refused); the skill carries none of it, so a free or signed-out session
-  never reads it. With no `notes` from the agent the card says
+  `impeccable shot`, set the png it writes as the card's `picture`, post once;
+  fall back to the decision page when the answer says `loop.connected` false or
+  the post is refused); the skill carries none of it, so a free or signed-out
+  session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
+  `PLAN:`, points the agent at it. With no `notes` from the agent the card says
   `None of these? Say what you'd like instead and you'll get three more.`
   A `loop.post` carrying `round` is read here before anything is sent:
   - The looks are the payload's `options` whose `verdict` is not `declined`, in
@@ -3884,8 +3896,9 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
     `body` (the sentence, 300 characters; the name when there is none).
   - Each look names its `picture`: a png or webp, a regular file (never a
     symlink) of 1 byte to 1.5 MB, whose resolved path sits inside the payload
-    file's own folder. Nothing is inferred from `comp` or `html`. The payload is
-    a regular file of at most 512 KB.
+    file's own folder (a subfolder counts). It is named from the working folder
+    or, when no file is there, from the payload's folder. Nothing is inferred
+    from `comp` or `html`. The payload is a regular file of at most 512 KB.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
     nothing reaches the service.
@@ -3902,8 +3915,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   one `loop.answer` for that card (`id`, `wait_seconds`, `from`, `workspace`)
   follows the uploads, and its content is appended (its `structuredContent`
   items too); the deliveries it hands over are receipted once the reply is
-  written, as a `loop.answer`'s are. A wait that fails leaves the post's answer. When a picture's upload fails, the tool's error says the
-  card is posted but not shown, and to post again with the same `question_key`.
+  written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
+  A round Loop can't show goes to the decision page, named with its command
+  (`impeccable serve-question --start --payload <the round's path>`), in three
+  cases. The service's answer says `loop.connected` false: its `loop.next` is
+  replaced by that line and "Then withdraw this card.", and no `loop.answer`
+  follows. The service refuses the post (a personal space keeps no pictures):
+  its own error text is kept and a second text part adds the line. A picture's
+  upload fails: the tool's error says the card is posted but not shown, to post
+  again with the same `question_key`, and the line for when that fails too.
   The call has the upload's time allowance. The picture bytes and upload
   addresses never pass through the agent.
 - **Scopes.** `impeccable login` asks for the MCP scopes (Needs you read and
