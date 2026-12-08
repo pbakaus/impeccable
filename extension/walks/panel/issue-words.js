@@ -18,6 +18,11 @@ globalThis.ImpeccableIssueWords = (() => {
   // Gold behind the part that matters, with no outline; a browser window, its content from y 28 down.
   const mark = (x, y, w, h, r = 5) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" stroke="none" ${G}/>`;
   const screen = `<rect x="24" y="10" width="172" height="96" rx="10" ${W}/><path d="M24 25h172"/><path d="M34 17.5h.01M41 17.5h.01M48 17.5h.01" stroke-width="2.5"/>`;
+  // Where a moving box was a moment ago; a picture's hills and sun, 152 by 88 like `page`; a white row on a gold page, so
+  // the space between rows is the gold.
+  const ghost = (x, y, ink) => `<rect x="${x}" y="${y}" width="28" height="28" rx="7" ${W} stroke="oklch(${ink}% 0 0)"/>`;
+  const scene = (sun) => `<path d="M34.75 88l36-34 26 24 24-20 64.5 34"/><circle cx="146" cy="38" r="10" ${sun}/>`;
+  const row = (y, inside) => `<rect x="44" y="${y}" width="132" height="15" rx="3" stroke="none" ${W}/>${inside}`;
   const blob = 'M58 66c-4-26 18-46 50-46s58 16 56 42-24 36-54 36-48-8-52-32z';
   const readMe = (ink, line) => `<rect x="34" y="20" width="152" height="76" rx="10" ${W}/><text x="50" y="66" stroke="none" fill="${ink}" font-family="Albert Sans" font-size="29" font-weight="600">Read me</text><path d="M50 80h86" stroke="${line}"/>`;
 
@@ -160,7 +165,7 @@ globalThis.ImpeccableIssueWords = (() => {
       gain: 'Make your headings clearly bigger. People spot the main point, then find the part they came for.',
       draw: [
         `${page}${mark(44, 22, 88, 20)}${type(48, 37, 14, 'Lunch menu')}${type(48, 60, 13, 'Soup of the day')}${type(48, 83, 12.5, 'With warm bread')}`,
-        `${page}${mark(44, 22, 124, 28)}${type(48, 43, 21, 'Lunch menu')}${type(48, 69, 14, 'Soup of the day')}${type(48, 88, 10, 'With warm bread')}`,
+        `${page}${mark(44, 22, 128, 28)}${type(48, 43, 21, 'Lunch menu')}${type(48, 69, 14, 'Soup of the day')}${type(48, 88, 10, 'With warm bread')}`,
       ],
     },
     'heading-rhythm': {
@@ -175,8 +180,8 @@ globalThis.ImpeccableIssueWords = (() => {
       now: 'Most gaps are the same size, so visitors have to work out what goes with what.',
       gain: 'Keep related things close and leave more space between groups. People see how the page is laid out at a glance.',
       draw: [
-        `${page}${[33, 53.5, 74].map((y) => mark(50, y, 120, 9, 2)).join('')}${bars(27, [53, 60])}<path d="M51 48h110"/>${bars(69, [53, 60])}<path d="M51 89h110"/>`,
-        `${page}${mark(50, 46, 120, 24, 2)}${bars(27, [53, 60])}<path d="M51 39h110"/>${bars(78, [53, 60])}<path d="M51 90h110"/>`,
+        `<rect x="34" y="10" width="152" height="96" rx="10" ${G}/>${row(17, bars(24.5, [53, 62]))}${row(39.5, '<path d="M51 47h110"/>')}${row(61.5, bars(69, [53, 62]))}${row(84, '<path d="M51 91.5h110"/>')}`,
+        `<rect x="34" y="10" width="152" height="96" rx="10" ${G}/>${row(17, bars(24.5, [53, 62]))}${row(30, '<path d="M51 37h110"/>')}${row(71, bars(78.5, [53, 62]))}${row(84, '<path d="M51 91h110"/>')}`,
       ],
     },
     'oversized-h1': {
@@ -236,8 +241,8 @@ globalThis.ImpeccableIssueWords = (() => {
       now: 'Words spill out of their box, and visitors see them cut off or running into something else.',
       gain: 'Let the words wrap onto a new line. People can read all of them, on any size of screen.',
       draw: [
-        `<rect x="18" y="26" width="86" height="64" rx="9" ${G}/><rect x="114" y="26" width="88" height="64" rx="9" ${W}/>${type(26, 52, 14, 'Fresh sandwiches')}${type(124, 52, 14, 'Hot soup')}${lines(26, 68, 58)}${lines(124, 68, 58)}`,
-        `<rect x="18" y="26" width="90" height="64" rx="9" ${G}/><rect x="114" y="26" width="88" height="64" rx="9" ${W}/>${type(26, 46, 14, 'Fresh')}${type(26, 62, 14, 'sandwiches')}${type(124, 46, 14, 'Hot soup')}${lines(26, 76, 58, 1)}${lines(124, 62, 58)}`,
+        `<rect x="13" y="26" width="92" height="64" rx="9" ${G}/><rect x="115" y="26" width="92" height="64" rx="9" ${W}/>${type(21, 52, 14, 'Fresh sandwiches')}${type(125, 52, 14, 'Hot soup')}${lines(21, 68, 58)}${lines(125, 68, 58)}`,
+        `<rect x="13" y="26" width="92" height="64" rx="9" ${G}/><rect x="115" y="26" width="92" height="64" rx="9" ${W}/>${type(21, 46, 14, 'Fresh')}${type(21, 62, 14, 'sandwiches')}${type(125, 46, 14, 'Hot soup')}${lines(21, 76, 58, 1)}${lines(125, 62, 58)}`,
       ],
     },
     'text-occlusion': {
@@ -264,12 +269,75 @@ globalThis.ImpeccableIssueWords = (() => {
         `<rect x="40" y="6" width="140" height="104" rx="10" ${W}/>${bars(22, [52, 46])}${lines(52, 34, 46)}<rect x="112" y="16" width="56" height="34" rx="6" ${G}/><path d="M122 28h36M122 38h24"/><rect x="52" y="62" width="116" height="36" rx="6" ${W}/><path d="M62 74h96M62 86h60"/>`,
       ],
     },
+    'em-dash-overuse': {
+      now: 'Long dashes keep breaking up the text, so visitors stop and start as they read.',
+      gain: 'Use commas and periods for most of them. People can follow each sentence from start to finish.',
+      draw: [
+        `${page}${[[87, 28], [150, 28], [85, 51], [83, 74]].map(([x, y]) => `${mark(x, y, 19, 17, 3)}<path d="M${x + 3} ${y + 9}h13" stroke-width="2" stroke-linecap="butt"/>`).join('')}${type(50, 42, 15, 'Soup')}${type(108.5, 42, 15, 'bread')}${type(50, 65, 15, 'cake')}${type(106.5, 65, 15, 'all made')}${type(50, 88, 15, 'here')}${type(104.5, 88, 15, 'by hand')}`,
+        `${page}${mark(83, 28, 10, 20, 3)}${mark(80.5, 51, 10, 17, 3)}${mark(137.5, 74, 10, 17, 3)}${type(50, 42, 15, 'Soup,')}${type(97, 42, 15, 'bread and')}${type(50, 65, 15, 'cake.')}${type(95, 65, 15, 'All made')}${type(50, 88, 15, 'here by hand.')}`,
+      ],
+    },
+    'theater-slop-phrase': {
+      now: 'Calling something “theater” tells visitors what you think of it, but leaves out what you do.',
+      gain: 'Say what you do in plain words. People can see what they get from you.',
+      draw: [
+        `${page}${mark(43, 60, 136, 25)}${type(48, 50, 17, 'No more')}${type(48, 78, 17, 'hygiene theater')}`,
+        `${page}${mark(43, 32, 114, 53)}${type(48, 50, 17, 'We clean the')}${type(48, 78, 17, 'kitchen daily')}`,
+      ],
+    },
+    'repeated-container-text': {
+      now: 'Visitors read the same words three times or more in one box.',
+      gain: 'Say it once, where it helps most. The space you free up can tell people something new.',
+      draw: [
+        `${page}${[[22, 'Open today'], [47, 'Open today'], [72, 'Open today']].map(([y, words]) => `${mark(44, y, 88, 21)}${type(50, y + 15.5, 14, words)}`).join('')}`,
+        `${page}${mark(44, 22, 88, 21)}${type(50, 37.5, 14, 'Open today')}${type(50, 62.5, 14, 'Warm bread')}${type(50, 87.5, 14, 'and hot soup')}`,
+      ],
+    },
+    'bounce-easing': {
+      now: 'Things bounce or wobble into place, and visitors wait for them to settle.',
+      gain: 'Let them slow down gently and stop. People can start reading sooner.',
+      draw: [
+        `<path d="M18 92h184"/><path d="M34 22q22 8 30 56q20-76 48 0q16-48 34 0q10-24 24 0" stroke-dasharray="4 5"/>${ghost(20, 8, 76)}${ghost(74, 26, 66)}${ghost(115, 40, 54)}<rect x="158" y="64" width="28" height="28" rx="7" ${G}/>`,
+        `<path d="M18 92h184"/>${ghost(20, 64, 76)}${ghost(82, 64, 66)}${ghost(124, 64, 54)}<rect x="158" y="64" width="28" height="28" rx="7" ${G}/><path d="M34 46h134m-8-7 8 7-8 7"/>`,
+      ],
+    },
+    'pulsing-dot': {
+      now: 'A small dot keeps pulsing, and it pulls visitors’ eyes away from what they’re reading.',
+      gain: 'Keep the dot still, and save the pulse for things that change live. People can read in peace.',
+      draw: [
+        `<rect x="26" y="34" width="168" height="48" rx="24" ${W}/><circle cx="56" cy="58" r="28" opacity=".35"/><circle cx="56" cy="58" r="20" opacity=".6"/><circle cx="56" cy="58" r="13"/><circle cx="56" cy="58" r="6.5" ${G}/>${type(92, 63.5, 16, 'Open today')}`,
+        `<rect x="35" y="34" width="150" height="48" rx="24" ${W}/><circle cx="61" cy="58" r="6.5" ${G}/>${type(78, 63.5, 16, 'Open today')}`,
+      ],
+    },
+    'blinking-cursor': {
+      now: 'A typing cursor blinks where nothing can be typed, so visitors may wait for more words or try to type.',
+      gain: 'Keep the cursor for boxes people can type in. They know your words are all there and where to write.',
+      draw: [
+        `${page}${type(48, 47, 19, 'Warm bread')}<rect x="161" y="30" width="7" height="21" rx="1" ${G}/><path d="M164.5 25v-5M173 27l3-4M156 27l-3-4"/><rect x="48" y="64" width="124" height="25" rx="7" ${W}/>`,
+        `${page}${type(48, 47, 19, 'Warm bread')}<rect x="48" y="64" width="124" height="25" rx="7" ${W}/><rect x="57" y="68" width="6" height="17" rx="1" ${G}/>`,
+      ],
+    },
+    'clipped-overflow-container': {
+      now: 'A menu or tip opens and gets cut off by the box around it, so visitors miss some of it.',
+      gain: 'Let it open past the edge of the box. People can see every choice and pick the one they want.',
+      draw: [
+        `<clipPath id="box"><rect x="30.75" y="10.75" width="158.5" height="54.5" rx="9"/></clipPath><rect x="30" y="10" width="160" height="56" rx="10" ${W}/>${bars(26, [44, 30])}<path d="M104 24l5 5 5-5"/>${lines(44, 42, 36)}<g clip-path="url(#box)"><rect x="100" y="38" width="76" height="68" rx="8" ${G}/><path d="M112 53h44M112 72h52M112 91h36"/></g>`,
+        `<rect x="30" y="10" width="160" height="56" rx="10" ${W}/>${bars(26, [44, 30])}<path d="M104 24l5 5 5-5"/>${lines(44, 42, 36)}<rect x="100" y="38" width="76" height="68" rx="8" ${G}/><path d="M112 53h44M112 72h52M112 91h36"/>`,
+      ],
+    },
+    'buried-raster': {
+      now: 'There’s a picture here, but it’s so faint or covered up that visitors can’t see it.',
+      gain: 'Let the picture show, or take it out. People either get to enjoy it or have less to load.',
+      draw: [
+        `<rect x="34" y="14" width="152" height="88" rx="10" ${G}/><g opacity=".16">${scene('')}</g>`,
+        `${page}${scene(G)}`,
+      ],
+    },
 
     // To be drawn.
     'border-accent-on-rounded': { say: 'A thick accent border on a rounded card, where the border clashes with the rounded corners. Remove the border or the border-radius.' },
     'ai-color-palette': { say: 'Purple and violet gradients, and cyan on dark, are on a great many sites. Choose a distinctive, intentional palette.' },
     'cream-palette': { say: 'A warm cream or beige page background is the safe choice on a great many sites. Choose a background that comes from a deliberate palette.' },
-    'bounce-easing': { say: 'Real objects decelerate smoothly. Use exponential easing (ease-out-quart, quint or expo) instead of bounce and elastic.' },
     'hard-offset-shadow': { say: 'A sharp, unblurred shadow set at least 4px to the side can be part of an intentional style. Check whether it fits the design you have in mind.' },
     'dark-glow': { say: 'A colored glow around an element, or a colored blurred shadow on a dark background. Use neutral elevation shadows and subtle, purposeful lighting instead.' },
     'radial-halo': { say: 'A colored radial gradient, strong at the center and fading out, used as a background glow on a dark page. Ground the surface with a solid or subtly shifted background instead.' },
@@ -278,12 +346,9 @@ globalThis.ImpeccableIssueWords = (() => {
     'italic-serif-display': { say: 'An oversized italic serif as the main headline is on a great many landing pages. Set it roman, or move to a non-serif display face. An editorial page may well want this.' },
     'hero-eyebrow-chip': { say: 'A tiny uppercase label or pill right above an oversized headline. Drop it, work it into the headline, or run it as a navigation breadcrumb instead.' },
     'numbered-section-labels': { say: 'Small numbers sit next to section headings, section after section. Let hierarchy, content and rhythm carry the sequence.' },
-    'em-dash-overuse': { say: 'The body text leans on long dashes, at least eight of them close together. Prefer commas, colons, periods or parentheses.' },
     'marketing-buzzword': { say: 'Phrases like streamline, empower and world-class could be about any product. Pick a specific verb and noun that says what yours literally does.' },
     'aphoristic-cadence': { say: 'Three or more sections end on the same kind of short, punchy contrast. Once is fine. Vary the others so each section sounds like you.' },
-    'repeated-container-text': { say: 'The same text shows three or more times inside one card or panel. Say it once, in the slot where it matters most.' },
     'gpt-thin-border-wide-shadow': { say: 'Every card in this row has both a hairline border and a wide, soft shadow. Across the row, commit to one: a defined edge or a soft elevation.' },
     'codex-grid-background': { say: 'A grid of thin lines is drawn behind the page as decoration. Keep grids for a canvas, a map or a blueprint, and use product structure or a plain surface elsewhere.' },
-    'theater-slop-phrase': { say: 'The copy dismisses something as “theater”. Say plainly what the thing does or does not do.' },
   };
 })();
