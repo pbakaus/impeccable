@@ -451,7 +451,7 @@ async function billed(models) {
             const wheres = json.ok ? await wheresInside(browser, p, json.list) : [];
             const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { accounted: auditAccounted(report).ok } : {}) };
             // Where the tokens went: each run's steps and the commands and reads it made.
-            const trail = { steps: turn.steps, bash: turn.trace.bashCommands.map((c) => c.slice(0, 300)), reads: turn.trace.readPaths, writes: turn.trace.writePaths };
+            const trail = { steps: turn.steps, tools: turn.trace.toolCalls.map((c) => c.name), bash: turn.trace.bashCommands.map((c) => c.slice(0, 300)), reads: turn.trace.readPaths, writes: turn.trace.writePaths };
             results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, trail, report });
             console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.steps} steps · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { server?.close(); cleanupWorkspace(workspace); }
@@ -465,6 +465,14 @@ async function billed(models) {
   // The runs' reports are kept before the judge, so a judge that fails loses none of them.
   fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ judged: false, spent, results }, null, 2));
   if (spent + JUDGE_RESERVE_USD > CAP_USD) throw new Error(`Stopped before the judge: ${spent.toFixed(2)} USD spent of the ${CAP_USD} USD cap. Results so far: ${out}`);
+  // A diagnostic: the runs, their checks and their trails, no judge.
+  if (process.env.IMPECCABLE_EVAL_NO_JUDGE) {
+    const summary = { mechanical: results.every((r) => Object.values(r.checks).every(Boolean)), spent: Number(spent.toFixed(2)), runs: results.length,
+      tokens: results.map((r) => r.usage?.inputTokens ?? 0), steps: results.map((r) => r.trail?.steps ?? null) };
+    fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ summary, results }, null, 2));
+    console.log(JSON.stringify(summary, null, 2), `\nresults: ${out}`);
+    return;
+  }
   if (PAIRWISE) {
     const pw = await pairwise(results);
     spent += pw.usd;
