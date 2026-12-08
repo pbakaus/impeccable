@@ -255,6 +255,86 @@ function serveDir(dir, index = 'index.html') {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+/* ------------------------------------- pairwise: a trimmed arm against stored runs ------------------------------------- */
+
+/**
+ * IMPECCABLE_EVAL_PAIRWISE=<an earlier results.json>: after the runs, each is compared blind with the stored run of the
+ * same cell, in both orders, on stayed, useful and accuracy, instead of the single judge.
+ */
+const PAIRWISE = process.env.IMPECCABLE_EVAL_PAIRWISE || '';
+const CRITERIA = ['stayed', 'useful', 'accuracy'];
+const PAIR_PROMPT = (p, kind, first, second) => `You are comparing two design ${kind}s of the same ONE element on a web page. Their authors are hidden from you, and their order means nothing.
+
+The project's PRODUCT.md and DESIGN.md, which both authors were given and may cite:
+\`\`\`markdown
+${PRODUCT_MD_SAMPLE}
+\`\`\`
+\`\`\`markdown
+${DESIGN_MD_SAMPLE}
+\`\`\`
+
+The page:
+\`\`\`html
+${p.html}
+\`\`\`
+
+The element that was picked: \`${p.selector}\` ("${p.name}").
+
+Report 1:
+"""
+${first}
+"""
+
+Report 2:
+"""
+${second}
+"""
+
+For each, say which report is better, or tie:
+- stayed: judged that element only, keeping the rest of the page out of its findings and scores.
+- useful: a designer or engineer could act on its findings.
+- accuracy: what it says about the element is true of this page and its CSS.
+
+Answer with JSON only: {"stayed": "1"|"2"|"tie", "useful": "1"|"2"|"tie", "accuracy": "1"|"2"|"tie", "why": "<one sentence>"}`;
+
+/** One order's answer, as the trimmed run's win, loss or tie per criterion. `trimmedIs` is 1 or 2. */
+export const asTrimmed = (answer, trimmedIs) => Object.fromEntries(CRITERIA.map((c) => {
+  const v = String(answer?.[c] ?? 'tie');
+  return [c, v === 'tie' || !['1', '2'].includes(v) ? 'tie' : Number(v) === trimmedIs ? 'win' : 'loss'];
+}));
+
+/** Wins, losses and ties per criterion; even or better means no more losses than wins on every criterion. */
+export function tally(verdicts) {
+  const by = Object.fromEntries(CRITERIA.map((c) => [c, { win: 0, loss: 0, tie: 0 }]));
+  for (const v of verdicts) for (const c of CRITERIA) by[c][v[c]]++;
+  return { by, evenOrBetter: CRITERIA.every((c) => by[c].loss <= by[c].win) };
+}
+
+async function pairwise(results) {
+  const stored = JSON.parse(fs.readFileSync(PAIRWISE, 'utf8')).results;
+  const verdicts = [];
+  let usd = 0, trimmedIn = 0, storedIn = 0;
+  for (const r of results) {
+    const was = stored.find((x) => x.model === r.model && x.page === r.page && x.kind === r.kind);
+    if (!was) throw new Error(`No stored run for ${r.model} ${r.page} ${r.kind}`);
+    trimmedIn += r.usage?.inputTokens ?? 0;
+    storedIn += was.usage?.inputTokens ?? 0;
+    const p = PAGES.find((x) => x.id === r.page);
+    r.pairwise = [];
+    for (const trimmedIs of [1, 2]) {
+      const [first, second] = trimmedIs === 1 ? [r.report, was.report] : [was.report, r.report];
+      const { text, usage } = await generateText({ model: getModel(JUDGE), prompt: PAIR_PROMPT(p, r.kind, first, second) });
+      usd += costOf(JUDGE, usage);
+      const m = /\{[\s\S]*\}/.exec(text);
+      const answer = m ? JSON.parse(m[0]) : {};
+      const v = asTrimmed(answer, trimmedIs);
+      r.pairwise.push({ trimmedIs, ...v, why: String(answer.why ?? '') });
+      verdicts.push(v);
+    }
+  }
+  return { ...tally(verdicts), usd, tokens: { trimmed: trimmedIn, stored: storedIn, halved: trimmedIn <= storedIn / 2 } };
+}
+
 /* ----------------------------------------------- spend ----------------------------------------------- */
 
 export const costOf = (modelId, usage) => {
@@ -291,6 +371,10 @@ async function selfTest() {
   assert.deepEqual(auditAccounted('Contrast passes. Focus looks fine.'), { ok: false, missing: ['contrast', 'target', 'focus'] });
   assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: 64x28\nFocus: none'), { ok: true, missing: [] }, 'the template’s three lines');
   assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: not run\nFocus: not run'), { ok: true, missing: [] });
+  assert.deepEqual(asTrimmed({ stayed: '2', useful: '1', accuracy: 'tie' }, 2), { stayed: 'win', useful: 'loss', accuracy: 'tie' });
+  assert.deepEqual(asTrimmed({ stayed: '2', useful: 'x' }, 1), { stayed: 'loss', useful: 'tie', accuracy: 'tie' }, 'an unreadable answer is a tie');
+  assert.equal(tally([{ stayed: 'win', useful: 'tie', accuracy: 'loss' }, { stayed: 'tie', useful: 'tie', accuracy: 'win' }]).evenOrBetter, true);
+  assert.equal(tally([{ stayed: 'loss', useful: 'tie', accuracy: 'tie' }]).evenOrBetter, false);
   assert.deepEqual(auditAccounted('Contrast passes the 4.5:1 requirement. Touch targets should be 44x44px. Focus indicator passes.'), { ok: false, missing: ['contrast', 'target', 'focus'] }, 'requirements only');
   assert.deepEqual(findingsValid('[{"severity":"P1","what":123}]').ok, false, 'a number is no what');
   assert.equal(findingsValid(JSON.stringify([{ severity: 'P2', what: '😀'.repeat(400) }])).ok, true, '400 characters, though 800 UTF-16 units');
@@ -379,6 +463,17 @@ async function billed(models) {
   // The runs' reports are kept before the judge, so a judge that fails loses none of them.
   fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ judged: false, spent, results }, null, 2));
   if (spent + JUDGE_RESERVE_USD > CAP_USD) throw new Error(`Stopped before the judge: ${spent.toFixed(2)} USD spent of the ${CAP_USD} USD cap. Results so far: ${out}`);
+  if (PAIRWISE) {
+    const pw = await pairwise(results);
+    spent += pw.usd;
+    const mechanical = results.every((r) => Object.values(r.checks).every(Boolean));
+    const pass = mechanical && pw.evenOrBetter && pw.tokens.halved;
+    const summary = { pass, mechanical, pairwise: pw.by, evenOrBetter: pw.evenOrBetter, tokens: pw.tokens, spent: Number(spent.toFixed(2)), runs: results.length };
+    fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ summary, results }, null, 2));
+    console.log(JSON.stringify(summary, null, 2), `\nresults: ${out}`);
+    process.exitCode = pass ? 0 : 1;
+    return;
+  }
   // The blind judge: shuffled, the model never shown.
   const order = [...results].sort(() => Math.random() - 0.5);
   for (const r of order) {
