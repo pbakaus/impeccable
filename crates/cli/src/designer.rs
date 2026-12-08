@@ -2,9 +2,10 @@
 //!
 //! `impeccable designer` starts `designer serve` in the background. It lives as long as the agent's
 //! process, connects to Loop's `designer.sock` and registers this repository. Loop sends it draws
-//! (an element to draw three versions of) and keeps (the version the person kept). The agent takes
-//! them one at a time with `designer next`, replies with `designer answer <drawId> <file>`, and
-//! reports `designer applied <txId>` once a kept version is in the source.
+//! (an element to draw three versions of), keeps (the version the person kept), applies (a version
+//! drawn elsewhere, by Instant, for the agent to write) and removes (an element the person took
+//! away). The agent takes them one at a time with `designer next`, replies with
+//! `designer answer <drawId> <file>`, and reports `designer applied <txId>` once the source has it.
 //!
 //! Before a draw or a keep reaches the agent, serve checks who serves the origin's port: every
 //! listener this user can see must be this user's own process with its working directory inside the
@@ -29,7 +30,7 @@ Lets Impeccable Loop ask your coding agent for versions of what you pick in your
   impeccable designer answer <drawId> <file>
                                    send three versions: a JSON array of {\"html\",\"css\"}
   impeccable designer applied <txId>
-                                   say the kept version is in the source
+                                   say the source has the kept version, or the removal
   impeccable designer stop         stop for this repository
 ";
 
@@ -702,7 +703,8 @@ mod imp {
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
                      Now loop: run {me} designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
                      - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Every css selector starts with .v-root, the version's root element: .v-root for the root itself, .v-root .card inside it. Follow steer if it has one.\n\
-                     - keep: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
+                     - keep or apply: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
+                     - remove: delete element from the source at element.source, then run {me} designer applied <txId>.\n\
                      - idle: run {me} designer next again.\n",
                     if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
                 ));
@@ -796,7 +798,7 @@ mod imp {
 
     /// The origin a queued request is for: a draw's own, a keep's from the draw it applies.
     fn origin_of(item: &Value) -> String {
-        if item["t"] == "keep" { item["element"]["origin"].as_str() } else { item["origin"].as_str() }.unwrap_or("").to_string()
+        if item["t"] == "draw" { item["origin"].as_str() } else { item["element"]["origin"].as_str() }.unwrap_or("").to_string()
     }
 
     pub fn serve(args: &[String], io: &mut Io) -> i32 {
@@ -829,11 +831,7 @@ mod imp {
         // Loop ties this designer to the session it matched for a page, even with two sessions in one checkout
         // (REN-2916). Read again at each registration: a session's MCP may connect after the designer starts.
         let env = io.env.clone();
-        let fixed = json!({
-            "t": "register", "proto": 1, "sessionId": secret[..16], "sessionGen": session_gen,
-            "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
-            "agentName": agent_name, "pid": parent,
-        });
+        let fixed = register_frame(&secret[..16], session_gen, &tree, &agent_name, parent);
         let agent_key = Arc::new(move || impeccable_mcp::presence::key_for_harness(&env, parent));
         let register = move |agent: &Option<String>| {
             let mut frame = fixed.clone();
@@ -979,6 +977,9 @@ mod imp {
 
     fn handle_from_loop(shared: &Shared, binding: u64, msg: Value) {
         let kind = msg["t"].as_str().unwrap_or("").to_string();
+        if kind == "remove" || kind == "apply" {
+            return take_drawless(shared, binding, &kind, &msg);
+        }
         let draw = msg["drawId"].as_str().unwrap_or("").to_string();
         if draw.is_empty() {
             return;
@@ -1051,6 +1052,47 @@ mod imp {
         shared.wake.notify_all();
     }
 
+    /// What this designer tells Loop when it registers. `capabilities`: the requests it takes beyond draws and keeps,
+    /// so Loop sends a removal or an apply only to a designer that won't drop it.
+    fn register_frame(session_id: &str, session_gen: u64, tree: &Path, agent_name: &str, parent: u32) -> Value {
+        json!({
+            "t": "register", "proto": 1, "sessionId": session_id, "sessionGen": session_gen,
+            "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "agentName": agent_name, "pid": parent, "capabilities": ["remove", "apply"],
+        })
+    }
+
+    /// A removal, or a version Instant drew, for the agent to write (REN-2916 wire addendum): a transaction of its own,
+    /// tied to no draw of this designer's. The agent sees the element with its origin and source inside it, as a keep's.
+    fn take_drawless(shared: &Shared, binding: u64, kind: &str, msg: &Value) {
+        let tx = msg["txId"].as_str().unwrap_or("").to_string();
+        let html_ok = msg["element"]["html"].is_string() && (kind == "remove" || msg["version"]["html"].is_string());
+        if tx.is_empty() || !html_ok {
+            return;
+        }
+        let mut element = msg["element"].clone();
+        element["origin"] = msg["origin"].clone();
+        element["source"] = msg["source"].clone();
+        let mut item = json!({ "t": kind, "txId": tx, "element": element });
+        if kind == "apply" {
+            item["version"] = msg["version"].clone();
+        }
+        if shared.state.lock().unwrap().keeps.contains_key(&tx) {
+            return;
+        }
+        if let Err(reason) = owner::check(&origin_of(&item), &shared.tree) {
+            refuse_to_loop(shared, binding, &tx, "", "not-your-server", Some(&reason));
+            return;
+        }
+        let mut st = shared.state.lock().unwrap();
+        if st.binding != binding || st.stop || st.keeps.contains_key(&tx) {
+            return;
+        }
+        st.keeps.insert(tx, Keep { draw: String::new(), handed: false });
+        st.queue.push_back(item);
+        shared.wake.notify_all();
+    }
+
     /// The next request for the agent, checked again as it is handed over: the port's owner may have
     /// changed while it waited.
     fn next_item(shared: &Shared) -> Value {
@@ -1076,10 +1118,12 @@ mod imp {
             let tx = item["txId"].as_str().unwrap_or("").to_string();
             let checked = owner::check(&origin_of(&item), &shared.tree);
             let mut st = shared.state.lock().unwrap();
-            let live = st.binding == binding && binding != 0 && !st.stop && !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None);
+            // A removal or an apply belongs to no draw: only its binding has to hold.
+            let drawless = item["t"] == "remove" || item["t"] == "apply";
+            let live = st.binding == binding && binding != 0 && !st.stop && (drawless || !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None));
             match checked {
                 Ok(()) if live => {
-                    if item["t"] == "keep" {
+                    if item["t"] != "draw" {
                         match st.keeps.get_mut(&tx) {
                             Some(k) => k.handed = true,
                             None => continue,
@@ -1113,11 +1157,11 @@ mod imp {
     /// A request whose `next` was gone before it could hear it (the agent's shell timed the command out mid-wait):
     /// back at the front, unhanded, for the agent's next `next`, which checks it again as any other.
     fn requeue(shared: &Shared, item: Value) {
-        if !matches!(item["t"].as_str(), Some("draw" | "keep")) {
+        if !matches!(item["t"].as_str(), Some("draw" | "keep" | "remove" | "apply")) {
             return;
         }
         let mut st = shared.state.lock().unwrap();
-        if item["t"] == "keep" {
+        if item["t"] != "draw" {
             match st.keeps.get_mut(item["txId"].as_str().unwrap_or("")) {
                 Some(k) => k.handed = false,
                 None => return,
@@ -1175,7 +1219,8 @@ mod imp {
         let tx = req["txId"].as_str().unwrap_or("").to_string();
         let binding = {
             let mut st = shared.state.lock().unwrap();
-            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None));
+            // A removal's or an apply's transaction has no draw to outlive.
+            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && (k.draw.is_empty() || !matches!(st.draws.get(&k.draw), Some(Draw::Cancelled) | None)));
             if !ok {
                 return json!({ "error": format!("Keep {tx} isn't open: it wasn't handed to this designer, or Loop moved on.") });
             }
@@ -1307,6 +1352,100 @@ mod imp {
             let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
             assert_eq!(order, [json!("t1"), json!("t2"), json!("t3")]);
             assert!(!st.keeps["t2"].handed, "a keep no agent heard reads as handed");
+        }
+
+        // Catches a removal or an apply lost the same way: they have no draw, but their transaction still waits on
+        // the agent, so a dead `next` must hand them back too.
+        #[test]
+        fn a_removal_or_apply_its_next_never_heard_waits_for_the_next_next() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            let (mut agent, mut serve) = UnixStream::pair().unwrap();
+            send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            drop(agent);
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.keeps.insert("r1".into(), Keep { draw: String::new(), handed: true });
+                st.keeps.insert("a1".into(), Keep { draw: String::new(), handed: true });
+            }
+            hand_over(&shared, &mut serve, json!({ "t": "apply", "txId": "a1", "element": {}, "version": {} }));
+            hand_over(&shared, &mut serve, json!({ "t": "remove", "txId": "r1", "element": {} }));
+            let st = shared.state.lock().unwrap();
+            let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
+            assert_eq!(order, [json!("r1"), json!("a1")]);
+            assert!(!st.keeps["r1"].handed && !st.keeps["a1"].handed, "a removal or apply no agent heard reads as handed");
+        }
+
+        // Catches (REN-2916) Loop sending a removal or an apply to a designer that never said it takes them.
+        #[test]
+        fn registering_says_it_takes_removals_and_applies() {
+            let frame = register_frame("s", 1, Path::new("/tmp/tavola"), "claude", 7);
+            assert_eq!((frame["t"].clone(), frame["repoName"].clone()), (json!("register"), json!("tavola")));
+            assert_eq!(frame["capabilities"], json!(["remove", "apply"]));
+        }
+
+        // Catches (REN-2916, Delete on a pick) a removal or an Instant version dropped for having no draw: the agent
+        // never heard it, and Loop waited on a source change nobody was asked to make.
+        #[test]
+        fn a_removal_and_an_apply_reach_the_agent_and_their_applied_reaches_loop() {
+            // The page's server: this test, listening and accepting, so the port-owner check finds it.
+            let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = page.local_addr().unwrap();
+            let origin = format!("http://127.0.0.1:{}", at.port());
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server = {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let mut held = Vec::new();
+                    for c in page.incoming() {
+                        if done.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        held.push(c);
+                    }
+                })
+            };
+            let (ours, loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            shared.state.lock().unwrap().binding = 1;
+            let element = json!({ "name": "Reserve", "html": "<div class=\"reserve\"></div>", "css": "" });
+            let source = json!({ "file": "book.html", "line": 118 });
+            handle_from_loop(&shared, 1, json!({ "t": "remove", "txId": "r1", "origin": origin, "element": element, "source": source }));
+            handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a1", "origin": origin, "element": element, "source": source, "version": { "html": "<b>Reserve</b>", "css": "" } }));
+            // An apply without its version is no request.
+            handle_from_loop(&shared, 1, json!({ "t": "apply", "txId": "a2", "origin": origin, "element": element, "source": source }));
+
+            let removal = next_item(&shared);
+            assert_eq!((removal["t"].clone(), removal["txId"].clone()), (json!("remove"), json!("r1")), "{removal}");
+            assert_eq!((removal["element"]["origin"].clone(), removal["element"]["source"].clone()), (json!(origin), source.clone()));
+            let apply = next_item(&shared);
+            assert_eq!((apply["t"].clone(), apply["version"]["html"].clone()), (json!("apply"), json!("<b>Reserve</b>")), "{apply}");
+            assert!(shared.state.lock().unwrap().queue.is_empty(), "an apply without its version was queued");
+
+            let mut from_loop = BufReader::new(loops);
+            for tx in ["r1", "a1"] {
+                let said = applied(&shared, &json!({ "txId": tx }));
+                assert_eq!(said["ok"], true, "{said}");
+                let mut line = String::new();
+                from_loop.read_line(&mut line).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({ "t": "applied", "txId": tx }));
+            }
+            // Once, each.
+            assert!(applied(&shared, &json!({ "txId": "r1" })).get("error").is_some());
+            // The page's server stops: one last connection wakes it to see it's done, and its connections close with it.
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(at);
+            server.join().unwrap();
         }
     }
 }

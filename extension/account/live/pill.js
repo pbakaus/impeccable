@@ -329,7 +329,32 @@
     S.el = el;
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
+    if (LP) pinPick(S.pick);
     set('asking');
+  }
+
+  /**
+   * With Loop: the pick as it would leave (a removal's element, an apply's original), serialized once, and its hash
+   * (outbound.hash) for Loop's state. Loop pins the hash at a press and takes a keep only whose element hashes to it.
+   */
+  function pinPick(at) {
+    const out = O().element(at.html, at.css, { secret: inSecret(), hidden: secretNames() });
+    at.out = { html: out.html, css: out.css };
+    at.hash = O().hash(at.out);
+  }
+
+  /**
+   * At a press: the pick serialized again with the page's secret fields as they are now. The same bytes Loop pinned go
+   * as they are; changed ones (a field marked secret since) are pinned anew and reported, and the press sends nothing,
+   * so the next press is for bytes Loop holds.
+   */
+  function pinnedNow() {
+    const at = S.pick;
+    const was = at.hash;
+    pinPick(at);
+    if (at.hash === was) return at.out;
+    draw();
+    return null;
   }
 
   function pick(el, at) {
@@ -643,7 +668,7 @@
     const r = S.el?.isConnected ? S.el.getBoundingClientRect() : null;
     return {
       selGen, mode: LP?.mode ?? 'pick',
-      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
+      pick: S.el && S.pick ? { name: inSecret() ? S.el.localName : S.pick.label, ...(S.pick.hash ? { hash: S.pick.hash } : {}), ...(r ? { rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } } : {}),
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
@@ -687,6 +712,8 @@
       set(S.el ? 'asking' : 'picking');
     }
     LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
+    // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
+    if (S.el && S.pick) pinPick(S.pick);
     clearInterval(leaseTimer);
     leaseTimer = setInterval(() => { if (LP && Date.now() > LP.until) unown(); }, 500);
     if (S.mode === 'off' || S.mode === 'notice') start();
@@ -775,12 +802,13 @@
       return { outcome: 'done' };
     }
     if (cmd.kind === 'remove') {
-      if (LP.mode !== 'remove' || !S.el || !S.pick || LP.removing) return { outcome: 'stale' };
-      // What leaves is serialized first, as a draw's is; the element shows dashed until the destination answers.
-      const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
+      // What leaves is the pick as pinned, checked again against the page's secret fields now (pinnedNow).
+      if (LP.mode !== 'remove' || !S.el || !S.pick?.hash || LP.removing) return { outcome: 'stale' };
+      const out = pinnedNow();
+      if (!out) return { outcome: 'stale' };
       LP.removing = selGen;
       draw();
-      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css }, hash: S.pick.hash };
     }
     // Point and speak (REN-2869): words with nothing picked take the element under the pointer as they arrive (the page
     // may have scrolled since the pointer last moved), as a click would, and draw once, with the words.
@@ -814,14 +842,18 @@
     }
     if (cmd.kind === 'keep' && LP.drewWith === 'instant') {
       // Instant's version goes to the designer to write: the version itself, serialized as a draw's element is.
-      if (!at || S.mode !== 'ready') return { outcome: 'stale' };
+      if (!at || S.mode !== 'ready' || !S.pick?.hash) return { outcome: 'stale' };
+      // The element as it was, as pinned and checked again (pinnedNow): what the agent finds in the source and replaces.
+      const was = pinnedNow();
+      if (!was) return { outcome: 'stale' };
       S.cur = at; showCurrent();
       const v = S.versions[at - 1];
       const kept = L.sanitize.source({ html: v.html, css: v.css }, S.pick.html, S.pick.urls);
       const out = O().element(kept.html, kept.css ?? '', { secret: inSecret(), hidden: secretNames() });
+      const name = inSecret() ? S.el.localName : S.pick.label;
       S.line = 'Sent to your agent';
       draw();
-      return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
+      return { outcome: 'done', element: { name, html: out.html, css: out.css }, original: { name, html: was.html, css: was.css }, hash: S.pick.hash };
     }
     if (cmd.kind === 'keep') {
       // Only the draw the worker approved: a newer draw since is another Keep.
