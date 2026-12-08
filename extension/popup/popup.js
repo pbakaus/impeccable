@@ -274,6 +274,8 @@ function updateFindings(all) {
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
+  // Slop check with every rule found turned off, or every finding removed: nothing is left to copy.
+  btnCopyAll.hidden = !!cards() && count === 0;
   // Findings about the whole page alone, or of rules turned off: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = findings.length > 0 && withoutOff(findings).every((item) => item.isPageLevel === true);
   drawFindings(findings);

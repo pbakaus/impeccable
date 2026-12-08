@@ -589,6 +589,24 @@ test('what is removed on one of an app’s own routes stays on the others, and a
   }
 });
 
+test('Slop check’s Copy all issues goes when every finding is turned off or removed, and comes back with one', async () => {
+  const h = await slopBox([said('low-contrast', 'p.note', '2:1'), said('tiny-text', 'small', '9px text')]);
+  const copy = h.page.document.getElementById('btn-copy-all');
+  const card = (key) => h.list.querySelector(`[data-card="${key}"]`);
+  const turnOff = async (key) => { await h.press(card(key).querySelector('[data-a=menu]')); await h.press(card(key).querySelector('[data-a=off]')); };
+  const seen = [];
+  const see = () => seen.push([h.sees()[1], copy.hidden]);
+  await turnOff('low-contrast'); see();
+  await turnOff('tiny-text'); see();
+  await h.press(card('tiny-text').querySelector('[data-a=undo]')); see();
+  await h.remove('tiny-text'); see(); // one off, the other removed
+  await h.press(card('low-contrast').querySelector('[data-a=undo]')); see();
+  await h.remove('low-contrast'); see();
+  await h.press(h.page.document.querySelector('.fl-removed').lastChild); see();
+  assert.deepEqual(seen, [['1', false], ['0', true], ['1', false], ['0', true], ['1', false], ['0', true], ['2', false]]);
+  assert.match(read('shared/scan.css'), /#btn-copy-all\)\[hidden\] \{ display: none; \}/);
+});
+
 test('a rule turned off on a card takes its outlines off the page at once, with nothing left to hide, until Undo', async () => {
   const h = await slopBox([said('skipped-heading', 'body', 'h2 then h4', { isPageLevel: true }), said('low-contrast', 'p.note', '2:1')]);
   const outlines = h.page.document.getElementById('btn-toggle');
