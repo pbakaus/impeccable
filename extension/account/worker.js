@@ -6,6 +6,7 @@
 // and how making or removing a persona went. A walk the person starts on their tab goes to the walks (walks/link.js)
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { BUILD } from '../shared/build.js';
+import { HOST_ALARM, admit } from '../walks/agent.js';
 import { adopt, opensPanel } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
@@ -51,6 +52,8 @@ const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 const loop = serveLoop({ session, chosen, issuer: () => issuer, live: () => liveState(session), start: live.start, notice: live.notice, probe: UNPACKED });
 // A build without these permissions has no such APIs: the rest of the worker (the detector, walks) still starts.
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
+// An agent's line to the CLI keeps this worker running, so a Pro that ended is heard of only by asking (`admit`).
+if (!UNPACKED) chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) void status().catch(() => undefined); });
 chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
 chrome.notifications?.onClicked.addListener((notice) => { void chosen.then(() => agent.pressed(notice)).catch(() => undefined); });
 /** Signed in with Pro, by the server's word now: true, false, or null when it is not known (out of reach). */
@@ -60,12 +63,18 @@ const checkedIn = (answer, how) => { if (proOf(answer) === true) void agent.chec
 
 /** Whether the account signed in had Pro at the last clear answer: null signed out, or not known. */
 let hadPro = null;
+/** Whether a sign-out is under way, and the account in use by number: an answer from before either lets no agent in. */
+let leaving = false;
+let era = 0;
 /** What the popup is told of the account. */
 async function status() {
+  const from = era;
   const answer = await account();
   const signedIn = await session.signedIn().catch(() => false);
   const pro = signedIn ? proOf(answer) : null;
   void agent.keep(signedIn ? pro : false).catch(() => undefined);
+  // The person's own agent over the CLI (walks/agent.js): only with Pro, and not while the server says sign-in is off.
+  if (!leaving && from === era) admit(!signedIn || (answer.available === false && !answer.undecided) ? false : pro);
   // Pro bought while signed in: its welcome page, as after a first sign-in with Pro (once, `welcomeSeen`).
   if (hadPro === false && pro === true) void welcome(answer);
   if (pro !== null || !signedIn) hadPro = pro;
@@ -256,6 +265,7 @@ const ANSWERS = {
     let done;
     try { done = await session.signIn(); } finally { resume?.(); }
     if (!done.ok) return { ok: false, why: done.why };
+    era += 1;
     const answer = await status().then(checkedIn).then(welcome);
     if (answer.signedIn === true && answer.pro !== false) await Promise.resolve(chrome.storage.session?.set({ connected: true })).catch(() => undefined);
     return answer;
@@ -268,10 +278,13 @@ const ANSWERS = {
     return { ok: true };
   },
   async 'sign-out'() {
+    // At once, before anything waits: an agent using this browser stops with the account.
+    leaving = true;
+    admit(false);
     const resume = loop?.accountChanging();
     try {
       await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
-    } finally { resume?.(); }
+    } finally { leaving = false; era += 1; resume?.(); }
     return status();
   },
   async server({ server }) {

@@ -61,6 +61,11 @@ let panelBefore = null;
 let idle = null;
 /** The refs of the last tree the agent read: its number for a control, to what that control is called. */
 let refs = new Map();
+/**
+ * Whether the person's account lets an agent in: signed in with Impeccable Pro, as the account worker says (`admit`).
+ * Off until it does. A build loaded unpacked (`devHosts`) needs no account for it.
+ */
+let admitted = BUILD.devHosts;
 
 /** An app's consent or install page: what the agent reads instead, there or when a click led there. */
 const CONSENT_LINE = 'That page grants an app access. Only the person can, in their own tab: ask them.';
@@ -402,6 +407,8 @@ function over() {
 
 /** One call, answered with what the agent reads. A pause (a sign-in, the person's own) answers at once. */
 async function call(frame) {
+  // One queued before the account let go: the connection it came by is closed.
+  if (!admitted) return refused('This browser isn’t open to agents.');
   // One session a connection: the relay says when its agent goes. A name it sends only labels the panel.
   session ??= { name: agentName(frame.agent), allowed: [], n: 0, since: Date.now(), started: false, stopped: false };
   if (session.stopped) return refused('The person stopped your browser session.');
@@ -475,6 +482,8 @@ onView((view) => {
 
 /** The agent left: its walk ends, and the next connection starts afresh (a Stop's ask stays, `askNext`). */
 async function gone() {
+  // Before the session is forgotten: a tab still opening for it never finishes opening.
+  if (session?.opening) stopOpening();
   session = null;
   await end().catch(() => undefined);
 }
@@ -499,11 +508,11 @@ function heard(frame) {
 }
 
 /**
- * Connects to the CLI's host while Chrome can start it: the store build never does (`BUILD.agent`, until its Pro check,
- * REN-2053), and one without the CLI installed is told so at once and tries again a minute later.
+ * Connects to the CLI's host while Chrome can start it and the account lets an agent in (`admitted`). One without the
+ * CLI installed is told so at once and tries again a minute later.
  */
 export function connect() {
-  if (port || !BUILD.agent || typeof chrome.runtime.connectNative !== 'function') return;
+  if (port || !admitted || !BUILD.agent || typeof chrome.runtime.connectNative !== 'function') return;
   let p;
   try { p = chrome.runtime.connectNative(HOST); } catch { return; }
   port = p;
@@ -516,9 +525,35 @@ export function connect() {
   });
 }
 
+/** The minute's alarm: the host is tried again, and the account worker asks whether an agent is still let in. */
+export const HOST_ALARM = 'agent-host';
+const keepTrying = () => { void Promise.resolve(chrome.alarms?.create(HOST_ALARM, { periodInMinutes: 1 })).catch(() => undefined); };
+
+/**
+ * The account worker's word on whether an agent may use this browser (REN-2053's Pro check): true signed in with Pro,
+ * false not, null not known (the server out of reach), which changes nothing. On false the session under way ends, the
+ * line to the CLI closes, and nothing wakes the worker for it until the next true.
+ */
+export function admit(on) {
+  if (BUILD.devHosts || !BUILD.agent || on === null || typeof chrome.runtime.connectNative !== 'function') return;
+  const was = admitted;
+  admitted = on;
+  if (on) {
+    if (!was) keepTrying();
+    connect();
+    return;
+  }
+  void Promise.resolve(chrome.alarms?.clear(HOST_ALARM)).catch(() => undefined);
+  const p = port;
+  port = null;
+  // Chrome tells the side that disconnects nothing: the session is ended here.
+  p?.disconnect();
+  if (was) void gone();
+}
+
 if (BUILD.agent && typeof chrome.runtime.connectNative === 'function') {
-  chrome.alarms?.create('agent-host', { periodInMinutes: 1 });
-  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === 'agent-host') connect(); });
+  if (admitted) keepTrying();
+  chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) connect(); });
   chrome.runtime.onStartup.addListener(connect);
   connect();
 }

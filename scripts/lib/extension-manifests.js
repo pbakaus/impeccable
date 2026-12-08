@@ -3,7 +3,7 @@
  * unpacked reads:
  *
  * - Chrome Web Store: the detector, walks and the account (REN-2932), held to the web app's production hosts. Sign-in
- *   and everything account-related show only while the production server offers sign-in (`impeccable_sign_in_offered`,
+ *   and everything account-related show only while the production server offers sign-in (`impeccable_sign_in_open`,
  *   account/session.js `available`); a store build never signs in to another server.
  * - Firefox: the detector alone. Firefox cannot drive a tab through the debugger.
  */

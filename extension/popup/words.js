@@ -1,5 +1,5 @@
 // Every line the account's half of the popup (account.js) and the options page (settings.js) shows:
-// the one place to edit them. The store build and Firefox ship neither, nor this file.
+// the one place to edit them. Firefox ships neither, nor this file.
 globalThis.IMPECCABLE_WORDS = {
   popup: {
     signIn: 'Sign in with Pro',

@@ -111,7 +111,7 @@ Check and improve your site's design: find design problems on any page, and, wit
 - **sidePanel**: Shows the journey as it happens, with Pause, Take over and Stop.
 - **downloads**: Cancels and removes any download the journey's tab starts; a journey never saves files.
 - **identity**: Signs the person in to their Impeccable account through Chrome's own sign-in window, only when they press Sign in.
-- **alarms**: While signed in with Impeccable Pro, checks every 30 seconds whether the person's agent asked to start a journey.
+- **alarms**: While signed in with Impeccable Pro, checks every 30 seconds whether the person's agent asked to start a journey, and every minute that they still have Pro and that the Impeccable CLI can be reached.
 - **notifications**: Tells the person their agent asked to start a journey, with Start and Not now; nothing else.
 - **nativeMessaging**: Talks to Impeccable's own programs on the person's own computer, and nothing else: the Impeccable Loop app, so Live in Loop can show the page they're designing, and the Impeccable CLI, so their own coding agent can use a site in this browser. The agent reaches only sites the person allowed, the first time with their press, in a tab with its pill and Stop. Both only while they're signed in with Impeccable Pro.
 - **declarativeNetRequestWithHostAccess**: While a journey runs and has not been allowed to change anything, blocks requests that would change something (form posts and other writes) that the journey's own page cannot be held from: a tab it opens, a frame from another site inside it, and its site's background workers. The rules are removed as soon as writes are allowed, the person takes over, or the journey ends.
