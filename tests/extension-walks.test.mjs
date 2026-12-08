@@ -1935,28 +1935,51 @@ describe('walk worker', () => {
     }
   });
 
-  // While the debugger was off, the tab may have gone anywhere: an op that comes as it gets back on waits until it is
-  // armed again and the page checked against the walk's sites, and a page elsewhere ends the walk before any press.
+  // While the debugger was off, the tab may have gone anywhere: an op that comes as it gets back on, or between tries
+  // (cross-model read: no `attaching` then), waits until it is armed again and the page checked; a page elsewhere ends
+  // the walk before any press, any script of the walk's goes into it, or any write window opens.
   it('acts on a tab it got back onto only once it is armed again and the page is on the walk’s site', async () => {
     const { ops, rearm, dispatch, current } = await walked();
     page.seen = {};
     const tree = answers['Page.getFrameTree'];
+    const { attach } = chrome.debugger;
+    let tries = 0;
     try {
-      answers['Page.getFrameTree'] = () => new Promise((resolve) => setTimeout(() => resolve({ frameTree: { frame: { id: 'main', loaderId: 'away', url: 'https://elsewhere.example.com/' } } }), 60));
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'away', url: 'https://elsewhere.example.com/' } } });
+      // The first try is refused: the walk waits between tries, with nothing under way to wait on.
+      chrome.debugger.attach = async () => { tries += 1; if (tries === 1) throw new Error('Another debugger is already attached'); };
       const from = sent.length;
       for (const listener of listeners.replaced) listener(11, 11);
       await settle(5);
-      const pressed = await ops.mouse({ action: 'click', x: 10, y: 10 }).then(() => 'pressed', (err) => err.name);
+      const pressing = ops.mouse({ action: 'click', x: 10, y: 10 }).then(() => 'pressed', (err) => err.name);
+      const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
+      const [pressed, opened] = await Promise.all([pressing, opening]);
+      const after = sent.slice(from);
       const presses = args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent' && a.type === 'mousePressed').length;
-      // Refused, whichever way the ending reaches the op first (closed, or held while it ends), and pressed nowhere.
-      assert.deepEqual([pressed !== 'pressed', presses, current().failure?.reason], [true, 0, 'left-site']);
+      assert.equal(tries >= 2, true, 'it got back on');
+      // Refused, whichever way the ending reaches the op first, and pressed nowhere.
+      assert.deepEqual([pressed !== 'pressed', opened !== 'opened', presses, current().failure?.reason], [true, true, 0, 'left-site']);
+      assert.equal(after.includes('Page.addScriptToEvaluateOnNewDocument'), false, 'no script of the walk’s into the page elsewhere');
     } finally {
       answers['Page.getFrameTree'] = tree;
+      chrome.debugger.attach = attach;
       await ops.close().catch(() => undefined);
       rearm();
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
     }
+  });
+
+  // A write window opens only on a guarded tab with nothing being asked (cross-model read): never while the person decides.
+  it('opens no write window while the person is answering a question', async () => {
+    const { ops, current, command } = await walked();
+    page.seen = {};
+    const deed = ops.mouse({ action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp' } }).catch((err) => err.name);
+    for (let turn = 0; turn < 50 && !current().ask; turn++) await settle(2);
+    assert.ok(current().ask, 'asking');
+    assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'Paused');
+    await command('no');
+    await deed;
   });
 
   // A journey's server that asks before a submit opens its walk `free`: no write is held and the page may write
@@ -2148,7 +2171,10 @@ describe('walk worker', () => {
     // The write held during the pause tells the panel to say how else to sign in (a passkey, a phone): until Continue.
     assert.deepEqual([current().state, current().held, current().withheld], ['paused', 'sign-in', true]);
     // Chrome's network rules say the same as the Fetch hold, row by row: up while it fails a write, down while it lets one go.
-    const ruled = () => chrome.declarativeNetRequest.rules.length > 0;
+    // The walked tab's own rule follows the Fetch hold; the hold beyond the tab (a popup, a worker) never lifts for the
+    // person's press, which is theirs in the tab, not a worker's (cross-model read).
+    const ruled = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.tabIds);
+    const beyond = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.excludedTabIds && rule.condition.initiatorDomains);
     for (const [label, act, answer] of [
       ['however long the pause shows', () => t.mock.timers.tick(INPUT_WINDOW_MS * 2), 'fail'],
       ['after a press the page dispatched', () => input('pointerdown', false), 'fail'],
@@ -2161,6 +2187,7 @@ describe('walk worker', () => {
       act();
       assert.deepEqual(await signIn(), [`Fetch.${answer}Request`], `the sign-in sent ${label}`);
       assert.equal(ruled(), answer === 'fail', `the network rules ${label}`);
+      assert.equal(beyond(), true, `held beyond the tab ${label}`);
     }
     assert.deepEqual(await answeredAs('POST', 'https://example.com/collect'), ['Fetch.failRequest'], 'never another site');
     assert.equal(await command('resume'), true);

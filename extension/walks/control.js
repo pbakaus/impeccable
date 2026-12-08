@@ -167,6 +167,13 @@ for (const [name, run] of Object.entries(ops)) {
       if (req?.open === true && stopped) throw fail('Stopped', 'the person stopped this journey');
       if (req?.open === true && current().state === 'takeover') throw fail('TakenOver', 'the person is using the tab');
       if (req?.open === true && current().state !== 'walking') throw fail('Paused', 'the journey is paused');
+      // Opened only on a guarded tab with nothing being asked (cross-model read): never while the person decides
+      // something, the debugger is off, or the guard is still coming back.
+      if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
+      if (req?.open === true) {
+        await guardReady();
+        if (!walk || walk.lost || current().state !== 'walking') throw fail('Paused', 'the journey is paused');
+      }
       return acting(req);
     }
     let ask = askOf(name, req);
