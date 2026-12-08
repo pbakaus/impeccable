@@ -1083,7 +1083,7 @@ function submitsAt(at, enter, start) {
   // focus in another site's frame. A click starts from the very node Chrome hit (`start`, closed shadow roots included:
   // submitIn), never what the page's elementFromPoint stops at. Tags by name in either case (an XHTML page's are lower).
   const UNREAD = '\u0000unread';
-  const tag = (e) => String(e?.localName ?? '').toLowerCase();
+  const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
   let el = start ?? (at ? document.elementFromPoint(at.x, at.y) : document.activeElement);
   for (; at && !start && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
   if (at && el && ['iframe', 'frame', 'embed', 'object'].includes(tag(el))) return UNREAD;
