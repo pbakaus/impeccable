@@ -1816,8 +1816,13 @@ describe('walk worker', () => {
         assert.deepEqual([elsewhereOut.condition.excludedTabIds.sort(), elsewhereOut.condition.initiatorDomains], [[11, 4].sort(), ['localhost']], 'what the walk’s site starts anywhere else, workers too');
         assert.deepEqual([popupPosts.condition.excludedTabIds.sort(), popupPosts.condition.resourceTypes, popupPosts.condition.initiatorDomains], [[11, 4].sort(), ['main_frame'], undefined], 'a form posted into a new tab, whoever posted it');
       }
+      // While writes are held, a tab neither the walk's nor the person's writes nowhere, its own site's WRITABLE allow
+      // notwithstanding (cross-model read): POPUP_HOLD, above the allow.
+      const popupHold = hold.find((r) => r.condition.excludedTabIds?.includes(-1));
+      assert.equal(Boolean(popupHold), hold.length > 0, 'a held write window holds every new tab’s writes too');
+      if (popupHold) assert.deepEqual([[...popupHold.condition.excludedTabIds].sort((a, b) => a - b), popupHold.condition.initiatorDomains], [[-1, 4, 11], undefined]);
       if (hold.length) {
-        const [frames, elsewhere] = [hold.find((r) => r.condition.tabIds), hold.find((r) => r.condition.excludedTabIds)];
+        const [frames, elsewhere] = [hold.find((r) => r.condition.tabIds), hold.find((r) => r.condition.excludedTabIds && r.condition.initiatorDomains)];
         assert.deepEqual([frames.condition.tabIds, frames.condition.excludedInitiatorDomains], [[11], ['localhost']], 'in the walked tab, only what other sites send');
         assert.deepEqual([elsewhere.condition.excludedTabIds.sort(), elsewhere.condition.initiatorDomains], [[11, 4].sort(), ['localhost']], 'the walk’s site anywhere else, not the person’s tabs');
       }
@@ -1876,6 +1881,17 @@ describe('walk worker', () => {
       dnr.updateSessionRules = updateSessionRules;
       await ops.close().catch(() => undefined);
     }
+  });
+
+  // A popup's page can start a worker too: its host is held as soon as the walk hears of the popup (cross-model read).
+  it('holds what a popup’s workers start, from when the walk hears of the popup', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    fire('Page.windowOpen', { url: 'https://popup.example/landing', windowName: '', windowFeatures: [], userGesture: false });
+    await settle(20);
+    const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+    assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('popup.example')));
+    await ops.close().catch(() => undefined);
   });
 
   // A tab list Chrome refuses is asked again; refused twice, the walk's site is held in every other tab rather than let
@@ -2760,6 +2776,27 @@ describe('walk worker', () => {
     assert.equal(sent.slice(at).filter((m) => m === 'Input.dispatchKeyEvent').length, 2, 'a key that only scrolls is pressed');
     await ops.writes({ open: false });
     fireOn(21, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'n2', url: `${SHOP}/cart` } });
+  });
+
+  // A frame the person's tab already has, which the walk never saw load, can start workers too: its host is held from
+  // the start (cross-model read).
+  it('holds what a frame already on the person’s tab starts, from the start', async () => {
+    const { ops } = await ownTab();
+    const tree = answers['Page.getFrameTree'];
+    answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'own-1', url: `${SHOP}/` }, childFrames: [{ frame: { id: 'w', url: 'https://widget.example/embed' } }] } });
+    try {
+      const before = sockets.length;
+      assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21)).ok, true);
+      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+      await ops.open({ url: `${SHOP}/`, name: 'Ines' });
+      await settle(10);
+      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('widget.example')), JSON.stringify(elsewhere.map((r) => r.condition.initiatorDomains)));
+    } finally {
+      answers['Page.getFrameTree'] = tree;
+      await ops.close().catch(() => undefined);
+      sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+    }
   });
 
   it('lets go of the person’s tab at the end and leaves it open, out of the group it was put in', async () => {
