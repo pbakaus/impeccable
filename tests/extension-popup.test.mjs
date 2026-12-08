@@ -437,7 +437,8 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
   // address if it is another, then { status: 'complete' }. A move of the #fragment is sent the same way.
-  const change = async (said) => { at = said.url ?? at; load = said.status ?? load; for (const listener of updated) listener(front, said); for (let n = 0; n < 5; n += 1) await tick(); };
+  // `ago`: how long since, by default as long as a check waits for a page that changed its own address to draw.
+  const change = async (said, ago = 700) => { at = said.url ?? at; load = said.status ?? load; const { now } = Date; if (said.url) Date.now = () => now() - ago; for (const listener of updated) listener(front, said); Date.now = now; for (let n = 0; n < 5; n += 1) await tick(); };
   const navigate = (next) => change({ status: 'loading', url: next });
   const loaded = () => change({ status: 'complete' });
   const reload = async () => { await change({ status: 'loading' }); await loaded(); };
@@ -911,7 +912,7 @@ for (const [label, status, offers] of [
       await h.navigate('https://impeccable.reviews/app/-/account?tab=plan');
       assert.equal(asked(h), shown + 1, 'back from another tab, or the tab gone elsewhere: asked again, once in 2 s');
       await wait(2000);
-      await h.navigate('https://impeccable.reviews/app/-/account');
+      await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
       await h.press('get-pro');
       await h.press('another-account');
@@ -1377,6 +1378,30 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
   await detector('rest');
   await h.loaded();
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
+});
+
+test('a page that changes its own address is checked once it has had time to draw, not as the page before', async (t) => {
+  const signed = { view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] };
+  const tools = [['check', { ok: true, rows: [], missed: [], url: 'https://tidy.example/' }, ['out-align'], { view: STUBS['signed-out'], status: OUT }],
+    ['align', { ok: true, measurement: { findings: [] } }, ['scan', 'lens-alignment'], signed], ['views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, ['scan', 'lens-views'], signed]];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  for (const [action, good, presses, options] of tools) {
+    const h = await sidePanel({ ...options, [action]: good });
+    for (const act of presses) await h.press(act);
+    const asks = () => h.sent.filter((m) => m.action === action).length;
+    assert.deepEqual([action, asks()], [action, 1]);
+    const go = async (url) => { await h.change({ status: 'loading', url }, 0); await h.change({ status: 'complete' }, 0); };
+    const pass = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+    await go('https://tidy.example/two');
+    await pass(500);
+    await go('https://tidy.example/three');
+    await pass(600);
+    assert.deepEqual([action, asks(), h.app.querySelectorAll('[data-state="checking"]').length + h.app.querySelectorAll('[data-state="drawing"]').length], [action, 1, 1], 'still at work');
+    await pass(200);
+    assert.deepEqual([action, asks()], [action, 2]);
+    await pass(2000);
+    assert.deepEqual([action, asks()], [action, 2], 'once');
+  }
 });
 
 for (const found of [true, false]) {

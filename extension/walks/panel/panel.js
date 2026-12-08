@@ -368,15 +368,30 @@ const alignOnly = () => screen() === 'signed-out';
 const stillLoading = () => pageLoading && screen() === 'signed-out';
 let checked = null;
 let checkTurn = 0;
+/**
+ * A page that changes its own address says it has loaded at once, before it has drawn: a check waits until this long after
+ * the address moved (`movedAt`), as Slop check does (popup/popup.js). `working` shows it as at work meanwhile.
+ */
+const SETTLE_MS = 700;
+let movedAt = 0;
+async function settle(working) {
+  const left = () => movedAt + SETTLE_MS - Date.now();
+  if (left() <= 0) return;
+  working();
+  render();
+  while (left() > 0) await new Promise((done) => { setTimeout(done, left()); });
+}
 /** Another tab is in front than a check's own, or, for one that found none, than the one the panel had then (`seen`). */
 const elsewhere = ({ tab, seen }) => here !== undefined && (tab ?? seen) !== here;
 
 async function runCheck() {
   if (unread()) return;
   const turn = ++checkTurn;
-  const loads = pageLoads;
   alignCards?.letGo(true);
   if (checked?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: checked.tab })).catch(() => undefined);
+  await settle(() => { checked = { tab: null, state: 'checking' }; });
+  if (turn !== checkTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== checkTurn) return;
   if (tab?.id == null) { checked = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
@@ -551,9 +566,11 @@ let alignTurn = 0;
 async function checkAlign() {
   if (unread()) return;
   const turn = ++alignTurn;
-  const loads = pageLoads;
   // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
   if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  await settle(() => { aligned = { tab: null, state: 'checking' }; });
+  if (turn !== alignTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== alignTurn) return;
   if (tab?.id == null) { aligned = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
@@ -634,9 +651,11 @@ let viewOver = null;
 async function drawViews() {
   if (unread()) return;
   const turn = ++viewsTurn;
-  const loads = pageLoads;
   viewOver = null;
   if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
+  await settle(() => { viewed = { tab: null, state: 'drawing' }; });
+  if (turn !== viewsTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== viewsTurn) return;
   if (tab?.id == null) { viewed = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
@@ -2446,7 +2465,7 @@ async function start() {
       settling = setTimeout(() => { if (siteOf(hereUrl) !== asked && screen() === 'home' && pre.personas !== undefined && account?.signedIn === true && account.pro !== false) void loadPersonas(); }, 500);
     };
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
-    chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
+    chrome.tabs.onActivated.addListener(() => { movedAt = 0; if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
     // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
     // Chrome sends it with a status, as it does a load: `loading` and the address, then `complete`.
@@ -2469,6 +2488,7 @@ async function start() {
       }
       if (within) hereUrl = change.url;
       if (within || !change.url) return;
+      movedAt = Date.now();
       if (screen() === 'not-pro') relook();
       const site = hostOf(hereUrl) !== hostOf(change.url);
       hereUrl = change.url;
