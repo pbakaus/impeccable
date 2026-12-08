@@ -181,7 +181,8 @@ if [ -n "$version" ] && [ -x "$cached" ]; then
   fi
   echo "impeccable: cannot verify the cached engine $cached against $manifest; not using it" >&2
 fi
-if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && probe_ok impeccable; then
+# Never the home engine skipped above for its version, when ~/.impeccable/bin is on PATH too.
+if [ -z "$probing" ] && command -v impeccable >/dev/null 2>&1 && ! [ "$(command -v impeccable)" -ef "$home_bin" ] && probe_ok impeccable; then
   exec impeccable "$@"
 fi
 

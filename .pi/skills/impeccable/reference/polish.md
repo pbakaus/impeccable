@@ -26,6 +26,8 @@ Use the feature yourself at the surface's representative sizes: desktop and mobi
 - known constraints or deliberately unfinished work;
 - the states, content lengths, roles, and input methods users will actually encounter.
 
+When `impeccable context` printed `INSTRUMENTS`, run `.pi/skills/impeccable/scripts/impeccable measure align <target>` and `.pi/skills/impeccable/scripts/impeccable shot <target> --view guides`, inspect the guides view, fix real findings at their shared CSS/layout root, and re-run `measure align` to verify they clear.
+
 If a prior critique exists, use it as one input:
 
 ```bash
