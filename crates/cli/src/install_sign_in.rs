@@ -126,7 +126,9 @@ fn signed_in_service(env: &std::collections::HashMap<String, String>) -> Option<
 
 fn connect_mcp_and_say(io: &mut Io) -> bool {
     let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
-    let added = report["agents"].as_array().is_some_and(|rows| rows.iter().any(|r| r["result"] == "connected"));
+    // Added for real: a row that still needs a hand edit (`manualMcp`, opencode's .jsonc) isn't, so the closing
+    // lines keep the service's step for it (Greptile on #1944).
+    let added = report["agents"].as_array().is_some_and(|rows| rows.iter().any(|r| r["result"] == "connected" && r["manualMcp"].is_null()));
     match connected {
         Ok(text) => io.err(&text),
         // No agent on this machine: nothing to rerun, the message says so.

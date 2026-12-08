@@ -553,10 +553,8 @@ pub(crate) fn after_login(io: &mut Io) {
         return;
     }
     if !(io.stdin_is_tty && std::io::stdout().is_terminal()) {
-        // The service's Next line already said this command: once is enough.
-        if impeccable_account::setup_status::named_loop_connect() {
-            return;
-        }
+        // Said once: login's closing setup lines leave out a Next naming the same command.
+        impeccable_account::setup_status::note_named_loop_connect();
         io.err(&format!(
             "Loop is installed. Connect {names} to it: impeccable loop connect\n"
         ));
