@@ -7652,3 +7652,7 @@ Paul (intent-20261207T220739Z-ffa42a9d): Live's designer starts itself; people n
 ## Recorded 2026-12-07: TASTE_APPLY only when directions are skipped and Taste is settled (REN-3182)
 
 Paul: directions are skipped only when both hold, and by default he goes wide. The new `context-taste-apply` case (skip-directions on, a settled Taste, an `apply` line in the cache) prints `TASTE_APPLY: <apply>` right after `TASTE_SETTLED`, before the `YOUR_TASTE` block. The apply line never joins that block. With either condition missing there is no `TASTE_APPLY`, which `context-taste-settled` and `context-how-we-build-*` already pin unchanged; a unit test covers all four combinations.
+
+## Recorded 2026-12-07: the DESIGN.md map carries components and type sizes (REN-3109)
+
+From pristine-design-system's REN-3109 design-system study (verdict on REN-3109, comment 4cf54b7d). With the map, agents reused a bespoke system's components no more often than without context, and never called `design-lookup`. The map now carries a capped `Components (N):` line and `Type sizes:`, and keeps `## Rules` bullets. The map cap goes from 2,400 to 2,800 bytes (about 100 tokens). The line cap stays at 280 bytes; the Components line keeps to its own 360-byte budget. `design-lookup` indexes components written in DESIGN.md, and the `Lookup:` line says when to run it. In the study this was cheaper per session overall. No committed golden changed except `context-compacted-design`, which is an accepted delta and keeps its frozen golden.

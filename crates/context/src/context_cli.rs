@@ -1196,7 +1196,7 @@ fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Opti
     }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
     let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
-    let lookup = format!("Lookup: `{}{workspace} <term>` prints one token, component or section, with its file.", provider.verb_cmd("design-lookup"));
+    let lookup = format!("Lookup: run `{}{workspace} <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls.", provider.verb_cmd("design-lookup"));
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {
@@ -1396,6 +1396,33 @@ impl Parts {
 mod skill_version_tests {
     use super::parse_skill_frontmatter_version as v;
     use super::{insert_before_documents, Part, Parts};
+
+    #[test]
+    fn a_mapped_design_md_ends_with_the_lookup_line_and_names_its_components() {
+        // Catches (REN-3109): the Lookup line losing its "when to run it" wording, which the design-system study
+        // measured, or the map dropping the Components line; no golden pins either.
+        let home = std::env::temp_dir().join(format!("context-lookup-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.join(".impeccable").to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let colors: String = (0..60).map(|i| format!("  tone-{i}: \"oklch({i}% 0.01 95)\"\n")).collect();
+        std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap();
+        std::fs::write(home.join("DESIGN.md"), format!("---\nname: Demo\ncolors:\n{colors}---\n\n# Demo\n\n## Components\n\n- **AlertDialog**: destructive confirm\n- **EmptyState**: zero-state panel\n\n### Buttons\n\n- **Shape:** 8px radius\n- **Primary:** brand fill\n")).unwrap();
+        let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env);
+        assert_eq!(super::run(&[], &mut io), 0);
+        let out = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        // `document`'s layout: a component's subheading counts, its property bullets don't (Greptile on #1933).
+        assert!(out.contains("Components (3): AlertDialog, EmptyState, Buttons"), "{out}");
+        let lookup = out.lines().find(|l| l.starts_with("Lookup: run `")).unwrap_or_else(|| panic!("{out}"));
+        assert!(lookup.ends_with(" <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls."), "{lookup}");
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn the_plan_line_is_its_own_part_before_taste_and_documents_and_only_for_pro_or_team() {
