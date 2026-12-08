@@ -39,6 +39,8 @@ export const COPY = {
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
+    /** The Journeys tile's foot, signed in. */
+    start: 'Start a journey',
     /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
     scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */

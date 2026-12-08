@@ -225,7 +225,7 @@ const name = () => view.who?.name || walker?.name || '';
 const walking = () => (walker && walker.name === view.who?.name ? walker : { name: name(), face: view.who?.face ?? null });
 
 /**
- * The site the panel walks; before a walk, Scan and the cog beside it, which opens the account (`accountMenu`) under it.
+ * The site the panel walks; before a walk, History and the cog beside it, which opens the account (`accountMenu`) under it.
  * A screen with a way `back` has the chevron before the site, and the cog where the home has it. `none` is what it says
  * with no site; `more` goes before the cog.
  */
@@ -235,10 +235,6 @@ function top(url = hereUrl, { tools = false, back = null, act: named = 'back', n
     back ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': named, title: COPY.top.back, 'aria-label': COPY.top.back, onclick: () => { pre.menu = false; back(); } }, icon('left')) : null,
     host ? el('span', { class: 'where' }, COPY.top.walking, ' ', el('b', { text: host })) : none ? el('span', { class: 'where', text: none }) : null,
     el('span', { class: 'grow' }),
-    // Scan opens Check (REN-3110), which checks the front tab at once: the detector, alignment and optical as one list.
-    tools ? button('scan', COPY.top.scan, 'sec sm', () => {
-      pre.back = pre.screen; pre.screen = 'scan'; pre.lens = 'check'; render();
-    }) : null,
     tools ? el('button', { class: 'btn btn-sec sm icon-only', type: 'button', 'data-act': 'history', title: COPY.history.open, 'aria-label': COPY.history.open, onclick: () => { pre.screen = 'history'; void loadHistory(); render(); } }, icon('history')) : null,
     more,
     tools || back ? cog() : null,
@@ -1481,13 +1477,13 @@ function home() {
   const person = picked();
   if (pre.personas === undefined) return loading();
   // Every account has personas, the six defaults at least: a list that came back empty is one that didn't load.
-  if (!person) return [top(hereUrl, { tools: true }), el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.home.failed }), unloaded())];
+  if (!person) return [top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }), el('div', { class: 'mid' }, el('p', { class: 'act', text: COPY.home.failed }), unloaded())];
   const box = el('textarea', { class: 'text scrolls', 'data-act': 'task', rows: 3, maxlength: 2000, placeholder: voice ? COPY.voice.listening : COPY.home.ask(person.name), 'aria-label': COPY.home.ask(person.name), oninput: (event) => { pre.task = event.target.value; voice?.retype(pre.task); askEarly(); } });
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
   return [
-    top(hereUrl, { tools: true }),
+    top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }),
     el('div', { class: 'middle' },
       el('div', { class: 'hero', 'data-slug': person.mine ? person.slug : undefined }, face(person, 112), el('span', { class: 'name', text: person.name }), el('p', { class: 'about', text: person.about || person.role })),
       cast()),
@@ -2052,6 +2048,7 @@ const CONNECTED_MS = 2000;
 let connectedFor = null;
 function connect() {
   pre.connected = true;
+  if (pre.screen === 'signed-out') pre.screen = 'home';
   void Promise.resolve(chrome.storage.session.remove('connected')).catch(() => undefined);
 }
 
@@ -2065,7 +2062,7 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
  * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
  * page seen through Squint or Notan), Align check (the align and optical instruments). The feel: Heat map (the page's scores as colors) and Journeys, which
- * is Pro: its dark foot is the panel's own Sign in with Pro.
+ * is Pro: its dark foot is the panel's own Sign in with Pro; signed in, it opens the personas (`openJourneys`).
  */
 const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'check', heat: 'heat' };
 /** A tool's screen that draws on the page while it is open, beside the detector's. */
@@ -2089,6 +2086,20 @@ function leaveTool() {
   app.querySelector(`[data-act="out-${was}"]`)?.focus();
 }
 
+/** Signed in, Journeys is a tool like the others: Back leads to the home of tools (the `signed-out` screen), and its tile here again. */
+function leaveJourneys() {
+  pre.out = 'home';
+  pre.screen = 'signed-out';
+  render();
+  app.querySelector('[data-act="out-journeys"]')?.focus();
+}
+function openJourneys() {
+  pre.menu = false;
+  goHome();
+  // The tab went to another site meanwhile: its personas.
+  if (!stubbed && pre.personas !== undefined && siteOf(hereUrl) !== asked) void loadPersonas();
+}
+
 /** A tile: its name and line, and its picture (static markup from tiles.js, never page data). */
 function tile(tool, cls) {
   const [name, line] = COPY.out[tool];
@@ -2102,10 +2113,11 @@ const group = (name) => el('div', { class: 'out-grp' }, el('h2', { text: name })
 function signedOut() {
   if (pre.out !== 'home') return outScreen();
   const [name, line] = COPY.out.journeys;
-  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(journeys); } },
+  const signedIn = account?.signedIn === true;
+  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (signedIn) openJourneys(); else void signIn(journeys); } },
     el('span', { class: 'out-head' }, el('b', { text: name }), el('span', { class: 'out-chip', text: COPY.out.pro })), el('small', { text: line }));
   journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
-  journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
+  journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
   // The cursor tags fit their names once the tile is in the panel and its font is in.
   queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
   playJourneys(() => app.querySelector('.t-journeys'));
@@ -2196,7 +2208,7 @@ async function signOut() {
   account = answer?.ok === true && answer.available === true ? answer : { ...account, signedIn: false };
   // From any screen with the cog: the next person to sign in starts at the home.
   if (screen() === 'end') ended = true;
-  if (['scan', 'make', 'history', 'personas'].includes(pre.screen)) pre.screen = 'home';
+  if (['signed-out', 'scan', 'make', 'history', 'personas'].includes(pre.screen)) pre.screen = 'home';
   pre.personas = undefined;
   pre.apps = undefined;
   pre.menu = false;
