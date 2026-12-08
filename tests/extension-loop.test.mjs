@@ -473,7 +473,7 @@ describe('Live via Loop: the extension’s end', () => {
     await owned(w);
     const hash = 'a'.repeat(64);
     await w.fromPill({ ownerGen: 1, state: { selGen: 3, rev: 1, pick: { name: 'Hero', hash } } });
-    const ask = { op: 'critique', element: { name: 'Hero', html: '<section id="hero"></section>', css: '' }, hash };
+    const ask = { op: 'critique', element: { name: 'Hero', html: '<section id="hero"></section>', css: '', viewport: { w: 1440, h: 900 } }, hash };
     assert.deepEqual(await w.fromPill({ ownerGen: 1, ask }), { ok: false }, 'no word from Loop of a designer: nothing to ask');
     await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'ready', capabilities: ['critique'] });
     const asks = () => w.toPill.filter(([, , m]) => m.asks && !m.own).map(([, , m]) => m.asks);
@@ -1044,6 +1044,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(30);
     const [sent] = (await page.evaluate(() => window.__sent)).filter((m) => m.ask);
     assert.equal(sent.ask.op, 'critique');
+    assert.deepEqual(sent.ask.element.viewport, { w: 1024, h: 700 }, 'the window it was picked in');
     const { selGen, pick } = (await direct({ report: true })).state;
     assert.equal(sent.ask.hash, pick.hash, 'the bytes Loop pinned');
     assert.equal(await page.evaluate((e) => ImpeccableLive.outbound.hash({ html: e.html, css: e.css }), sent.ask.element), pick.hash);

@@ -787,7 +787,8 @@
     const mine = { op, gen: selGen, askId: null, state: 'asking', rows: [], open: true };
     S.read = mine;
     draw();
-    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
+    // The window it was picked in, so the agent judges it at the person's own size (REN-3257).
+    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css, viewport: { w: innerWidth, h: innerHeight } };
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, ask: { op, element, hash: S.pick.hash } } }).then((a) => {
       if (S.read !== mine) return;
       if (a?.ok && a.askId) mine.askId = a.askId;

@@ -525,7 +525,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       const e = a.element;
       if (!ASK_OPS.includes(a.op) || !asksFor(snap?.origin).includes(a.op) || !e || typeof e.html !== 'string' || !HASH.test(a.hash ?? '')) { reply({ ok: false }); return false; }
       const ask = { type: 'ask', askId: uuid(), op: a.op, docId, selGen: snap.selGen, hash: a.hash,
-        element: { name: String(e.name ?? '').slice(0, 120), html: e.html, css: String(e.css ?? '') }, source: snap.pick?.source ?? null };
+        element: { name: String(e.name ?? '').slice(0, 120), html: e.html, css: String(e.css ?? ''), ...(viewportOf(e.viewport) ? { viewport: viewportOf(e.viewport) } : {}) }, source: snap.pick?.source ?? null };
       if (bytes(ask) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
       asking = { askId: ask.askId, tabId, docId, ownerGen: owner.ownerGen };
       post(ask);
@@ -537,6 +537,11 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     reply({ ok: false });
     return false;
   });
+
+  /** A window size of whole CSS pixels, or null. */
+  function viewportOf(v) {
+    return v && [v.w, v.h].every((n) => Number.isFinite(n) && n > 0 && n < 100_000) ? { w: Math.round(v.w), h: Math.round(v.h) } : null;
+  }
 
   /** A rect of whole CSS pixels, or null. */
   function rectOf(r) {
