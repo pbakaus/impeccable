@@ -32,7 +32,9 @@
  *   IMPECCABLE_DOWNLOAD_BASE  release root (default: the public repo's GitHub Releases)
  */
 import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import {
   ENGINE_TARGETS,
   DEFAULT_DOWNLOAD_BASE,
@@ -220,6 +222,6 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 // Run only when invoked directly, not when imported by release.mjs.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then((code) => process.exit(code), (err) => { console.error(`check-engine-release: ${err.message}`); process.exit(1); });
 }
