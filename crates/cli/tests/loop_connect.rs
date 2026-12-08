@@ -852,7 +852,8 @@ fn a_relative_config_folder_connects_that_account_not_the_default() {
 fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
     // Catches: agents polling for answers because nothing told them Loop wakes them, and,
     // the other way, a context hook pointed at Loop 0.1.0, whose helper lacks it.
-    for (version, wanted) in [("0.1.0", false), ("0.1.1", true), ("0.1.2", true)] {
+    // Codex needs 0.1.4 to be connected at all (its Stop hold); below that only Claude Code gets the hook.
+    for (version, wanted) in [("0.1.0", false), ("0.1.1", true), ("0.1.2", true), ("0.1.4", true)] {
         let b = Box::new(&format!("context-{version}"));
         b.install_loop_version(version);
         let out = b.run(&["loop", "connect"]);
@@ -872,7 +873,7 @@ fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
         let codex = fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap_or_default();
         assert_eq!(
             codex.contains(" codex context"),
-            wanted,
+            wanted && version == "0.1.4",
             "{version}: {codex}"
         );
         // Disconnect takes it away again.
@@ -921,8 +922,11 @@ fn codex_waits_for_an_answer_at_the_end_of_a_turn_only_with_a_loop_that_can_hold
         b.install_loop_version(version);
         let out = b.run(&["loop", "connect"]);
         assert!(out.status.success(), "{}", text(&out));
-        let codex: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap()).unwrap();
+        // Below 0.1.4 Codex gets nothing at all (no hook file): Loop can't wake it there.
+        let codex: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(b.home().join(".codex/hooks.json")).unwrap_or_else(|_| "{}".into()),
+        )
+        .unwrap();
         let stop = codex["hooks"]["Stop"].as_array().cloned().unwrap_or_default();
         let held: Vec<&serde_json::Value> = stop
             .iter()
@@ -951,8 +955,9 @@ fn loop_commands(b: &Box) -> Vec<String> {
     [".claude/settings.json", ".codex/hooks.json"]
         .iter()
         .flat_map(|f| {
+            // An agent a too-old Loop can't wake gets nothing written, so it may have no hook file.
             let v: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(b.home().join(f)).unwrap()).unwrap();
+                serde_json::from_str(&fs::read_to_string(b.home().join(f)).unwrap_or_else(|_| "{\"hooks\":{}}".into())).unwrap();
             v["hooks"]
                 .as_object()
                 .unwrap()
@@ -981,7 +986,7 @@ fn hooks_never_run_a_loop_macos_blocks_and_status_says_so() {
     // quiet for a Loop the person approved (the flag stays, with 0x40 set); and status
     // not saying Loop is blocked.
     let b = Box::new("blocked");
-    b.install_loop_version("0.1.3");
+    b.install_loop_version("0.1.4");
     let helper = b
         .home()
         .join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
@@ -1039,7 +1044,8 @@ fn connect_over_an_older_loops_hooks_replaces_them() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|a| a["detected"] != true || a["hooks"] == true),
+            // Codex needs 0.1.4, so on 0.1.3 it's waiting on an update, with nothing written.
+            .all(|a| a["detected"] != true || !a["update"].is_null() || a["hooks"] == true),
         "{v}"
     );
     assert!(b.run(&["loop", "disconnect"]).status.success());
@@ -1223,7 +1229,7 @@ fn json_stays_one_object_when_codex_talks_and_one_agent_keeps_its_next_steps() {
     // Catches: `codex mcp add` printing into the JSON Loop reads, or into connect's own lines on
     // stderr (Paul's walk, REN-3139), and `--agent` in text mode dropping the sign-in and follow-up lines.
     let b = Box::new("json-clean");
-    b.install_loop_version("0.1.1");
+    b.install_loop_version("0.1.4");
     script(
         &b.root.join("bin/codex"),
         r#"#!/bin/sh
@@ -1253,7 +1259,7 @@ fn codex_gets_the_loop_line_in_the_override_file_it_reads() {
     // Catches: Codex reads AGENTS.override.md instead of AGENTS.md, so a line written to
     // AGENTS.md never reached it while connect and status both said all was well.
     let b = Box::new("codex-override");
-    b.install_loop_version("0.1.1");
+    b.install_loop_version("0.1.4");
     fs::create_dir_all(b.home().join(".codex")).unwrap();
     let over = b.home().join(".codex/AGENTS.override.md");
     fs::write(&over, "Local rules.\n").unwrap();
@@ -1867,7 +1873,8 @@ fn cursor_preserves_preexisting_server_and_rules_and_removes_created_configs() {
 #[test]
 fn copilot_connect_roundtrip_merges_and_gates_hooks() {
     const FOLLOW_UP: &str = "In each repo, answer \"Yes, and don't ask again\" for Impeccable's tools once; then Copilot wakes by itself.";
-    for (name, version, wake) in [("copilot-new", "0.2.0", true), ("copilot-old", "0.1.4", false)] {
+    // An older Loop writes nothing for an agent it can't wake (cursor_on_a_loop_too_old_to_wake_it_connects_nothing).
+    for (name, version, wake) in [("copilot-new", "0.2.0", true)] {
         let mut b = Box::new(name);
         script(&b.root.join("bin/copilot"), "#!/bin/sh\nexit 99\n"); // Connect never runs it.
         b.install_loop_version(version);
@@ -2003,8 +2010,6 @@ fn opencode_connect_journals_the_plugin_and_preserves_config_and_rule_fallback()
         ("opencode-quoted'\"", "0.2.0", false, false, false),
         ("opencode-existing", "0.2.0", true, false, true),
         ("opencode-jsonc", "0.2.0", false, true, true),
-        ("opencode-old", "0.1.4", true, false, false),
-        ("opencode-old-jsonc", "0.1.4", false, true, false),
     ] {
         let mut b = Box::new(name);
         script(&b.root.join("bin/opencode"), "#!/bin/sh\nexit 99\n");
@@ -2254,20 +2259,24 @@ fn claude_codes_loop_line_stays_out_of_the_claude_md_opencode_falls_back_to() {
     assert!(read(&b.home().join(".claude/CLAUDE.md")).contains(INSTRUCTION));
 }
 
+// Catches (Paul, 4 Dec: "Pull Loop from them until they can be woken"; impeccable-lead after #1952): Codex on a Loop
+// too old to wake it (its Stop hold came in 0.1.4) given its MCP entry, record and Loop line, so it posts cards whose
+// answers never reach it. Nothing is written; connect names the update, which with --agent is its error.
 #[test]
-fn an_old_loop_is_asked_to_update_for_codex() {
-    // Catches (REN-3045): a supported harness connected to a Loop too old to wake it, with nothing saying so. Codex
-    // waits for the answer through its Stop hold, which Loop 0.1.4 brought.
+fn an_old_loop_connects_nothing_for_codex_and_says_to_update() {
     let b = Box::new("old-loop-codex");
     b.install_loop_version("0.1.3");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(!b.home().join(".codex/hooks.json").exists());
+    assert!(!read(&b.home().join(".codex/config.toml")).contains("mcp_servers.impeccable"));
+    assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
     assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: impeccable loop update"));
     let current = Box::new("new-loop-codex");
     current.install_loop_version("0.2.4");
     let out = current.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
-    assert!(!text(&out).contains("Update Loop"), "{}", text(&out));
+    assert!(out.status.success() && !text(&out).contains("Update Loop"), "{}", text(&out));
 }
 
 #[test]
@@ -2360,18 +2369,19 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
 }
 
 #[test]
-fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
-    // Catches: hooks naming an agent an older Loop's helper doesn't know.
+fn an_older_loop_connects_nothing_for_antigravity() {
+    // Catches: hooks naming an agent an older Loop's helper doesn't know, and (Paul's full or nothing) its server or
+    // line written anyway, so agy posts cards whose answers never reach it.
     let mut b = Box::new("agy-old-loop");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
     // The last Loop before the helper knew Antigravity.
     b.install_loop_version("0.2.5");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
     let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(b.home().join(".gemini/config/mcp_config.json").exists());
-    let hooks = fs::read_to_string(b.home().join(".gemini/config/hooks.json")).unwrap_or_default();
-    assert!(!hooks.contains("loop-hook"), "{hooks}");
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Antigravity: not connected. Update Loop to use it with Antigravity"), "{}", text(&out));
+    assert!(!b.home().join(".gemini/config/mcp_config.json").exists());
+    assert!(!b.home().join(".gemini/config/hooks.json").exists());
 }
 
 #[test]
