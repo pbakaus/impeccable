@@ -229,10 +229,9 @@ pub fn run_login(args: &[String], io: &mut Io) -> i32 {
     match sign_in(io, has_flag(args, "--no-browser"), skip) {
         LoginOutcome::Failed => 1,
         LoginOutcome::Already => 0,
-        LoginOutcome::SignedIn(account) => {
-            setup_status::after_login(io, &account);
-            0
-        }
+        // The setup lines come from the caller, after its follow-ups (MCP, first scan, Loop), so they
+        // count what those just connected and never name a step the next line performs.
+        LoginOutcome::SignedIn(_) => 0,
     }
 }
 
@@ -358,7 +357,7 @@ fn report_after_sign_in(io: &mut Io, done: &LoggedIn, env: &std::collections::Ha
             match &done.entitlement {
                 Ok(Entitlement { pro: true, .. }) => {
                     let outcome = pro::refresh(&done.account, &pro::verify::pinned_keys(&env));
-                    pro::report(io, &outcome);
+                    pro::report_after_sign_in(io, &outcome);
                 }
                 Ok(_) => {
                     pro::settle(&done.account, done.login, false);

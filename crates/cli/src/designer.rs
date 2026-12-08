@@ -132,9 +132,148 @@ fn read_versions(io: &Io, file: &str) -> Result<Value, String> {
         if html.len() + css.len() > VERSION_MAX {
             return Err(format!("Version {} is over 64 KB of html and css together.", i + 1));
         }
+        if let Some(sel) = unrooted(css) {
+            return Err(format!(
+                "Version {}'s css has a rule Loop won't show: `{sel}` doesn't start with .v-root. Start every selector with .v-root, the version's root element: `.v-root` for the root itself, `.v-root .card` inside it.",
+                i + 1
+            ));
+        }
         out.push(json!({ "variantId": (i + 1).to_string(), "html": html, "css": css }));
     }
     Ok(Value::Array(out))
+}
+
+/// The first selector in `css` that Loop's preview drops: the extension's sanitize (extension/account/live/sanitize.js,
+/// `ROOTED`) keeps a style rule's selector only when it starts with `.v-root`, at the top level or inside @media,
+/// @supports or @container, and drops the rest without a word. Other at-rules' blocks (@keyframes and the rest) and
+/// nested rules aren't selectors it judges, so they're skipped here too.
+fn unrooted(css: &str) -> Option<String> {
+    const WS: &[char] = &[' ', '\t', '\n', '\x0C', '\r'];
+    // Calls `at(i)` for each byte index outside quotes, escapes, brackets and parentheses, as sanitize's scan does;
+    // stops when it returns true and gives that index, else the length.
+    fn scan(text: &str, mut at: impl FnMut(usize, char) -> bool) -> usize {
+        let (mut depth, mut quote, mut chars) = (0i32, None, text.char_indices().peekable());
+        while let Some((i, ch)) = chars.next() {
+            if ch == '\\' {
+                chars.next();
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ if depth == 0 && at(i, ch) => return i,
+                _ => {}
+            }
+        }
+        text.len()
+    }
+    fn rooted(sel: &str) -> bool {
+        sel.strip_prefix(".v-root").is_some_and(|rest| rest.chars().next().is_none_or(|c| " \t\n\x0C\r.#:[>~+".contains(c)))
+    }
+    // The index just past the `}` that closes the block opened before `from`.
+    /// Where the block opened just before `from` ends: (just past its `}`, where its inside stops).
+    /// An unclosed block runs to the end of the text, inside and all, so no slice lands mid-character.
+    fn block_end(text: &str, from: usize) -> (usize, usize) {
+        let mut depth = 1;
+        let end = scan(&text[from..], |_, ch| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let brace = from + end;
+        if brace < text.len() { (brace + 1, brace) } else { (text.len(), text.len()) }
+    }
+    fn rules(text: &str) -> Option<String> {
+        let mut pos = 0;
+        while pos < text.len() {
+            let rest = &text[pos..];
+            let stop = scan(rest, |_, ch| ch == '{' || ch == ';' || ch == '}');
+            let prelude = rest[..stop].trim_matches(WS);
+            let Some(ch) = rest[stop..].chars().next() else { return None };
+            if ch != '{' {
+                pos += stop + 1;
+                continue;
+            }
+            let open = pos + stop + 1;
+            let (close, inside) = block_end(text, open);
+            if let Some(at) = prelude.strip_prefix('@') {
+                let name = at.split(|c: char| !(c.is_alphanumeric() || c == '-')).next().unwrap_or("").to_ascii_lowercase();
+                if matches!(name.as_str(), "media" | "supports" | "container") {
+                    if let Some(sel) = rules(&text[open..inside]) {
+                        return Some(sel);
+                    }
+                }
+            } else {
+                let mut start = 0;
+                let mut first = None;
+                let mut check = |part: &str| {
+                    let sel = part.trim_matches(WS);
+                    if first.is_none() && !sel.is_empty() && !rooted(sel) {
+                        first = Some(sel.to_string());
+                    }
+                };
+                scan(prelude, |i, ch| {
+                    if ch == ',' {
+                        check(&prelude[start..i]);
+                        start = i + 1;
+                    }
+                    false
+                });
+                check(&prelude[start..]);
+                if first.is_some() {
+                    return first;
+                }
+            }
+            pos = close;
+        }
+        None
+    }
+    // Comments go first, as the browser's parser drops them; a `/*` inside a string isn't one.
+    let mut plain = String::with_capacity(css.len());
+    let (mut quote, mut chars) = (None, css.chars().peekable());
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                plain.push(ch);
+                if ch == '\\' {
+                    plain.extend(chars.next());
+                } else if ch == q {
+                    quote = None;
+                }
+            }
+            None if ch == '/' && chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+                plain.push(' ');
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                }
+                plain.push(ch);
+                if ch == '\\' {
+                    plain.extend(chars.next());
+                }
+            }
+        }
+    }
+    rules(&plain)
 }
 
 /// Who serves an origin: captain-4's rule that a draw is only for pages this repository serves.
@@ -454,6 +593,17 @@ mod imp {
         serde_json::from_slice(&buf).ok()
     }
 
+    /// For an agent whose shell runs commands in a sandbox (Codex, Antigravity): the designer needs the process list,
+    /// `~/.impeccable`, `lsof` and Loop's socket, none of which the sandbox opens. One line the agent can act on, so it
+    /// asks the person once to run the command outside it (pristine-live, REN-2916).
+    const SANDBOXED: &str = "Live's designer can't run inside your sandbox: it needs to see this session's processes and reach Loop. Run this command again with permission to run outside the sandbox.\n";
+
+    /// Whether this looks like a sandboxed agent shell: Codex says so in `CODEX_SANDBOX`, and any sandbox that denies
+    /// `ps` (as Codex's and agy's do) shows it by refusing to list this very process.
+    fn sandboxed(env: &std::collections::HashMap<String, String>) -> bool {
+        env.get("CODEX_SANDBOX").is_some_and(|v| !v.is_empty()) || started(std::process::id()).is_none()
+    }
+
     /// A process as `ps` names it by start time, so a reused pid isn't taken for it.
     fn started(pid: u32) -> Option<String> {
         let out = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
@@ -506,7 +656,7 @@ mod imp {
         }
         let (agent_pid, agent_name) = agent();
         let Some(agent_start) = started(agent_pid) else {
-            io.err("Couldn't find the agent process the designer should live with.\n");
+            io.err(if sandboxed(&io.env) { SANDBOXED } else { "Couldn't find the agent process the designer should live with.\n" });
             return 1;
         };
         for f in ["ready", "error"] {
@@ -551,7 +701,7 @@ mod imp {
                 io.out(&format!(
                     "Designing for {repo} as long as this {agent_name} session runs.{}\n\
                      Now loop: run {me} designer next. It prints one JSON request and waits up to {NEXT_WAIT_SECS} s.\n\
-                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Follow steer if it has one.\n\
+                     - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Every css selector starts with .v-root, the version's root element: .v-root for the root itself, .v-root .card inside it. Follow steer if it has one.\n\
                      - keep: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
                      - idle: run {me} designer next again.\n",
                     if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
@@ -675,11 +825,21 @@ mod imp {
             return fail("Couldn't write the designer's token.");
         }
         let session_gen = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let register = json!({
+        // `agent`: the session's key exactly as `agents running` lists it (and `--url` names as `agent`), so
+        // Loop ties this designer to the session it matched for a page, even with two sessions in one checkout
+        // (REN-2916). Read again at each registration: a session's MCP may connect after the designer starts.
+        let env = io.env.clone();
+        let fixed = json!({
             "t": "register", "proto": 1, "sessionId": secret[..16], "sessionGen": session_gen,
             "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
             "agentName": agent_name, "pid": parent,
         });
+        let agent_key = Arc::new(move || impeccable_mcp::presence::key_for_harness(&env, parent));
+        let register = move |agent: &Option<String>| {
+            let mut frame = fixed.clone();
+            frame["agent"] = json!(agent);
+            frame
+        };
         let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), writer: Mutex::new(None), tree: tree.clone() });
         let loop_path = loop_socket(io);
 
@@ -700,7 +860,8 @@ mod imp {
                         continue;
                     };
                     let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
-                    if send_line(&mut conn, &register).is_err() {
+                    let agent = agent_key();
+                    if send_line(&mut conn, &register(&agent)).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
@@ -730,6 +891,23 @@ mod imp {
                         let _ = write_private(&dir.join("ready"), "connected");
                         said_ready = true;
                     }
+                    // The session's key can change while Loop stays connected (its MCP connects or restarts).
+                    // Then this connection is dropped, so the next registration names the key `agents running`
+                    // now lists and Loop can still match this designer (Greptile on #1931).
+                    let bound = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    if let Ok(watched) = reader.get_ref().try_clone() {
+                        let (bound, agent_key, agent) = (bound.clone(), agent_key.clone(), agent.clone());
+                        std::thread::spawn(move || loop {
+                            std::thread::sleep(Duration::from_secs(10));
+                            if !bound.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            if agent_key() != agent {
+                                let _ = watched.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
+                        });
+                    }
                     while let Some(msg) = read_line(&mut reader) {
                         // Connection-level refusal (superseded, account-changed, stopped, bad-frame): unbound, so stop.
                         if msg["t"] == "refused" && msg.get("txId").is_none() {
@@ -741,6 +919,7 @@ mod imp {
                         }
                         handle_from_loop(&shared, binding, msg);
                     }
+                    bound.store(false, std::sync::atomic::Ordering::Relaxed);
                     // Lost: whatever Loop asked for is void until it asks again on a new binding.
                     {
                         let mut w = shared.writer.lock().unwrap();
@@ -1073,6 +1252,47 @@ mod imp {
             shared.state.lock().unwrap().draws.insert("d1".into(), Draw::Cancelled);
             let again = answer(&shared, &json!({ "drawId": "d1", "versions": versions }));
             assert!(again.get("error").is_some(), "{again}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod unrooted_tests {
+    use super::unrooted;
+
+    // Catches (REN-2916, pristine-live's film) an agent's `.card { … }` reaching Loop, where sanitize drops it and the
+    // version looks unchanged: the first selector sanitize would drop is named, inside @media too.
+    #[test]
+    fn names_the_first_selector_sanitize_would_drop() {
+        assert_eq!(unrooted(".card { color: red }").as_deref(), Some(".card"));
+        assert_eq!(unrooted(".v-root, .card { color: red }").as_deref(), Some(".card"));
+        assert_eq!(unrooted(".v-root-ish { color: red }").as_deref(), Some(".v-root-ish"));
+        assert_eq!(unrooted("@media (min-width: 40em) { .v-root { gap: 1rem } h2 { margin: 0 } }").as_deref(), Some("h2"));
+        assert_eq!(unrooted("@supports (display: grid) { @media print { .x {} } }").as_deref(), Some(".x"));
+    }
+
+    // Catches a refusal of css sanitize keeps: rooted selectors, comments, strings and blocks it never judges.
+        // Catches (Greptile on #1931): an unclosed grouping rule ending in a multi-byte character panicking
+    // `designer answer` instead of answering.
+    #[test]
+    fn an_unclosed_block_never_panics() {
+        assert_eq!(unrooted("@media all { .v-root { --label: café"), None);
+        assert_eq!(unrooted("@media all { .card { --label: café").as_deref(), Some(".card"));
+    }
+
+#[test]
+    fn passes_what_sanitize_keeps() {
+        for css in [
+            "",
+            ".v-root { display: grid }",
+            ".v-root .card, .v-root>h2, .v-root:hover, .v-root.big, .v-root[data-x=\"a,b\"] { color: red }",
+            "/* .card { } */ .v-root { content: \"} .card {\" }",
+            "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } .v-root { animation: fade 1s }",
+            "@media (max-width: 30em) { .v-root .card { padding: 0 } }",
+            "@font-face { font-family: X; src: local(X) } @import url(x.css);",
+            ".v-root :is(.a, .b) { color: red }",
+        ] {
+            assert_eq!(unrooted(css), None, "{css}");
         }
     }
 }

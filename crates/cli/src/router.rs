@@ -93,6 +93,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     let rest = &args[1..];
     // Only this router names the plan for `context`: a value from outside never reaches it.
     io.env.remove(impeccable_account::plan_hint::ENV);
+    // The same for its How we build choices.
+    io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -105,6 +107,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     }
     // A small allowlist excludes every hook and internal verb. All I/O beyond
     // the cheap daily gate belongs to a detached process.
+    let mut boot_origin = None;
     if matches!(
         verb,
         "context"
@@ -125,12 +128,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             let args = target.map(|t| vec!["--target".into(), t.clone()]).unwrap_or_default();
             impeccable_context::taste::request_focus(&args, io)
         } else { None };
-        if let Some(repo) = impeccable_account::health::github_repository(&io.cwd.to_string_lossy()) {
+        // One origin read serves Taste here and, for `context`, its How we build lines below.
+        let origin = impeccable_account::health::Origin::read(&io.cwd.to_string_lossy());
+        if let Some(repo) = origin.github_repository() {
             io.env.insert("IMPECCABLE_TASTE_REPOSITORY".into(), repo);
         } else {
             io.env.remove("IMPECCABLE_TASTE_REPOSITORY");
         }
         crate::setup_report::schedule_taste(io, focus);
+        boot_origin = Some(origin);
         if verb == "context" {
             crate::switch_sync::schedule(io);
             if impeccable_account::plan_hint::claim_refresh(io) {
@@ -201,9 +207,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             if code == 0 && !help {
                 crate::setup_report::schedule(io);
                 // Impeccable's tools for every coding agent here, as install's sign-in adds them.
-                crate::install_sign_in::add_mcp(io);
+                let tools_added = crate::install_sign_in::add_mcp(io);
                 scan_after_login(io, &engines, pack.rule_pack);
                 crate::loop_install::after_login(io);
+                // Read after the steps above, so the lines include what they just connected (REN-3177, Paul:
+                // "the formatting and line breaks in the cli are all over the place").
+                impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io);
                 // Every upload kind starts off (REN-2530): the person learns where to choose.
                 let line = impeccable_account::uploads::after_login(io);
@@ -232,6 +241,16 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "taste" => impeccable_account::taste::run(rest, io),
         "taste-refresh" => impeccable_account::taste::run_refresh(rest, io),
         "world" => impeccable_account::world::run(rest, io),
+        // What Pro and Team add, only when asked and only once sign-in is open (REN-3177);
+        // before launch it is unknown, as every other verb that would reveal Pro.
+        "pro" => {
+            if rest.is_empty() && impeccable_account::sign_in_offered(io) {
+                io.out(impeccable_detect::PRO_USAGE);
+                return 0;
+            }
+            io.err("Unknown command: \"pro\"\n\nTo see a list of supported commands, run:\n  impeccable --help\n");
+            1
+        }
         "critique-frames" => crate::critique_frames::run(rest, io),
         "critiques-refresh" => impeccable_account::critiques::run_refresh(rest, io),
         "critiques" => impeccable_account::critiques::run(rest, io),
@@ -260,6 +279,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "harnesses" => crate::harness_catalog::run(rest, io),
         "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
+        "agent-lines-refresh" => impeccable_account::switches::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
         // The one MCP server an agent runs, over stdio (REN-2053). Never schedules a report: it serves for the agent's whole session.
         "mcp" => impeccable_mcp::run(rest, io),
@@ -270,10 +290,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         },
         "install" => {
             let code = impeccable_skills::run(args, io);
-            // Install ends by offering the sign-in, or naming it when an agent ran it (`crate::install_sign_in`).
+            // Install ends with the usage-data question at most: no account, no plan (REN-3177).
             if code == 0 {
                 register_browser_host(rest, io);
-                crate::install_sign_in::after_install(rest, io, &engines, pack.rule_pack);
+                crate::install_sign_in::after_install(rest, io);
             }
             code
         }
@@ -292,6 +312,20 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "context" => {
             if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
                 io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+            }
+            // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
+            // cached How we build reply alone (never the network).
+            // A missing or minute-old copy is read again by a detached worker, as Taste is: this
+            // boot prints what is cached, the next one what the worker kept.
+            let key = boot_origin.as_ref().and_then(|origin| impeccable_account::switches::boot_key(io, origin));
+            if let Some(key) = key {
+                if impeccable_account::switches::refresh_wanted(io, key.as_deref()) {
+                    let args = match key.as_deref() { Some(k) => vec!["--key", k], None => vec!["--personal"] };
+                    impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
+                }
+                if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
+                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                }
             }
             impeccable_hook::run_context(rest, io)
         }
@@ -738,6 +772,7 @@ const KNOWN_VERBS: &[&str] = &[
     "ignore",
     "login",
     "logout",
+    "pro",
     "uploads",
     "whoami",
     "status",
@@ -763,6 +798,7 @@ const KNOWN_VERBS: &[&str] = &[
     "harnesses",
     "agent-lines",
     "switches-refresh",
+    "agent-lines-refresh",
     "walkthrough",
     "mcp",
     "skills",
@@ -1000,14 +1036,9 @@ mod receipt_tests {
     }
 }
 
-/// The commands `--help` lists only once sign-in is open: each is Pro (or Pro and Team), and says so
-/// there. `login` is one of them: there is no free account (REN-3034).
-/// Before launch nothing may reveal Pro, and an unlabelled Pro row would read as Free, so they
-/// stay out of the list (the verbs still run when typed).
-const PRO_ROWS: &[&str] = &["login", "taste", "walkthrough", "loop", "world", "health", "foundations", "journeys"];
-
-/// `impeccable --help`: the whole list once sign-in is open (the boot cache only, no network;
-/// missing or stale is closed), else without the Pro rows.
+/// `impeccable --help` lists only free commands (REN-3177): Pro's are explained by `impeccable pro`,
+/// whose row shows once sign-in is open (the boot cache only, no network; missing or stale is closed).
+/// Before launch nothing may reveal Pro.
 fn root_usage(io: &Io) -> String {
     help_for(impeccable_account::sign_in_offered_cached(io))
 }
@@ -1018,7 +1049,7 @@ fn help_for(open: bool) -> String {
     }
     impeccable_detect::ROOT_USAGE
         .lines()
-        .filter(|l| !PRO_ROWS.iter().any(|v| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) == Some(*v)))
+        .filter(|l| l.strip_prefix("  ").and_then(|r| r.split_whitespace().next()) != Some("pro"))
         .map(|l| format!("{l}\n"))
         .collect()
 }

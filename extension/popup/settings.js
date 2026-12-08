@@ -25,17 +25,36 @@
   }
   const say = (text) => { $('account-error').textContent = text; };
 
+  // The Server field takes a new address on Return or when it loses focus. Sign in waits for that change, so it signs
+  // in to the address shown, never the one before it. A refused address says so and the field shows the server again.
+  // Changes run one after another, each compared with the server the one before it settled on.
+  let changing = Promise.resolve(true);
+  const changeServer = (value) => {
+    changing = changing.then(async () => {
+      const server = value.trim().replace(/\/+$/, '');
+      if (server === status?.server) return true;
+      const answer = await ask('server', { server });
+      if (answer?.ok) { draw(answer); return true; }
+      say(WORDS.serverRefused);
+      if (typeof status?.server === 'string') $('account-server').value = status.server;
+      return false;
+    });
+    return changing;
+  };
+
   $('btn-account').addEventListener('click', async () => {
     say('');
-    if (status?.signedIn === true) { draw(await ask('sign-out')); return; }
+    // What the button said when pressed is what it does: Sign in never becomes Sign out because the new server already
+    // had a sign-in.
+    const signingOut = status?.signedIn === true;
+    if (!$('account-server-row').hidden && !(await changeServer($('account-server').value))) return;
+    if (signingOut) { draw(await ask('sign-out')); return; }
+    if (status?.signedIn === true) return;
     if (status?.available !== true) { say(WORDS.signInUnavailable); return; }
     const answer = await ask('sign-in');
     if (answer?.ok) draw(answer); else say(WORDS.failed);
   });
-  $('account-server').addEventListener('change', async (event) => {
-    const answer = await ask('server', { server: event.target.value.trim().replace(/\/+$/, '') });
-    if (answer?.ok) draw(answer);
-  });
+  $('account-server').addEventListener('change', (event) => { say(''); void changeServer(event.target.value); });
   void ask('status').then(draw);
 
   // The sites the person always lets their own agent use (walks/agent.js), each with Remove.

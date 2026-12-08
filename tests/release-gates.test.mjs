@@ -274,13 +274,16 @@ describe('prelaunchCopyGate (release notes before launch)', () => {
     });
     after(() => server.close());
 
-    it('is true only for impeccable_sign_in_offered: true', async () => {
-      meta = { issuer: base, impeccable_sign_in_offered: true };
+    it('is true only for impeccable_sign_in_open: true', async () => {
+      meta = { issuer: base, impeccable_sign_in_open: true };
       assert.equal(await signInOffered(base), true);
       for (const value of [false, 'true', 1, null]) {
-        meta = { issuer: base, impeccable_sign_in_offered: value };
+        meta = { issuer: base, impeccable_sign_in_open: value };
         assert.equal(await signInOffered(base), false, JSON.stringify(value));
       }
+      // The field released CLIs read never opens this one (REN-3177).
+      meta = { issuer: base, impeccable_sign_in_offered: true };
+      assert.equal(await signInOffered(base), false);
     });
 
     it('counts a missing field, a server error, bad JSON and no server as off', async () => {

@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex] [--taste|--no-taste] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -534,7 +534,10 @@ pub(crate) fn after_login(io: &mut Io) {
                 set_last_loop(format!("{names} connected"));
             }
             Err(e) => {
-                steps.failed(io, &format!("Couldn't connect {names}: {e}"), &["You're signed in. Run impeccable loop connect again once that is sorted."]);
+                // The report is a line per agent: each its own line under the heading, never one run-on sentence.
+                let mut lines: Vec<String> = e.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                lines.push("You're signed in. Run impeccable loop connect again once that is sorted.".into());
+                steps.failed(io, "Couldn't connect every agent to Loop", &lines.iter().map(String::as_str).collect::<Vec<_>>());
                 set_last_loop("not connected yet: impeccable loop connect".to_string());
             }
         }
@@ -550,10 +553,8 @@ pub(crate) fn after_login(io: &mut Io) {
         return;
     }
     if !(io.stdin_is_tty && std::io::stdout().is_terminal()) {
-        // The service's Next line already said this command: once is enough.
-        if impeccable_account::setup_status::named_loop_connect() {
-            return;
-        }
+        // Said once: login's closing setup lines leave out a Next naming the same command.
+        impeccable_account::setup_status::note_named_loop_connect();
         io.err(&format!(
             "Loop is installed. Connect {names} to it: impeccable loop connect\n"
         ));
@@ -594,7 +595,7 @@ fn connect_answer(bytes_read: usize, line: &str) -> bool {
         && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 
-/// `loop status --json` and `loop connect [--agent claude|codex] --json`. `None` when
+/// `loop status --json` and `loop connect [--agent claude|codex|antigravity] --json`. `None` when
 /// the arguments are not one of those, so usage errors read as usual.
 fn run_json(
     args: &[String],

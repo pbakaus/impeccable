@@ -477,7 +477,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             {
                 Some(format!("off because {reason}"))
             } else if !signed_in {
-                Some("off until you sign in with `npx impeccable login`".to_string())
+                Some("off; it saves to an Impeccable account, and you're signed out".to_string())
             } else {
                 None
             };
@@ -798,10 +798,75 @@ pub(crate) fn critique_repo_at(
 
 /// GitHub owner/name using the same bounded origin read and resolver as uploads.
 pub fn github_repository(root: &str) -> Option<String> {
-    let raw = git_with_timeout(root, &["config", "--get", "remote.origin.url"], critique_git_deadline())?;
-    let remote = resolve_remote(&raw)?;
-    let name = remote.strip_prefix("https://github.com/")?;
-    crate::taste::valid_repository(name).then(|| name.to_string())
+    Origin::read(root).github_repository()
+}
+
+/// The `origin` remote, read once (one bounded git question) and resolved once, for a caller that
+/// needs both the Taste repository name and the repository key, as `context`'s boot does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin(Result<Option<Remote>, ()>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Remote {
+    /// [`resolve_remote`]'s reading; `None` for a remote that can't be read as a host's URL (a local path).
+    resolved: Option<String>,
+}
+
+impl Origin {
+    /// The same read [`github_repository`] has always made. A read that ran out of time is kept apart
+    /// from "no remote", since only the second may fall back to a local id.
+    pub fn read(root: &str) -> Origin {
+        let raw = git_run(root, &["config", "--get", "remote.origin.url"], critique_git_deadline());
+        Origin(raw.map(|r| r.map(|raw| Remote { resolved: resolve_remote(&raw) })))
+    }
+
+    /// An origin as read elsewhere: `Ok(None)` for no remote, `Err(())` for a read that didn't answer.
+    pub fn from_raw(raw: Result<Option<&str>, ()>) -> Origin {
+        Origin(raw.map(|r| r.map(|raw| Remote { resolved: resolve_remote(raw) })))
+    }
+
+    /// GitHub owner/name, for Taste.
+    pub fn github_repository(&self) -> Option<String> {
+        let remote = self.0.as_ref().ok()?.as_ref()?.resolved.as_deref()?;
+        let name = remote.strip_prefix("https://github.com/")?;
+        crate::taste::valid_repository(name).then(|| name.to_string())
+    }
+
+    /// [`repo_key`]'s key for the repository at `cwd`, from this read and files alone: no git process
+    /// and no write. A remote gives its key. Without one, the repository top is found by its `.git`
+    /// boundary and its local id read if one was ever kept (never created here). `Some(None)` outside
+    /// any repository (the person's own key). `None` when the key can't be known that way: a read that
+    /// didn't answer, or a repository without a remote or a kept id.
+    pub fn boot_repo_key(&self, cwd: &str, env: &std::collections::HashMap<String, String>) -> Option<Option<String>> {
+        let remote = self.0.as_ref().ok()?;
+        if let Some(resolved) = remote.as_ref().and_then(|r| r.resolved.as_deref()) {
+            return Some(Some(hex(&Sha256::digest(resolved.as_bytes()))));
+        }
+        let Some(top) = git_top(cwd, env) else {
+            // A remote that isn't a host's URL outside any repository is not a repository either.
+            return Some(None);
+        };
+        let id = read_id(&local_id_file(&top, env)?)?;
+        Some(Some(hex(&Sha256::digest(id.as_bytes()))))
+    }
+}
+
+/// The nearest folder at or above `cwd` holding a `.git`, from file checks alone. Unlike the
+/// context crate's boundary walk, the home folder's own `.git` counts (a repository rooted at
+/// HOME is a repository); the walk stops after it.
+fn git_top(cwd: &str, env: &std::collections::HashMap<String, String>) -> Option<String> {
+    let home = impeccable_context::jsp::resolve(&impeccable_context::util::homedir(env), &[]);
+    let mut dir = impeccable_context::jsp::resolve(cwd, &[]);
+    loop {
+        if impeccable_context::context::has_git_boundary(&dir) {
+            return Some(dir);
+        }
+        let parent = impeccable_context::jsp::dirname(&dir);
+        if dir == home || parent == dir {
+            return None;
+        }
+        dir = parent;
+    }
 }
 
 /// The repo's name as the service shows it: from its remote; with none, its folder's
@@ -853,9 +918,17 @@ fn git_with_timeout(dir: &str, args: &[&str], timeout: Duration) -> Option<Strin
     git_run(dir, args, timeout).ok().flatten()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Git processes this thread started, so a test can pin a path that must start none.
+    pub(crate) static GIT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `Err` when git didn't answer in time (or couldn't start), `Ok(None)` when it
 /// answered with a failure or nothing.
 fn git_run(dir: &str, args: &[&str], timeout: Duration) -> Result<Option<String>, ()> {
+    #[cfg(test)]
+    GIT_RUNS.with(|n| n.set(n.get() + 1));
     let mut git = Command::new("git");
     git.args(["-c", "core.fsmonitor=false", "-C", dir]).args(args);
     output_within(git, timeout, false)

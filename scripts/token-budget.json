@@ -20,11 +20,11 @@
     "reference/craft-floor.md": 6750,
     "reference/craft.md": 750,
     "reference/critique-rubric.md": 21000,
-    "reference/critique.md": 32500,
+    "reference/critique.md": 22000,
     "reference/delight.md": 4000,
     "reference/distill.md": 6000,
     "reference/doctor.md": 6000,
-    "reference/document.md": 29750,
+    "reference/document.md": 14000,
     "reference/extract.md": 3500,
     "reference/foundations.md": 8000,
     "reference/generate.md": 13750,
@@ -40,12 +40,12 @@
     "reference/mode-read.md": 4750,
     "reference/new-work-comp.md": 15500,
     "reference/new-work-world.md": 21250,
-    "reference/new-work.md": 35900,
+    "reference/new-work.md": 24000,
     "reference/onboard.md": 8500,
     "reference/operate.md": 5500,
     "reference/optimize.md": 8000,
     "reference/overdrive.md": 9750,
-    "reference/polish.md": 7000,
+    "reference/polish.md": 6000,
     "reference/quieter.md": 5250,
     "reference/region-map.md": 3500,
     "reference/routing.md": 3500,
@@ -60,14 +60,14 @@
         "reference/polish.md",
         "reference/craft-floor.md"
       ],
-      "max": 21000
+      "max": 19750
     },
     "critique": {
       "loads": [
         "SKILL.src.md",
         "reference/critique.md"
       ],
-      "max": 40250
+      "max": 29250
     },
     "build": {
       "loads": [
@@ -75,7 +75,7 @@
         "reference/new-work.md",
         "reference/craft-floor.md"
       ],
-      "max": 50500
+      "max": 38500
     },
     "build-new-world": {
       "loads": [
@@ -84,7 +84,7 @@
         "reference/new-work-world.md",
         "reference/craft-floor.md"
       ],
-      "max": 71000
+      "max": 59250
     },
     "first-run": {
       "loads": [

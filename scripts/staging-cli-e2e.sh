@@ -287,7 +287,8 @@ check "setup: a second login says so and opens nothing" '[ $rc = 0 ] && ! grep -
 
 # 5c. Journey 3: a saved critique says where it went, in one line after its path.
 critique() {
-  printf '# Critique\nThe header crowds the first screen.\n' > "$R2/critique-body.md"
+  # The body lists the findings its counts claim: Impeccable refuses counts over a report that lists none.
+  printf '# Critique\nThe header crowds the first screen.\n\n- **[P0] Sign-in sits below the fold**\n- **[P1] Nav labels clip at 390px**\n- **[P1] Body text is low contrast**\n' > "$R2/critique-body.md"
   (cd "$R2" && IMPECCABLE_CRITIQUE_META='{"target":"the homepage","total_score":28,"max_score":40,"na_heuristics":"","p0_count":1,"p1_count":2}' \
     exec "$BIN" critique-storage write index.html critique-body.md) > "$H/$1.out" 2> "$H/$1.err"
 }
@@ -305,10 +306,9 @@ check "logout: exits 0" '[ $rc = 0 ]'
 "$BIN" whoami > "$H/whoami2.out" 2>&1
 check "logout: whoami says not signed in" 'grep -q "^Not signed in" "$H/whoami2.out"'
 if [ $critiques = 1 ]; then
+  # The free CLI never pitches Pro mid-task (REN-3177, #1923): a signed-out save prints its path and nothing else.
   critique critique2; rc=$?
-  check "critique: a signed-out save suggests signing in" '[ $rc = 0 ] && [ "$(sed -n 2p "$H/critique2.out")" = "With Impeccable Pro, keep this critique'"'"'s history: npx impeccable login" ]'
-  critique critique3
-  check "critique: the suggestion is once a day per project" '[ -z "$(sed -n 2p "$H/critique3.out")" ]'
+  check "critique: a signed-out save suggests nothing" '[ $rc = 0 ] && [ -f "$(sed -n 1p "$H/critique2.out")" ] && [ "$(grep -c . "$H/critique2.out")" = 1 ] && ! grep -qiE "\bPro\b|impeccable login" "$H/critique2.err"'
 fi
 expire "$B"; as_home "$B" whoami > "$H/sb3.out" 2>&1; rc=$?
 check "sibling: after sign-out, B's refresh is refused" '[ $rc != 0 ] && grep -q "^Your sign-in expired" "$H/sb3.out"'

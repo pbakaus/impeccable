@@ -2,7 +2,7 @@
 
 use crate::jsp;
 use crate::staleness::Finding;
-use crate::util::{homedir, json_compact, json_pretty, read_json, safe_read, Env};
+use crate::util::{homedir, json_compact, read_json, safe_read, Env};
 use serde_json::{Map, Value};
 
 const RENOTIFY_INTERVAL_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
@@ -140,9 +140,16 @@ pub fn build_staleness_directive(findings: &[Finding], command: &str) -> Option<
     if findings.is_empty() {
         return None;
     }
-    let payload: Vec<Value> = findings.iter().map(|f| f.to_value()).collect();
+    // The agent acts on `auto` migrations and deprecated fields; the rest reach the person
+    // only through the fixed sentence below, and doctor owns their details.
+    let payload: Vec<Value> = findings.iter().map(|f| {
+        if f.severity == "auto" || f.id.starts_with("product-deprecated-") { return f.to_value(); }
+        let mut v = f.to_value();
+        v.as_object_mut().unwrap().retain(|k, _| k == "id" || k == "path");
+        v
+    }).collect();
     let has_reportable = findings.iter().any(|f| f.severity != "auto");
-    let mut lines = vec![format!("CONTEXT_STALE:\n{}", json_pretty(&Value::Array(payload)))];
+    let mut lines = vec![format!("CONTEXT_STALE: {}", Value::Array(payload))];
     if has_reportable {
         // One fixed sentence, like UPDATE_AVAILABLE: a paraphrase drifts per
         // model, and a model that lists the findings tends to repair them as
@@ -159,4 +166,26 @@ pub fn build_staleness_directive(findings: &[Finding], command: &str) -> Option<
         "A finding that reports a deprecated field is binding: treat that field as absent for every decision in this session, whatever value it holds.".to_string(),
     ]);
     Some(lines.join(" "))
+}
+
+#[cfg(test)]
+mod directive_tests {
+    use crate::staleness::finding;
+
+    #[test]
+    fn only_findings_the_agent_acts_on_keep_their_summary_and_fix() {
+        // Catches: details the agent is told never to list, or a migration or deprecated field it must act on losing them.
+        let f = |id: &str, severity: &'static str| finding(id, "PRODUCT.md", Some("PRODUCT.md".into()), severity, format!("{id} summary"), format!("{id} fix"));
+        let text = super::build_staleness_directive(&[f("product-schema-legacy", "route"), f("design-sidecar-stale", "mention"),
+            f("config-migrate", "auto"), f("product-deprecated-register", "mention")], "impeccable").unwrap();
+        let json = text.strip_prefix("CONTEXT_STALE: ").unwrap().split("] ").next().unwrap().to_string() + "]";
+        let findings: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(findings[0], serde_json::json!({"id": "product-schema-legacy", "path": "PRODUCT.md"}));
+        assert_eq!(findings[1], serde_json::json!({"id": "design-sidecar-stale", "path": "PRODUCT.md"}));
+        for (i, id) in [(2, "config-migrate"), (3, "product-deprecated-register")] {
+            assert_eq!(findings[i]["summary"], format!("{id} summary"));
+            assert_eq!(findings[i]["fix"], format!("{id} fix"));
+        }
+        assert!(text.contains("Run `impeccable doctor` to see them."));
+    }
 }

@@ -44,7 +44,7 @@ fn offer_io(tag: &str, offered: bool) -> (Io, PathBuf) {
     let env: std::collections::HashMap<String, String> = [("IMPECCABLE_HOME".to_string(), home.display().to_string())].into();
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     fs::create_dir_all(account.dir()).unwrap();
-    fs::write(account.dir().join("sign-in-offered"), format!("{} 9999999999\n", u8::from(offered))).unwrap();
+    fs::write(account.dir().join("sign-in-open"), format!("{} 9999999999\n", u8::from(offered))).unwrap();
     let (io, _captured) = Io::captured("", home.clone(), env);
     (io, home)
 }

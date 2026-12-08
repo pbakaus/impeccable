@@ -64,6 +64,8 @@ function cancelTabScans(tabId) {
 
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
+  // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
+  if (state?.quietBadge) return;
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
   const count = state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0;
@@ -197,11 +199,11 @@ function reportScanFailure(tabId, raw, scanId) {
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
-async function sendScanToTab(tabId) {
+async function sendScanToTab(tabId, { quiet = false } = {}) {
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
-  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null });
+  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null, quietBadge: quiet });
   updateBadge(tabId);
   chrome.runtime.sendMessage({ action: 'scan-started', tabId }).catch(() => {});
   await cancelTabScans(tabId);
@@ -241,9 +243,11 @@ async function sendScanToTab(tabId) {
 const fromExtensionPage = (sender) => sender?.id === chrome.runtime.id && !sender.tab && typeof sender.url === 'string'
   && [chrome.runtime.getURL('popup/'), chrome.runtime.getURL('walks/panel/')].some((page) => sender.url.startsWith(page));
 
-// The align instrument on one tab: inject and start the core as a scan does,
-// then the tab measures and answers the Measurement. Leaves the tab's scan alone.
-async function alignTab(tabId) {
+// An instrument (`align` or `optical`) on one tab: inject and start the core as a scan does, then the tab measures and
+// answers the Measurement. `selector`: inside a pick alone. Leaves the tab's scan alone.
+const INSTRUMENTS = ['align', 'optical'];
+async function measureTab(tabId, instrument = 'align', selector = '') {
+  if (!INSTRUMENTS.includes(instrument)) return { ok: false, why: 'instrument' };
   const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
   if (!ok) return { ok: false, why: `Couldn’t measure this page${error ? `: ${error}` : '.'}` };
   try {
@@ -252,7 +256,7 @@ async function alignTab(tabId) {
     return { ok: false, why: `Couldn’t start the rule core: ${err?.message || err}` };
   }
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { action: 'align' });
+    const r = await chrome.tabs.sendMessage(tabId, { action: 'measure', instrument, ...(selector ? { selector } : {}) });
     if (!r || r.error) return { ok: false, why: r?.error || 'The page did not answer.' };
     return { ok: true, measurement: r.measurement };
   } catch (err) {
@@ -291,7 +295,89 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: alignTab, view: viewTab };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+
+// The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
+// that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
+const DETECTOR_MS = 60_000;
+// `quiet`: the badge holds still until the scan ends, then shows the page's count once.
+function scanToEnd(tabId, { quiet = false } = {}) {
+  const run = sendScanToTab(tabId, { quiet });
+  const { scanId } = getState(tabId);
+  const settled = (answer) => {
+    const state = tabState.get(tabId);
+    if (quiet && state?.scanId === scanId) { state.quietBadge = false; updateBadge(tabId); }
+    return answer;
+  };
+  return run.then(() => new Promise((resolve) => {
+    const started = Date.now();
+    const look = () => {
+      const state = tabState.get(tabId);
+      if (state?.scanId !== scanId) resolve({ ok: false, why: 'replaced' });
+      else if (state.scanError) resolve({ ok: false, why: state.scanError });
+      else if (state.scanComplete) resolve({ ok: true, findings: state.findings });
+      else if (Date.now() - started > DETECTOR_MS) resolve({ ok: false, why: 'timeout' });
+      else setTimeout(look, 150);
+    };
+    look();
+  })).then(settled);
+}
+
+// Check (REN-3110): the detector, align and optical on one tab, as one list in page order (content/align-overlay.js puts
+// the rows in order, where their elements can be measured, and keeps them for the spotlight). `selector`: a pick alone
+// (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
+// `{ ok, rows: [{ n, kind, what, fix, where, detail, box }], checked, missed }`: `detail` says why in the finding's own
+// words; `box` is where it is in document coordinates (null when it has no place); `missed` names what couldn't run,
+// never hidden. A pick's check keeps the page quiet from the start (no outline flashes, the badge holds still), and a
+// pick no longer on the page answers `gone`.
+// A tab's newest check: a newer check, or a clear of its marks (leaving Check), makes an older one's answer stale, so it
+// never puts its rows on the page.
+const checkTurns = new Map();
+const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
+async function checkTab(tabId, { selector = '' } = {}) {
+  const turn = nextCheckTurn(tabId);
+  // One deadline for the whole check: a scan that ran past it leaves the core busy, and align and optical would wait
+  // behind it, so what is left of the deadline bounds them too.
+  const started = Date.now();
+  const bounded = (work) => {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, why: 'timeout' }), Math.max(0, started + DETECTOR_MS - Date.now())); });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  };
+  // A pick's check that ends without rows takes its quiet off the page again, unless a newer check owns the page.
+  const fail = async (answer) => {
+    if (selector && checkTurns.get(tabId) === turn) await inLane(tabId, () => chrome.tabs.sendMessage(tabId, { action: 'align-clear' }).catch(() => null));
+    return answer;
+  };
+  if (selector) {
+    await inLane(tabId, async () => {
+      if (checkTurns.get(tabId) !== turn) return null;
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+      return chrome.tabs.sendMessage(tabId, { action: 'check-quiet' });
+    });
+  }
+  const scan = await scanToEnd(tabId, { quiet: !!selector });
+  const align = await bounded(measureTab(tabId, 'align', selector));
+  const optical = await bounded(measureTab(tabId, 'optical', selector));
+  const ran = { design: scan.ok, alignment: align.ok, optical: optical.ok };
+  const checked = Object.keys(ran).filter((kind) => ran[kind]);
+  const missed = Object.keys(ran).filter((kind) => !ran[kind]);
+  if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
+  const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
+  const shown = await inLane(tabId, async () => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+    return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
+  });
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
+  if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
+  if (!Array.isArray(shown?.rows)) return fail({ ok: false, why: 'page', checked, missed });
+  // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
+  const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
+  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched });
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box }) => ({ n, kind, what, fix, where, detail, box: box ?? null })), ...vouched };
+}
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
 // One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
@@ -356,6 +442,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    if (msg.action === 'align-clear') nextCheckTurn(msg.tabId);
     alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
@@ -391,9 +478,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
   }
 
-  else if (msg.action === 'align') {
+  else if (msg.action === 'check') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else alignTab(msg.tabId).then(sendResponse);
+    else checkTab(msg.tabId).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+  }
+
+  else if (msg.action === 'align' || msg.action === 'optical') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
+    else measureTab(msg.tabId, msg.action).then(sendResponse);
   }
 
   else if (msg.action === 'scan' && tabId) {
@@ -465,6 +557,8 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   // Always clear: the content script is gone after reload, full stop. A stale
   // csInjected: true would make the next scan no-op against a tab with no listener.
   state.scanId = null;
+  // A pick's check the navigation cut short no longer holds the badge: it shows the new page as unscanned.
+  state.quietBadge = false;
   state.findings = [];
   state.url = '';
   state.scanComplete = false;

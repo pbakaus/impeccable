@@ -16,7 +16,7 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. If you start a dev server for a local site the person wants to iterate on, run impeccable designer, or better, have a dedicated sub-agent run it and take their design requests through Loop.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -41,6 +41,8 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Before Live's designer started itself (REN-2916).
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
     ("loop", "When you need a person's decision or input, use needs_you.post (Impeccable) instead of asking in chat or a built-in question tool. If needs_you says Loop isn't connected, ask normally."),
     ("taste", "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."),
@@ -538,7 +540,18 @@ mod tests {
         }
     }
 
+        // Catches (REN-2916): a block written before Loop's line named the designer stranded as an
+    // unknown line, or kept in its old wording after the next write.
     #[test]
+    fn loops_line_before_the_designer_sentence_is_still_loop_and_rewritten() {
+        let old = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+        let block = format!("{START}\n{old}\n{END}\n");
+        assert_eq!(switches(&block).unwrap(), vec!["loop"]);
+        let rewritten = with_switches(&block, &["loop"]).unwrap();
+        assert!(rewritten.contains(LOOP) && LOOP.contains("impeccable designer"), "{rewritten}");
+    }
+
+#[test]
     fn lines_follow_the_catalog_order_whatever_the_order_asked() {
         let t = with_switches("", &["loop", "taste"]).unwrap();
         assert_eq!(t, format!("{START}\n{TASTE}\n{LOOP}\n{END}\n"));
@@ -610,6 +623,28 @@ mod tests {
             assert_eq!(line.lines().count(), 1, "{id}");
             assert!(!line.contains("every message"), "{id}");
         }
+    }
+
+    #[test]
+    fn skill_choices_never_reach_a_rule_file() {
+        // Catches (REN-3182): `skiplayouts` / `skipdirections` from How we build written into
+        // AGENTS.md or CLAUDE.md. They are for `context` alone, never catalog switches.
+        let skips = ["skiplayouts", "skipdirections"];
+        for id in skips {
+            assert!(!CATALOG.iter().any(|(i, _, _)| *i == id), "{id}");
+        }
+        assert_eq!(with_switches("", &skips).unwrap(), "");
+        assert_eq!(with_switches("# Notes\n", &skips).unwrap(), "# Notes\n");
+        assert_eq!(with_switches("", &["skiplayouts", "a11y", "skipdirections"]).unwrap(), with_switches("", &["a11y"]).unwrap());
+        let dir = std::env::temp_dir().join(format!("agent-block-skips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        for id in skips {
+            assert!(set(&file, id, true).is_err(), "{id}");
+        }
+        assert!(!file.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

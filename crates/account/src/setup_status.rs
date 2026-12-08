@@ -10,19 +10,18 @@ use crate::{
 use impeccable_common::Io;
 use serde_json::Value;
 /// What signing in brings, under signed-out `status` while sign-in is offered.
-pub(crate) const SIGN_IN_BRINGS: &str = "With Impeccable Pro or Team, signing in saves your taste and critiques across projects and brings your agents' questions to Loop.";
 
 
 const PATH: &str = "/cli/v1/setup";
 /// The project this folder is, sent in a header so no log carries it.
 pub const PROJECT_HEADER: &str = "Impeccable-Project";
-/// Set when login's setup lines already named `impeccable loop connect`, so the
-/// CLI's own Loop sentence doesn't print the same command twice.
+/// Set when this process already told the person to run `impeccable loop connect` (the CLI's own Loop sentence
+/// after login), so login's closing setup lines don't name the same command again.
 static NAMED_LOOP_CONNECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the setup lines this process printed after login named `loop connect`.
-pub fn named_loop_connect() -> bool {
-    NAMED_LOOP_CONNECT.load(std::sync::atomic::Ordering::Relaxed)
+/// Record that the CLI just named `impeccable loop connect` itself.
+pub fn note_named_loop_connect() {
+    NAMED_LOOP_CONNECT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The read, for the folder at `cwd`. The project key goes along when the
@@ -124,13 +123,26 @@ fn project_line(v: &Value) -> Option<String> {
     })
 }
 
-/// After a successful sign-in: the setup lines, on stderr with the rest of
-/// login's words, so stdout keeps only what a script reads. Quiet when the
-/// read fails: the sign-in already worked.
-pub fn after_login(io: &mut Io, account: &Account) {
-    if let Some(v) = read_for(io, account) {
-        print(io, &v);
+/// `login`'s closing lines, after its follow-ups, for the account this environment names: on stderr with the
+/// rest of login's words, so stdout keeps only what a script reads, and quiet when the read fails. When login just gave
+/// an agent Impeccable's tools, the service can't see them until the agent's next start, so its "add the agent
+/// tools" step is left out rather than sending the person to do by hand what just happened.
+pub fn after_login_here(io: &mut Io, tools_added: bool) {
+    let Ok(account) = Account::from_env(&io.env) else { return };
+    if let Some(v) = read_for(io, &account) {
+        print(io, &closing(v, tools_added, NAMED_LOOP_CONNECT.load(std::sync::atomic::Ordering::Relaxed)));
     }
+}
+
+/// The setup answer as login closes on it: without the service's "add the agent tools" step once login added them.
+/// …and without a `loop connect` step the CLI's own Loop sentence just named (`named`).
+fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
+    let next = &v["next"];
+    let loop_connect = next["command"].as_str().is_some_and(|c| c.contains("loop connect"));
+    if (tools_added && next["place"] == "agent-tools") || (named && loop_connect) {
+        v["next"] = Value::Null;
+    }
+    v
 }
 
 /// The service's setup answer for this folder, when it gave one this client can draw.
@@ -143,9 +155,6 @@ pub fn read_for(io: &Io, account: &Account) -> Option<Value> {
 /// The answer's lines on stderr, as `login` ends.
 pub fn print(io: &mut Io, v: &Value) {
     let text = lines(v);
-    if text.lines().any(|l| l.starts_with("Next: ") && l.contains("impeccable loop connect")) {
-        NAMED_LOOP_CONNECT.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     if let Some(steps) = impeccable_common::steps::Steps::new(io) {
         // One step, its places as lines under it, and the next step's link on a line of its own.
         steps.done(io, "Your setup", &[]);
@@ -204,14 +213,8 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
             return 1;
         }
         Err(SessionError::NotSignedIn | SessionError::Expired) => {
-            io.err("Not signed in. Run npx impeccable login.\n");
-            // Not an error: most of Impeccable needs no account (REN-2886, impeccable-lead).
-            io.err("Detection and the skill work without an account.\n");
-            // Why sign in, once, only while sign-in is offered: the day's cached answer, never a wait on the network
-            // (missing or stale reads as closed and refreshes in the background, as context's boot does; REN-2886).
-            if crate::sign_in_offered_at_boot(io) {
-                io.err(&format!("{SIGN_IN_BRINGS}\n"));
-            }
+            // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
+            io.err("Not signed in. Detection and the skill work without an account.\n");
             // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
             return i32::from(json);
         }
@@ -241,6 +244,21 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
 
 #[cfg(test)]
 mod tests {
+    // Catches (Paul's walk, REN-3177): login closing on "Next: Add to Claude Code: claude mcp add …" right after it
+    // gave the agents Impeccable's tools itself, while any other next step stays.
+    #[test]
+    fn login_leaves_out_the_agent_tools_step_it_just_did() {
+        let with = |place: &str| json!({ "next": { "id": "x", "place": place, "label": "L", "url": null, "command": "c" } });
+        assert!(closing(with("agent-tools"), true, false)["next"].is_null());
+        assert_eq!(closing(with("agent-tools"), false, false)["next"]["place"], "agent-tools");
+        assert_eq!(closing(with("github"), true, false)["next"]["place"], "github");
+        // Greptile on #1944: the CLI's own "impeccable loop connect" sentence already printed, so the closing lines
+        // don't name it again; without that sentence they still do.
+        let repair = json!({ "next": { "id": "repair-agent", "place": "agent", "label": "Repair", "url": null, "command": "npx impeccable loop connect" } });
+        assert!(closing(repair.clone(), false, true)["next"].is_null());
+        assert_eq!(closing(repair, false, false)["next"]["id"], "repair-agent");
+    }
+
     use super::*;
     use serde_json::json;
 

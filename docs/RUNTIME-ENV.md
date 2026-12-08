@@ -74,6 +74,10 @@ default. A same-user process can read the file backend. The same directory
 keeps `plan`, the plan word the last entitlement read named and when it
 lapses, for `context`'s `PLAN:` line (`docs/CLI-CONTRACT.md`, **`context`
 names a paid plan**): a hint for skill text, with no token or account id in it.
+It also keeps `agent-lines-<repository key>.json`, the last How we build reply,
+from which the router names `context`'s `HOW_WE_BUILD:` lines through
+`IMPECCABLE_CONTEXT_HOW_WE_BUILD`, a variable only the router sets (it clears
+any value from outside first).
 
 Only the released binary uses the keychain. `release-engine.yml` builds it with
 `IMPECCABLE_RELEASE_BUILD=1`, which the account crate reads at compile time. Any

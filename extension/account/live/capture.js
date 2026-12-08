@@ -33,6 +33,7 @@
   };
 
   function matchedCss(el) {
+    const { rooted } = globalThis.ImpeccableLive.sanitize;
     const hits = (sel) => sel.split(',').some((one) => {
       const s = one.replace(DYNAMIC, '').trim();
       if (!s || /[>+~]$/.test(s)) return false;
@@ -46,7 +47,11 @@
           if (/(^|,)\s*(:root|html)\s*(,|$)/.test(rule.selectorText)) {
             for (const p of rule.style) if (p.startsWith('--')) vars.push(`${p}: ${rule.style.getPropertyValue(p).trim()};`);
           }
-          if (hits(rule.selectorText)) out.push(rule.cssText);
+          // Sent rooted at the version (sanitize.js `rooted`), as a version's own CSS is shown: an agent that echoes
+          // the element's rules keeps them.
+          // Only the selector changes: the block, nested rules included, is the page's as written (they nest under it).
+          const sels = hits(rule.selectorText) ? rooted(rule.selectorText) : '';
+          if (sels) out.push(`${sels} ${rule.cssText.slice(rule.cssText.indexOf('{', rule.selectorText.length))}`);
         } else if (rule.cssRules && (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule || (globalThis.CSSContainerRule && rule instanceof CSSContainerRule))) {
           const inner = walk(rule.cssRules);
           if (inner.length) out.push(`${rule.cssText.slice(0, rule.cssText.indexOf('{')).trim()} {\n  ${inner.join('\n  ')}\n}`);
@@ -60,7 +65,7 @@
       try { list = sheet.cssRules; } catch { continue; } // cross-origin sheet
       rules.push(...walk(list));
     }
-    const rootBlock = vars.length ? `:root { ${[...new Set(vars)].join(' ')} }\n` : '';
+    const rootBlock = vars.length ? `.v-root { ${[...new Set(vars)].join(' ')} }\n` : '';
     return (rootBlock + rules.join('\n')).slice(0, 40000);
   }
 

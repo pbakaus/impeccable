@@ -585,7 +585,7 @@ fn append_staleness_directive(parts: &mut Parts, ctx: &Ctx, options: &TargetOpti
     }
 }
 
-fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>, provider: &Provider) {
+fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, target_exists: Option<bool>) {
     let target_path = if has_target_option(options) { options.target_path.clone() } else { None };
     let mut m = Map::new();
     m.insert("targetPath".into(), opt_string(&target_path));
@@ -598,16 +598,10 @@ fn append_resolved_context(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions
     m.insert("designPath".into(), opt_string(&ctx.design_path));
     m.insert("surfaceBriefPath".into(), opt_string(&ctx.surface_brief_path));
     m.insert("surfaceBriefReason".into(), Value::String(ctx.surface_brief_reason.to_string()));
-    m.insert("surfaceBriefCandidates".into(), serde_json::to_value(&ctx.surface_brief_candidates).unwrap());
     m.insert("hasVisualImplementation".into(), Value::Bool(ctx.has_visual_implementation));
     m.insert("platform".into(), opt_string(&ctx.platform));
-    let full = format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m.clone())));
-    if ctx.surface_brief_candidates.is_empty() {
-        parts.push(full);
-        return;
-    }
-    m.insert("surfaceBriefCandidates".into(), Value::String(candidates_omitted(ctx, provider)));
-    parts.sized(full, format!("RESOLVED_CONTEXT:\n{}", json_pretty(&Value::Object(m))));
+    // One line: the candidates are listed once, under SURFACE_CONTEXT_AVAILABLE.
+    parts.push(format!("RESOLVED_CONTEXT: {}", Value::Object(m)));
 }
 
 fn candidates_omitted(ctx: &Ctx, provider: &Provider) -> String {
@@ -645,10 +639,46 @@ fn append_surface_brief_context(parts: &mut Parts, ctx: &Ctx, provider: &Provide
         "SURFACE_CONTEXT_AVAILABLE: Persisted surface briefs exist, but none was selected unambiguously for this invocation. Resolve the requested surface to its concrete primary or related source path, then run `{} read <path>` once before changing that surface.",
         provider.verb_cmd("surface-brief")
     );
-    parts.sized(
-        format!("{} Candidates:\n{}", head, json_pretty(&serde_json::to_value(&ctx.surface_brief_candidates).unwrap())),
-        format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider)),
-    );
+    let omitted = format!("{} Candidates: {}.", head, candidates_omitted(ctx, provider));
+    match candidate_list(&ctx.surface_brief_candidates) {
+        Some(list) => parts.sized(format!("{} Candidates:\n{}", head, list), omitted),
+        None => parts.push(omitted),
+    }
+}
+
+/// Surface briefs listed by name before the boot points at `surface-brief list` instead.
+const MAX_LISTED_BRIEFS: usize = 12;
+
+/// Only what `read <path>` takes: each brief's primary target, then its related ones. A brief
+/// with no target can't be read that way, so it is named as a file to read. None past
+/// MAX_LISTED_BRIEFS: a long list costs every call more than one `list` run costs the call
+/// that needs it.
+fn candidate_list(candidates: &[crate::context::BriefSummary]) -> Option<String> {
+    if candidates.len() > MAX_LISTED_BRIEFS { return None; }
+    Some(candidates.iter().map(|c| match (&c.primary_target, c.related_targets.as_slice()) {
+        (None, _) => format!("- {} (no target; read this file directly)", c.path),
+        (Some(primary), []) => format!("- {primary}"),
+        (Some(primary), related) => format!("- {primary} (also {})", related.join(", ")),
+    }).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod candidate_list_tests {
+    use crate::context::BriefSummary;
+
+    fn brief(primary: Option<&str>, related: &[&str]) -> BriefSummary {
+        BriefSummary { slug: None, path: ".impeccable/surfaces/x.md".into(), primary_target: primary.map(String::from),
+            related_targets: related.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn lists_read_targets_up_to_twelve_and_names_untargeted_briefs_as_files() {
+        // Catches: a brief file offered to `surface-brief read`, or every brief listed on every call.
+        let list = super::candidate_list(&[brief(Some("src/a.tsx"), &[]), brief(Some("route:/b"), &["src/b.tsx", "src/c.tsx"]), brief(None, &[])]);
+        assert_eq!(list.as_deref(), Some("- src/a.tsx\n- route:/b (also src/b.tsx, src/c.tsx)\n- .impeccable/surfaces/x.md (no target; read this file directly)"));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 12]).map(|l| l.lines().count()), Some(12));
+        assert_eq!(super::candidate_list(&vec![brief(Some("a"), &[]); 13]), None);
+    }
 }
 
 fn should_warn_missing_target(ctx: &Ctx, target_provided: bool, target_exists: Option<bool>) -> bool {
@@ -888,11 +918,12 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
 }
 
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider, telemetry_off: bool) -> Option<String> {
-    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) {
+pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<String> {
+    // A telemetry opt-out keeps the update check: opting out costs nothing.
+    if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) || crate::telemetry::offline(env) {
         return None;
     }
-    if update_check_disabled_by_config(cwd) || telemetry_off {
+    if update_check_disabled_by_config(cwd) {
         return None;
     }
     let local = read_local_skill_version(provider)?;
@@ -1047,7 +1078,7 @@ pub fn run_with_hook_repair(
     }
     // An opt-out where context runs, or in the workspace `--target` selects.
     let telemetry_off = crate::telemetry::telemetry_disabled(&env, &cwd) || resolved_target_path.as_deref().is_some_and(|t| crate::telemetry::telemetry_disabled(&env, t));
-    let update_directive = compute_update_directive(&cwd, &env, &provider, telemetry_off);
+    let update_directive = compute_update_directive(&cwd, &env, &provider);
     let telemetry_directive = crate::telemetry::notice_directive(&env, telemetry_off, &provider.verb_cmd("telemetry"));
     let cmd = &provider.command;
 
@@ -1082,7 +1113,7 @@ pub fn run_with_hook_repair(
         }
         append_seeded_world_directive(&mut parts, &ctx);
         append_surface_brief_context(&mut parts, &ctx, &provider);
-        append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+        append_resolved_context(&mut parts, &ctx, &options, target_exists);
         append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
         append_image_gen_directive(&mut parts, &env, &provider);
         append_build_path_directive(&mut parts, &ctx, &cwd);
@@ -1111,7 +1142,7 @@ pub fn run_with_hook_repair(
     }
     append_seeded_world_directive(&mut parts, &ctx);
     append_surface_brief_context(&mut parts, &ctx, &provider);
-    append_resolved_context(&mut parts, &ctx, &options, target_exists, &provider);
+    append_resolved_context(&mut parts, &ctx, &options, target_exists);
     append_detector_fallback(&mut parts, &ctx, &cwd, &env, &provider);
     append_image_gen_directive(&mut parts, &env, &provider);
     append_build_path_directive(&mut parts, &ctx, &cwd);
@@ -1165,7 +1196,7 @@ fn append_design(parts: &mut Parts, ctx: &Ctx, provider: &Provider, target: Opti
     }
     // The workspace `context` was given goes with it, or the lookup would read another DESIGN.md.
     let workspace = target.map(|t| format!(" --target {}", shell_arg(t))).unwrap_or_default();
-    let lookup = format!("Lookup: `{}{workspace} <term>` prints one token, component or section, with its file.", provider.verb_cmd("design-lookup"));
+    let lookup = format!("Lookup: run `{}{workspace} <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls.", provider.verb_cmd("design-lookup"));
     // Already its map (`design-compact`): the body as written, within the map's own cap; mapping it again would lose
     // its rules and the pointer to the original.
     if let Some(at) = design.find(design_map::MAP_MARKER) {
@@ -1248,17 +1279,50 @@ fn append_product(parts: &mut Parts, ctx: &Ctx) {
 /// Pro or Team and sign-in is offered. Context loads no account state itself.
 pub const PLAN_ENV: &str = "IMPECCABLE_CONTEXT_PLAN";
 
-/// What the account adds, after directives and before documents: the plan, then taste.
+/// Set by the CLI router alone, from the cached How we build reply: the comma-joined ids of the
+/// choices that change how the skill works (`skiplayouts`, `skipdirections`) and are on for this
+/// repository. Context reads no account state for it itself.
+pub const HOW_WE_BUILD_ENV: &str = "IMPECCABLE_CONTEXT_HOW_WE_BUILD";
+
+/// Each How we build choice context names, and its fixed token. Ids outside this list print nothing.
+const HOW_WE_BUILD_TOKENS: [(&str, &str); 2] =
+    [("skiplayouts", "HOW_WE_BUILD: skip-layouts"), ("skipdirections", "HOW_WE_BUILD: skip-directions")];
+
+/// The token printed when the person's Taste has settled (a distilled principle is served).
+pub const TASTE_SETTLED: &str = "TASTE_SETTLED";
+
+/// What the account adds, after directives and before documents: the plan, How we build
+/// choices, then taste. Every line is fixed text, keyed on by skill text; the default prints none.
 fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
     // A hint for skill text only: nothing paid unlocks from it, and the service decides
     // every Pro call. No price, no upsell, and no line at all on Free.
     if let Some(plan) = env.get(PLAN_ENV).filter(|p| matches!(p.as_str(), "pro" | "team")) {
         insert_before_documents(parts, format!("PLAN: {plan}"));
     }
-    if let Some(block) = crate::taste::block_for(env, focus) {
+    let on: Vec<&str> = env.get(HOW_WE_BUILD_ENV).map(|v| v.split(',').collect()).unwrap_or_default();
+    for (id, token) in HOW_WE_BUILD_TOKENS {
+        if on.contains(&id) {
+            insert_before_documents(parts, token.to_string());
+        }
+    }
+    if let Some((block, settled)) = crate::taste::block_and_settled(env, focus) {
+        if settled {
+            insert_before_documents(parts, TASTE_SETTLED.to_string());
+            // Directions are skipped only when the person asked for it and their Taste has settled
+            // (Paul, REN-3182); otherwise nothing more, and the skill goes wide as it always has.
+            if on.contains(&"skipdirections") {
+                if let Some(apply) = crate::taste::apply_for(env, focus) {
+                    insert_before_documents(parts, format!("{TASTE_APPLY}: {apply}"));
+                }
+            }
+        }
         insert_before_documents(parts, block);
     }
 }
+
+/// The account's line on applying a settled Taste, printed only with `HOW_WE_BUILD: skip-directions`
+/// and `TASTE_SETTLED` both present.
+pub const TASTE_APPLY: &str = "TASTE_APPLY";
 
 fn insert_before_documents(parts: &mut Parts, block: String) {
     let index = parts.0.iter().position(|p| {
@@ -1334,6 +1398,33 @@ mod skill_version_tests {
     use super::{insert_before_documents, Part, Parts};
 
     #[test]
+    fn a_mapped_design_md_ends_with_the_lookup_line_and_names_its_components() {
+        // Catches (REN-3109): the Lookup line losing its "when to run it" wording, which the design-system study
+        // measured, or the map dropping the Components line; no golden pins either.
+        let home = std::env::temp_dir().join(format!("context-lookup-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.join(".impeccable").to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let colors: String = (0..60).map(|i| format!("  tone-{i}: \"oklch({i}% 0.01 95)\"\n")).collect();
+        std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap();
+        std::fs::write(home.join("DESIGN.md"), format!("---\nname: Demo\ncolors:\n{colors}---\n\n# Demo\n\n## Components\n\n- **AlertDialog**: destructive confirm\n- **EmptyState**: zero-state panel\n\n### Buttons\n\n- **Shape:** 8px radius\n- **Primary:** brand fill\n")).unwrap();
+        let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env);
+        assert_eq!(super::run(&[], &mut io), 0);
+        let out = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        // `document`'s layout: a component's subheading counts, its property bullets don't (Greptile on #1933).
+        assert!(out.contains("Components (3): AlertDialog, EmptyState, Buttons"), "{out}");
+        let lookup = out.lines().find(|l| l.starts_with("Lookup: run `")).unwrap_or_else(|| panic!("{out}"));
+        assert!(lookup.ends_with(" <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls."), "{lookup}");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn the_plan_line_is_its_own_part_before_taste_and_documents_and_only_for_pro_or_team() {
         // Catches: a plan line glued to a document, after it, or printed for a word the router never sends.
         let home = std::env::temp_dir().join(format!("context-plan-{}-{}", std::process::id(),
@@ -1371,6 +1462,95 @@ mod skill_version_tests {
                 assert_eq!(text.matches("PLAN:").count(), 1, "{text}");
                 assert!(text.starts_with(&part) || text.contains(&format!("\n\n---\n\n{part}")), "{text}");
                 if product { assert!(text.find("PLAN:").unwrap() < text.find("# PRODUCT.md").unwrap()); }
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn taste_apply_prints_only_with_skip_directions_and_a_settled_taste() {
+        // Catches (REN-3182, Paul: directions are skipped only when both hold; by default he goes wide):
+        // TASTE_APPLY with only one of skip-directions and a settled Taste, or the apply line left in the
+        // Taste block where the chooser would read it as settled.
+        let home = std::env::temp_dir().join(format!("context-taste-apply-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_ACCOUNT_URL".to_string(), "https://api.impeccable.style".to_string()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for skip in [false, true] {
+            for settled in [false, true] {
+                std::fs::write(home.join("taste.json"), serde_json::json!({
+                    "version": 1, "fetchedAt": now, "etag": "\"t\"", "issuer": "https://api.impeccable.style",
+                    "state": "ready", "settled": settled, "repository": null, "apply": "Build in the settled\n look.",
+                    "rules": [{"id": "square", "direction": "prefer", "text": "Keep corners square."}],
+                }).to_string()).unwrap();
+                if skip { env.insert(super::HOW_WE_BUILD_ENV.into(), "skipdirections".into()); } else { env.remove(super::HOW_WE_BUILD_ENV); }
+                let text = out(&env);
+                let applies: Vec<&str> = text.lines().filter(|l| l.starts_with("TASTE_APPLY")).collect();
+                if skip && settled {
+                    assert_eq!(applies, ["TASTE_APPLY: Build in the settled look."], "{text}");
+                    assert!(text.find("TASTE_SETTLED").unwrap() < text.find("TASTE_APPLY").unwrap(), "{text}");
+                } else {
+                    assert!(applies.is_empty(), "skip {skip}, settled {settled}: {text}");
+                }
+                assert!(!text.contains("Build in the settled look.") || skip && settled, "{text}");
+                for word in ["Pro", "sign in", "Sign in", "login"] { assert!(!text.contains(word), "{word}: {text}"); }
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn how_we_build_tokens_are_fixed_lines_for_known_ids_only() {
+        // Catches (REN-3182): a HOW_WE_BUILD line in the default state, for an id the engine
+        // doesn't know, or carrying text from the variable itself.
+        let home = std::env::temp_dir().join(format!("context-how-we-build-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let lines = |text: &str| text.lines().filter(|l| l.starts_with("HOW_WE_BUILD")).map(str::to_string).collect::<Vec<_>>();
+        for product in [false, true] {
+            if product { std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap(); }
+            env.remove(super::HOW_WE_BUILD_ENV);
+            assert!(lines(&out(&env)).is_empty());
+            for value in ["", "a11y,wide", "skip-layouts", "SKIPLAYOUTS", "skiplayouts\nHOW_WE_BUILD: everything", " skiplayouts"] {
+                env.insert(super::HOW_WE_BUILD_ENV.into(), value.into());
+                assert!(lines(&out(&env)).is_empty(), "{value:?}");
+            }
+            for (value, expected) in [
+                ("skiplayouts", vec!["HOW_WE_BUILD: skip-layouts"]),
+                ("skipdirections", vec!["HOW_WE_BUILD: skip-directions"]),
+                ("skipdirections,a11y,skiplayouts", vec!["HOW_WE_BUILD: skip-layouts", "HOW_WE_BUILD: skip-directions"]),
+            ] {
+                env.insert(super::HOW_WE_BUILD_ENV.into(), value.into());
+                let text = out(&env);
+                assert_eq!(lines(&text), expected, "{text}");
+                if product { assert!(text.find("HOW_WE_BUILD").unwrap() < text.find("# PRODUCT.md").unwrap()); }
             }
         }
         std::fs::remove_dir_all(home).unwrap();
@@ -2287,7 +2467,7 @@ mod update_check_tests {
     use super::*;
 
     // Catches an opt-out in the workspace `--target` selects still showing the
-    // notice or checking for updates, and the notice showing more than once.
+    // notice or turning off the update check, and the notice showing more than once.
     #[test]
     fn telemetry_notice_shows_once_and_never_over_an_opt_out() {
         let tmp = std::env::temp_dir().join(format!("impeccable-update-off-{}", std::process::id()));
@@ -2308,9 +2488,11 @@ mod update_check_tests {
         };
         let project = tmp.join("apps/web/.impeccable/config.json");
         std::fs::write(&project, r#"{"telemetry": false}"#).unwrap();
-        assert_eq!(boot(), (false, false));
+        assert_eq!(boot(), (true, false), "opting out keeps the update check");
         assert!(!tmp.join(".impeccable/config.json").exists(), "an opted-out user is not marked as told");
         std::fs::remove_file(&project).unwrap();
+        // The first boot marked the update notified; a fresh cache announces it again.
+        std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
         assert_eq!(boot(), (true, true));
         assert_eq!(std::fs::read_to_string(tmp.join(".impeccable/config.json")).unwrap(), "{\n  \"telemetry\": true\n}\n");
         assert!(!boot().1, "told once, never again");

@@ -14,7 +14,7 @@ const META = {
   token_endpoint: `${ISSUER}/oauth/token`,
   revocation_endpoint: `${ISSUER}/oauth/revoke`,
   // A server that offers sign-in, as staging does; the off and missing cases are tested on their own.
-  impeccable_sign_in_offered: true,
+  impeccable_sign_in_open: true,
 };
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
 
@@ -87,7 +87,8 @@ describe('account sign-in flow', () => {
 // `use` is the one in use, which a test may change mid-way.
 const LOCAL = 'http://api.localhost:8787';
 const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.replace('api.', 'app.')}/app/oauth/authorize`, token_endpoint: `${at}/oauth/token`, revocation_endpoint: `${at}/oauth/revoke` });
-// `offered`: the server's `impeccable_sign_in_offered`, or 'missing' to leave the field out; `stalls`: its metadata
+// `offered`: the server's `impeccable_sign_in_open`, 'missing' to leave the field out, or 'retired' for only the CLIs'
+// install pitch (`impeccable_sign_in_offered: true`, REN-3177); `stalls`: its metadata
 // never answers.
 function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false, scopes } = {}) {
   const sent = [];
@@ -104,8 +105,8 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   let liveAsked = 0;
   const server = {};
   for (const at of issuers) {
-    const { impeccable_sign_in_offered: _, ...rest } = metaOf(at);
-    const meta = { ...(offered === 'missing' ? rest : { ...rest, impeccable_sign_in_offered: offered }), ...(scopes ? { scopes_supported: scopes } : {}) };
+    const { impeccable_sign_in_open: _, ...rest } = metaOf(at);
+    const meta = { ...(offered === 'retired' ? { ...rest, impeccable_sign_in_offered: true } : offered === 'missing' ? rest : { ...rest, impeccable_sign_in_open: offered }), ...(scopes ? { scopes_supported: scopes } : {}) };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
       [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
@@ -170,6 +171,7 @@ describe('account session', () => {
     ['a 401 and the offer on', 401, true, true],
     ['a 401 with the offer off', 401, false, false],
     ['a 401 and no word on the offer', 401, 'missing', false],
+    ['a 401 and only the CLIs\' install pitch on', 401, 'retired', false],
     ['a 404 with the offer on', 404, true, false],
     ['no answer', null, true, false],
   ]) {
