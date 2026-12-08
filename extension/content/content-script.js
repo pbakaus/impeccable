@@ -455,14 +455,31 @@
     try { ui.highlightSelector(selector); } finally { delete el.scrollIntoView; }
   }
 
-  // The scan's outlines shown or put away, whatever they were (overlay.js only switches them).
+  // The scan's outlines shown or put away, whatever they were (overlay.js only switches them). `shown` is this script's own
+  // word for it: the class on the page's body can be one that another copy of the extension left there, or gone with the body.
+  let shown = true;
   function setOutlines(visible) {
     if (!visible) setCards(null);
     if (!ui && !scanId) return;
+    shown = visible;
     if (!visible) unlight();
     document.body?.classList.toggle('impeccable-hidden', !visible);
     chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
   }
+
+  // An update or a reload of the extension leaves the copy before it in the page, cut off from its worker, with its outlines
+  // there for good: it takes them along as the next one comes. A copy of another installed Impeccable still has its worker.
+  const NEXT = 'impeccable-next-copy';
+  document.dispatchEvent(new Event(NEXT));
+  document.addEventListener(NEXT, function leave() {
+    if (chrome.runtime?.id) return;
+    document.removeEventListener(NEXT, leave);
+    scanGeneration += 1;
+    disconnectLazy();
+    without = null;
+    ui?.remove();
+    document.body?.classList.remove(...LIGHTS);
+  });
 
   // Listen for commands from the service worker
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -476,7 +493,8 @@
         if (generation !== scanGeneration || (err && err.message === 'superseded')) return;
         reportError(err);
       });
-      if (typeof msg.outlines === 'boolean') setOutlines(msg.outlines);
+      // Said again with each scan: the page may have lost it, and a worker that slept has.
+      setOutlines(typeof msg.outlines === 'boolean' ? msg.outlines : shown);
       sendResponse({ ok: true });
     } else if (msg.action === 'set-overlays') {
       setOutlines(msg.visible === true);
@@ -488,8 +506,8 @@
       sendResponse({ scanId });
     } else if (msg.action === 'toggle-overlays') {
       if (ui) {
-        const visible = ui.toggleOverlays();
-        chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
+        shown = ui.toggleOverlays();
+        chrome.runtime.sendMessage({ action: 'overlays-toggled', visible: shown }).catch(() => {});
       }
       sendResponse({ ok: true });
     } else if (msg.action === 'highlight') {

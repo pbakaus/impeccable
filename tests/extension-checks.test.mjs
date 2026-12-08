@@ -344,6 +344,37 @@ async function outlined(found) {
 }
 const nested = (page) => { const card = page.add('div', { id: 'card' }); return [[card, ['nested-cards', 'a']], [page.add('p', { id: 'note', in: card }), ['low-contrast', '2:1'], ['tiny-text', '9px']]]; };
 
+test('a scan’s outlines show on a page where another copy of the extension had put its own away, and a copy cut off by an update takes its own along', async () => {
+  const page = smallPage();
+  const told = [];
+  /** A copy of the extension in the page: its own globals, its own worker, the same document. */
+  const copy = (id) => {
+    const one = { outlines: 0, chrome: { runtime: { id, onMessage: { addListener(callback) { one.hear = callback; } }, async sendMessage(message) { if (message.action === 'overlays-toggled') told.push([id, message.visible]); return message.action === 'antipatterns' ? { antipatterns: [] } : { done: true }; } } } };
+    one.window = { addEventListener() {}, __impeccableSnapshot: { capture: () => ({ json: '{}', elements: [null], stats: {} }), visualIO: () => ({}) },
+      __impeccableCreateOverlay: () => { one.outlines = 1; return { overlays: [], clearOverlays() {}, unspotlight() {}, remove() { one.outlines = 0; page.body.classList.remove('impeccable-hidden'); } }; } };
+    page.context.one = one;
+    page.run(`(({ chrome, window }) => {${read('content/content-script.js')}\n})(one)`);
+    one.say = async (message) => { one.hear(message, {}, () => {}); await page.wait(50); };
+    return one;
+  };
+  const hidden = () => page.body.classList.contains('impeccable-hidden');
+  const before = copy('ours');
+  await before.say({ action: 'scan', scanId: 'one' });
+  await before.say({ action: 'set-overlays', visible: false });
+  assert.deepEqual([hidden(), before.outlines], [true, 1]);
+  const other = copy('another');
+  await other.say({ action: 'scan', scanId: 'two' });
+  assert.deepEqual([hidden(), before.outlines], [false, 1], 'a copy that still has its worker keeps its outlines');
+  await before.say({ action: 'scan', scanId: 'three' });
+  assert.deepEqual([hidden(), told.at(-1)], [true, ['ours', false]], 'put away by the person, they stay so, and the panel is told');
+  delete before.chrome.runtime.id; // the extension was updated
+  const after = copy('ours');
+  assert.deepEqual([hidden(), before.outlines, other.outlines], [false, 0, 1]);
+  page.body.classList.add('impeccable-hidden'); // left by a version that didn't
+  await after.say({ action: 'scan', scanId: 'four' });
+  assert.deepEqual([hidden(), told.at(-1)], [false, ['ours', true]]);
+});
+
 test('with Slop check’s cards open, the innermost finding pointed at on the page is told once, by the name its label shows', async () => {
   const h = await outlined(nested);
   assert.deepEqual([h.point(h.el(1)), h.shown().map(([, , hovers]) => hovers)], [[], [true, true]], 'nothing changes without the cards');

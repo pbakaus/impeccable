@@ -129,7 +129,7 @@ export function smallPage({ width = 1000, height = 800, globals = {} } = {}) {
   const html = new Element('html');
   const body = new Element('body');
   document = { documentElement: html, body, activeElement: body, createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag),
-    addEventListener: (type, callback) => html.addEventListener(type, callback), querySelectorAll: (selector) => html.querySelectorAll(selector), querySelector: (selector) => html.querySelector(selector), elementFromPoint: () => null };
+    addEventListener: (type, callback) => html.addEventListener(type, callback), removeEventListener: (type, callback) => html.removeEventListener(type, callback), dispatchEvent: ({ type }) => fire(html, type), querySelectorAll: (selector) => html.querySelectorAll(selector), querySelector: (selector) => html.querySelector(selector), elementFromPoint: () => null };
   html.append(body);
   Object.assign(html, { box: [width, height] });
   Object.assign(body, { box: [width, height] });
@@ -139,7 +139,7 @@ export function smallPage({ width = 1000, height = 800, globals = {} } = {}) {
   const stop = (job) => { clock.jobs = clock.jobs.filter((each) => each !== job); };
   const window = { addEventListener: (type, callback) => add(heard, type, callback), removeEventListener: (type, callback) => drop(heard, type, callback) };
   const context = vm.createContext({
-    document, window, ...window, Element, SVGElement: class {}, CSS: { escape: (text) => text }, location: new URL('https://tidy.example/prices'), innerWidth: width, innerHeight: height, scrollX: 0, scrollY: 0,
+    document, window, ...window, Event, Element, SVGElement: class {}, CSS: { escape: (text) => text }, location: new URL('https://tidy.example/prices'), innerWidth: width, innerHeight: height, scrollX: 0, scrollY: 0,
     getComputedStyle: (node) => ({ ...DEFAULT, ...node.css, ...(node.style.color ? { color: node.style.color } : {}) }),
     performance: { now: () => clock.now }, setTimeout: (callback, ms) => later(callback, ms), clearTimeout: stop, setInterval: (callback, ms) => later(callback, ms, true), clearInterval: stop,
     requestAnimationFrame: (callback) => later(callback, 16), cancelAnimationFrame: stop, atob, focus() {}, scrollBy() {}, ...globals,
