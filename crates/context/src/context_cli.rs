@@ -1413,11 +1413,12 @@ mod skill_version_tests {
         ]);
         let colors: String = (0..60).map(|i| format!("  tone-{i}: \"oklch({i}% 0.01 95)\"\n")).collect();
         std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap();
-        std::fs::write(home.join("DESIGN.md"), format!("---\nname: Demo\ncolors:\n{colors}---\n\n# Demo\n\n## Components\n\n- **AlertDialog**: destructive confirm\n- **EmptyState**: zero-state panel\n")).unwrap();
+        std::fs::write(home.join("DESIGN.md"), format!("---\nname: Demo\ncolors:\n{colors}---\n\n# Demo\n\n## Components\n\n- **AlertDialog**: destructive confirm\n- **EmptyState**: zero-state panel\n\n### Buttons\n\n- **Shape:** 8px radius\n- **Primary:** brand fill\n")).unwrap();
         let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env);
         assert_eq!(super::run(&[], &mut io), 0);
         let out = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
-        assert!(out.contains("Components (2): AlertDialog, EmptyState"), "{out}");
+        // `document`'s layout: a component's subheading counts, its property bullets don't (Greptile on #1933).
+        assert!(out.contains("Components (3): AlertDialog, EmptyState, Buttons"), "{out}");
         let lookup = out.lines().find(|l| l.starts_with("Lookup: run `")).unwrap_or_else(|| panic!("{out}"));
         assert!(lookup.ends_with(" <term>` (component name or token group) for exact import paths, props, and token values before authoring new UI controls."), "{lookup}");
         std::fs::remove_dir_all(home).unwrap();

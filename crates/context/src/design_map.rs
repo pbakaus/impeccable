@@ -94,6 +94,8 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
     // The heading level of the shadow, elevation or depth section the line is in, if any.
     let mut depth_level: Option<usize> = None;
     let mut comp_level: Option<usize> = None;
+    // Under a component's own subheading (`### Buttons`), bullets are its properties (`- **Shape:**`), not components.
+    let mut in_component = false;
     for line in &body {
         let t = line.trim();
         if t.starts_with('#') {
@@ -108,12 +110,17 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
             }
             if section == Section::Components {
                 comp_level = Some(comp_level.map_or(level, |l| l.min(level)));
+                in_component = false;
             } else if let Some(cl) = comp_level {
                 if level <= cl {
                     comp_level = None;
-                } else if let Some(name) = component_heading_name(heading) {
-                    if !components.contains(&name) {
-                        components.push(name);
+                    in_component = false;
+                } else {
+                    in_component = true;
+                    if let Some(name) = component_heading_name(heading) {
+                        if !components.contains(&name) {
+                            components.push(name);
+                        }
                     }
                 }
             }
@@ -125,7 +132,7 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
         } else if let Some(rule) = named_rule(t) {
             rules.push(rule);
         } else if comp_level.is_some() && !t.starts_with('#') {
-            if let Some(name) = component_item_name(t) {
+            if let Some(name) = component_item_name(t).filter(|_| !in_component) {
                 if !components.contains(&name) {
                     components.push(name);
                 }
@@ -259,7 +266,7 @@ pub(crate) fn component_item_name(line: &str) -> Option<String> {
     None
 }
 
-fn component_heading_name(heading: &str) -> Option<String> {
+pub(crate) fn component_heading_name(heading: &str) -> Option<String> {
     let lower = heading.to_lowercase();
     if ["overview", "usage", "guidelines", "notes", "rules", "states"].iter().any(|w| lower == *w) {
         return None;

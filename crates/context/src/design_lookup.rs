@@ -6,7 +6,7 @@
 //! prints only what matches, each with where it lives.
 
 use crate::design_compact::ARCHIVE;
-use crate::design_map::{component_item_name, is_relative_path, path_mentions, MAP_MARKER};
+use crate::design_map::{component_heading_name, component_item_name, is_relative_path, path_mentions, MAP_MARKER};
 use crate::design_parser::parse_design_md;
 use crate::jsp;
 use crate::util::safe_read;
@@ -241,8 +241,11 @@ fn norm_key(s: &str) -> String {
 /// Component bullets and table rows under `## Components` / `## Primitives` in DESIGN.md.
 fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
     let mut comp_level: Option<usize> = None;
+    // Under a component's own subheading (`### Buttons`), bullets are its properties, not components.
+    let mut in_component = false;
     let mut fence = false;
-    for (idx, line) in doc.lines().enumerate() {
+    let lines: Vec<&str> = doc.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
         let t = line.trim();
         if t.starts_with("```") {
             fence = !fence;
@@ -257,12 +260,25 @@ fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
             let base = heading.split('(').next().unwrap_or(&heading).trim();
             if base.contains("component") || base.contains("primitive") {
                 comp_level = Some(comp_level.map_or(level, |l| l.min(level)));
+                in_component = false;
             } else if comp_level.is_some_and(|l| level <= l) {
                 comp_level = None;
+                in_component = false;
+            } else if comp_level.is_some() {
+                // A component named by its subheading: the map lists it, so lookup must find it by name too.
+                in_component = true;
+                if let Some(name) = component_heading_name(t[level..].trim()) {
+                    let detail = lines[idx + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).filter(|l| !l.starts_with('#'));
+                    out.push(Entry {
+                        name: format!("{name} (component)"),
+                        text: detail.unwrap_or(&name).to_string(),
+                        at: format!("{rel}:{}", idx + 1),
+                    });
+                }
             }
             continue;
         }
-        if comp_level.is_some() {
+        if comp_level.is_some() && !in_component {
             if let Some(name) = component_item_name(t) {
                 let detail = t
                     .trim_start_matches(['-', '*', '|'])
@@ -540,5 +556,17 @@ mod tests {
         assert!(out.contains("AlertDialog (component): `src/ui/alert-dialog.tsx:10` | Destructive confirm modal (DESIGN.md:9)"), "{out}");
         let out2 = lookup(design, "DESIGN.md", &dir, &["emptystate".into()]);
         assert!(out2.contains("EmptyState (component): `src/ui/empty-state.tsx:4` | Zero-state panel (DESIGN.md:10)"), "{out2}");
+    }
+
+    // Catches (Greptile on #1933): a component named only by its subheading missing from lookup's
+    // punctuation-blind match, and its property bullets (`document`'s `- **Shape:**`) indexed as components.
+    #[test]
+    fn finds_components_named_by_subheading_and_leaves_their_properties_out() {
+        let design = "---\nname: Demo\n---\n\n# Demo\n\n## Components\n\n### AlertDialog\n\nDestructive confirm modal.\n\n- **Shape:** 8px radius\n- **Primary:** brand fill\n";
+        let dir = dir_with("comp-headings", &[]);
+        let out = lookup(design, "DESIGN.md", &dir, &["alert-dialog".into()]);
+        assert!(out.contains("AlertDialog (component): Destructive confirm modal. (DESIGN.md:9)"), "{out}");
+        let out = lookup(design, "DESIGN.md", &dir, &["shape".into()]);
+        assert!(!out.contains("Shape (component)"), "{out}");
     }
 }
