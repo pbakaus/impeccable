@@ -348,6 +348,8 @@ async function frameAttached({ sessionId, targetInfo, waitingForDebugger }) {
     // As on the walked page: what a service worker would answer for the frame passes its hold instead.
     await to('Network.setBypassServiceWorker', { bypass: true });
     await to('Target.setAutoAttach', FRAME_TARGETS);
+    // Its host is held before it runs (one already running, from now): what its workers start too (cross-model read).
+    await frameLoads(tab, targetInfo.url);
     if (walk !== tab) return;
     if (waitingForDebugger !== false) await to('Runtime.runIfWaitingForDebugger');
   } catch {
@@ -383,7 +385,7 @@ function frameEvent(sessionId, method, params) {
       const holds = holding(tab, Date.now());
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
-      void ready.then(() => held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent));
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
       break;
     }
     case 'Page.frameNavigated': {
@@ -1257,7 +1259,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   // A frame's own target: answered as a frame's (`frameEvent`).
   if (source.sessionId) { frameEvent(source.sessionId, method, params); return; }
   if (method === 'Target.attachedToTarget') { void frameAttached(params); return; }
-  if (method === 'Target.detachedFromTarget') { walk.frames?.delete(params.sessionId); return; }
+  // A frame's target gone (it moved to another process, or away): forgotten whole, so a frame now elsewhere is never
+  // judged by where its old target was (cross-model read).
+  if (method === 'Target.detachedFromTarget') { walk.frames?.delete(params.sessionId); walk.frameTargets?.delete(params.sessionId); return; }
   // Paused, the network is not heard: it stays on only so the service-worker bypass holds (`watchNetwork`).
   if (hush && method.startsWith('Network.')) return;
   // The tab as it was when the event came: one that shows the tab off its site ends the walk mid-way through.
@@ -1415,6 +1419,9 @@ async function lost(tab) {
   tab.lost = true;
   tab.lookout = null;
   tab.reader = null;
+  // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
+  tab.frames?.clear();
+  tab.frameTargets?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
   for (const script of tab.newDocument ?? []) script.identifier = null;
   tab.unsealed = new Set();

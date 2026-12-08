@@ -749,6 +749,9 @@ describe('walk worker', () => {
       await settle5();
       assert.deepEqual(onSession.filter(([sid]) => sid === 'f1').map(([, m]) => m), ['Fetch.enable', 'Page.enable', 'Network.enable', 'Network.setBypassServiceWorker', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
       assert.ok(onSession.some(([sid, m]) => sid === 'f1a' && m === 'Fetch.enable'), 'a frame inside it, handed over early, guarded too');
+      // Its host held before it ran: what its workers start is held too (cross-model read).
+      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('ads.example')), 'the frame’s host held');
       // Anything but a frame is left alone.
       fire('Target.attachedToTarget', { sessionId: 'w1', targetInfo: { type: 'worker' }, waitingForDebugger: true });
       await settle5();
@@ -3025,6 +3028,25 @@ describe('walk worker', () => {
       await ops.close();
     }
   });
+  // A Chrome that won't hand frames over walks nothing (cross-model read): frames in a process of their own would be unguarded.
+  it('opens no walk when Chrome won’t hand frames over', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const kept = answers['Target.setAutoAttach'];
+    const reopen = async () => {
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+      return ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true }).then(() => 'opened', (err) => err.name);
+    };
+    try {
+      answers['Target.setAutoAttach'] = () => { throw new Error('{"message":"Not allowed"}'); };
+      assert.notEqual(await reopen(), 'opened');
+    } finally {
+      if (kept) answers['Target.setAutoAttach'] = kept; else delete answers['Target.setAutoAttach'];
+      await reopen();
+    }
+  });
+
   // Last, as it ends the walk: a frame already running when Chrome hands it over, which the guard can't be put on, ends
   // the walk rather than let it drive beside an unguarded frame (cross-model floor read on #1950).
   it('ends the walk when a frame already running can’t be guarded', async () => {

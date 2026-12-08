@@ -340,9 +340,9 @@ export async function arm(send) {
   await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
   await send('Page.setInterceptFileChooserDialog', { enabled: true });
   // A frame Chrome runs in a process of its own comes to the walk as a target of its own, waiting before it runs, so
-  // the guard is on it first (driver.js `frameAttached`, REN-3192). A Chrome that won't hands none over: those frames
-  // stay as the threat note says, their writes outside the walk's sites blocked by net-hold.js.
-  await send('Target.setAutoAttach', FRAME_TARGETS).catch(() => undefined);
+  // the guard is on it first (driver.js `frameAttached`, REN-3192). A Chrome that won't hand them over walks nothing:
+  // the walk doesn't start, as for any part of the guard it can't put on (cross-model read).
+  await send('Target.setAutoAttach', FRAME_TARGETS);
 }
 
 /** Frames in a process of their own, and nothing else, held at their start until the guard is on them. */
