@@ -563,13 +563,14 @@ b { font-weight: 500; }
 .fc-one > .on { visibility: visible; }
 .fc.moves .fc-one > .on { animation: fc-in .26s var(--ease); }
 @keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
-.fc-goal { width: 100%; max-width: 15em; margin: 0 auto; font-size: 27px; font-weight: 700; line-height: 33px; letter-spacing: -.02em; color: var(--ink); text-align: center; text-wrap: balance; }
-/* What to look for, marked as with a highlighter: nearly square ends, so it isn't taken for a button. */
+.fc-goal { width: 100%; max-width: 15em; margin: -9px auto 0; font-size: 27px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; color: var(--ink); text-align: center; text-wrap: balance; }
+/* The lines are apart enough for air over the mark, and the question is as far from the heading as its mark is from the tiles.
+   What to look for, marked as with a highlighter: nearly square ends, so it isn't taken for a button. */
 .fc-goal em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: linear-gradient(var(--vivid), var(--vivid)) 0 0 / 100% 100% no-repeat; color: var(--on-gold); font-style: normal; white-space: nowrap; }
 .fc.moves .fc-one > .fc-goal.on { animation: none; }
 .fc.turned .on em { animation: fc-mark .45s .05s var(--ease) both; }
 @keyframes fc-mark { from { background-size: 0 100%; } }
-.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 23px; }
 .fc .out-tile { height: 196px; padding: 16px 10px; }
 .fc .out-tile b { font-size: 16px; text-wrap: balance; }
 .fc .out-tile[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); box-shadow: inset 0 0 0 2px var(--ink); }
@@ -622,7 +623,7 @@ b { font-weight: 500; }
 .fc-next .btn-gold:hover { background: var(--vivid); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 530px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 23.5px; line-height: 29px; } .fc-tiles { margin-top: 20px; } .fc-next { min-height: 164px; } }
+@media (max-width: 530px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { margin-top: -8px; font-size: 23.5px; line-height: 35px; } .fc-next { min-height: 164px; } }
 @media (max-width: 530px) {
   .fc-why, .fc-why + .fc-next { margin-top: 24px; }
   .fc-why > div { gap: 12px; }
