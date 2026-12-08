@@ -437,6 +437,10 @@ function frameEvent(sessionId, method, params) {
 /** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
 async function letGo(tab, why) {
   hush = false;
+  // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
+  // unless the tab itself went.
+  if (why === 'target_closed') tab.leftTyped = [];
+  else if (!tab.leftTyped) rememberTyped(tab);
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
 }
@@ -1893,8 +1897,14 @@ async function focusedNode() {
  * text), so nothing of the page is read at the end: after Stop, nothing reaches the tab.
  */
 function fieldName() {
+  // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
   let el = document.activeElement;
-  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  for (;;) {
+    if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+    const tag = String(el?.localName ?? '').toLowerCase();
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    break;
+  }
   if (!el || el === document.body) return null;
   const label = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
@@ -2463,8 +2473,9 @@ export const ops = {
     walk.lastInputAt = Date.now();
     if (action === 'press') {
       await typable(String(key));
-      overtaken(at);
       if (String(key).length === 1) await markTyped();
+      // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
+      overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
       if (listed?.value !== true) await press(key);
@@ -2472,8 +2483,8 @@ export const ops = {
       for (const [i, ch] of [...text].entries()) {
         if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
         await typable();
-        overtaken(at);
         if (i === 0) await markTyped();
+        overtaken(at);
         if (ch === '\n' || ch === '\r') await press('Enter');
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);

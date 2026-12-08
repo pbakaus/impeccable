@@ -3635,6 +3635,42 @@ describe('walk worker', () => {
     }
   });
 
+  // Ended by Cancel on Chrome's debugging bar, the end says the same; and a pause while a field's name is read lets no key
+  // through (Greptile on this PR).
+  it('says what the persona typed after Cancel on Chrome’s bar, and types nothing when paused while a name is read', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let go = null;
+    answers['Runtime.evaluate'] = (params) => {
+      if (!/function fieldName/.test(params.expression)) return was(params);
+      if (go === false) return { result: { value: 'Message' } };
+      return new Promise((resolve) => { go = () => resolve({ result: { value: 'Message' } }); });
+    };
+    try {
+      const from = sent.length;
+      const typing = ops.keyboard({ action: 'type', text: 'hi' }).then(() => 'typed', (err) => err.name);
+      for (let turn = 0; turn < 50 && !go; turn++) await settle(1);
+      await command('pause');
+      go();
+      await typing;
+      assert.equal(sent.slice(from).some((m) => m.startsWith('Input.')), false, 'no key after the pause');
+      await command('resume');
+      go = false;
+      await ops.keyboard({ action: 'type', text: 'hi' });
+      const { walk: now } = await import('../extension/walks/driver.js');
+      for (const listener of listeners.detach) listener({ tabId: now.tabId }, 'canceled_by_user');
+      await settle(20);
+      assert.deepEqual(current().left, ['Message']);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
   // Last, as it ends the walk: a frame already running when Chrome hands it over, which the guard can't be put on, ends
   // the walk rather than let it drive beside an unguarded frame (cross-model floor read on #1950).
   it('ends the walk when a frame already running can’t be guarded', async () => {
