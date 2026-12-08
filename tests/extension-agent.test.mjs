@@ -23,13 +23,13 @@ describe('agent host', () => {
     assert.ok(MANIFEST.permissions.includes('nativeMessaging'));
   });
 
-  // The store build carries nativeMessaging for Live's line to Loop (REN-2932), but the agent's line waits for its Pro
-  // check (REN-2053): its build switch is off, so the worker never connects to the CLI's host.
-  it('stays switched off in the store build until its Pro check', () => {
+  // The store build carries the agent's line to the CLI as well as Live's to Loop (REN-2053, REN-3189; ruled 8 Dec:
+  // a core draw). Its build switch is on there, held to production like the rest.
+  it('is switched on in the store build', () => {
     const root = path.join(mkdtempSync(path.join(tmpdir(), 'impeccable-agent-')), 'extension');
     try {
       stageStore(path.join(ROOT, 'extension'), root);
-      assert.match(readFileSync(path.join(root, 'shared/build.js'), 'utf8'), /agent: false/);
+      assert.match(readFileSync(path.join(root, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
       assert.match(readFileSync(path.join(root, 'walks/agent.js'), 'utf8'), /if \(BUILD\.agent && typeof chrome\.runtime\.connectNative === 'function'\)/);
     } finally {
       rmSync(path.dirname(root), { recursive: true, force: true });

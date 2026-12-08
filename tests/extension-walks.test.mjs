@@ -2873,7 +2873,7 @@ describe('derived extension manifests', () => {
     assert.deepEqual(readdirSync(FIREFOX(), { recursive: true }).filter((file) => /^(walks|account)\b|^background\/chrome-worker\.js$|popup\/(account|words)\.js$/.test(file)), []);
   });
 
-  it('ships walks in the store build, held to production hosts, with dev hosts and the agent\'s line off', () => {
+  it('ships walks in the store build, held to production hosts, with dev hosts off and the agent\'s line on', () => {
     const store = STORE();
     const manifest = JSON.parse(readFileSync(path.join(store, 'manifest.json'), 'utf8'));
     const shipped = readdirSync(store, { recursive: true });
@@ -2883,7 +2883,7 @@ describe('derived extension manifests', () => {
     const walkMatches = manifest.content_scripts.filter((entry) => entry.js.some((file) => file.startsWith('walks/'))).flatMap((entry) => entry.matches);
     assert.deepEqual(walkMatches.filter((match) => /staging|localhost/.test(match)), []);
     assert.equal('key' in manifest, false);
-    assert.match(readFileSync(path.join(store, 'shared/build.js'), 'utf8'), /devHosts: false, agent: false/);
+    assert.match(readFileSync(path.join(store, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
   });
 });
 
@@ -2891,7 +2891,7 @@ describe('derived extension manifests', () => {
 // permissions below show none. Any other permission, and any host, counts as one. An update that adds a warning
 // switches the extension off until the person accepts it: walks add the four of driving a tab. The account (in the
 // store build since REN-2932) adds two more in the same prompt: the notice when an agent asks for a journey, and the
-// line to Loop for Live (account/live/loop.js; the agent's line to the CLI stays off in the store build, BUILD.agent).
+// line to Loop for Live and to the CLI for the person's own agent (account/live/loop.js, walks/agent.js).
 describe('extension install warnings', () => {
   const SILENT = ['activeTab', 'alarms', 'declarativeNetRequestWithHostAccess', 'identity', 'offscreen', 'scripting', 'sidePanel', 'storage'];
   /** As published in 1.4.0, the version people have installed. */

@@ -32,7 +32,7 @@ const onlyStoreHosts = (entries) => entries
 
 /** The account's own permissions: signing in, and the check-in with its notice (account/waiting.js). */
 const ACCOUNT_PERMISSIONS = ['identity', 'alarms', 'notifications'];
-/** The line to Loop (account/live/loop.js REN-2916) and the person's own CLI (walks/agent.js REN-2053, off in the store build: BUILD.agent). */
+/** The line to Loop (account/live/loop.js REN-2916) and the person's own CLI (walks/agent.js REN-2053, REN-3189). */
 const AGENT_PERMISSIONS = ['nativeMessaging'];
 
 /** The store manifest: no key (the store gives the id), content scripts on production hosts only (and Live's fence on loopback). */
@@ -50,7 +50,7 @@ const isFirefoxFile = (rel) => notListing(rel) && !isAccountFile(rel) && !isWalk
 
 /** The lines the store build changes: production alone, never another server (account/flow.js `issuerAllowed`). */
 const STORE_LINES = {
-  'shared/build.js': ['export const BUILD = { account: true, devHosts: true, agent: true };', 'export const BUILD = { account: true, devHosts: false, agent: false };'],
+  'shared/build.js': ['export const BUILD = { account: true, devHosts: true, agent: true };', 'export const BUILD = { account: true, devHosts: false, agent: true };'],
 };
 
 /** Replaces `line` in `file` with `instead`; a line not found exactly as written stops the build. */

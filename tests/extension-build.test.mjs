@@ -208,7 +208,7 @@ describe('Live in the builds', () => {
         assert.equal(existsSync(path.join(dir, 'firefox', `account/live/${file}.js`)), false, `firefox ships ${file}.js`);
       }
       assert.match(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import '\.\.\/account\/worker\.js';/m);
-      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: false/, 'production alone, and no agent line until its Pro check');
+      assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: true/, 'production alone, the agent’s line included');
       for (const permission of ['identity', 'alarms', 'notifications', 'nativeMessaging']) assert.ok(store.permissions.includes(permission), permission);
       assert.equal('key' in store, false, 'the store gives the id');
       // Content scripts on production hosts only; Live's fence on loopback alone, where Live runs.
