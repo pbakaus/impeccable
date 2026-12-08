@@ -21,7 +21,7 @@ use impeccable_common::Io;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: impeccable designer [next | answer <drawId> <file> | applied <txId> | stop]
+const USAGE: &str = "Usage: impeccable designer [next | answer <drawId> <file> | applied <txId> | findings <txId> <file> | stop]
 
 Lets Impeccable Loop ask your coding agent for versions of what you pick in your page (Live).
 
@@ -31,6 +31,9 @@ Lets Impeccable Loop ask your coding agent for versions of what you pick in your
                                    send three versions: a JSON array of {\"html\",\"css\"}
   impeccable designer applied <txId>
                                    say the source has the kept version, or the removal
+  impeccable designer findings <txId> <file>
+                                   send a critique's findings: a JSON array of
+                                   {\"severity\",\"what\",\"fix\",\"where\"}
   impeccable designer stop         stop for this repository
 ";
 
@@ -69,6 +72,16 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         },
         Some("applied") => match rest {
             [tx] => imp::client(io, json!({ "op": "applied", "txId": tx })),
+            _ => usage_error(io),
+        },
+        Some("findings") => match rest {
+            [tx, file] => match read_findings(io, file) {
+                Ok(rows) => imp::client(io, json!({ "op": "findings", "txId": tx, "findings": rows })),
+                Err(e) => {
+                    io.err(&format!("{e}\n"));
+                    1
+                }
+            },
             _ => usage_error(io),
         },
         Some("stop") => imp::client(io, json!({ "op": "stop" })),
@@ -112,6 +125,42 @@ fn worktree(io: &Io) -> Result<PathBuf, String> {
         return Err(format!("Run {} designer inside your project's repository.", me()));
     }
     std::fs::canonicalize(&top).map_err(|e| format!("Couldn't read {top}: {e}"))
+}
+
+/// A critique's findings for one pick: at most this many, each field at most [`FINDING_FIELD_MAX`] characters.
+const FINDINGS_MAX: usize = 12;
+const FINDING_FIELD_MAX: usize = 400;
+
+/// `findings`' file: a JSON array of `{severity, what, fix, where}`, severity P0 to P3 and `what` required. Rows go out
+/// numbered from 1 in the order given, in the shape Check's list draws (`n`, `kind`, `what`, `fix`, `where`), so one
+/// renderer shows both. Nothing else in a row leaves.
+fn read_findings(io: &Io, file: &str) -> Result<Value, String> {
+    let path = io.cwd.join(file);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read {file}: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{file} isn't JSON: {e}"))?;
+    let list = v.get("findings").unwrap_or(&v).as_array().cloned().ok_or_else(|| {
+        format!("{file} needs a JSON array of {{\"severity\", \"what\", \"fix\", \"where\"}}.")
+    })?;
+    if list.len() > FINDINGS_MAX {
+        return Err(format!("{file} has {} findings; send the {FINDINGS_MAX} most severe.", list.len()));
+    }
+    let field = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let mut out = Vec::new();
+    for (i, row) in list.iter().enumerate() {
+        let severity = field(row, "severity").to_ascii_uppercase();
+        if !["P0", "P1", "P2", "P3"].contains(&severity.as_str()) {
+            return Err(format!("Finding {} needs a severity of P0, P1, P2 or P3.", i + 1));
+        }
+        let (what, fix, at) = (field(row, "what"), field(row, "fix"), field(row, "where"));
+        if what.is_empty() {
+            return Err(format!("Finding {} has no \"what\".", i + 1));
+        }
+        if [&what, &fix, &at].iter().any(|s| s.chars().count() > FINDING_FIELD_MAX) {
+            return Err(format!("Finding {} has a field over {FINDING_FIELD_MAX} characters.", i + 1));
+        }
+        out.push(json!({ "n": i + 1, "kind": severity, "what": what, "fix": fix, "where": at }));
+    }
+    Ok(Value::Array(out))
 }
 
 /// `answer`'s file: exactly three `{html, css}`, each version within [`VERSION_MAX`].
@@ -705,6 +754,7 @@ mod imp {
                      - draw: write three versions of element (html and css) as a JSON array of {{\"html\",\"css\"}} in a file, then run {me} designer answer <drawId> <file>. Every css selector starts with .v-root, the version's root element: .v-root for the root itself, .v-root .card inside it. Follow steer if it has one.\n\
                      - keep or apply: put that version into the source at element.source, then run {me} designer applied <txId>.\n\
                      - remove: delete element from the source at element.source, then run {me} designer applied <txId>.\n\
+                     - critique or audit: run /impeccable critique or audit with element as the target (the skill's element-scope.md), then run {me} designer findings <txId> <file>.\n\
                      - idle: run {me} designer next again.\n",
                     if state.trim() == "waiting" { " Loop isn't open yet; requests start when it is." } else { "" }
                 ));
@@ -727,11 +777,16 @@ mod imp {
         Cancelled,
     }
 
-    /// A keep's life: queued, then handed to the agent; only a handed keep may be reported applied.
+    /// A transaction's life: queued, then handed to the agent; only a handed one may be reported done. `op` says which
+    /// report closes it: a keep, removal or apply is `applied`; a critique or audit is `findings`.
     struct Keep {
         draw: String,
         handed: bool,
+        op: &'static str,
     }
+
+    /// What `designer findings` sends back: a critique or an audit, not a source change.
+    const READS: [&str; 2] = ["critique", "audit"];
 
     #[derive(Default)]
     struct State {
@@ -977,7 +1032,7 @@ mod imp {
 
     fn handle_from_loop(shared: &Shared, binding: u64, msg: Value) {
         let kind = msg["t"].as_str().unwrap_or("").to_string();
-        if kind == "remove" || kind == "apply" {
+        if ["remove", "apply", "critique", "audit"].contains(&kind.as_str()) {
             return take_drawless(shared, binding, &kind, &msg);
         }
         let draw = msg["drawId"].as_str().unwrap_or("").to_string();
@@ -1046,7 +1101,7 @@ mod imp {
             if st.keeps.contains_key(&tx) {
                 return;
             }
-            st.keeps.insert(tx, Keep { draw, handed: false });
+            st.keeps.insert(tx, Keep { draw, handed: false, op: "keep" });
         }
         st.queue.push_back(item);
         shared.wake.notify_all();
@@ -1058,15 +1113,17 @@ mod imp {
         json!({
             "t": "register", "proto": 1, "sessionId": session_id, "sessionGen": session_gen,
             "worktree": tree.to_string_lossy(), "repoName": tree.file_name().map(|n| n.to_string_lossy().into_owned()),
-            "agentName": agent_name, "pid": parent, "capabilities": ["remove", "apply"],
+            "agentName": agent_name, "pid": parent, "capabilities": ["remove", "apply", "critique", "audit"],
         })
     }
 
-    /// A removal, or a version Instant drew, for the agent to write (REN-2916 wire addendum): a transaction of its own,
-    /// tied to no draw of this designer's. The agent sees the element with its origin and source inside it, as a keep's.
+    /// A removal, a version Instant drew, or a critique or audit of the pick (REN-2916 wire addendum, REN-3145): a
+    /// transaction of its own, tied to no draw of this designer's. The agent sees the element with its origin and source
+    /// inside it, as a keep's.
     fn take_drawless(shared: &Shared, binding: u64, kind: &str, msg: &Value) {
+        let Some(op) = ["remove", "apply", "critique", "audit"].into_iter().find(|k| *k == kind) else { return };
         let tx = msg["txId"].as_str().unwrap_or("").to_string();
-        let html_ok = msg["element"]["html"].is_string() && (kind == "remove" || msg["version"]["html"].is_string());
+        let html_ok = msg["element"]["html"].is_string() && (op != "apply" || msg["version"]["html"].is_string());
         if tx.is_empty() || !html_ok {
             return;
         }
@@ -1088,7 +1145,7 @@ mod imp {
         if st.binding != binding || st.stop || st.keeps.contains_key(&tx) {
             return;
         }
-        st.keeps.insert(tx, Keep { draw: String::new(), handed: false });
+        st.keeps.insert(tx, Keep { draw: String::new(), handed: false, op });
         st.queue.push_back(item);
         shared.wake.notify_all();
     }
@@ -1119,7 +1176,7 @@ mod imp {
             let checked = owner::check(&origin_of(&item), &shared.tree);
             let mut st = shared.state.lock().unwrap();
             // A removal or an apply belongs to no draw: only its binding has to hold.
-            let drawless = item["t"] == "remove" || item["t"] == "apply";
+            let drawless = ["remove", "apply", "critique", "audit"].iter().any(|k| item["t"] == *k);
             let live = st.binding == binding && binding != 0 && !st.stop && (drawless || !matches!(st.draws.get(&draw), Some(Draw::Cancelled) | None));
             match checked {
                 Ok(()) if live => {
@@ -1224,6 +1281,9 @@ mod imp {
             if !ok {
                 return json!({ "error": format!("Keep {tx} isn't open: it wasn't handed to this designer, or Loop moved on.") });
             }
+            if READS.contains(&st.keeps[&tx].op) {
+                return json!({ "error": format!("{tx} is a critique: send its findings with {} designer findings {tx} <file>.", me()) });
+            }
             st.keeps.remove(&tx);
             st.binding
         };
@@ -1231,6 +1291,28 @@ mod imp {
             json!({ "ok": true, "said": "Told Loop it's applied." })
         } else {
             json!({ "error": "Loop's connection dropped before it heard; the change is in your source." })
+        }
+    }
+
+    /// A critique's or an audit's findings, back to Loop for the pick (REN-3145). Once per transaction, and only for
+    /// one handed to this agent; the rows were checked by `read_findings` before they came.
+    fn findings(shared: &Shared, req: &Value) -> Value {
+        let tx = req["txId"].as_str().unwrap_or("").to_string();
+        let binding = {
+            let mut st = shared.state.lock().unwrap();
+            let ok = st.keeps.get(&tx).is_some_and(|k| k.handed && READS.contains(&k.op));
+            if !ok {
+                return json!({ "error": format!("{tx} isn't an open critique or audit: it wasn't handed to this designer, or Loop moved on.") });
+            }
+            st.keeps.remove(&tx);
+            st.binding
+        };
+        let rows = req["findings"].as_array().cloned().unwrap_or_default();
+        let n = rows.len();
+        if shared.to_loop(binding, &json!({ "t": "findings", "txId": tx, "findings": rows })) {
+            json!({ "ok": true, "said": format!("Sent {n} finding{} to Loop.", if n == 1 { "" } else { "s" }) })
+        } else {
+            json!({ "error": "Loop's connection dropped before it heard; the critique is still saved in .impeccable." })
         }
     }
 
@@ -1246,6 +1328,7 @@ mod imp {
             "next" => return hand_over(shared, &mut conn, next_item(shared)),
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
+            "findings" => findings(shared, &req),
             "stop" => {
                 shared.stop();
                 json!({ "ok": true, "said": "Stopped designing for this repository." })
@@ -1386,7 +1469,7 @@ mod imp {
         fn registering_says_it_takes_removals_and_applies() {
             let frame = register_frame("s", 1, Path::new("/tmp/tavola"), "claude", 7);
             assert_eq!((frame["t"].clone(), frame["repoName"].clone()), (json!("register"), json!("tavola")));
-            assert_eq!(frame["capabilities"], json!(["remove", "apply"]));
+            assert_eq!(frame["capabilities"], json!(["remove", "apply", "critique", "audit"]));
         }
 
         // Catches (REN-2916, Delete on a pick) a removal or an Instant version dropped for having no draw: the agent
@@ -1447,6 +1530,58 @@ mod imp {
             let _ = std::net::TcpStream::connect(at);
             server.join().unwrap();
         }
+
+        // Catches (REN-3145) a critique of the pick that never reaches the agent, closes on `applied` as if the source
+        // changed, or sends its findings twice.
+        #[test]
+        fn a_critique_reaches_the_agent_and_only_its_findings_close_it() {
+            let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = page.local_addr().unwrap();
+            let origin = format!("http://127.0.0.1:{}", at.port());
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server = {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    let mut held = Vec::new();
+                    for c in page.incoming() {
+                        if done.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        held.push(c);
+                    }
+                })
+            };
+            let (ours, loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            shared.state.lock().unwrap().binding = 1;
+            let element = json!({ "name": "Reserve", "html": "<div class=\"reserve\"></div>", "css": "" });
+            let source = json!({ "file": "book.html", "line": 118 });
+            handle_from_loop(&shared, 1, json!({ "t": "audit", "txId": "c1", "origin": origin, "element": element, "source": source }));
+            handle_from_loop(&shared, 1, json!({ "t": "remove", "txId": "r1", "origin": origin, "element": element, "source": source }));
+
+            let audit = next_item(&shared);
+            assert_eq!((audit["t"].clone(), audit["txId"].clone(), audit["element"]["source"].clone()), (json!("audit"), json!("c1"), source.clone()), "{audit}");
+            let _removal = next_item(&shared);
+            // A critique isn't a source change, and a removal has no findings.
+            assert!(applied(&shared, &json!({ "txId": "c1" })).get("error").is_some());
+            assert!(findings(&shared, &json!({ "txId": "r1", "findings": [] })).get("error").is_some());
+
+            let rows = json!([{ "n": 1, "kind": "P1", "what": "Reserve is 36 px tall", "fix": "Make it 44 px", "where": ".reserve .btn" }]);
+            assert_eq!(findings(&shared, &json!({ "txId": "c1", "findings": rows }))["ok"], true);
+            let mut line = String::new();
+            BufReader::new(loops).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({ "t": "findings", "txId": "c1", "findings": rows }));
+            // Once.
+            assert!(findings(&shared, &json!({ "txId": "c1", "findings": rows })).get("error").is_some());
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(at);
+            server.join().unwrap();
+        }
     }
 }
 
@@ -1488,5 +1623,45 @@ mod unrooted_tests {
         ] {
             assert_eq!(unrooted(css), None, "{css}");
         }
+    }
+}
+
+#[cfg(test)]
+mod findings_tests {
+    use super::read_findings;
+    use impeccable_common::Io;
+    use serde_json::json;
+
+    fn read(body: &str) -> Result<serde_json::Value, String> {
+        let dir = std::env::temp_dir().join(format!("designer-findings-{}-{}", std::process::id(), body.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.json"), body).unwrap();
+        let (io, _) = Io::captured("", dir.clone(), Default::default());
+        let out = read_findings(&io, "f.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    // Catches (REN-3145) findings reaching Loop in a shape its list can't draw, past the cap, or carrying fields beyond
+    // the four a finding has.
+    #[test]
+    fn findings_go_out_numbered_in_checks_shape_and_nothing_else() {
+        let rows = read(r#"[{"severity":"p1","what":" Reserve is 36 px tall ","fix":"Make it 44 px","where":".btn","secret":"x"},{"severity":"P3","what":"Gap reads loose"}]"#).unwrap();
+        assert_eq!(rows, json!([
+            { "n": 1, "kind": "P1", "what": "Reserve is 36 px tall", "fix": "Make it 44 px", "where": ".btn" },
+            { "n": 2, "kind": "P3", "what": "Gap reads loose", "fix": "", "where": "" },
+        ]));
+        assert!(read(r#"{"findings":[]}"#).unwrap().as_array().unwrap().is_empty(), "no findings is a finished critique too");
+        for bad in [
+            r#"[{"severity":"high","what":"x"}]"#,
+            r#"[{"severity":"P1","what":"  "}]"#,
+            r#"{"what":"x"}"#,
+            "not json",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        let thirteen = format!("[{}]", vec![r#"{"severity":"P2","what":"x"}"#; 13].join(","));
+        assert!(read(&thirteen).is_err());
+        assert!(read(&format!(r#"[{{"severity":"P2","what":"{}"}}]"#, "x".repeat(401))).is_err());
     }
 }
