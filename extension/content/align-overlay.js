@@ -32,10 +32,9 @@
   let findings = [];
   /** What a focus spotlights, by row: `{ s, a, gap, label }` in document coordinates (align's misses, or Check's rows). */
   let spots = [];
-  /** Align check (signed out) frames what is lit as every check does (select.js): the row lit now, and whether it is selected. */
+  /** Align check (signed out): the row lit now, and whether it is selected. */
   let lit = null;
   let held = false;
-  let frames = null;
 
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -148,8 +147,8 @@
   async function prepare(index, as) {
     const spot = spots[index];
     if (!spot) return null;
-    // Lit already: only its frame changes. Another one lit: off first, or the capture would have it.
-    if (as && lit === index) { frame(index, as); return { done: true }; }
+    // Lit already: it stays. Another one lit: off first, or the capture would have it.
+    if (as && lit === index) { held = as === 'held'; return { done: true }; }
     const painted = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
     if (as && lit !== null) { hush(); await painted(); }
     const box = spot.s;
@@ -168,7 +167,7 @@
     const spot = spots[index];
     if (!spot || !svg) return;
     blur();
-    if (as) frame(index, as);
+    if (as) { lit = index; held = as === 'held'; }
     const { s, a, gap: g, label, zoom = true, k: near = ZOOM, gutter = true } = spot;
     const pad = 10;
     // Wide enough on the left to keep an alignment miss's own tag, which sits in the gutter beside its edge, out of the dim.
@@ -207,20 +206,10 @@
   function hush() {
     dim?.replaceChildren();
     loupe?.classList.remove('on');
-    frames?.show({});
     lit = null;
     held = false;
   }
 
-  /** The frame around row `index`: pointed at (`peek`) or selected (`held`). */
-  function frame(index, as) {
-    const { s, say } = spots[index];
-    lit = index;
-    held = as === 'held';
-    frames ??= globalThis.__impeccableSelect?.layer();
-    const target = { el: document.documentElement, name: say, rect: () => new DOMRect(s.x - scrollX, s.y - scrollY, s.w, s.h) };
-    frames?.show(held ? { selected: target } : { pointed: target });
-  }
   // Pressing the page lets go of what is selected, as on Slop check (content-script.js).
   globalThis.document?.addEventListener?.('pointerdown', () => {
     if (!held) return;
@@ -339,7 +328,7 @@
     blur();
     drawMarks();
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
-    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: marked && r.kind === 'alignment', say: r.miss?.say } : null));
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: marked && r.kind === 'alignment' } : null));
     return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
   }
 

@@ -1,11 +1,9 @@
-// How every check shows one thing on the page: four gold corners and a dark tag while it is pointed at, a solid gold
-// outline and a gold tag once it is selected. The gold has a dark edge on both sides, so it holds on any page, on Focus
-// check's gray and on a colorful layer. Journeys and the signed-in checks have their own.
+// How the person picks something on the page themselves (Focus check, Heat map): four gold corners and a dark tag on what
+// is pointed at, a solid gold outline and a gold tag on what was picked. The gold has a dark edge on both sides, so it
+// holds on any page, on Focus check's gray and on Heat map's colors. What a check found has its own marks, not these.
 //
-// `frames(root)` puts the two frames in a shadow root a check already has (focus-overlay.js), which places them itself.
-// `layer()` is for a check with none: a host of its own, over everything else, on the page only while a frame shows, whose
-// frames follow what they are around. A target is `{ el, name, rect() }`; `rect` answers null when there is nothing to frame.
-// `picker` is how Focus check and Heat map let the person pick on the page, and `describe` what they picked, for the panel.
+// `frames(root)` puts the two frames in the check's own shadow root, and the check places them. `picker` hears the pointer
+// and the clicks, and `describe` says what was picked, for the panel.
 //
 // The frames never take a click. A classic script for the content world; sets globalThis.__impeccableSelect.
 (() => {
@@ -52,47 +50,6 @@
     const set = mark('set');
     root.append(Object.assign(document.createElement('style'), { textContent: STYLE }), over, set);
     return { point: (r, name) => put(over, r, name), select: (r, name) => put(set, r, name) };
-  }
-
-  /** `show({ pointed, selected })`: those two targets and nothing else. What is selected is never framed as pointed at too. */
-  function layer() {
-    let host = null;
-    let marks = null;
-    let watch = null;
-    let pointed = null;
-    let selected = null;
-
-    const boxOf = (target) => (target?.el.isConnected ? target.rect() : null);
-    function place() {
-      marks?.select(boxOf(selected), selected?.name);
-      marks?.point(pointed?.el === selected?.el ? null : boxOf(pointed), pointed?.name);
-    }
-    function clear() {
-      removeEventListener('scroll', place, true);
-      removeEventListener('resize', place);
-      clearInterval(watch);
-      host?.remove();
-      host = marks = watch = null;
-    }
-    function show(next) {
-      ({ pointed = null, selected = null } = next);
-      if (!pointed && !selected) { clear(); return; }
-      if (!host?.isConnected) {
-        clear();
-        host = document.createElement('impeccable-select');
-        // The class keeps the host out of a scan's capture (content-script.js `OWN`).
-        host.className = 'impeccable-select';
-        host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden';
-        marks = frames(host.attachShadow({ mode: 'closed' }));
-        document.documentElement.append(host);
-        addEventListener('scroll', place, { capture: true, passive: true });
-        addEventListener('resize', place);
-        // What moves by itself has its frame moved.
-        watch = setInterval(place, 250);
-      }
-      place();
-    }
-    return { show };
   }
 
   /* ---------------------------------- what is picked ---------------------------------- */
@@ -241,5 +198,5 @@
   // An app's own route (#/pricing) is another page; a section of this one (#pricing), or its filters, is not.
   const pageNow = () => `${location.origin}${location.pathname}${/^#[/!]/.test(location.hash) ? location.hash : ''}`;
 
-  globalThis.__impeccableSelect = { frames, layer, picker, describe, tagOf, pageNow };
+  globalThis.__impeccableSelect = { frames, picker, describe, tagOf, pageNow };
 })();

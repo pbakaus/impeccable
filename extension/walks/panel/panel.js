@@ -462,7 +462,7 @@ function lightMiss(index, as) {
   void Promise.resolve(chrome.runtime.sendMessage(as ? { action: 'align-focus', tabId: checked.tab, index, as } : { action: 'align-blur', tabId: checked.tab })).catch(() => undefined);
 }
 const alignActions = {
-  onLight: (selector, as, _name, item) => lightMiss(item?.index, selector === null ? null : as),
+  onLight: (selector, as, item) => lightMiss(item?.index, selector === null ? null : as),
   onCopy: (type) => copyMisses(checked.rows.filter(({ miss }) => miss.card === type)),
 };
 let sayAlign = null;

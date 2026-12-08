@@ -177,8 +177,8 @@ const reveal = (selector) => {
 const cards = () => (auto() ? globalThis.ImpeccableIssueCards : undefined);
 const withoutOff = (findings) => (cards() ? findings.map((item) => ({ ...item, findings: item.findings.filter(({ type }) => !settings.disabledRules.includes(type)) })).filter((item) => item.findings.length) : findings);
 const cardActions = {
-  onLight(selector, as, name) {
-    if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as, name } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
+  onLight(selector, as) {
+    if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
   },
   async onCopy(rule, wholePage) {
     const found = shownFindings.filter((item) => (item.isPageLevel === true) === wholePage).map((item) => ({ ...item, findings: item.findings.filter(({ type }) => type === rule) })).filter((item) => item.findings.length);

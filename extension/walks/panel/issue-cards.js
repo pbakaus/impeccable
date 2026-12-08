@@ -196,7 +196,7 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
 
   /**
    * Draws `findings` into `container`. `turnedOff`: the rules off now; one still among the findings stands as off.
-   * `onLight(selector, 'peek' | 'held', name)` on the page (null: nothing; the item itself comes last), `onCopy(rule, wholePage)` answering whether it did,
+   * `onLight(selector, 'peek' | 'held', item)` on the page (null: nothing), `onCopy(rule, wholePage)` answering whether it did,
    * `onRule(rule, isOff)`, `describe(rule)`: its own description.
    */
   function render(container, findings, turnedOff, handlers) {
@@ -245,7 +245,7 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
   let wait = null;
   let seen = null;
   let restoring = false;
-  const light = (c, i, as) => on.onLight(c.rule.items[i].selector, as, c.rule.name, c.rule.items[i]);
+  const light = (c, i, as) => on.onLight(c.rule.items[i].selector, as, c.rule.items[i]);
   function aim(c, i) {
     clearTimeout(wait);
     const at = i ?? c.peek ?? (held?.c === c ? held.i : firstOf(c));

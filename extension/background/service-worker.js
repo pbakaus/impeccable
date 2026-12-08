@@ -171,7 +171,7 @@ async function ensureContentScriptInjected(tabId, scanId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['detector/snapshot.js', 'detector/overlay.js', 'content/select.js', 'content/content-script.js'],
+      files: ['detector/snapshot.js', 'detector/overlay.js', 'content/content-script.js'],
       injectImmediately: true,
     });
     if (tabState.get(tabId) === state && state.scanId === scanId) state.csInjected = true;
@@ -431,7 +431,7 @@ async function alignStep(msg) {
   if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
   // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
   // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
-  // `as`: Align check's, pointed at (`peek`) or selected (`held`); a row lit already only changes its frame (`done`).
+  // `as`: Align check's, pointed at (`peek`) or selected (`held`); a row lit already stays as it is (`done`).
   const as = msg.as ? { as: msg.as } : {};
   const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index, ...as });
   if (!at || at.done) return null;
@@ -645,7 +645,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
   // into view on a click.
   else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
-    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as, name: msg.name } : {}) }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 
