@@ -930,8 +930,9 @@ pub fn scan(src: &dyn Source) -> Report {
         doesnt_apply("ci-runs-tests", "notes-only");
         doesnt_apply("infrastructure-as-code", "notes-only");
     }
-    // A web app whose layout isn't recognised stays couldn't-check: only no web app at all is not applicable.
-    if !w.is_web() {
+    // A web app whose layout isn't recognised stays couldn't-check: only no web app at all is not applicable, and only
+    // once the manifests that would say otherwise were read.
+    if !w.is_web() && w.manifests_read() && p.manifests_read() {
         for id in WEB_ITEMS {
             doesnt_apply(id, "no-web-app");
         }
@@ -1547,8 +1548,26 @@ impl<'a> Project<'a> {
     }
 
     /// Any UI file (markup, styles or components) outside tests and minified bundles.
+    /// Anything that could hold an interface, outside tests and minified bundles: markup, styles, components, server
+    /// templates (`.ejs`, `.erb`, `.php`, `.liquid` …) and scripts, which can render one too. Only a project with none
+    /// of these has no interface (Greptile on #1956: a claim of `no-ui` must never hide a real one).
     fn has_ui(&self) -> bool {
-        self.files.iter().any(|f| UI_EXTS.contains(&ext(f)) && !is_test_path(f) && !is_minified(f))
+        const SCRIPTS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts"];
+        self.files.iter().any(|f| {
+            let e = ext(f);
+            (UI_EXTS.contains(&e) || PAGE_EXTS.contains(&e) || SCRIPTS.contains(&e))
+                && !matches!(e, "md" | "mdx")
+                && !is_test_path(f)
+                && !is_minified(f)
+        })
+    }
+
+    /// Whether every manifest that names the framework could be read, so `is_web` is a real answer (Greptile on
+    /// #1956: an unread `package.json` must leave the web items unknown, not "no web app").
+    fn manifests_read(&self) -> bool {
+        ["package.json", "Gemfile", "composer.json", "pyproject.toml", "requirements.txt"]
+            .iter()
+            .all(|m| !self.has(m) || self.fact(m).is_some())
     }
 
     fn readme(&self) -> Option<&'static str> {
