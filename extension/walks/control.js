@@ -173,7 +173,7 @@ for (const [name, run] of Object.entries(ops)) {
       // something, the debugger is off, or the guard is still coming back.
       if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
       if (req?.open === true) {
-        // A close that comes while this waits wins: the open never undoes it.
+        // A close that comes while this waits wins: the open never undoes it (Greptile on #1948).
         const shut = writesNow();
         await guardReady();
         if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
@@ -184,6 +184,8 @@ for (const [name, run] of Object.entries(ops)) {
         if (current().ask) throw fail('Paused', 'the person is answering a question');
         if ((await signInNow()) !== false) throw fail('Paused', 'the page asks for a sign-in');
         if (!walk || walk.lost || current().state !== 'walking' || current().ask) throw fail('Paused', 'the journey is paused');
+        // Last, right before it opens: nothing waits between this and the open.
+        if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
       }
       return acting(req);
     }
