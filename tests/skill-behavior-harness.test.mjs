@@ -13,6 +13,7 @@ import {
   SKILL_BODY,
   SANDBOX_EXEC_AVAILABLE,
   OS_SANDBOX_KIND,
+  buildBwrapArgs,
   detectBashConfinementViolation,
   assertTraceConfined,
   execConfinedBash,
@@ -659,6 +660,31 @@ it('staged engine honors caller IMPECCABLE_BIN, stays read-only, and repo fixtur
   } finally {
     cleanupWorkspace(workspace);
     cleanupWorkspace(customBinDir);
+  }
+});
+
+it('refuses workspaces inside the checkout and mounts caller state dirs after /tmp tmpfs in bwrap', async () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  await assert.rejects(
+    execConfinedBash(path.join(repoRoot, 'tests'), 'echo no', 20_000, {}, { allowUnconfinedBash: true }),
+    /Refusing to run confined bash with a workspace inside the host repository/,
+  );
+
+  const workspace = prepareWorkspace();
+  const externalHome = prepareWorkspace();
+  try {
+    const args = buildBwrapArgs(workspace, null, 'echo ok', [externalHome]);
+    const repoMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === repoRoot);
+    const tmpMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === '/tmp');
+    const wsBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === workspace);
+    const homeBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === externalHome);
+    assert.ok(repoMaskIdx !== -1, 'bwrap args must mask REPO_ROOT with --tmpfs');
+    assert.ok(tmpMaskIdx !== -1, 'bwrap args must mask /tmp with --tmpfs');
+    assert.ok(wsBindIdx > repoMaskIdx && wsBindIdx > tmpMaskIdx, 'workspace bind must come after --tmpfs masks');
+    assert.ok(homeBindIdx > tmpMaskIdx, 'caller-provided state dir (e.g. S25 IMPECCABLE_HOME) must bind after /tmp tmpfs');
+  } finally {
+    cleanupWorkspace(workspace);
+    cleanupWorkspace(externalHome);
   }
 });
 

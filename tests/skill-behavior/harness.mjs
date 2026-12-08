@@ -218,7 +218,7 @@ function buildMacSandboxProfile(deniedSubpaths = SANDBOX_DENIED_SUBPATHS, readOn
   return lines.join('\n');
 }
 
-function buildBwrapArgs(workspace, stagedBinDir, command) {
+export function buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs = []) {
   const args = [
     '--ro-bind', '/', '/',
     '--dev', '/dev',
@@ -226,21 +226,33 @@ function buildBwrapArgs(workspace, stagedBinDir, command) {
     '--unshare-pid',
     '--tmpfs', '/tmp',
   ];
-  for (const ws of uniqueRealAndLogical([workspace])) {
-    args.push('--bind', ws, ws);
-  }
-  if (stagedBinDir) {
-    for (const dir of uniqueRealAndLogical([stagedBinDir])) {
-      args.push('--ro-bind', dir, dir);
-    }
-  }
+  // Mask denied host directories before mounting the workspace and explicit
+  // caller-provided state dirs so a workspace or fixture can never expose
+  // sibling checkout files.
   for (const denied of SANDBOX_DENIED_SUBPATHS) {
     try {
-      if (fs.existsSync(denied) && fs.statSync(denied).isDirectory() && !isInsideDir(workspace, denied)) {
+      if (fs.existsSync(denied) && fs.statSync(denied).isDirectory()) {
         args.push('--tmpfs', denied);
       }
     } catch {
       // Skip paths that disappeared or cannot be stat'd.
+    }
+  }
+  for (const ws of uniqueRealAndLogical([workspace])) {
+    args.push('--bind', ws, ws);
+  }
+  for (const dir of uniqueRealAndLogical(extraBindDirs)) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory() && !HOST_DENIED_ROOTS.some((root) => isInsideDir(dir, root))) {
+        args.push('--bind', dir, dir);
+      }
+    } catch {
+      // Skip state directories that do not exist yet.
+    }
+  }
+  if (stagedBinDir) {
+    for (const dir of uniqueRealAndLogical([stagedBinDir])) {
+      args.push('--ro-bind', dir, dir);
     }
   }
   args.push('--chdir', workspace, '--', '/bin/bash', '-lc', command);
@@ -313,9 +325,18 @@ function buildConfinementEnv(workspace, extraEnv = {}) {
   } else {
     delete merged.IMPECCABLE_BIN;
   }
+  const extraBindDirs = [];
+  for (const key of ['HOME', 'XDG_CONFIG_HOME', 'IMPECCABLE_HOME', 'TMPDIR']) {
+    const val = extraEnv[key];
+    if (typeof val !== 'string' || !path.isAbsolute(val)) continue;
+    const resolvedVal = merged[key];
+    if (typeof resolvedVal === 'string' && !isInsideDir(resolvedVal, workspace)) {
+      extraBindDirs.push(resolvedVal);
+    }
+  }
   merged.IMPECCABLE_QUESTION_DISABLED = '1';
   merged.IMPECCABLE_TELEMETRY_CHANNEL = 'test';
-  return { env: merged, stagedBinDir: staged?.dir ?? null };
+  return { env: merged, stagedBinDir: staged?.dir ?? null, extraBindDirs };
 }
 
 const PROCESS_INSPECTION_RE = /(?:(?:^|[;&|(\n`]\s*|\$\(\s*|\/(?:usr\/)?(?:s?bin)\/)(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$|[;&|)])|\b(?:lsof|pgrep|pkill|pstree|htop)\b|\/proc(?:\/|\b))/;
@@ -541,6 +562,12 @@ export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEn
     allowUnconfinedBash = false,
     forceNoOsSandbox = false,
   } = options;
+  const workspacePaths = uniqueRealAndLogical([workspace]);
+  if (workspacePaths.some((ws) => HOST_DENIED_ROOTS.some((root) => isInsideDir(ws, root)))) {
+    return Promise.reject(new Error(
+      'Refusing to run confined bash with a workspace inside the host repository or harness directory; set TMPDIR outside the checkout.',
+    ));
+  }
   const effectiveSandbox = forceNoOsSandbox ? 'none' : OS_SANDBOX_KIND;
   const unconfinedOptIn = allowUnconfinedBash || process.env.IMPECCABLE_SKILL_BEHAVIOR_ALLOW_UNCONFINED_BASH === '1';
   if (!contextOnly && effectiveSandbox === 'none' && !unconfinedOptIn) {
@@ -551,11 +578,11 @@ export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEn
     ));
   }
   return new Promise((resolve) => {
-    const { env, stagedBinDir } = buildConfinementEnv(workspace, extraEnv);
+    const { env, stagedBinDir, extraBindDirs } = buildConfinementEnv(workspace, extraEnv);
     const [cmd, args] = effectiveSandbox === 'sandbox-exec'
       ? ['/usr/bin/sandbox-exec', ['-p', buildMacSandboxProfile(SANDBOX_DENIED_SUBPATHS, stagedBinDir ? [stagedBinDir] : []), '/bin/bash', '-lc', command]]
       : effectiveSandbox === 'bwrap'
-        ? ['bwrap', buildBwrapArgs(workspace, stagedBinDir, command)]
+        ? ['bwrap', buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs)]
         : ['bash', ['-lc', command]];
     const proc = spawn(cmd, args, {
       cwd: workspace,
