@@ -1,25 +1,25 @@
 {
   "steps": [
     {
-      "stdout": "EMBEDDED: assets/a.png (png tEXt, 1 chars)\n",
+      "stdout": "EMBEDDED: assets/a.png (png tEXt, 1 chars)\nIMAGE_TOOLS: <IMAGE_TOOLS_PROBE>\n",
       "stderr": "",
       "exit": 0,
       "signal": null
     },
     {
-      "stdout": "EMBEDDED: assets/b.jpg (jpeg COM, 1 chars)\n",
+      "stdout": "EMBEDDED: assets/b.jpg (jpeg COM, 1 chars)\nIMAGE_TOOLS: <IMAGE_TOOLS_PROBE>\n",
       "stderr": "",
       "exit": 0,
       "signal": null
     },
     {
-      "stdout": "EMBEDDED: assets/c.webp.json (sidecar fallback for this format)\n",
+      "stdout": "EMBEDDED: assets/c.webp.json (sidecar fallback for this format)\nIMAGE_TOOLS: <IMAGE_TOOLS_PROBE>\n",
       "stderr": "",
       "exit": 0,
       "signal": null
     },
     {
-      "stdout": "EMBEDDED: assets/nested/d.jpeg (jpeg COM, 1 chars)\n",
+      "stdout": "EMBEDDED: assets/nested/d.jpeg (jpeg COM, 1 chars)\nIMAGE_TOOLS: <IMAGE_TOOLS_PROBE>\n",
       "stderr": "",
       "exit": 0,
       "signal": null

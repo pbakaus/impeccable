@@ -245,6 +245,39 @@ it('DeepSeek gets an explicit output ceiling instead of the compatibility SDK de
   }
 });
 
+it('attaches prompt caching options per provider without leaking Anthropic markers to DeepSeek', async () => {
+  const workspace = prepareWorkspace();
+  try {
+    for (const modelId of ['claude-sonnet-5', 'gpt-5.6-terra', 'gemini-3.7-flash', 'deepseek-v4-flash']) {
+      const model = new MockLanguageModelV3({
+        modelId,
+        doGenerate: {
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          warnings: [],
+        },
+      });
+      await runTurn({ workspace, model, userPrompt: 'Test caching.', maxSteps: 1 });
+      const request = model.doGenerateCalls[0];
+      const systemMsg = request.prompt.find((message) => message.role === 'system');
+      assert.equal(systemMsg?.content, SKILL_BODY);
+      if (modelId.startsWith('claude-')) {
+        assert.deepEqual(request.providerOptions?.anthropic?.cacheControl, { type: 'ephemeral' });
+        assert.deepEqual(systemMsg?.providerOptions?.anthropic?.cacheControl, { type: 'ephemeral' });
+      } else {
+        assert.equal(request.providerOptions?.anthropic, undefined);
+        assert.equal(systemMsg?.providerOptions?.anthropic, undefined);
+      }
+      if (modelId.startsWith('gpt-')) {
+        assert.equal(request.providerOptions?.openai?.promptCacheKey, 'impeccable-skill-behavior');
+      }
+    }
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
 it('protocol checkpoints stop at successful evidence without claiming task completion', async () => {
   const workspace = prepareWorkspace();
   try {
