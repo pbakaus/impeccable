@@ -6,7 +6,7 @@
 // and how making or removing a persona went. A walk the person starts on their tab goes to the walks (walks/link.js)
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { BUILD } from '../shared/build.js';
-import { adopt, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
+import { adopt, agentJourneyToken, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
@@ -64,7 +64,10 @@ const auto = BUILD.agent ? {
    */
   async start(journey, still = () => true) {
     const at = issuer;
-    const live = () => issuer === at && still();
+    // Taken before the server is asked to start it: a sign-out or a switch while that request is out (which ends agent
+    // journeys first, link.js `endAgentJourney`) leaves this start unwanted, though it arrives after.
+    const token = agentJourneyToken();
+    const live = () => issuer === at && still() && token === agentJourneyToken();
     const started = await session.startWaiting(journey.id);
     if (!started.ok) return started;
     // Only a socket of the server that answered, as a walk of the person's own tab (`walk`).

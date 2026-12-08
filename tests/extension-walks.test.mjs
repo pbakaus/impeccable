@@ -2394,6 +2394,17 @@ describe('walk worker', () => {
 
   // REN-3189, Codex's second read: a journey the person's agent started with no press goes only where it was taken on for.
   // `free` doesn't loosen it, no other port on this machine opens, and it is never filmed (filming hides its Stop).
+  // A sign-out while the server is asked to start a journey ends it, though the start arrives after (cross-model floor read
+  // on #1932): the token the worker took before asking moves the moment sign-out begins, before anything waits.
+  it('moves the agent-journey token the moment a sign-out begins, so a start already asked for is no longer wanted', async () => {
+    await walked();
+    const link = await import('../extension/walks/link.js');
+    const before = link.agentJourneyToken();
+    const ending = link.endAgentJourney();
+    assert.notEqual(link.agentJourneyToken(), before, 'moved before any await');
+    await ending;
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');

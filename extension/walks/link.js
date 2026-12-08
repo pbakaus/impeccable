@@ -195,6 +195,11 @@ export async function adopt(text, tabId, device, sees) {
  */
 /** Moves on, at once, when an agent journey is ended (sign-out, a switch): a start still in flight never claims after. */
 let agentEpoch = 0;
+/**
+ * Where agent journeys stand now: taken before asking the server to start one, and checked after, so a sign-out or a
+ * switch while that request is out ends it, though the start itself begins after (cross-model floor read on #1932).
+ */
+export const agentJourneyToken = () => agentEpoch;
 export async function startAgentJourney(text, sees, wanted = () => true) {
   const epoch = agentEpoch;
   const still = () => epoch === agentEpoch && wanted();
