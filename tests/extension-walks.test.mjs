@@ -2530,8 +2530,8 @@ describe('walk worker', () => {
       // Codex's third read: the refused film leaves the pill and its Stop in view (badge.js keeps no film veil).
       const badge = await import('../extension/walks/badge.js');
       assert.equal(badge.filmVeiled(), false, 'the pill shows again');
-      // REN-3189: the server opens no writes on it; only the person's Yes in the pill does.
-      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'NotAllowed');
+      // REN-3192: a deed the server approved opens its writes, as on any journey; the origin boundary stays up meanwhile.
+      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'opened');
     } finally {
       driver.grant([]);
       await reopen(`${SITE}/`);

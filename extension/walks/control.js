@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, strictWalk, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -167,9 +167,8 @@ for (const [name, run] of Object.entries(ops)) {
       if (req?.open === true && stopped) throw fail('Stopped', 'the person stopped this journey');
       if (req?.open === true && current().state === 'takeover') throw fail('TakenOver', 'the person is using the tab');
       if (req?.open === true && current().state !== 'walking') throw fail('Paused', 'the journey is paused');
-      // A journey the person's agent started writes only after the person's own Yes in its pill (REN-3189): no deed the
-      // server approved ahead opens writes on it, until the guard holds frames and popups too (REN-3192).
-      if (req?.open === true && strictWalk()) throw fail('NotAllowed', 'a journey your agent started writes only after your Yes');
+      // A journey the person's agent started opens writes on a deed the server approved, as any journey does: the guard
+      // keeps them to its sites, frames, popups and workers too, and the origin boundary stays up (REN-3192).
       // Opened only on a guarded tab with nothing being asked (cross-model read): never while the person decides
       // something, the debugger is off, or the guard is still coming back.
       if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
