@@ -449,10 +449,27 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
     timeoutMs,
   );
   if (typeof timer.unref === 'function') timer.unref();
+  const systemText = environment ? `${SKILL_BODY}\n\nRuntime environment: ${environment}` : SKILL_BODY;
+  // Resolved from the model object so the 21 runTurn call sites stay
+  // unchanged. Reasoning models run at the provider default otherwise,
+  // which is not the tier this suite is meant to measure.
+  const providerOptions = getProviderOptions(model?.modelId ?? '');
+  // On Anthropic, pin an explicit breakpoint on the stable SKILL_BODY system
+  // prompt alongside top-level automatic caching so step 1 reuses SKILL_BODY +
+  // tools across consecutive scenarios and steps 2..N reuse the full prefix.
+  const systemConfig = providerOptions?.anthropic?.cacheControl
+    ? {
+        instructions: {
+          role: 'system',
+          content: systemText,
+          providerOptions: { anthropic: { cacheControl: providerOptions.anthropic.cacheControl } },
+        },
+      }
+    : { system: systemText };
   try {
     result = await generateText({
       model,
-      system: environment ? `${SKILL_BODY}\n\nRuntime environment: ${environment}` : SKILL_BODY,
+      ...systemConfig,
       messages,
       tools,
       onStepFinish: (step) => {
@@ -470,10 +487,7 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
       // otherwise caps each response at 4096 tokens, truncating valid tool
       // continuations. Keep an explicit ceiling; length remains a test failure.
       maxOutputTokens: model?.modelId?.startsWith('deepseek-') ? 16_384 : undefined,
-      // Resolved from the model object so the 21 runTurn call sites stay
-      // unchanged. Reasoning models run at the provider default otherwise,
-      // which is not the tier this suite is meant to measure.
-      providerOptions: getProviderOptions(model?.modelId ?? ''),
+      providerOptions,
     });
   } catch (err) {
     const reason = controller.signal.aborted ? ` (aborted after ${timeoutMs}ms client-side timeout)` : '';
