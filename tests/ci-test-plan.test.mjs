@@ -141,6 +141,7 @@ describe('ci-test-plan', () => {
     assert.match(job, /if:\s*needs\.changes\.outputs\.rust == 'true'/);
     assert.match(job, /cargo check --workspace --all-targets/);
     assert.match(job, /cargo test -p impeccable --lib designer::/);
+    assert.match(job, /cargo test -p impeccable --lib loop_connect::/);
     assert.match(job, /cargo test -p impeccable --test designer --test loop_connect/);
   });
 
