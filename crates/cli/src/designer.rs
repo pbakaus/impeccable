@@ -1103,6 +1103,23 @@ mod imp {
         }
     }
 
+    /// A request whose `next` was gone before it could hear it (the agent's shell timed the command out mid-wait):
+    /// back at the front, unhanded, for the agent's next `next`, which checks it again as any other.
+    fn requeue(shared: &Shared, item: Value) {
+        if !matches!(item["t"].as_str(), Some("draw" | "keep")) {
+            return;
+        }
+        let mut st = shared.state.lock().unwrap();
+        if item["t"] == "keep" {
+            match st.keeps.get_mut(item["txId"].as_str().unwrap_or("")) {
+                Some(k) => k.handed = false,
+                None => return,
+            }
+        }
+        st.queue.push_front(item);
+        shared.wake.notify_all();
+    }
+
     fn answer(shared: &Shared, req: &Value) -> Value {
         let draw = req["drawId"].as_str().unwrap_or("").to_string();
         let versions = req["versions"].clone();
@@ -1174,7 +1191,13 @@ mod imp {
         }
         let reply = match req["op"].as_str().unwrap_or("") {
             "ping" => json!({ "ok": true }),
-            "next" => next_item(shared),
+            "next" => {
+                let item = next_item(shared);
+                if send_line(&mut conn, &item).is_err() {
+                    requeue(shared, item);
+                }
+                return;
+            }
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
             "stop" => {
@@ -1252,6 +1275,38 @@ mod imp {
             shared.state.lock().unwrap().draws.insert("d1".into(), Draw::Cancelled);
             let again = answer(&shared, &json!({ "drawId": "d1", "versions": versions }));
             assert!(again.get("error").is_some(), "{again}");
+        }
+
+        // Catches (REN-2916 item 6) a request lost to an agent shell that killed `designer next` mid-wait: the serve
+        // took it for the dead command, its reply had nowhere to go, and Loop waited on versions no agent ever saw.
+        #[test]
+        fn a_request_its_next_never_heard_waits_for_the_next_next() {
+            let (ours, _loops) = UnixStream::pair().unwrap();
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                wake: Condvar::new(),
+                writer: Mutex::new(Some((1, ours))),
+                tree: PathBuf::from("/"),
+            });
+            let (mut agent, mut serve) = UnixStream::pair().unwrap();
+            send_line(&mut agent, &json!({ "token": "s", "op": "next" })).unwrap();
+            drop(agent);
+            let draw = json!({ "t": "draw", "drawId": "d1", "txId": "t1" });
+            let keep = json!({ "t": "keep", "drawId": "d1", "txId": "t2" });
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.keeps.insert("t2".into(), Keep { draw: "d1".into(), handed: true });
+                st.queue.push_back(json!({ "t": "draw", "drawId": "d2", "txId": "t3" }));
+            }
+            // The agent's end is gone: the reply can't be written, so neither request is lost.
+            assert!(send_line(&mut serve, &draw).is_err());
+            requeue(&shared, keep.clone());
+            requeue(&shared, draw.clone());
+            requeue(&shared, json!({ "t": "idle" }));
+            let st = shared.state.lock().unwrap();
+            let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
+            assert_eq!(order, [json!("t1"), json!("t2"), json!("t3")]);
+            assert!(!st.keeps["t2"].handed, "a keep no agent heard reads as handed");
         }
     }
 }
