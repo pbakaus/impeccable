@@ -7710,3 +7710,7 @@ Per Paul (Loop answer `01a259a1-5c32-7b0d-b099-79f73ec13238`), customer-facing m
 ## Recorded 2026-12-10: `loop connect --upgrade` wires Claude Code's user-level `SessionStart` hook
 
 Because Claude Code is now strictly hook-only for How we build and Loop lines, `spec(io, &target, helper)` includes the standalone `SessionStart` hook (`IMPECCABLE_HOOK_HARNESS=claude '<launcher>' hook`, timeout 5) in `settings.json` alongside Loop's hooks and `#2010`'s `PostToolUse` (`Bash`) `designer-hook`. `loop-connect-upgrade-json` was re-recorded from the binary and reviewed line by line: stdout, stderr, exit code, and `.oracle-home/.claude-other/settings.json` are byte-identical, and `.oracle-home/.claude/settings.json` adds only those two entries.
+
+## Recorded 2026-12-10: `hover-layout-shift` browser-engine detector rule
+
+Adds the URL-only browser rule `hover-layout-shift` (63rd rule, category `quality`, scope `layout`), which forces `:hover` and `:focus` via CDP and flags controls whose box, siblings, or ancestors shift on hover/focus (while staying quiet on `transform`, color, shadow, and outline changes, and never running in static HTML or edit-hook scans). Re-recorded from the binary and reviewed line by line: `detect-list-rules`, `detect-list-rules-json`, and `detect-list-rules-quiet` (adding only the `hover-layout-shift` entry and bumping the rule count from 62 to 63), plus new static regression case `detect-hover-layout-shift-static` confirming static `detect` on `tests/fixtures/hover-layout-shift/states.html` emits no `hover-layout-shift` finding.
