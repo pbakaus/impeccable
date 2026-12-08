@@ -106,7 +106,7 @@ describe('Live via Loop: the extension’s end', () => {
     await serve(w);
     await w.focusTo();
     await w.focusTo();
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'ask'] }]);
     assert.deepEqual([w.toPill.filter(([, , m]) => !m.report), w.started, w.assertions], [[], [], []]);
     assert.deepEqual(await w.fromPill({ ownerGen: 1, draw: { element: {}, steer: null } }), { ok: false });
   });
@@ -133,7 +133,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(other.whys, [{ loop: 'absent', found: 'staging' }]);
     const probes = other.ports.filter((p) => p.name !== 'style.impeccable.loop_live');
     assert.ok(probes.every((p) => p.name === 'style.impeccable.loop_live_staging' ? p.closed : true), 'a probe that answered is let go');
-    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }], 'nothing is said on a probe');
+    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'ask'] }], 'nothing is said on a probe');
     const closed = world({ loop: 'exits' });
     await serve(closed);
     assert.deepEqual(closed.whys, [{ loop: 'closed' }], 'installed, not running: its helper exits at once');
@@ -230,7 +230,7 @@ describe('Live via Loop: the extension’s end', () => {
     await w.say({ type: 'own', ownerGen: 4, rev: 99 });
     assert.deepEqual([w.started, w.toPill.filter(([, , m]) => m.own)], [[], []], 'an own for a snapshot never sent changes nothing');
     await w.say({ type: 'own', ownerGen: 4, rev: w.lastState().rev });
-    assert.deepEqual([w.started, w.toPill.filter(([, , m]) => m.own)], [[7], [[7, 'doc-7', { ownerGen: 4, own: true, until: LEASE_MS }]]]);
+    assert.deepEqual([w.started, w.toPill.filter(([, , m]) => m.own)], [[7], [[7, 'doc-7', { ownerGen: 4, own: true, until: LEASE_MS, asks: [] }]]]);
     for (let i = 0; i < 4; i++) { w.clock.pass(1000); await w.say({ type: 'showing', ownerGen: 4, rev: 1 }); }
     assert.equal(w.toPill.filter(([, , m]) => m.renew && m.ownerGen === 4).length, 4, 'the pill’s own clock is renewed too');
     w.clock.pass(LEASE_MS - 500);
@@ -465,6 +465,42 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(w.clears, [[7, 41]], "only the check Live started");
   });
 
+  // Catches an ask the designer doesn't take reaching Loop, findings of another ask (or a second answer) reaching the
+  // pill, a finding outside the designer's shape passing through, and a pill offering keys its designer stopped taking.
+  it('asks the designer for a critique or audit only of what it takes, and passes on only that ask’s answer (REN-3145)', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w);
+    const hash = 'a'.repeat(64);
+    await w.fromPill({ ownerGen: 1, state: { selGen: 3, rev: 1, pick: { name: 'Hero', hash } } });
+    const ask = { op: 'critique', element: { name: 'Hero', html: '<section id="hero"></section>', css: '' }, hash };
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, ask }), { ok: false }, 'no word from Loop of a designer: nothing to ask');
+    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'ready', capabilities: ['critique'] });
+    const asks = () => w.toPill.filter(([, , m]) => m.asks && !m.own).map(([, , m]) => m.asks);
+    assert.deepEqual(asks(), [['critique']], 'the owned pill hears what it may offer');
+    await w.say({ type: 'designer', origin: 'http://other.localhost:3000', designer: 'ready', capabilities: ['critique', 'audit'] });
+    assert.deepEqual(asks(), [['critique'], []], 'another origin’s designer is not this page’s');
+    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'ready', capabilities: ['critique'] });
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, ask: { ...ask, op: 'audit' } }), { ok: false }, 'one it doesn’t take');
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, ask: { ...ask, hash: 'nope' } }), { ok: false }, 'no pinned hash');
+    const { ok, askId } = await w.fromPill({ ownerGen: 1, ask });
+    assert.equal(ok, true);
+    assert.deepEqual(w.toLoop.filter((m) => m.type === 'ask'), [{ type: 'ask', askId, op: 'critique', docId: 'doc-7', selGen: 3, hash, element: ask.element, source: null }]);
+    const answers = () => w.toPill.filter(([, , m]) => m.askAck || m.findings).map(([, , m]) => m.askAck ?? m.findings);
+    await w.say({ type: 'findings', askId: 'someone-else', findings: [] });
+    await w.say({ type: 'askAck', askId, outcome: 'sent' });
+    await w.say({ type: 'findings', askId, findings: [{ n: 1, kind: 'P1', what: 'Low contrast', fix: 'Darken', where: '#hero h1' }, { n: 2, kind: 'P9', what: 'x' }, { n: 3, kind: 'P2', what: '' }] });
+    await w.say({ type: 'findings', askId, findings: [] });
+    assert.deepEqual(answers(), [{ askId, outcome: 'sent' }, { askId, findings: [{ n: 1, kind: 'P1', what: 'Low contrast', fix: 'Darken', where: '#hero h1' }] }], 'its own answer, once, in the designer’s shape');
+    // A refusal names its reason; the ask is over.
+    const second = (await w.fromPill({ ownerGen: 1, ask })).askId;
+    await w.say({ type: 'askAck', askId: second, outcome: 'refused', reason: 'stale' });
+    assert.deepEqual(answers().at(-1), { askId: second, outcome: 'refused', reason: 'stale' });
+    // A designer that stops being ready takes its keys with it.
+    await w.say({ type: 'designer', origin: 'http://localhost:5173', designer: 'asking' });
+    assert.deepEqual(asks().at(-1), []);
+  });
+
   it('notices the active tab arriving at the person’s app', async () => {
     const w = world({ url: 'https://example.com/' });
     await serve(w);
@@ -473,7 +509,7 @@ describe('Live via Loop: the extension’s end', () => {
     w.tab.url = 'http://localhost:5173/';
     for (const f of w.heard.updated) f(7, { url: w.tab.url }, { id: 7, active: true, url: w.tab.url });
     await tick(100);
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho', 'ask'] }]);
   });
 
   it('hears no page, no other site, no other document and no older ownership', async () => {
@@ -976,6 +1012,63 @@ describe('Live via Loop: the worker and the pill together', () => {
     const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
     assert.deepEqual(await ui('.checks .say'), ['What’s on view changed while Check measured.']);
     assert.deepEqual(await ui('.chk'), ['Check'], 'no count from a check of the wrong design');
+    await page.evaluate(() => ImpeccableLive.pill.close());
+  });
+
+  // Catches Critique or Audit offered where the person's agent doesn't take it, an ask whose bytes aren't the ones Loop
+  // pinned, no in-progress light while the agent reads, findings of an older ask landing, and a refusal shown as clean.
+  it('asks your agent for a critique of the pick from its tag, lights it while it reads, and lists what it found (REN-3145)', async () => {
+    await page.evaluate(() => {
+      window.__sent = [];
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) return { ok: true, rows: [], checked: ['design', 'alignment', 'optical'], missed: [] };
+        if (m.liveLoop.ask) return { ok: true, askId: `ask-${window.__sent.filter((x) => x.ask).length}` };
+        return { ok: true };
+      };
+    });
+    await direct({ ownerGen: 14, own: true, until: 60_000, asks: ['critique'] });
+    // Instant draws only when told what to change, so the pick starts no designer draw and its light is the read's alone.
+    await direct({ ownerGen: 14, cmd: { kind: 'engine', engine: 'instant' }, selGen: (await direct({ report: true })).state.selGen });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(450);
+    const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
+    const lit = () => page.evaluate(() => !ImpeccableLive.pill.root().querySelector('.run').hasAttribute('hidden'));
+    assert.deepEqual(await ui('.chk'), ['Check', 'Critique'], 'only what the agent takes: no Audit');
+    await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.chk[data-op="critique"]').click());
+    assert.equal((await page.evaluate(() => window.__sent)).filter((m) => m.ask).length, 0, 'a script’s click asks nothing');
+    const key = await page.evaluateHandle(() => ImpeccableLive.pill.root().querySelector('.chk[data-op="critique"]'));
+    await key.click();
+    await tick(30);
+    const [sent] = (await page.evaluate(() => window.__sent)).filter((m) => m.ask);
+    assert.equal(sent.ask.op, 'critique');
+    const { selGen, pick } = (await direct({ report: true })).state;
+    assert.equal(sent.ask.hash, pick.hash, 'the bytes Loop pinned');
+    assert.equal(await page.evaluate((e) => ImpeccableLive.outbound.hash({ html: e.html, css: e.css }), sent.ask.element), pick.hash);
+    assert.ok(!sent.ask.element.html.includes('hunter2'), 'a secret field’s value never leaves');
+    assert.equal(await lit(), true, 'the light travels the pick while the agent is asked');
+    assert.deepEqual(await ui('.checks .lhead span'), ['Hero only · asking your agent']);
+    await direct({ ownerGen: 14, askAck: { askId: 'ask-1', outcome: 'sent' } });
+    assert.deepEqual(await ui('.checks .lhead span'), ['Hero only · your agent is reading']);
+    await direct({ ownerGen: 14, findings: { askId: 'ask-0', findings: [{ n: 1, kind: 'P0', what: 'Not this ask', fix: '', where: '' }] } });
+    await direct({ ownerGen: 14, findings: { askId: 'ask-1', findings: [{ n: 1, kind: 'P1', what: 'The title is 1.9:1 on its card', fix: 'Darken it to #333', where: '#hero h1' }, { n: 2, kind: 'P3', what: 'Buy reads as a link', fix: 'Make it a button', where: 'a.cta, in words' }] } });
+    assert.equal(await lit(), false, 'the light stops when the findings land');
+    assert.deepEqual(await ui('.checks .lhead span'), ['Hero only · 2 found']);
+    assert.deepEqual(await ui('.checks .row'), ['1The title is 1.9:1 on its card Darken it to #333P1', '2Buy reads as a link Make it a buttonP3']);
+    assert.deepEqual(await ui('.chk'), ['Check', 'Critique2']);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelectorAll('.marks .mk').length), 1, 'numbered on its part where it names one inside the pick');
+    // Loop's refusal says why, never an empty list.
+    await key.click();
+    await tick(30);
+    await direct({ ownerGen: 14, askAck: { askId: 'ask-2', outcome: 'refused', reason: 'timeout' } });
+    assert.equal(await lit(), false);
+    assert.deepEqual(await ui('.checks .say'), ['Your agent didn’t answer within 10 minutes.']);
+    // The agent stops taking it: the key goes.
+    await direct({ ownerGen: 14, asks: [] });
+    assert.deepEqual(await ui('.chk'), ['Check']);
+    assert.ok(selGen >= 1);
     await page.evaluate(() => ImpeccableLive.pill.close());
   });
 

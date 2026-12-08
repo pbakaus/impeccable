@@ -14,6 +14,8 @@ export const LEASE_MS = 3000;
 const DRAW_MAX = 256 * 1024;
 const VARIANT_MAX = 64 * 1024;
 const VARIANTS_MAX = 3;
+/** At most as many findings as the designer sends (designer.rs `FINDINGS_MAX`). */
+const FINDINGS_MAX = 12;
 /** After a refusal, or a host that isn't there or never finished the handshake, the channel isn't tried again for this long. */
 const REFUSED_MS = 60_000;
 const ABSENT_MS = 30_000;
@@ -125,6 +127,15 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   /** Keeps sent and not yet answered, by txId. */
   const keeps = new Map();
   /**
+   * Critique and Audit of the pick (REN-3145): what the designer for the page in front takes, by Loop's word ({ origin,
+   * ops }), and the one ask out ({ askId, tabId, docId, ownerGen }); a press again replaces it, as Loop does.
+   */
+  let designerAsks = null;
+  let asking = null;
+  const ASK_OPS = ['critique', 'audit'];
+  /** The asks the owned page may offer: only for its own origin. */
+  const asksFor = (origin) => (designerAsks && designerAsks.origin === origin ? designerAsks.ops : []);
+  /**
    * Why Live stays quiet, as last said; the page of the person's app in front ({ tabId, docId }, while Live is theirs or
    * a sign-in away), where it is said; every page told a reason since the last clear, by document, so a clear reaches
    * the tabs behind too; and the Loop a probe found for a server, asked once per server.
@@ -148,6 +159,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
   function release() {
     holding = null;
     keeps.clear();
+    asking = null;
     note = null;
     engine = 'designer';
     // A pick's check ran in this ownership's tab: its quiet and marks leave the page with it, and a late answer is stale.
@@ -168,6 +180,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     keeps.clear();
     // Loop's word on the designer holds only while its channel does.
     if (why?.designer) say(null);
+    designerAsks = null;
     if (quiet) quietUntil = now() + quiet;
     try { was?.port.disconnect(); } catch { /* gone already */ }
   }
@@ -198,7 +211,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     port.onMessage.addListener((message) => { if (conn === mine) { mine.heard = true; void heard(mine, message); } });
     setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
     // keepEcho: a removal's or an apply's keep names the press it answers (cmdId, docId, selGen), so Loop may require it.
-    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho'] });
+    // ask: the pill may ask the designer for a critique or audit of the pick; Loop takes no ask from a channel without it.
+    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho', 'ask'] });
   }
 
   /** No Loop for server `at`: said, with the Loop that is installed when this build may switch to its server. */
@@ -281,6 +295,14 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     if (m.type === 'designer') {
       if (!str(m.origin, 300) || !['none', 'asking', 'ready'].includes(m.designer)) return;
       say(m.designer === 'none' ? { designer: 'none', origin: m.origin } : null);
+      // Critique and Audit only from a ready designer that says it takes them; the owned pill hears when that changes.
+      const ops = m.designer === 'ready' && Array.isArray(m.capabilities) ? ASK_OPS.filter((op) => m.capabilities.includes(op)) : [];
+      const before = owner && snap ? asksFor(snap.origin) : [];
+      designerAsks = { origin: m.origin, ops };
+      if (owner && snap?.docId === owner.docId) {
+        const after = asksFor(snap.origin);
+        if (after.join() !== before.join()) await toPill(owner.tabId, owner.docId, owner.ownerGen, { asks: after });
+      }
       return;
     }
     if (m.type === 'own') {
@@ -300,7 +322,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       const into = await start(tabId, docId).catch(() => null);
       if (conn !== mine || owner !== mineOwner) return;
       if (into !== docId || !owns(tabId, docId)) { release(); return; }
-      const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS });
+      const took = await toPill(tabId, docId, ownerGen, { own: true, until: LEASE_MS, asks: asksFor(snap?.origin) });
       if (conn === mine && owner === mineOwner && took?.ok !== true) release();
       return;
     }
@@ -344,6 +366,22 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     if (m.type === 'drawRefused') {
       const at = drawing;
       if (at && m.drawId === at.drawId && owns(at.tabId, at.docId)) { drawing = null; sendState(); await toPill(at.tabId, at.docId, owner.ownerGen, { drawRefused: { drawId: m.drawId } }); }
+      return;
+    }
+    // The designer's word on the pill's ask: only to the ownership and document it was asked under.
+    if (m.type === 'askAck' || m.type === 'findings') {
+      const at = asking;
+      if (!at || m.askId !== at.askId || !owns(at.tabId, at.docId) || owner.ownerGen !== at.ownerGen) return;
+      if (m.type === 'askAck') {
+        if (!['sent', 'refused'].includes(m.outcome)) return;
+        if (m.outcome === 'refused') asking = null;
+        await toPill(at.tabId, at.docId, at.ownerGen, { askAck: { askId: at.askId, outcome: m.outcome, ...(m.outcome === 'refused' ? { reason: str(m.reason, 40) ? m.reason : 'invalid' } : {}) } });
+        return;
+      }
+      asking = null;
+      const rows = (Array.isArray(m.findings) ? m.findings : []).slice(0, FINDINGS_MAX).filter((f) => Number.isInteger(f?.n) && ['P0', 'P1', 'P2', 'P3'].includes(f.kind) && str(f.what, 600) && f.what.trim())
+        .map((f) => ({ n: f.n, kind: f.kind, what: f.what, fix: typeof f.fix === 'string' ? f.fix.slice(0, 600) : '', where: typeof f.where === 'string' ? f.where.slice(0, 600) : '' }));
+      await toPill(at.tabId, at.docId, at.ownerGen, { findings: { askId: at.askId, findings: rows } });
       return;
     }
     if (m.type === 'keepAck') {
@@ -479,6 +517,20 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       checked = { tabId, turn: checkTurn(tabId) };
       Promise.resolve(running).then((answer) => reply(answer ?? { ok: false, why: 'page' }), () => reply({ ok: false, why: 'page' }));
       return true;
+    }
+    // Critique or Audit of the pick (REN-3145): the pick as it leaves, pinned by the hash Loop holds, for Loop's
+    // designer. The answer comes back as askAck and findings, by askId.
+    if (m.ask) {
+      const a = m.ask;
+      const e = a.element;
+      if (!ASK_OPS.includes(a.op) || !asksFor(snap?.origin).includes(a.op) || !e || typeof e.html !== 'string' || !HASH.test(a.hash ?? '')) { reply({ ok: false }); return false; }
+      const ask = { type: 'ask', askId: uuid(), op: a.op, docId, selGen: snap.selGen, hash: a.hash,
+        element: { name: String(e.name ?? '').slice(0, 120), html: e.html, css: String(e.css ?? '') }, source: snap.pick?.source ?? null };
+      if (bytes(ask) > DRAW_MAX) { reply({ ok: false, why: 'too-big' }); return false; }
+      asking = { askId: ask.askId, tabId, docId, ownerGen: owner.ownerGen };
+      post(ask);
+      reply({ ok: true, askId: ask.askId });
+      return false;
     }
     // The pill closed (Esc to the end): Loop's ownership ends with it.
     if (m.closed) { release(); sendState(); reply({ ok: true }); return false; }

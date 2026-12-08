@@ -186,6 +186,7 @@
     .chk { position: fixed; pointer-events: auto; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float);
       color: var(--text-2); box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; gap: 5px; }
     .chk:hover { color: var(--text); }
+    .chk.rd[aria-busy="true"] { color: var(--text); }
     .chk[aria-expanded="true"] { background: var(--inset); color: var(--text); box-shadow: var(--well); }
     .chk[aria-busy="true"] { color: var(--muted); }
     .chk b, .num { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--text); color: var(--paper);
@@ -216,7 +217,7 @@
    * (the versions), and kept (the line after Keep, while the next pick may start).
    */
   const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false, chk: null, hot: 0 };
+    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false, chk: null, hot: 0, read: null };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -366,8 +367,10 @@
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
     if (LP) pinPick(S.pick);
-    // With Loop, Check runs by itself once the pick settles (a quick run of picks checks only the last).
+    // With Loop, Check runs by itself once the pick settles (a quick run of picks checks only the last). A Critique or
+    // Audit of the last pick is over too: Loop answers it stale.
     S.chk = null;
+    S.read = null;
     clearTimeout(checkTimer);
     if (LP) checkTimer = setTimeout(checkNow, CHECK_SOON_MS);
     set('asking');
@@ -589,7 +592,7 @@
       if (focused) pa.querySelector(`[data-v="${focused}"], [data-a="${focused}"]`)?.focus({ preventScroll: true });
       S.fresh = 0;
     }
-    $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
+    $.run.toggleAttribute('hidden', !((busy && (S.mode === 'working' || S.mode === 'ready')) || reading()));
     $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
     drawCheck();
@@ -716,6 +719,7 @@
     if (!target) { S.chk = { ...base, state: 'failed', why: 'gone' }; draw(); return; }
     const mine = { ...base, state: 'measuring' };
     S.chk = mine;
+    if (S.read) S.read.open = false;
     draw();
     const done = (a) => answered(mine, target, a);
     chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, check: { selector: target.selector } } }).then(done, () => done(null));
@@ -758,9 +762,116 @@
     if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
   }
 
+  /* ---------------- Critique and Audit of the pick (REN-3145, Paul's pick A): your agent reads it ---------------- */
+
+  const READS = { critique: 'Critique', audit: 'Audit' };
+  const READ_FAILED = {
+    'no-designer': 'Your agent isn’t connected to Live for this page.',
+    'designer-unsupported': 'Your agent’s Impeccable is too old for this. Update it, then try again.',
+    stale: 'The pick changed before your agent read it.',
+    timeout: 'Your agent didn’t answer within 10 minutes.',
+    invalid: 'Your agent couldn’t take this.',
+  };
+  /** What the designer takes, from the worker: only names we know. */
+  const asksOf = (list) => (Array.isArray(list) ? Object.keys(READS).filter((op) => list.includes(op)) : []);
+  /** S.read: { op, gen, askId, state: asking | reading | done | failed, why, rows, open, copied } */
+  const reading = () => Boolean(S.read && (S.read.state === 'asking' || S.read.state === 'reading'));
+
+  /** Asks the person's agent for a critique or audit of the pick as it leaves, pinned by the hash Loop holds. */
+  function readNow(op) {
+    if (!checkable() || S.cur || !LP.asks.includes(op)) return;
+    const out = pinnedNow();
+    // Its bytes changed since Loop pinned them: the new ones are reported, and the next press asks about those.
+    if (!out) return;
+    if (S.chk) S.chk.open = false;
+    const mine = { op, gen: selGen, askId: null, state: 'asking', rows: [], open: true };
+    S.read = mine;
+    draw();
+    const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, ask: { op, element, hash: S.pick.hash } } }).then((a) => {
+      if (S.read !== mine) return;
+      if (a?.ok && a.askId) mine.askId = a.askId;
+      else { S.read = { ...mine, state: 'failed', why: 'invalid' }; draw(); }
+    }, () => { if (S.read === mine) { S.read = { ...mine, state: 'failed', why: 'invalid' }; draw(); } });
+  }
+
+  function readAck({ askId, outcome, reason }) {
+    const r = S.read;
+    if (!r || r.askId !== askId || !reading()) return;
+    S.read = outcome === 'sent' ? { ...r, state: 'reading' } : { ...r, state: 'failed', why: reason in READ_FAILED ? reason : 'invalid' };
+    draw();
+  }
+
+  /** The agent's findings, numbered on their parts where a finding names one inside the pick. */
+  function readFound({ askId, findings }) {
+    const r = S.read;
+    if (!r || r.askId !== askId || !reading() || r.gen !== selGen || !S.el?.isConnected) return;
+    const boxOf = (where) => {
+      let el = null;
+      try { el = where && (S.el.matches(where) ? S.el : S.el.querySelector(where)); } catch { /* words, not a selector */ }
+      const b = el?.getBoundingClientRect();
+      return b && b.width && b.height ? { x: b.left + scrollX, y: b.top + scrollY, w: b.width, h: b.height } : null;
+    };
+    const rows = findings.map((f) => ({ n: f.n, kind: f.kind, what: String(f.what), fix: String(f.fix ?? ''), where: String(f.where ?? ''), box: boxOf(String(f.where ?? '')) }));
+    S.read = { ...r, state: 'done', rows };
+    draw();
+  }
+
+  /** The findings for the agent, as Check's are copied: each with where it is, never inside a secret field. */
+  function readText() {
+    const r = S.read;
+    const hidden = secretNames();
+    const named = (where) => where && ![...hidden].some((name) => O().unescape(where).includes(name));
+    return [`${READS[r.op]} of ${checkedWhat({ on: 0 })}, by your agent:`,
+      ...r.rows.map((f) => `${f.n}. [${f.kind}] ${f.what}${f.fix ? ` (${f.fix})` : ''}${named(f.where) ? `: ${f.where}` : ''}`)].join('\n');
+  }
+
+  function pressRead(c) {
+    const r = S.read;
+    if (c === 'close') { r.open = false; draw(); }
+    else if (c === 'again') readNow(r.op);
+    else if (c === 'copy') void copy(readText()).then((how) => { if (S.read === r) { r.copied = how === 'copied'; draw(); } });
+    else if (c === 'fix' && r.rows.length) {
+      // As Check's Fix: a draw from the pick, steered by the findings' words.
+      const steer = `Fix what your agent's ${r.op} found: ${r.rows.map((f) => `${f.what}${f.fix ? ` (${f.fix})` : ''}`).join('; ')}`.slice(0, 1800);
+      r.open = false;
+      if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
+    }
+  }
+
+  function readList(r) {
+    const what = esc(checkedWhat({ on: 0 }));
+    const count = r.rows.length;
+    const status = r.state === 'asking' ? 'asking your agent' : r.state === 'reading' ? 'your agent is reading' : r.state === 'failed' ? '' : count ? `${count} found` : 'nothing found';
+    const head = `<div class="lhead"><b>${READS[r.op]}</b><span>${what} only${status ? ` · ${status}` : ''}</span>
+      <button type="button" class="k quiet" data-c="close" aria-label="Close">${ICON.x}</button></div>`;
+    if (reading()) return head;
+    if (r.state === 'failed') return `${head}<div class="say" role="status">${esc(READ_FAILED[r.why] ?? READ_FAILED.invalid)}</div>
+      <div class="foot"><span></span><button type="button" class="k key" data-c="again">Ask again</button></div>`;
+    if (!count) return `${head}<div class="say" role="status">Your agent found nothing to change. Its full report, with anything it couldn’t check, is in its chat.</div>`;
+    const rows = r.rows.map((f) => `<button type="button" class="k row" data-n="${f.n}"><span class="num">${f.n}</span><span>${esc(f.what)}</span>
+      <span class="m">${esc(f.fix)}</span><span class="w">${esc(f.kind)}</span></button>`).join('');
+    return `${head}<div role="list">${rows}</div><div class="foot"><button type="button" class="k key" data-c="copy">${r.copied ? 'Copied' : 'Copy'}</button><button type="button" class="k key" data-c="fix">Fix</button></div>`;
+  }
+
   function drawCheck() {
     const show = checkable();
     if (!show || (S.chk && S.chk.gen !== selGen)) { S.chk = null; S.hot = 0; }
+    if (!show || (S.read && S.read.gen !== selGen)) S.read = null;
+    // Critique and Audit: only what the person's agent takes, and only on the pick itself, never a version.
+    for (const key of $.reads) {
+      const op = key.dataset.op;
+      const r = S.read?.op === op ? S.read : null;
+      key.hidden = !show || S.cur > 0 || !LP.asks.includes(op);
+      const found = r?.state === 'done' && r.rows.length ? r.rows.length : 0;
+      const k = `${r?.state}|${found}|${Boolean(r?.open)}`;
+      if (key.dataset.key === k) continue;
+      key.dataset.key = k;
+      key.innerHTML = `${READS[op]}${found ? `<b>${found}</b>` : ''}`;
+      key.setAttribute('aria-label', found ? `${READS[op]}, ${found} found` : READS[op]);
+      key.setAttribute('aria-expanded', String(Boolean(r?.open)));
+      key.setAttribute('aria-busy', String(Boolean(r && reading())));
+    }
     const c = S.chk;
     $.chk.hidden = !show;
     const count = c?.state === 'done' && c.rows.length ? c.rows.length : 0;
@@ -772,12 +883,17 @@
       $.chk.setAttribute('aria-expanded', String(Boolean(c?.open && c.state !== 'measuring')));
       $.chk.setAttribute('aria-busy', String(c?.state === 'measuring'));
     }
-    const listKey = c?.open ? `${c.gen}|${c.on}|${c.draw}|${c.state}|${c.why}|${count}|${Boolean(c.copied)}` : '';
+    // One list beside the pick: the read in hand, else Check's.
+    const rd = S.read?.open ? S.read : null;
+    const shown = rd ?? (c?.open ? c : null);
+    const listKey = rd ? `read|${rd.op}|${rd.gen}|${rd.state}|${rd.why}|${rd.rows.length}|${Boolean(rd.copied)}`
+      : c?.open ? `${c.gen}|${c.on}|${c.draw}|${c.state}|${c.why}|${count}|${Boolean(c.copied)}` : '';
     if ($.list.dataset.key !== listKey) {
       $.list.dataset.key = listKey;
-      $.list.innerHTML = c?.open ? checkList(c) : '';
-      $.list.hidden = !c?.open;
-      $.marks.innerHTML = c?.state === 'done' ? c.rows.filter((r) => r.box).map((r) => `<div class="mk" data-m="${r.n}"></div><span class="num mn" data-m="${r.n}">${r.n}</span>`).join('') : '';
+      $.list.innerHTML = rd ? readList(rd) : c?.open ? checkList(c) : '';
+      $.list.setAttribute('aria-label', rd ? READS[rd.op] : 'Check');
+      $.list.hidden = !shown;
+      $.marks.innerHTML = shown?.state === 'done' ? shown.rows.filter((r) => r.box).map((r) => `<div class="mk" data-m="${r.n}"></div><span class="num mn" data-m="${r.n}">${r.n}</span>`).join('') : '';
       S.hot = 0;
     }
   }
@@ -808,13 +924,16 @@
   /** The key just after the tag; the list beside the pick (left, else right, else under or over it); the marks on their parts. */
   function placeCheck(r) {
     const { chk, list, marks, tag } = $;
-    if (!chk.hidden) {
-      if (!r || tag.hidden) chk.style.visibility = 'hidden';
-      else {
-        chk.style.visibility = '';
-        const t = tag.getBoundingClientRect();
-        box(chk, Math.min(t.right + 4, innerWidth - chk.offsetWidth - 4), t.top);
-      }
+    // The strip: Check, then Critique and Audit, just after the tag.
+    let x = null;
+    for (const key of [chk, ...$.reads]) {
+      if (key.hidden) continue;
+      if (!r || tag.hidden) { key.style.visibility = 'hidden'; continue; }
+      key.style.visibility = '';
+      const t = tag.getBoundingClientRect();
+      x ??= t.right + 4;
+      box(key, Math.min(x, innerWidth - key.offsetWidth - 4), t.top);
+      x += key.offsetWidth + 2;
     }
     if (!list.hidden && r) {
       const lw = list.offsetWidth, lh = list.offsetHeight, gap = 12, edge = 8;
@@ -825,8 +944,8 @@
         box(list, Math.max(edge, Math.min(innerWidth - lw - edge, r.left)), Math.max(edge, top));
       }
     }
-    const c = S.chk;
-    const marking = Boolean(r && c?.state === 'done' && c.open && sameView(c));
+    const c = S.read?.open ? S.read : S.chk;
+    const marking = Boolean(r && c?.state === 'done' && c.open && (c === S.read ? !S.cur : sameView(c)));
     marks.hidden = !marking;
     if (!marking) return;
     for (const el of marks.querySelectorAll('.mk')) {
@@ -909,9 +1028,10 @@
     LP.ids = [];
   }
 
-  function own(ownerGen, ms) {
+  function own(ownerGen, ms, asks) {
     // The same ownership again: only its deadline moves.
     if (LP?.ownerGen === ownerGen) { LP.until = Date.now() + ms; return; }
+    S.read = null;
     // Instant's own versions aren't Loop's, nor another ownership's designer versions: they go when this one takes the tab.
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
@@ -919,7 +1039,7 @@
       restoreView();
       set(S.el ? 'asking' : 'picking');
     }
-    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
+    LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false, asks: asksOf(asks) };
     // A pick made while Loop didn't own the tab is pinned now, so its state carries the hash a press needs.
     if (S.el && S.pick) pinPick(S.pick);
     clearInterval(leaseTimer);
@@ -933,6 +1053,7 @@
     clearInterval(leaseTimer);
     const designer = LP.drawId || LP.ids.length;
     LP = null;
+    S.read = null;
     if (port && (S.mode === 'working' || S.streaming)) send({ stop: true });
     // The designer's versions are Loop's alone (Keep sends them to the designer): they go with Loop, and the bar
     // comes back where the person can ask again.
@@ -1083,7 +1204,7 @@
     if (m.report) { reply({ state: stateNow() }); return false; }
     // Why Live stays quiet here, or null to take it away (live/worker.js `notice`).
     if ('notice' in m) { notice(m.notice); reply({ ok: true }); return false; }
-    if (m.own === true) { own(m.ownerGen, m.until); reply({ ok: true }); return false; }
+    if (m.own === true) { own(m.ownerGen, m.until, m.asks); reply({ ok: true }); return false; }
     // Past its own clock, the lease is over whatever arrives: nothing runs, and it isn't renewed back to life.
     if (LP && Date.now() > LP.until) unown();
     if (m.own === false) { if (LP?.ownerGen === m.ownerGen) unown(); reply({ ok: true }); return false; }
@@ -1091,6 +1212,9 @@
     if (m.renew) { LP.until = Date.now() + m.until; reply({ ok: true }); return false; }
     if (m.cmd) reply(loopCmd(m.cmd, m.selGen));
     else if (m.versions) { loopVersions(m.versions); reply({}); }
+    else if (m.asks) { LP.asks = asksOf(m.asks); draw(); reply({}); }
+    else if (m.askAck) { readAck(m.askAck); reply({}); }
+    else if (m.findings) { readFound(m.findings); reply({}); }
     else if (m.drawRefused) { if (m.drawRefused.drawId === LP.drawId) { LP.drawId = null; fail('failed'); } reply({}); }
     else if (m.keepAck?.op === 'remove') { removed(m.keepAck.outcome, m.keepAck.selGen); reply({}); }
     else if (m.keepAck && m.keepAck.drawId !== LP.drawId) reply({});
@@ -1115,14 +1239,18 @@
       <div class="marks"></div>
       <div class="tag" hidden></div>
       <button type="button" class="k chk" hidden></button>
+      <button type="button" class="k chk rd" data-op="critique" hidden>Critique</button>
+      <button type="button" class="k chk rd" data-op="audit" hidden>Audit</button>
       <div class="checks" role="region" aria-label="Check" hidden></div>
       <div class="pa" hidden></div></div>`;
     const q = (s) => root.querySelector(s);
     $ = { root, ring: q('.ring'), run: q('.run'), tag: q('.tag'), pa: q('.pa'), was: q('.was'), cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v'),
-      chk: q('.chk'), list: q('.checks'), marks: q('.marks') };
+      chk: q('.chk:not(.rd)'), reads: [...root.querySelectorAll('.chk.rd')], list: q('.checks'), marks: q('.marks') };
     $.chk.addEventListener('click', (e) => { if (e.isTrusted) checkNow(); });
+    for (const key of $.reads) key.addEventListener('click', (e) => { if (e.isTrusted) readNow(key.dataset.op); });
     $.list.addEventListener('click', (e) => {
       const t = e.isTrusted && e.target.closest('button');
+      if (t && S.read?.open) { pressRead(t.dataset.c); return; }
       if (!t || !S.chk) return;
       if (t.dataset.c === 'close') { S.chk.open = false; draw(); }
       else if (t.dataset.c === 'again') checkNow();
@@ -1184,7 +1312,7 @@
     port?.disconnect();
     port = null;
     clearTimeout(checkTimer);
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false, chk: null, hot: 0 });
+    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false, chk: null, hot: 0, read: null });
   }
 
   function start() {
