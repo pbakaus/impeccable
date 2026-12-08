@@ -633,7 +633,8 @@ fn upload_features_share_one_grant_and_keep_independent_consent() {
     login(&env);
     assert_eq!(
         fake.record.lock().unwrap().scopes[0],
-        "account:read rules:read setup:write foundations:write design:write"
+        // foundations:write is offered but no longer asked for (REN-3177).
+        "account:read rules:read setup:write design:write"
     );
     let root = repo(&env, Some("https://github.com/acme/site"));
     std::fs::write(root.join("DESIGN.md"), "# Site\n").unwrap();

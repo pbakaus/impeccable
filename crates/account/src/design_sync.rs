@@ -429,7 +429,6 @@ mod notice_regressions {
         let store = crate::store::Store::new(&account);
         let state = crate::store::State {
             schema: 1,
-            foundations: false,
             taste: false,
             scopes: vec![crate::oauth::DESIGN_SCOPE.into()],
             issuer: account.issuer.clone(),

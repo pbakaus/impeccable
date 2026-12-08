@@ -122,7 +122,6 @@ pub fn login(
         // A new sign-in may be another person: their taste is never the last one's.
         store.clear_taste(&lock);
         let state = State {
-            foundations: tokens.foundations,
             taste: tokens.taste,
             scopes: tokens.scopes.unwrap_or_default(),
             schema: 1,

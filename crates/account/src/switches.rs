@@ -285,7 +285,7 @@ mod tests {
         io.env.remove("IMPECCABLE_ACCOUNT_URL");
         // Catches (#1862 review): another sign-in on the same service getting this one's choices.
         let state = crate::store::State {
-            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
             token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
         };
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(run_refresh(&["--personal".into()], &mut io), 0);
         assert!(!path.exists());
         let state = crate::store::State {
-            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
             token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
         };
