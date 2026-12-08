@@ -589,9 +589,10 @@ async function releaseEngine() {
   // version and Cargo.lock must agree with ENGINE_VERSION before tagging.
   // Skipped where there is no workspace, as in most release-test fixtures.
   if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    const cargoToml = readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8');
     const wsVersion = workspaceVersion(repoRoot);
-    if (wsVersion && wsVersion !== version) {
-      fail(`Cargo.toml [workspace.package] says ${wsVersion}; expected ${version}. Bump it with ENGINE_VERSION and run \`cargo update -w --offline\`.`);
+    if (wsVersion !== version && (wsVersion || /^\[workspace\.package\]/m.test(cargoToml) || !/^\[package\]/m.test(cargoToml))) {
+      fail(`Cargo.toml [workspace.package] says ${wsVersion ?? '(missing)'}; expected ${version}. Bump it with ENGINE_VERSION and run \`cargo update -w --offline\`.`);
     }
     step('Checking Cargo.lock matches the workspace manifests');
     const lock = lockGate(repoRoot);
