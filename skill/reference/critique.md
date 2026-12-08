@@ -158,9 +158,11 @@ Provocative questions that could unlock stronger solutions.
 #### All Findings
 Give the total count in chat (or the full table when no snapshot is saved). List every surviving finding one per row: `| ID | P | H | Where | What | Fix |`.
 
-<codex>
 #### Run Notes
-Final chat only (exclude from persisted snapshot body so stale persistence status is never archived). Compactly report target slug, ignore list, assessment independence, CLI detector, browser visibility, overlay injection, live server cleanup, temp-file cleanup, fallback signals, and final snapshot write and trend status.
+Final chat only (exclude from persisted snapshot body so stale persistence status is never archived). Compactly report each skipped or failed step with the observed reason and fallback used, plus final snapshot write and trend status.
+
+<codex>
+Codex Run Notes also report target slug, ignore list, assessment independence, CLI detector, browser visibility, overlay injection, live server cleanup, and temp-file cleanup.
 </codex>
 
 Be direct, specific, and honest: name exact elements, state user impact, give concrete fixes (never "consider exploring"), prioritize ruthlessly, and never soften criticism.
@@ -177,7 +179,7 @@ Only when an earlier run left a snapshot: open the newest `.impeccable/critique/
 
 Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable polish` can inherit its priority issues. Skip if Setup's slug was null and state: `"Not saved: critique one page, component or file to keep its history."`
 
-1. Write the full delivered report (including Since Last Run and full All Findings, stopping before Ask the User and excluding Codex Run Notes) to a temp file.
+1. Write the full delivered report (including Since Last Run and full All Findings, stopping before Ask the User and excluding Run Notes) to a temp file.
 2. Write the metadata JSON below to a second temp file with your file tool (with shell only, use a quoted heredoc; never put page text in a shell command), then run the write command:
    ```
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
