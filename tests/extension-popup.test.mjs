@@ -2095,6 +2095,8 @@ test('the store build’s Options page shows no account while production offers 
   assert.deepEqual([off('account-label').hidden, off('btn-account').hidden], [true, true]);
   const on = await storeOptionsPage(sources, { ok: true, available: true });
   assert.deepEqual([on('account-label').hidden, on('btn-account').hidden, on('btn-account').textContent], [false, false, 'Sign in with Pro']);
+  // The rows set a `display` of their own, which would show the Server field and an empty list of sites regardless.
+  assert.match(readFileSync(path.join(store, 'popup/settings.html'), 'utf8'), /\[hidden\] \{ display: none !important; \}/);
 });
 
 // Once production offers sign-in, the store build has the signed-out home: every tool, and Journeys with its sign-in.
