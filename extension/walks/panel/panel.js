@@ -313,9 +313,9 @@ function reachable() {
   if (unread() === wasUnread) return;
   wasUnread = !wasUnread;
   const lens = screen() === 'scan' ? pre.lens ?? 'check' : screen() === 'signed-out' ? outLens() : null;
-  const start = { check: runCheck, alignment: checkAlign, views: drawViews, focus: openFocus }[lens];
+  const start = { check: runCheck, alignment: checkAlign, views: drawViews, focus: openFocus, heat: openHeat }[lens];
   if (!start) return;
-  if (wasUnread) { leaveCheck(); leaveAlign(); leaveViews(); leaveFocus(); }
+  if (wasUnread) { leaveCheck(); leaveAlign(); leaveViews(); leaveFocus(); leaveHeat(); }
   render();
   if (!wasUnread) void start();
 }
