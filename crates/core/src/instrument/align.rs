@@ -2328,7 +2328,7 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     // (a two-line and a three-line column centred in one row: their first
                     // baselines differ by design). REN-3225: fired at 10-12 px on staging.
                     if (a.rect.h() - b.rect.h()).abs() >= 2.0
-                        && ((a.rect.cy() - b.rect.cy()).abs() <= 3.0 || (rect1.cy() - rect2.cy()).abs() < MIN_CENTRE_DELTA)
+                        && (a.rect.cy() - b.rect.cy()).abs() <= 3.0
                     {
                         continue;
                     }
@@ -3780,7 +3780,9 @@ mod tests {
             });
         }
         let m = run(&d);
-        assert_eq!(m.findings.len(), 3, "{:#?}", m.findings);
+        // One structure repeated three times is one fix, with its count (REN-3225).
+        assert_eq!(m.findings.len(), 1, "{:#?}", m.findings);
+        assert!(m.findings[0].summary.ends_with("The same miss repeats 2 more times in this structure; fix it once."), "{}", m.findings[0].summary);
         for f in &m.findings {
             assert_eq!(f.check, "align.centre-y");
             assert_eq!(f.fix.as_ref().unwrap().direction, "up");
