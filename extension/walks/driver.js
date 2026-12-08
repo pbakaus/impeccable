@@ -195,7 +195,13 @@ const writesOf = (tab) => ({ held: tab.heldWrites ?? 0, refused: tab.refusedWrit
 
 /** The origins the hand-off allowed beyond this machine (guard.js `admit`). */
 let granted = [];
-export function grant(origins) { granted = Array.isArray(origins) ? origins : []; }
+/**
+ * `strict`: a journey the person's own agent started with no press (REN-3189). It goes only to the sites the person
+ * always allows that it was taken on for (`granted`, its start first), never to this machine's other ports, writes only
+ * there whatever the server says, and is never filmed, so its pill and Stop stay in view.
+ */
+let strict = false;
+export function grant(origins, { agentJourney = false } = {}) { granted = Array.isArray(origins) ? origins : []; strict = agentJourney === true; }
 
 /**
  * The origins one `open` may walk: what the hand-off granted, less whatever the op's own list leaves out. The server
@@ -545,6 +551,8 @@ async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   const tab = walk;
   if (!tab) throw fail('OutingClosed', 'no tab is open');
   if (hush) throw fail('Paused', 'no film starts while the journey is paused');
+  // Filming veils the pill (badge.js): a journey nobody pressed Start on keeps its Stop in view instead.
+  if (tab.strict) throw fail('NotSupported', 'a journey your agent started is not filmed, so its Stop stays in view');
   const film = { on: true, id: (filmed += 1), done: null, last: '', sentAt: 0 };
   tab.film = film;
   film.done = (async () => {
@@ -2066,11 +2074,18 @@ export const ops = {
   // `signInPage`: the server takes the one still of a sign-in page (`sign-in-page`); an older one never says it, and gets none.
   // `[AGENT]`: the person's own agent drives (agent.js), not a server: it is asked nothing before a submit (control.js).
   async open(req) {
-    const { url, name, allow, free, helpers: named, signInPage } = req;
+    const { url, name, allow, helpers: named, signInPage } = req;
     const agent = req[AGENT] === true;
+    // A journey the person's agent started (never the person's own agent driving, agent.js): its writes are held
+    // whatever the server says.
+    const held = strict && !agent;
+    const free = held ? false : req.free;
     if (walk || opening) throw fail('NotSupported', 'an outing has one tab');
     if (adopted && !agent) return adopt(name, allow, free, named, signInPage);
-    const site = admit(url, agent ? allow : allowedFor(allow), agent);
+    // Its first tab opens only at the start it was taken on for, and it goes only to the sites it was taken on for: no
+    // other port on this machine, nothing the server adds.
+    if (held && webOrigin(url) !== granted[0]) throw fail('NotAllowed', 'a journey your agent started opens only where it was started');
+    const site = held ? { origin: granted[0], allowed: [...granted] } : admit(url, agent ? allow : allowedFor(allow), agent);
     const me = { stopped: false };
     opening = me;
     // Stopped or let go at any point from here: the walk never starts, and the tab made for it goes.
@@ -2093,7 +2108,7 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false } };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -2493,3 +2508,6 @@ const screenshotOnce = ops.screenshot;
 
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
+
+/** Whether the walk under way is a journey the person's agent started with no press (REN-3189): its writes open only on the person's Yes. */
+export const strictWalk = () => walk?.strict === true;

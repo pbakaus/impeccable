@@ -48,7 +48,7 @@ const isFirefoxFile = (rel) => isStoreFile(rel) && !isWalkFile(rel) && !['backgr
 
 /** The lines the store build changes so that what it switches off is never loaded. */
 const STORE_LINES = {
-  'shared/build.js': ['export const BUILD = { account: true, devHosts: true };', 'export const BUILD = { account: false, devHosts: false };'],
+  'shared/build.js': ['export const BUILD = { account: true, devHosts: true, agent: true };', 'export const BUILD = { account: false, devHosts: false, agent: false };'],
   'background/chrome-worker.js': ["import '../account/worker.js';\n", ''],
 };
 

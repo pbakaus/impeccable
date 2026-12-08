@@ -6,7 +6,7 @@
 // and how making or removing a persona went. A walk the person starts on their tab goes to the walks (walks/link.js)
 // as the server's block and the tab's id alone. The welcome page (welcome.js) may ask one thing: to open the side panel.
 import { BUILD } from '../shared/build.js';
-import { adopt, opensPanel } from '../walks/link.js';
+import { adopt, endAgentJourney, opensPanel, startAgentJourney } from '../walks/link.js';
 import { planned } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
@@ -44,7 +44,37 @@ const session = createSession({
   redirectUri: chrome.identity.getRedirectURL('callback'),
 });
 
-const agent = checkIns({ session, chrome, issuer: () => issuer });
+/**
+ * Journeys the person's own agent asked for, started with no notice and no press on sites they always allow (REN-3189,
+ * waiting.js). Only where the agent's own line is on (shared/build.js `agent`): the store build holds it, as it holds
+ * the bridge, until REN-2053's Pro check. The list is the bridge's own (walks/agent.js `SITES_KEY`), exact origins.
+ */
+const SITES = 'agentSites';
+const alwaysSites = async () => {
+  const kept = (await chrome.storage.local.get(SITES).catch(() => ({})))[SITES];
+  return Array.isArray(kept) ? kept.filter((origin) => typeof origin === 'string') : [];
+};
+const auto = BUILD.agent ? {
+  sites: alwaysSites,
+  allow: async (origin) => { await chrome.storage.local.set({ [SITES]: [...new Set([...(await alwaysSites()), origin])] }); },
+  /**
+   * `still()`: the check-in's word that this sign-in and server are still the ones it started under. A journey handed
+   * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers
+   * `refused`, which the check-in calls off and keeps calling off until the server hears.
+   */
+  async start(journey, still = () => true) {
+    const at = issuer;
+    const live = () => issuer === at && still();
+    const started = await session.startWaiting(journey.id);
+    if (!started.ok) return started;
+    // Only a socket of the server that answered, as a walk of the person's own tab (`walk`).
+    const socket = socketOf(at);
+    if (!live() || !socket || typeof started.handoff?.socket !== 'string' || !started.handoff.socket.startsWith(`${socket}/api/outings/`)) return { ok: false, why: 'refused' };
+    const taken = await startAgentJourney(JSON.stringify(started.handoff), started.sees, live).catch(() => null);
+    return taken?.ok ? { ok: true } : { ok: false, why: 'refused' };
+  },
+} : null;
+const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
 const live = serveLive({ session, chosen, signIn: () => ANSWERS['sign-in']() });
 // Live via Loop (REN-2916): only where Loop is installed and the person's designer is bound. Why it stays quiet otherwise
 // is said by the pill in the page (REN-3110); a build that can switch servers also hears which Loop is installed.
@@ -266,6 +296,8 @@ const ANSWERS = {
     return { ok: true };
   },
   async 'sign-out'() {
+    // A journey their agent started is theirs alone: it ends first (REN-3189).
+    await endAgentJourney().catch(() => undefined);
     const resume = loop?.accountChanging();
     try {
       await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
@@ -276,6 +308,8 @@ const ANSWERS = {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     // The new server takes effect at once: a sign-in that lands while the old server's state is cleared uses it.
     const moved = server !== issuer;
+    // A journey their agent started belongs to the server it came from: it ends before the switch (REN-3189).
+    if (moved) await endAgentJourney().catch(() => undefined);
     const resume = loop?.accountChanging();
     issuer = server;
     try {

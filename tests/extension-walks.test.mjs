@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 
-import { readHandoff, readStartedHandoff, resultLink } from '../extension/walks/handoff.js';
+import { readAgentHandoff, readHandoff, readStartedHandoff, resultLink } from '../extension/walks/handoff.js';
 import { MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, onlyThisTab, verdict } from '../extension/walks/guard.js';
 import { isSignInPage, lookInPage } from '../extension/walks/signin.js';
 import { listen } from '../extension/walks/panel/voice.js';
@@ -56,6 +56,33 @@ describe('walk contract with the web app', () => {
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
+  }
+});
+
+// A journey the person's own agent started, handed over with no page (REN-3189): walked only on sites they always allow.
+describe('agent journey hand-off', () => {
+  // Codex's read: the gate must exist in the builds themselves, not only in tests that pass `auto` in.
+  it('lets the person’s agent act in the build loaded unpacked, and not in the store build', async () => {
+    const dev = await import(pathToFileURL(path.join(ROOT, 'extension/shared/build.js')).href);
+    const store = await import(pathToFileURL(path.join(STORE(), 'shared/build.js')).href);
+    assert.deepEqual([dev.BUILD.agent, store.BUILD.agent], [true, false]);
+  });
+
+  const always = ['http://localhost:3000', 'https://shop.example'];
+  it('takes a block whose start and every site it may drive are always allowed, its socket on our server', () => {
+    const read = readAgentHandoff(JSON.stringify(block({ allow: ['https://shop.example'] })), undefined, always);
+    assert.deepEqual([read.ok, read.handoff?.site], [true, 'http://localhost:3000']);
+  });
+  for (const [label, over, sites, why] of [
+    ['a start on a site not always allowed', { url: 'http://localhost:4000/' }, always, 'url'],
+    ['a site it may drive that is not always allowed', { allow: ['https://pay.example'] }, always, 'url'],
+    ['any start, with nothing always allowed', {}, [], 'url'],
+    ['one of our own pages', { url: 'https://app.impeccable.style/app/acme' }, [...always, 'https://app.impeccable.style'], 'url'],
+    ['a socket on another host', { socket: 'wss://example.com/api/outings/o1/socket' }, always, 'socket'],
+  ]) {
+    it(`refuses ${label}`, () => {
+      assert.deepEqual(readAgentHandoff(JSON.stringify(block(over)), undefined, sites), { ok: false, why });
+    });
   }
 });
 
@@ -2362,6 +2389,36 @@ describe('walk worker', () => {
       assert.deepEqual(await answeredAs('POST', 'https://sik.search.example.com/search', 'Fetch'), ['Fetch.failRequest']);
     } finally {
       await reopen(undefined);
+    }
+  });
+
+  // REN-3189, Codex's second read: a journey the person's agent started with no press goes only where it was taken on for.
+  // `free` doesn't loosen it, no other port on this machine opens, and it is never filmed (filming hides its Stop).
+  it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const reopen = async (url) => {
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      return ops.open({ url, name: 'Mira', free: true }).then(() => 'opened', (err) => err.name);
+    };
+    try {
+      driver.grant([SITE], { agentJourney: true });
+      assert.equal(await reopen('http://localhost:4444/admin'), 'NotAllowed', 'another port on this machine');
+      assert.equal(await reopen(`${SITE}/`), 'opened');
+      await settle(5);
+      assert.deepEqual(await answeredAs('POST', 'https://sik.search.example.com/search', 'Fetch'), ['Fetch.failRequest'], 'free asked, held anyway');
+      assert.equal(await ops.cdp({ method: 'Page.startScreencast', params: {} }).then(() => 'filmed', (err) => err.name), 'NotSupported');
+      // Codex's third read: the refused film leaves the pill and its Stop in view (badge.js keeps no film veil).
+      const badge = await import('../extension/walks/badge.js');
+      assert.equal(badge.filmVeiled(), false, 'the pill shows again');
+      // REN-3189: the server opens no writes on it; only the person's Yes in the pill does.
+      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'NotAllowed');
+    } finally {
+      driver.grant([]);
+      await reopen(`${SITE}/`);
     }
   });
 
