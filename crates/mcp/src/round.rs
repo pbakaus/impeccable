@@ -99,7 +99,7 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
         let Some(named) = card["picture"].as_str().filter(|p| !p.trim().is_empty()) else {
             return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
         };
-        let picture = picture(cwd, &folder, named)?;
+        let picture = picture(cwd, &folder, named, path)?;
         looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture });
     }
     let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
@@ -107,7 +107,7 @@ pub fn read(cwd: &Path, path: &str) -> Result<Round, String> {
 }
 
 /// One look's picture: a plain png or webp that sits inside the payload's folder, within the service's cap.
-fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
+fn picture(cwd: &Path, folder: &Path, named: &str, path: &str) -> Result<Picture, String> {
     // Named from the working folder, as the payload's other files are, or from the payload's own folder, where
     // agents put a shot's path first (walked): either way it must resolve inside that folder.
     let file = Some(cwd.join(named)).filter(|f| f.exists()).unwrap_or_else(|| folder.join(named));
@@ -122,12 +122,45 @@ fn picture(cwd: &Path, folder: &Path, named: &str) -> Result<Picture, String> {
     if file.exists() && !inside(&file) {
         return Err(outside());
     }
-    let bytes = plain_file(&file, named, MAX_PICTURE, "a card picture is at most 1.5 MB")?;
+    let bytes = plain_file(&file, named, MAX_SOURCE, "a round's picture is at most 20 MB")?;
     // Looked at again once read: a folder on the way swapped for a link out, between the check and the read, is caught.
     if !inside(&file) {
         return Err(outside());
     }
-    Ok(Picture { bytes, format, content_type })
+    if bytes.len() as u64 <= MAX_PICTURE {
+        return Ok(Picture { bytes, format, content_type });
+    }
+    // A generated picture is two or three megabytes (REN-3203): sent smaller, whole, never cut.
+    let bytes = fitted(&bytes).ok_or_else(|| format!("{named} can't be made small enough for a card (1.5 MB), so {}.", page(path)))?;
+    Ok(Picture { bytes, format: "webp", content_type: "image/webp" })
+}
+
+/// The largest picture read to be made smaller. A card's own cap is [`MAX_PICTURE`].
+const MAX_SOURCE: u64 = 20_000_000;
+/// The long edges tried, largest first, after the picture's own size.
+const EDGES: [u32; 6] = [2048, 1600, 1280, 1024, 800, 640];
+
+/// `bytes` as a lossless webp within the card's cap: at its own size when that fits, else scaled down whole to the
+/// first long edge that does. None when it can't be read as a picture or nothing fits.
+fn fitted(bytes: &[u8]) -> Option<Vec<u8>> {
+    // The reader's own limits refuse a file that would decode to more memory than a picture needs.
+    let picture = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let long = picture.width().max(picture.height());
+    let encoded = |p: &image::DynamicImage| {
+        let mut out = Vec::new();
+        let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+        let done = if p.color().has_alpha() {
+            let pixels = p.to_rgba8();
+            encoder.encode(&pixels, p.width(), p.height(), image::ExtendedColorType::Rgba8)
+        } else {
+            let pixels = p.to_rgb8();
+            encoder.encode(&pixels, p.width(), p.height(), image::ExtendedColorType::Rgb8)
+        };
+        done.ok().map(|()| out).filter(|o| o.len() as u64 <= MAX_PICTURE)
+    };
+    encoded(&picture).or_else(|| {
+        EDGES.iter().filter(|edge| **edge < long).find_map(|edge| encoded(&picture.resize(*edge, *edge, image::imageops::FilterType::Lanczos3)))
+    })
 }
 
 /// A regular file's bytes (never a symlink, which could point anywhere), read through one handle checked to be the
@@ -353,6 +386,31 @@ mod tests {
         assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/none.png"))] })).contains("no file"));
         assert!(said(json!({ "options": [look(json!("round/a.png")), look(json!("round/big.png"))] })).contains("1.5 MB"));
         assert!(read(&dir, "round/none.json").unwrap_err().contains("no file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_over_the_cap_is_sent_smaller_and_whole() {
+        // Catches (REN-3203): a generated picture of two or three megabytes refusing the round, or sent cut or stretched.
+        let dir = folder("fits");
+        // Noise compresses to nothing, as a generated picture's grain does not: over the cap at its own size.
+        let mut seed = 7u32;
+        let noise = image::RgbImage::from_fn(1000, 625, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8])
+        });
+        noise.save(dir.join("round/big.png")).unwrap();
+        assert!(std::fs::metadata(dir.join("round/big.png")).unwrap().len() > MAX_PICTURE);
+        std::fs::write(dir.join("round/small.png"), b"picture").unwrap();
+        let look = |picture: &str| json!({ "id": picture, "label": "n", "picture": picture });
+        payload(&dir, json!({ "options": [look("round/big.png"), look("round/small.png")] }));
+        let round = read(&dir, "round/payload.json").unwrap();
+        let sent = &round.looks[0].picture;
+        assert!(sent.bytes.len() as u64 <= MAX_PICTURE && (sent.format, sent.content_type) == ("webp", "image/webp"));
+        let seen = image::load_from_memory(&sent.bytes).unwrap();
+        assert_eq!((seen.width() * 10 / seen.height(), seen.width() < 1000), (16, true), "{}x{}", seen.width(), seen.height());
+        // One that already fits is sent as it is, byte for byte.
+        assert_eq!((round.looks[1].picture.bytes.as_slice(), round.looks[1].picture.format), (b"picture".as_slice(), "png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
