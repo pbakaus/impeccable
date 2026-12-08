@@ -321,7 +321,8 @@
     return HOLDS_NONE.test(el.localName) || textOnly ? 'after' : 'inside';
   }
 
-  function pick(el, at) {
+  /** Makes `el` the selection, drawing nothing yet. */
+  function take(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
     selGen++;
     if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
@@ -329,6 +330,10 @@
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
     set('asking');
+  }
+
+  function pick(el, at) {
+    take(el, at);
     // With Loop, the pick itself asks the designer for versions (steer null); Loop's line steers after. A note or a
     // removal only picks: Loop's line takes it from there. Instant draws once the line says what to change.
     if (LP) { if ((LP.mode === 'pick' || LP.mode === 'insert') && LP.engine === 'designer') loopDraw(null); else draw(); return; }
@@ -410,7 +415,10 @@
   const picking = () => S.mode === 'picking' || S.mode === 'kept';
   // Only the person's own input acts: an event the page made up (`isTrusted` false) is never Live's.
   function onMove(e) {
-    if (!e.isTrusted || !picking()) return;
+    if (!e.isTrusted) return;
+    // Where the pointer is, in every mode: words spoken after a let-go take what is under it now (REN-2869).
+    S.point = [e.clientX, e.clientY];
+    if (!picking()) return;
     const el = ours(e) ? null : e.target;
     if (el !== S.hover) { S.hover = pickable(el) ? el : null; draw(); }
   }
@@ -753,6 +761,12 @@
       draw();
       return { outcome: 'done', element: { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css } };
     }
+    // Point and speak (REN-2869): words with nothing picked take the element under the pointer as they arrive (the page
+    // may have scrolled since the pointer last moved), as a click would, and draw once, with the words.
+    if (cmd.kind === 'steer' && !S.el && S.point && LP.mode === 'pick' && String(cmd.text ?? '').trim()) {
+      const under = document.elementFromPoint(...S.point);
+      if (pickable(under)) take(under);
+    }
     if (cmd.kind === 'steer' && LP.engine === 'instant') {
       if (!S.el || !S.pick || !String(cmd.text ?? '').trim()) return { outcome: 'stale' };
       LP.drewWith = 'instant';
@@ -883,6 +897,7 @@
     L.render.restore();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
+    S.point = null;
     for (const type of PRESSES) removeEventListener(type, onPress, true);
     removeEventListener('keydown', onKey, true);
     host?.remove();

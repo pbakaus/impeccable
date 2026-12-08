@@ -232,7 +232,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       ...(drawing && drawing.docId === docId && !drawing.done ? { drawing: { drawId: drawing.drawId, engine: 'designer' } } : snap.working ? { drawing: { drawId: snap.working, engine: 'instant' } } : {}),
       // No note is `false`, never null: every Loop to date reads noteOn as a plain Bool, and a null fails its whole state.
       versions, ...(shownVariantId ? { shownVariantId } : {}), noteOn: note && note.docId === docId ? noteOf(note) : false, engine, designerConnected: true,
-      capabilities: { instant: true, voice: false, designer: true, notes: true },
+      capabilities: { instant: true, voice: true, designer: true, notes: true },
     });
   }
 

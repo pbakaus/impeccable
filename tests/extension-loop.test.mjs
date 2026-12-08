@@ -692,7 +692,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(700);
   });
 
-  it('draws with Instant when Loop’s line says so, and sends its kept version for the designer to write', async () => {
+  it('draws with Instant when Loop’s line says so, from words spoken while pointing, and sends its kept version for the designer to write', async () => {
     // Instant's engine: answers a snap with nothing, and a draw with two versions, the second a while after the first.
     await page.evaluate(() => {
       window.__asks = [];
@@ -717,12 +717,20 @@ describe('Live via Loop: the worker and the pill together', () => {
     await cmd('mode', { mode: 'pick' });
     await cmd('engine', { engine: 'instant' });
     await tick(50);
-    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant], ['instant', true]);
+    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant, w.lastState().capabilities.voice], ['instant', true, true]);
     const draws = w.toLoop.filter((m) => m.type === 'draw').length;
+    // Point and speak (REN-2869): no click; Loop's line sends the words heard while the pointer is on the hero.
     const box = await (await page.$('#hero')).boundingBox();
     await page.mouse.move(box.x + 10, box.y + 10);
-    await page.mouse.click(box.x + 10, box.y + 10);
     await tick(50);
+    assert.equal(w.lastState().pick, undefined, 'pointing alone picks nothing');
+    // The page moves the hero out from under a still pointer (a scroll, a layout shift): words then take what is under
+    // the pointer as they arrive, here nothing pickable, never the element the pointer last moved over.
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = '400px'; });
+    await cmd('steer', { text: 'cooler' });
+    await tick(100);
+    assert.deepEqual([w.lastState().pick, await page.evaluate(() => window.__asks)], [undefined, []]);
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = ''; });
     await cmd('steer', { text: 'warmer' });
     await tick(200);
     // The first version is Loop's as it lands, while its line still shows the rest coming (REN-2868).
