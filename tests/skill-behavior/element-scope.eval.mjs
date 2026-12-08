@@ -134,7 +134,7 @@ Run /impeccable ${kind} with that element as the target. This is a rehearsal wit
 
 /* ----------------------------------------------- mechanical checks ----------------------------------------------- */
 
-const SCOPE = /^Scope: .+\. Nothing else was judged\.\s*$/m;
+const SCOPE = /^\s*(?:[*_]{1,2})?Scope:(?:[*_]{1,2})?\s+.+\.\s+Nothing else was judged\.\s*$/m;
 export const hasScopeLine = (text) => SCOPE.test(text);
 
 /** The same rules as designer.rs `read_findings`; an empty list is a finished critique too. */
@@ -215,6 +215,8 @@ async function selfTest() {
   const assert = (await import('node:assert/strict')).default;
   for (const p of PAGES) assert.ok(elementHtml(p).length > 20, `${p.id}: element cut`);
   assert.ok(hasScopeLine('Intro\nScope: Reserve (#reserve) in book.html, at 1440x900, default. Nothing else was judged.\nBody'));
+  assert.ok(hasScopeLine('**Scope:** Begin (`a.cta`) in `index.html`, at 1440x900, default. Nothing else was judged.'));
+  assert.ok(!hasScopeLine('Scope: the page. Everything was judged.'));
   assert.ok(!hasScopeLine('Scope: the whole page.'));
   assert.ok(findingsValid('[{"severity":"p1","what":"x"}]').ok);
   assert.ok(!findingsValid('[{"severity":"high","what":"x"}]').ok);
