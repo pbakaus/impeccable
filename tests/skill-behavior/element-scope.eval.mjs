@@ -450,8 +450,10 @@ async function billed(models) {
             const json = raw ? findingsValid(raw) : { ok: false, why: 'no findings.json' };
             const wheres = json.ok ? await wheresInside(browser, p, json.list) : [];
             const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { accounted: auditAccounted(report).ok } : {}) };
-            results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, report });
-            console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
+            // Where the tokens went: each run's steps and the commands and reads it made.
+            const trail = { steps: turn.steps, bash: turn.trace.bashCommands.map((c) => c.slice(0, 300)), reads: turn.trace.readPaths, writes: turn.trace.writePaths };
+            results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, trail, report });
+            console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.steps} steps · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { server?.close(); cleanupWorkspace(workspace); }
           // After each model's first run, project what's spent plus the cells left from what was measured, and stop
           perRun[modelId] = Math.max(perRun[modelId] ?? 0, results.at(-1).cost);
