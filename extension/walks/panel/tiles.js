@@ -124,3 +124,18 @@ export function playJourneys(find) {
 
 /** Focus check's box before a pick: a pointer about to press what is framed. */
 export const POINT = '<svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V2h6M22 2h6v6M2 18v6h6"/><path class="cur" d="M15 12l15 6-6.500 2.500L21 27z" fill="var(--gold)"/></svg>';
+
+/* Why each look matters: two small pages that differ in one thing, the first one's easy to see and the second one's not.
+   What a page holds goes through the look (`fc-blur`, `fc-gray` in panel.css); its edge stays sharp. */
+const bar = (x, y, w, h, fill = I, r = h / 2) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}" stroke="none"/>`;
+const word = (x, y, size, text) => `<text x="${x}" y="${y}" font-size="${size}" font-weight="800" fill="${I}" stroke="none" font-family="Albert Sans" letter-spacing="-.02em">${text}</text>`;
+const pair = (look, ...pages) => `<svg viewBox="0 0 164 72" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.6" stroke-linejoin="round">${pages.map((inside, i) => `<clipPath id="fc-${look}-${i}"><rect x="1" y="1" width="76" height="70" rx="6"/></clipPath>
+  <g transform="translate(${i * 86})">${bar(1, 1, 76, 70, '#fff', 6)}<g clip-path="url(#fc-${look}-${i})"><g class="fc-${look}">${inside}</g></g><rect x="1" y="1" width="76" height="70" rx="6"/></g>`).join('')}</svg>`;
+const REST_OF = [[50, 58], [56, 50], [62, 55]].map(([y, w]) => bar(9, y, w, 2.2, '#77736b')).join('');
+const HEADS = bar(18, 15, 42, 4) + bar(24, 23, 30, 4);
+// The coral and the second green are the same gray (luma 148): without color, only the button's dashed edge is left.
+export const PAIRS = {
+  squint: pair('blur', word(8, 24, 20, 'Fresh') + word(8, 42, 20, 'bread') + REST_OF, word(8, 24, 7, 'Fresh bread') + REST_OF),
+  notan: pair('gray', bar(0, 0, 78, 72, '#E6F0DF', 0) + HEADS + bar(17, 38, 44, 17, '#1F5B3C'),
+    `${bar(0, 0, 78, 72, '#5FA77A', 0)}${HEADS}${bar(17, 38, 44, 17, '#F07F5A')}<rect x="17" y="38" width="44" height="17" rx="8.5" stroke-width="1.2" stroke-dasharray="2.5 3" opacity=".55"/>`),
+};

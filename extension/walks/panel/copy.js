@@ -39,7 +39,8 @@ export const COPY = {
   },
   /**
    * Focus check: each look's one question (picked 8 December 2026), its tile and the look's own name, then the box under
-   * them: what to click on the page, and once it is, what to ask of the agent.
+   * them: what to click on the page, and once it is, what to ask of the agent. `why`, between the two (locked 8 December
+   * 2026): the fact, who says it (the link, then the rest of the credit), and what it means for their page, in our words.
    */
   focus: {
     squint: {
@@ -50,6 +51,11 @@ export const COPY = {
       next: 'Ask your agent to make this the first thing people notice.',
       request: 'Make this the first thing people notice on the page. Make it bigger or bolder, or tone down what competes with it.',
       proof: 'To check, blur a screenshot of the page: it should be what stands out first.',
+      why: {
+        fact: 'People get a feel for your page in less than a blink',
+        by: 'Google Research', link: 'https://research.google/blog/users-love-simple-and-familiar-designs-why-websites-need-to-make-a-great-first-impression/', role: '',
+        ours: 'Give them one clear thing to see.',
+      },
     },
     notan: {
       question: 'Can you spot your main button without color?',
@@ -59,7 +65,15 @@ export const COPY = {
       next: 'Ask your agent to make this easy to spot, even without color.',
       request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
       proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
+      why: {
+        fact: 'Light and dark guide attention even more than color',
+        by: 'Maureen Stone', link: 'https://builtin.com/articles/dataviz-color-tableau', role: ', color researcher',
+        ours: 'Use them to point people to your main button.',
+      },
     },
+    /** Under the two small pages of each look's picture. */
+    stands: 'Stands out',
+    lost: 'Gets lost',
     /** With neither on, and nothing picked: in place of how. */
     off: 'Turn the check back on to pick something.',
     hide: 'Show original page',

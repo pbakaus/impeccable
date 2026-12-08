@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -718,11 +718,19 @@ function focusBox() {
     made.insertAdjacentHTML?.('afterbegin', PICTURES[kind]);
     return made;
   });
+  const why = el('div', { class: 'fc-why fc-one' }, kinds.map((kind) => {
+    const { fact, by, link, role, ours } = words[kind].why;
+    const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: words.stands }), el('span', { text: words.lost })));
+    picture.insertAdjacentHTML?.('afterbegin', PAIRS[kind]);
+    return el('div', { 'data-for': kind }, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
+      el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role), el('p', { text: ours })));
+  }));
   const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
   const box = el('div', { class: 'fc' },
     el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('question'))),
-    el('div', { class: 'fc-tiles' }, tiles), next, off);
+    el('div', { class: 'fc-tiles' }, tiles), why, next, off);
   let drawn = null;
+  let goalWas = null;
   /** The box under the tiles: what to click, or what was, with its request. Drawn again only when it says something else. */
   const drawNext = (goal, on) => {
     const pick = focus?.picks?.[goal];
@@ -752,6 +760,9 @@ function focusBox() {
     const held = focus ? focus.view : 'squint';
     const seen = peek ?? held;
     const goal = focusGoal();
+    // The pictures move only from one look to the other: not as the screen opens, nor at a pick.
+    if (goalWas && goalWas !== goal) box.classList.add('turned');
+    goalWas = goal;
     for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === goal);
     tiles.forEach((made, i) => made.setAttribute('aria-pressed', held === kinds[i] ? 'true' : 'false'));
     off.textContent = held ? words.hide : words.show;
