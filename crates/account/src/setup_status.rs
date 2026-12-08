@@ -123,13 +123,23 @@ fn project_line(v: &Value) -> Option<String> {
     })
 }
 
-/// After a successful sign-in: the setup lines, on stderr with the rest of
-/// login's words, so stdout keeps only what a script reads. Quiet when the
-/// read fails: the sign-in already worked.
-pub fn after_login(io: &mut Io, account: &Account) {
-    if let Some(v) = read_for(io, account) {
-        print(io, &v);
+/// `login`'s closing lines, after its follow-ups, for the account this environment names: on stderr with the
+/// rest of login's words, so stdout keeps only what a script reads, and quiet when the read fails. When login just gave
+/// an agent Impeccable's tools, the service can't see them until the agent's next start, so its "add the agent
+/// tools" step is left out rather than sending the person to do by hand what just happened.
+pub fn after_login_here(io: &mut Io, tools_added: bool) {
+    let Ok(account) = Account::from_env(&io.env) else { return };
+    if let Some(v) = read_for(io, &account) {
+        print(io, &closing(v, tools_added));
     }
+}
+
+/// The setup answer as login closes on it: without the service's "add the agent tools" step once login added them.
+fn closing(mut v: Value, tools_added: bool) -> Value {
+    if tools_added && v["next"]["place"] == "agent-tools" {
+        v["next"] = Value::Null;
+    }
+    v
 }
 
 /// The service's setup answer for this folder, when it gave one this client can draw.
@@ -234,6 +244,16 @@ pub fn run_with(args: &[String], io: &mut Io, local: &dyn Fn(&Io) -> String) -> 
 
 #[cfg(test)]
 mod tests {
+    // Catches (Paul's walk, REN-3177): login closing on "Next: Add to Claude Code: claude mcp add …" right after it
+    // gave the agents Impeccable's tools itself, while any other next step stays.
+    #[test]
+    fn login_leaves_out_the_agent_tools_step_it_just_did() {
+        let with = |place: &str| json!({ "next": { "id": "x", "place": place, "label": "L", "url": null, "command": "c" } });
+        assert!(closing(with("agent-tools"), true)["next"].is_null());
+        assert_eq!(closing(with("agent-tools"), false)["next"]["place"], "agent-tools");
+        assert_eq!(closing(with("github"), true)["next"]["place"], "github");
+    }
+
     use super::*;
     use serde_json::json;
 
