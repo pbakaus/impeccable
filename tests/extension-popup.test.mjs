@@ -355,8 +355,7 @@ const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent
 const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-// `pressScan`: what a press of the detector's own Scan does (popup/popup.js drives that button, not the panel).
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, pressScan = () => {} } = {}) {
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' } } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
@@ -390,7 +389,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   scanBox.attributes.id = 'panel-scan';
   const body = make('body');
   body.append(app, scanBox);
-  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : id === 'btn-scan' ? { click: pressScan } : app, createElement: make, createElementNS: (_, tag) => make(tag) };
+  const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : id === 'btn-scan' ? { click() {} } : app, createElement: make, createElementNS: (_, tag) => make(tag) };
   const sent = [];
   const opened = [];
   const ports = [];
@@ -408,7 +407,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'focus') return focusCheck; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       // Focus check's hold on a page: every look sent over it, and whether the panel has let go.
@@ -1077,60 +1076,115 @@ test('the side panel’s History opens from the top row, a row opens its journey
   assert.deepEqual(going.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), ['running']);
 });
 
-// The signed-in home beside the detector it opens, each with its own script, the home's Scan pressing the detector's.
-async function homeWithDetector() {
-  const detector = await popup({ initial: unscanned });
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], pressScan: () => detector.click('btn-scan') });
-  return { h, detector, scans: () => [...h.sent, ...detector.messages].filter((m) => m.action === 'scan').map((m) => m.tabId) };
-}
-
-// Catches Scan only opening the detector, as it did until 28 Nov: Paul pressed Scan and nothing was scanned.
-test('Scan scans: pressing it on the home starts a scan of the front tab', async () => {
-  const { h, detector, scans } = await homeWithDetector();
-  assert.deepEqual(scans(), [], 'nothing scans before the press');
+// Check (REN-3110, Paul's pick A): Scan opens it and it checks the front tab at once, as Scan scanned before (28 Nov:
+// Paul pressed Scan and nothing was scanned). One list in page order from the detector, alignment and optical; a row
+// hovered spotlights its element on the page; Copy gives the agent the same list.
+const CHECKED = { ok: true, checked: ['design', 'alignment', 'optical'], missed: [], rows: [
+  { n: 1, kind: 'optical', what: 'Logo mark sits above the name', fix: '2px ↓', where: '.brand svg' },
+  { n: 2, kind: 'design', what: 'Label above a heading', fix: '', where: '.eyebrow and 3 more' },
+] };
+test('Scan opens Check: the front tab checked at once, one list in page order, a row spotlit on hover, Copy for the agent', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [], 'nothing is checked before the press');
   await h.press('scan');
-  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', ['scanning', ''], [7]]);
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual([h.body.dataset.screen, h.sent.filter((m) => m.action === 'check')], ['scan', [{ action: 'check', tabId: 1 }]]);
+  assert.deepEqual(h.app.querySelectorAll('button[aria-pressed]').map((b) => [b.attributes['data-act'], b.attributes['aria-pressed']]), [['lens-check', 'true'], ['lens-alignment', 'false'], ['lens-views', 'false']]);
+  assert.equal(h.app.querySelector('.align-hd').textContent, '2 things to fix on this page.');
+  assert.equal(h.app.querySelector('.check-sub').textContent, 'Checked design, alignment and optical.');
+  const rows = h.app.querySelectorAll('li[data-row]');
+  assert.deepEqual(rows.map((row) => row.children.map((kid) => kid.textContent)), [
+    ['1', 'Logo mark sits above the name', '2px ↓', 'Optical · .brand svg'],
+    ['2', 'Label above a heading', '', 'Design · .eyebrow and 3 more'],
+  ]);
+  for (const listener of rows[1].listeners.mouseenter) listener({});
+  t.mock.timers.tick(120);
+  assert.deepEqual(h.sent.filter((m) => m.action === 'align-focus').map(({ tabId, index }) => ({ tabId, index })), [{ tabId: 1, index: 1 }]);
+  assert.deepEqual(h.acts().filter((act) => act.startsWith('check')), ['check-copy', 'check-again']);
 });
 
-// Catches Scan scanning the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
-test('Scan scans the tab in front at the press, even before the panel has caught up with a switch', async () => {
-  const { h, detector, scans } = await homeWithDetector();
+// Catches Check checking the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
+test('Check checks the tab in front at the press, even before the panel has caught up with a switch', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
   h.moveFront(2, 'https://other.example/');
-  detector.tab = { id: 2, url: 'https://other.example/', status: 'complete' };
   await h.press('scan');
-  assert.deepEqual(scans(), [2]);
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [{ action: 'check', tabId: 2 }]);
 });
 
-// Catches the home's Scan skipping the detector's own check: the worker tried, and its failure showed instead.
-test('Scan pressed on the home over a page no extension can read shows Open a web page, and scans nothing', async () => {
-  const { h, detector, scans } = await homeWithDetector();
-  detector.tab = browserPage;
-  await h.press('scan');
-  assert.deepEqual([h.body.dataset.screen, shown(detector), scans()], ['scan', cantScan, []]);
+// Whole or nothing: what couldn't run is said first, never a bare count; a page that couldn't be checked offers no Copy.
+test('Check says what it couldn’t check, and offers no Copy for a page it couldn’t check at all', async () => {
+  const partial = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: { ...CHECKED, checked: ['design', 'alignment'], missed: ['optical'] } });
+  await partial.press('scan');
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual([partial.app.querySelector('.align-hd').textContent, partial.app.querySelector('.check-sub').textContent], ['Couldn’t check optical on this page.', 'Checked design and alignment.']);
+  const failed = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: { ok: false, why: 'page' } });
+  await failed.press('scan');
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(failed.app.querySelector('.align-hd').textContent, 'Couldn’t check this page.');
+  assert.deepEqual(failed.acts().filter((act) => act.startsWith('check')), ['check-again']);
 });
 
-test('Scan opens again after going back: its box stays in the page between visits', async () => {
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
+// A reload at the same address destroys the page's spots: the old list would point at nothing.
+test('Check runs again when the page loads again at the same address', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
+  await h.press('scan');
+  await h.reload();
+  for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check').length, 2);
+});
+
+// Catches Check keeping a part it couldn't finish because the page was still arriving under it.
+test('Check runs once more when the page loads while it is checked and cuts a part short', async () => {
+  const answers = [];
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: () => new Promise((done) => answers.push(done)) });
+  await h.press('scan');
+  await h.reload();
+  answers[0]({ ...CHECKED, checked: ['alignment', 'optical'], missed: ['design'] });
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.deepEqual([answers.length, h.app.querySelector('.check').dataset.state], [2, 'checking']);
+  answers[1]({ ...CHECKED, checked: ['alignment', 'optical'], missed: ['design'] });
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.deepEqual([answers.length, h.app.querySelector('.align-hd').textContent], [2, 'Couldn’t check design on this page.'], 'once per load, then it says so');
+});
+
+test('Scan on a page no extension can read shows Open a web page under each lens, and checks nothing', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'chrome://extensions/', check: CHECKED });
+  h.scanBox.dataset.state = 'blocked';
+  await h.press('scan');
+  for (const lens of ['lens-alignment', 'lens-views', 'lens-check']) {
+    assert.equal(h.app.querySelectorAll('section[id="panel-scan"]').length, 1);
+    await h.press(lens);
+  }
+  assert.deepEqual([h.app.querySelectorAll('section[id="panel-scan"]').length, h.sent.filter((m) => ['check', 'align', 'views'].includes(m.action))], [1, []]);
+});
+
+test('Check runs again on each visit, and going back takes its spotlight off the page', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], check: CHECKED });
   for (let visit = 0; visit < 2; visit += 1) {
     await h.press('scan');
-    assert.equal(h.body.dataset.screen, 'scan');
-    assert.ok(h.app.querySelector('.scan-wrap')?.children.some((kid) => kid.attributes.id === 'panel-scan'), `visit ${visit + 1} shows the Scan box`);
+    for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(h.app.querySelectorAll('li[data-row]').length, 2, `visit ${visit + 1} shows the list`);
     await h.press('back');
-    assert.equal(h.body.dataset.screen, 'home');
+    assert.deepEqual([h.body.dataset.screen, h.sent.at(-1).action], ['home', 'align-clear']);
   }
+  assert.equal(h.sent.filter((m) => m.action === 'check').length, 2);
 });
 
 // The Alignment lens (REN-2750, Paul's pick A with D on hover): checked on opening, the off edges listed and shown on
 // the page, a row's miss focused on hover, and the marks gone when the lens is left.
-test('Scan’s Alignment lens checks the front tab, lists the edges that are off, focuses one on hover, and clears on Design', async (t) => {
+test('Scan’s Alignment lens checks the front tab, lists the edges that are off, focuses one on hover, and clears on Check', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const miss = (label, px) => ({ check: 'align.left', summary: `Move ${label} ${px}px left.`, subject: { label, selector: `p.${label}` }, fix: { selector: `p.${label}`, px, direction: 'left' } });
   const measurement = { findings: [miss('lead', 3), miss('title', 2)] };
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
   await h.press('scan');
-  assert.deepEqual(h.sent.filter((m) => String(m.action).startsWith('align')), [], 'Design first: nothing is checked before Alignment is picked');
+  assert.deepEqual(h.sent.filter((m) => m.action === 'align'), [], 'Check first: Alignment alone runs only once picked');
+  const from = h.sent.length;
   await h.press('lens-alignment');
-  const aligns = () => h.sent.filter((m) => String(m.action).startsWith('align')).map(({ action, tabId, index }) => ({ action, tabId, index }));
+  // Leaving Check takes its spotlight off first.
+  const aligns = () => h.sent.slice(from).filter((m) => String(m.action).startsWith('align')).map(({ action, tabId, index }) => ({ action, tabId, index })).filter((m, i) => !(i === 0 && m.action === 'align-clear'));
   assert.deepEqual(aligns(), [{ action: 'align', tabId: 1, index: undefined }, { action: 'align-show', tabId: 1, index: undefined }]);
   assert.equal(h.app.querySelector('.align-hd').textContent, '2 edges are off by a few pixels.');
   const rows = h.app.querySelectorAll('li');
@@ -1138,9 +1192,9 @@ test('Scan’s Alignment lens checks the front tab, lists the edges that are off
   for (const listener of rows[1].listeners.mouseenter) listener({});
   t.mock.timers.tick(120);
   for (const listener of rows[1].listeners.mouseleave) listener({});
-  await h.press('lens-design');
+  await h.press('lens-check');
   assert.deepEqual(aligns().slice(2), [{ action: 'align-focus', tabId: 1, index: 1 }, { action: 'align-blur', tabId: 1, index: undefined }, { action: 'align-clear', tabId: 1, index: undefined }]);
-  assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+  assert.ok(h.app.querySelector('.check'), 'Check shows its list again');
 });
 
 // Catches the old page's fixes outliving it: another page in the same tab, a failed check, or the panel closing.
@@ -1148,8 +1202,9 @@ test('Scan’s Alignment lens checks again on another page, clears old marks fir
   const measurement = { findings: [{ check: 'align.left', summary: 'Move p.lead 3px left.', subject: { label: 'lead', selector: 'p.lead' }, fix: { selector: 'p.lead', px: 3, direction: 'left' } }] };
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], align: { ok: true, measurement } });
   await h.press('scan');
+  const from = h.sent.length;
   await h.press('lens-alignment');
-  const aligns = () => h.sent.filter((m) => String(m.action).startsWith('align')).map((m) => m.action);
+  const aligns = () => h.sent.slice(from).filter((m) => String(m.action).startsWith('align')).map((m) => m.action).filter((a, i) => !(i === 0 && a === 'align-clear'));
   assert.deepEqual(aligns(), ['align', 'align-show']);
   await h.navigate('https://tidy.example/pricing');
   for (let n = 0; n < 3; n += 1) await new Promise((r) => setImmediate(r));
@@ -1160,12 +1215,12 @@ test('Scan’s Alignment lens checks again on another page, clears old marks fir
 
 // The Views lens (REN-2750, Paul's pick A): the three views of what is on screen, one laid over the page on hover, and
 // nothing left on the page once the lens is left.
-test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Design', async () => {
+test('Scan’s Views lens draws the three views of the front tab, lays one over the page on hover, and clears on Check', async () => {
   const drawn = ['squint', 'notan', 'weight'].map((kind) => ({ kind, dataUrl: `data:image/webp;base64,${kind}` }));
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], views: { ok: true, views: drawn } });
   await h.press('scan');
   const asks = () => h.sent.filter((m) => String(m.action).startsWith('views')).map(({ action, tabId, dataUrl }) => ({ action, tabId, dataUrl }));
-  assert.deepEqual(asks(), [], 'Design first: nothing is drawn before Views is picked');
+  assert.deepEqual(asks(), [], 'Check first: nothing is drawn before Views is picked');
   await h.press('lens-views');
   assert.equal(h.app.querySelector('.views-hd').textContent, 'See the page three ways.');
   const tiles = h.app.querySelectorAll('li');
@@ -1173,14 +1228,14 @@ test('Scan’s Views lens draws the three views of the front tab, lays one over 
     [['Squint', 'What stands out first'], ['Notan', 'Light and dark masses'], ['Weight', 'Where the eye lands']]);
   for (const listener of tiles[1].listeners.mouseenter) listener({});
   for (const listener of tiles[1].listeners.mouseleave) listener({});
-  await h.press('lens-design');
+  await h.press('lens-check');
   assert.deepEqual(asks(), [
     { action: 'views', tabId: 1, dataUrl: undefined },
     { action: 'views-show', tabId: 1, dataUrl: 'data:image/webp;base64,notan' },
     { action: 'views-hide', tabId: 1, dataUrl: undefined },
     { action: 'views-clear', tabId: 1, dataUrl: undefined },
   ]);
-  assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+  assert.ok(h.app.querySelector('.check'), 'Check shows its list again');
 });
 
 // Focus check: the look is on from the start, and a switch is one message to the page already held. A second capture or a
@@ -1304,7 +1359,7 @@ for (const [lens, ask, good, said] of [
     assert.deepEqual(h.now(), [said.failed, 3]);
     await h.reload();
     assert.deepEqual(h.now(), [said.failed, 4]);
-    await h.press('lens-design');
+    await h.press('lens-check');
     await h.reload();
     assert.equal(h.sent.filter((m) => m.action === ask).length, 4);
   });
