@@ -985,6 +985,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                 &path_str,
                 binding,
                 r_pages,
+                paired_standalone_css.get(&canon),
                 opts.rules.as_ref(),
                 &mut detect_ctx,
             )
@@ -1916,6 +1917,7 @@ fn process_rendered_standalone_css(
     path_str: &str,
     binding: &rendered::RenderedSourceBinding,
     all_pages: &[rendered::RenderedPage],
+    paired_guard: Option<&impeccable_detect::css_graph::PairedStandaloneCss>,
     rules: Option<&HashSet<String>>,
     detect_ctx: &mut DetectContext,
 ) -> (String, FileOutcome) {
@@ -1995,15 +1997,32 @@ fn process_rendered_standalone_css(
         let doc_ignores: Vec<Option<impeccable_core::inline_ignores::InlineIgnores>> =
             vec![None; doc_refs.len()];
         let empty_conditional: HashSet<String> = HashSet::new();
+        let mut merged_open_tokens = binding.open_world_tokens.clone();
+        let mut merged_closed_tokens = binding.closed_world_tokens.clone();
+        if let Some(pg) = paired_guard {
+            for tok in &pg.open_world_tokens {
+                merged_open_tokens.insert(tok.clone());
+                merged_closed_tokens.remove(tok);
+            }
+        }
+        let paired_module_bailout = paired_guard
+            .filter(|pg| pg.is_css_module && !pg.module_closed_world)
+            .and_then(|pg| pg.module_bailout_reason.as_deref());
+        let effective_bailout = binding.bailout_reason.as_deref().or(paired_module_bailout);
         let guard = rewrite_css::StandaloneCssGuard {
             is_css_module: false,
-            module_closed_world: binding.bailout_reason.is_none(),
-            module_bailout_reason: binding.bailout_reason.as_deref(),
-            closed_world_tokens: &binding.closed_world_tokens,
-            open_world_tokens: &binding.open_world_tokens,
-            project_has_multi_theme: binding.project_has_multi_theme,
-            conditional_only_classes: &empty_conditional,
-            cotoggled_class_groups: &[],
+            module_closed_world: effective_bailout.is_none(),
+            module_bailout_reason: effective_bailout,
+            closed_world_tokens: &merged_closed_tokens,
+            open_world_tokens: &merged_open_tokens,
+            project_has_multi_theme: binding.project_has_multi_theme
+                || paired_guard.is_some_and(|pg| pg.project_has_multi_theme),
+            conditional_only_classes: paired_guard
+                .map(|pg| &pg.conditional_only_classes)
+                .unwrap_or(&empty_conditional),
+            cotoggled_class_groups: paired_guard
+                .map(|pg| pg.cotoggled_class_groups.as_slice())
+                .unwrap_or(&[]),
             mapped_rule_starts: Some(&binding.mapped_rule_starts),
             selector_overrides: Some(&binding.selector_overrides),
         };
@@ -2053,12 +2072,10 @@ fn process_rendered_standalone_css(
                 let after_txt_map =
                     detect_reported_rule_counts(&tentative_css, path_str, "css", detect_ctx);
                 for (other_rule, &after_cnt) in &after_txt_map {
-                    if other_rule != &rule_id {
-                        let prev_cnt = before_text_counts.get(other_rule).copied().unwrap_or(0);
-                        if after_cnt > prev_cnt {
-                            regressed = true;
-                            break;
-                        }
+                    let prev_cnt = before_text_counts.get(other_rule).copied().unwrap_or(0);
+                    if after_cnt > prev_cnt {
+                        regressed = true;
+                        break;
                     }
                 }
                 let after_txt = after_txt_map.get(&rule_id).copied().unwrap_or(0);
@@ -2095,12 +2112,10 @@ fn process_rendered_standalone_css(
                 let after_map =
                     detect_reported_rule_counts(&patched, &page.html_path, "html", detect_ctx);
                 for (other_rule, &after_cnt) in &after_map {
-                    if other_rule != &rule_id {
-                        let prev_cnt = before_map.get(other_rule).copied().unwrap_or(0);
-                        if after_cnt > prev_cnt {
-                            regressed = true;
-                            break;
-                        }
+                    let prev_cnt = before_map.get(other_rule).copied().unwrap_or(0);
+                    if after_cnt > prev_cnt {
+                        regressed = true;
+                        break;
                     }
                 }
                 if regressed {
@@ -6800,6 +6815,100 @@ export function Banner({ flag }: { flag: boolean }) {
             !mt_after.contains("color: #"),
             "multi-theme guard must not hardcode single-theme hex fallback on gradient-text: {res_mt:?}\n{mt_after}"
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rendered_preserves_media_print_isolation_and_dynamic_css_module_bailout() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-rendered-media-mod-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. Print-only stylesheet (`media="print"`) must NOT apply to screen or be rewritten.
+        let pr_base = base.join("print-only");
+        let pr_src = pr_base.join("src");
+        let pr_dist = pr_base.join("dist");
+        std::fs::create_dir_all(&pr_src).unwrap();
+        std::fs::create_dir_all(&pr_dist).unwrap();
+        std::fs::write(pr_base.join("package.json"), r#"{"name":"print-demo"}"#).unwrap();
+        let pr_css = pr_src.join("print.css");
+        let pr_orig = ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n";
+        std::fs::write(&pr_css, pr_orig).unwrap();
+        std::fs::write(
+            pr_dist.join("print.css"),
+            ".hero-title{font-size:56px;letter-spacing:-.12em}\n/*# sourceMappingURL=print.css.map */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pr_dist.join("print.css.map"),
+            r#"{"version":3,"sources":["../src/print.css"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pr_dist.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" media="print" href="print.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+
+        let res_print = execute(&DistillOptions {
+            paths: vec![pr_src.clone()],
+            rendered: Some(pr_dist.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            res_print.summary.files_changed, 0,
+            "media=print stylesheet must not match screen DOM or rewrite: {res_print:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&pr_css).unwrap(), pr_orig);
+
+        // 2. Dynamic CSS Module lookup (`styles[variant]`) keeps its Phase 1 bailout under --rendered.
+        let dm_base = base.join("dyn-module");
+        let dm_src = dm_base.join("src");
+        let dm_dist = dm_base.join("dist");
+        std::fs::create_dir_all(&dm_src).unwrap();
+        std::fs::create_dir_all(&dm_dist).unwrap();
+        std::fs::write(dm_base.join("package.json"), r#"{"name":"dm-demo"}"#).unwrap();
+        let dm_css = dm_src.join("Card.module.css");
+        let dm_orig = ".glow {\n  box-shadow: 0 0 28px rgba(56, 189, 248, 0.55);\n}\n";
+        std::fs::write(&dm_css, dm_orig).unwrap();
+        std::fs::write(
+            dm_src.join("Card.tsx"),
+            "import styles from './Card.module.css';\nexport function Card({ variant }: { variant: string }) {\n  return <div className={styles[variant]}>Hello</div>;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dm_dist.join("bundle.css"),
+            ".Card_glow__x1{box-shadow:0 0 28px rgba(56,189,248,.55)}\n/*# sourceMappingURL=bundle.css.map */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dm_dist.join("bundle.css.map"),
+            r#"{"version":3,"sources":["../src/Card.module.css"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dm_dist.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body style="background:#0f172a"><div class="Card_glow__x1">Hello</div></body></html>"#,
+        )
+        .unwrap();
+
+        let res_dm = execute(&DistillOptions {
+            paths: vec![dm_src.clone()],
+            rendered: Some(dm_dist.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            res_dm.summary.files_changed, 0,
+            "dynamic CSS Module lookup must keep Phase 1 bailout under --rendered: {res_dm:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&dm_css).unwrap(), dm_orig);
 
         let _ = std::fs::remove_dir_all(&base);
     }

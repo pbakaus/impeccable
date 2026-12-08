@@ -149,6 +149,7 @@ resolution; those frozen vectors are not regenerated.
 | `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `dark-glow`, `extreme-negative-tracking`, `gradient-text`, `radial-halo`, `radial-spotlight-glow`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
 | `--write` | With `--fix`: apply rewrites to disk in place (`dryRun: false`). Without `--fix` (checked after `--help`) → `stderr> Error: --write requires --fix\n`, `exit 1`. |
 | `--rule <id>` / `--rule=<id>` | With `--fix`: restrict fixes to one or more rule ids (repeatable or comma-separated). Missing/blank value → `stderr> Error: --rule requires a rule id\n`, `exit 1`. Without `--fix` (checked after `--help`) → `stderr> Error: --rule requires --fix\n`, `exit 1`. |
+| `--rendered <dir>` / `--rendered=<dir>` | With `--fix`: offline, read-only resolution of standalone `.css` source files against built `.html`/`.htm` and compiled CSS in `<dir>` via Source Map v3 (`/*# sourceMappingURL=... */`, inline data URI or external `.css.map`; Tier 1) and exact repo-wide unique normalized rule fingerprinting when a built sheet carries no source map (Tier 2). Refuses symlinks, paths escaping the repository/rendered root, preprocessor sources (`.scss`/`.sass`/`.less`/`.styl`/`.pcss`), and never scans or writes inside `<dir>`. Missing/blank value → `stderr> Error: --rendered requires a directory path\n`, `exit 1`; repeated flag → `stderr> Error: --rendered may only be specified once\n`, `exit 1`; missing, symlinked, non-directory, or zero-HTML `<dir>` → `stderr> Error: ...\n`, `exit 1`; without `--fix` (checked after `--help`) → `stderr> Error: --rendered requires --fix\n`, `exit 1`. |
 | positional | `targets = args.filter(a => !a.startsWith('--'))` (so a bare `-x` single-dash arg is a *target*, except `-json`/`-fast` which were rewritten) |
 
 **Usage text** (`printUsage`, stdout, verbatim):
@@ -207,6 +208,8 @@ Options:
   --write             With --fix: apply the fixes to disk in place
   --rule <id>         With --fix: restrict fixes to one or more rule ids
                       (repeatable or comma-separated)
+  --rendered <dir>    With --fix: resolve standalone CSS against built HTML
+                      and CSS source maps in <dir> (offline; read-only)
   --help              Show this help message
 
 Advisory findings:

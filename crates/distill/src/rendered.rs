@@ -1197,30 +1197,76 @@ struct InlinedBuiltSheet {
     sheet_label: String,
 }
 
-/// Build an in-memory HTML page with every local `<link rel="stylesheet">` (both relative
-/// and web-root-relative against `rendered_root_canon`) inlined as `<style>...</style>`,
-/// returning the inlined HTML and metadata for every inlined link + inline `<style>` block.
+fn escape_closing_style_tags(css: &str) -> String {
+    static CLOSE_STYLE_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)</style").expect("CLOSE_STYLE_RE"));
+    if CLOSE_STYLE_RE.is_match(css) {
+        CLOSE_STYLE_RE.replace_all(css, "<\\/style").into_owned()
+    } else {
+        css.to_string()
+    }
+}
+
+fn escape_html_attr_value(val: &str) -> String {
+    val.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn is_active_stylesheet_rel(rel: &str) -> bool {
+    let mut has_stylesheet = false;
+    for tok in rel.split_ascii_whitespace() {
+        if tok.eq_ignore_ascii_case("alternate") {
+            return false;
+        }
+        if tok.eq_ignore_ascii_case("stylesheet") {
+            has_stylesheet = true;
+        }
+    }
+    has_stylesheet
+}
+
+/// Build an in-memory HTML page with every active local `<link rel="stylesheet">` (both relative
+/// and web-root-relative against `rendered_root_canon`) inlined as `<style>...</style>` (preserving
+/// `media` and `onload` attributes), returning the inlined HTML and metadata for every inlined link
+/// + inline `<style>` block.
 fn inline_rendered_page_stylesheets(
     html_source: &str,
     html_file: &Path,
     rendered_root_canon: &Path,
     refusals: &mut Vec<RenderedRefusal>,
+    truncated: &mut bool,
+    has_multi_theme_media: &mut bool,
 ) -> (String, Vec<InlinedBuiltSheet>) {
     let html_dir = html_file.parent().unwrap_or(rendered_root_canon);
     let idx = scan_html_source(html_source);
 
-    // Collect local stylesheet `<link>` replacements `(full_start, full_end, css_text, sheet_dir, label)`.
-    let mut link_repls: Vec<(usize, usize, String, PathBuf, String)> = Vec::new();
+    // Collect local stylesheet `<link>` replacements:
+    // `(full_start, full_end, open_tag, css_text, sheet_dir, label)`.
+    let mut link_repls: Vec<(usize, usize, String, String, PathBuf, String)> = Vec::new();
     for el in &idx.elements {
+        if el.tag_lower == "style" {
+            if let Some(m) = el.attr("media") {
+                if css_has_multi_theme_markers(&m.value) {
+                    *has_multi_theme_media = true;
+                }
+            }
+            continue;
+        }
         if el.tag_lower != "link" {
             continue;
         }
         let is_stylesheet = el
             .attr("rel")
-            .is_some_and(|a| a.value.to_ascii_lowercase().contains("stylesheet"));
+            .is_some_and(|a| is_active_stylesheet_rel(&a.value));
         if !is_stylesheet {
             continue;
         }
+        let media_val = el.attr("media").map(|a| a.value.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(ref m) = media_val {
+            if css_has_multi_theme_markers(m) {
+                *has_multi_theme_media = true;
+            }
+        }
+        let onload_val = el.attr("onload").map(|a| a.value.trim().to_string()).filter(|s| !s.is_empty());
         let Some(href_attr) = el.attr("href") else {
             continue;
         };
@@ -1273,15 +1319,29 @@ fn inline_rendered_page_stylesheets(
             continue;
         }
         if !std::fs::metadata(&canon).is_ok_and(|m| m.len() <= MAX_RENDERED_FILE_BYTES) {
+            *truncated = true;
             continue;
         }
         let Ok(css_text) = std::fs::read_to_string(&canon) else {
+            *truncated = true;
             continue;
         };
-        let safe_css = css_text.replace("</style", "<\\/style");
+        let safe_css = escape_closing_style_tags(&css_text);
+        let mut open_tag = String::from("<style");
+        if let Some(ref m) = media_val {
+            open_tag.push_str(" media=\"");
+            open_tag.push_str(&escape_html_attr_value(m));
+            open_tag.push('"');
+        }
+        if let Some(ref o) = onload_val {
+            open_tag.push_str(" onload=\"");
+            open_tag.push_str(&escape_html_attr_value(o));
+            open_tag.push('"');
+        }
+        open_tag.push('>');
         let sheet_dir = canon.parent().unwrap_or(rendered_root_canon).to_path_buf();
         let label = canon.to_string_lossy().into_owned();
-        link_repls.push((el.full_start, el.full_end, safe_css, sheet_dir, label));
+        link_repls.push((el.full_start, el.full_end, open_tag, safe_css, sheet_dir, label));
     }
 
     link_repls.sort_by_key(|r| r.0);
@@ -1296,7 +1356,7 @@ fn inline_rendered_page_stylesheets(
     let mut style_iter = idx.style_blocks.iter().peekable();
     let html_label = html_file.to_string_lossy().into_owned();
 
-    for (start, end, css_text, sheet_dir, label) in link_repls {
+    for (start, end, open_tag, css_text, sheet_dir, label) in link_repls {
         if start < cursor || end > html_source.len() {
             continue;
         }
@@ -1316,7 +1376,7 @@ fn inline_rendered_page_stylesheets(
             }
         }
         inlined.push_str(&html_source[cursor..start]);
-        inlined.push_str("<style>");
+        inlined.push_str(&open_tag);
         let content_start = inlined.len();
         inlined.push_str(&css_text);
         inlined.push_str("</style>");
@@ -1327,7 +1387,7 @@ fn inline_rendered_page_stylesheets(
             sheet_label: label,
         });
         let old_len = (end - start) as isize;
-        let new_len = ("<style>".len() + css_text.len() + "</style>".len()) as isize;
+        let new_len = (open_tag.len() + css_text.len() + "</style>".len()) as isize;
         offset_delta += new_len - old_len;
         cursor = end;
     }
@@ -1437,7 +1497,7 @@ pub fn build_rendered_css_index(
     rendered_dir: &Path,
     target_css_files: &[PathBuf],
 ) -> Result<RenderedCssIndex, String> {
-    let (html_files, rendered_truncated) = walk_rendered_html(rendered_dir)?;
+    let (html_files, mut rendered_truncated) = walk_rendered_html(rendered_dir)?;
     let rendered_root_canon = std::fs::canonicalize(rendered_dir).map_err(|e| {
         format!(
             "cannot resolve --rendered directory {}: {e}",
@@ -1606,6 +1666,7 @@ pub fn build_rendered_css_index(
 
     for html_file in html_files {
         let Ok(html_source) = std::fs::read_to_string(&html_file) else {
+            rendered_truncated = true;
             continue;
         };
         for script in extract_inline_scripts(&html_source) {
@@ -1616,6 +1677,8 @@ pub fn build_rendered_css_index(
             &html_file,
             &rendered_root_canon,
             &mut refusals,
+            &mut rendered_truncated,
+            &mut project_has_multi_theme,
         );
         let page_idx = pages.len();
         pages.push(RenderedPage {
@@ -1921,7 +1984,7 @@ pub fn build_rendered_css_index(
 
         let bailout_reason = if rendered_truncated {
             Some(format!(
-                "rendered directory truncated (>{MAX_RENDERED_HTML} HTML pages); cannot prove closed-world elements"
+                "rendered directory truncated or incomplete (>{MAX_RENDERED_HTML} HTML pages or oversized/unreadable asset); cannot prove closed-world elements"
             ))
         } else {
             None
@@ -2599,5 +2662,76 @@ mod tests {
             "refused sourceMappingURL must never fall back to Tier 2"
         );
         let _ = fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn inline_preserves_media_skips_alternate_escapes_style_and_flags_oversized_css() {
+        let repo = mk_tmp("media-and-caps");
+        fs::write(repo.join("package.json"), r#"{"name":"media-caps"}"#).unwrap();
+        let src_dir = repo.join("src");
+        let dist_dir = repo.join("dist");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dist_dir).unwrap();
+
+        let src_css = src_dir.join("main.css");
+        fs::write(&src_css, ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n")
+            .unwrap();
+        fs::write(
+            dist_dir.join("main.css"),
+            "/* </STYLE> */\n.hero-title{font-size:56px;letter-spacing:-.12em}\n",
+        )
+        .unwrap();
+        fs::write(dist_dir.join("print.css"), ".print-only{letter-spacing:-0.12em}\n").unwrap();
+        fs::write(dist_dir.join("dark.css"), ".hero-title{color:#fff}\n").unwrap();
+        fs::write(dist_dir.join("alt.css"), ".alt-only{letter-spacing:-0.12em}\n").unwrap();
+        fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head>
+<link rel="stylesheet" href="main.css">
+<link rel="stylesheet" media="print" href="print.css">
+<link rel="stylesheet" media="(prefers-color-scheme: dark)" href="dark.css">
+<link rel="alternate stylesheet" href="alt.css">
+</head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+
+        let idx = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        assert!(!idx.rendered_truncated);
+        let inlined = &idx.pages[0].inlined_html;
+        assert!(inlined.contains(r#"<style media="print">"#), "{inlined}");
+        assert!(
+            inlined.contains(r#"<style media="(prefers-color-scheme: dark)">"#),
+            "{inlined}"
+        );
+        assert!(!inlined.contains(".alt-only"), "alternate stylesheet must not be inlined: {inlined}");
+        assert!(!inlined.contains("</STYLE>"), "uppercase </STYLE> must be escaped: {inlined}");
+        assert!(inlined.contains("<\\/style>"), "{inlined}");
+
+        let binding = idx
+            .bindings
+            .get(&fs::canonicalize(&src_css).unwrap())
+            .expect("expected binding for main.css");
+        assert!(
+            binding.project_has_multi_theme,
+            "link media=(prefers-color-scheme: dark) must set project_has_multi_theme"
+        );
+
+        // Oversized built CSS (> MAX_RENDERED_FILE_BYTES) must fail-closed by setting rendered_truncated.
+        let huge_css = vec![b' '; (MAX_RENDERED_FILE_BYTES as usize) + 64];
+        fs::write(dist_dir.join("huge.css"), &huge_css).unwrap();
+        fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="main.css"><link rel="stylesheet" href="huge.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+        let idx_trunc = build_rendered_css_index(&dist_dir, &[src_css.clone()]).unwrap();
+        assert!(idx_trunc.rendered_truncated, "oversized linked CSS must mark rendered_truncated");
+        let b_trunc = idx_trunc
+            .bindings
+            .get(&fs::canonicalize(&src_css).unwrap())
+            .expect("expected binding");
+        assert!(b_trunc.bailout_reason.is_some());
+
+        let _ = fs::remove_dir_all(&repo);
     }
 }
