@@ -563,8 +563,7 @@ b { font-weight: 500; }
 .fc-one > .on { visibility: visible; }
 .fc.moves .fc-one > .on { animation: fc-in .26s var(--ease); }
 @keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
-.fc-goal { margin: 6px 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-align: center; text-wrap: balance; }
-.fc-line { justify-self: center; max-width: 400px; font-size: 15px; line-height: 22px; color: var(--text); text-align: center; text-wrap: balance; }
+.fc-goal { margin: 6px 0 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-align: center; text-wrap: balance; }
 .fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; }
 .fc .out-tile { height: 196px; padding: 16px 10px; }
 .fc .out-tile b { font-size: 16px; text-wrap: balance; }
@@ -575,12 +574,29 @@ b { font-weight: 500; }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c2 { transform: translate(-72px, 40px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
-.fc-next { margin-top: 24px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; }
-.fc-next b { margin-bottom: 3px; font-weight: 600; color: var(--ink); }
+/* The box: what to click on the page, then what was clicked, on one row however long its text, and Copy. */
+.fc-next { display: flex; flex-direction: column; min-height: 176px; margin-top: 24px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+.fc-next.has { background: var(--paper-raised); box-shadow: var(--edge); }
+.fc-next.in > * { animation: fc-in .26s var(--ease); }
+.fc-next b { font-size: 16px; font-weight: 600; color: var(--ink); }
+.fc-idle { margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; text-wrap: balance; }
+.fc-idle b { margin: 8px 0 3px; }
+.fc-idle p { max-width: 340px; }
+.fc-idle svg { width: 34px; height: 34px; overflow: visible; }
+.fc-idle .cur { animation: fc-tap 2.4s var(--ease) infinite; }
+@keyframes fc-tap { 0%, 55%, 100% { transform: none; } 25% { transform: translate(-3px, -3px); } 35% { transform: translate(-3px, -3px) scale(.9); } }
+.fc-who { display: flex; align-items: center; gap: 8px; }
+.fc-who b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-who small { flex: none; font-size: 13px; line-height: 18px; color: var(--muted); }
+.fc-x { flex: none; width: 32px; height: 32px; margin: -5px -8px -5px auto; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.fc-x:hover { background: var(--paper-deep); color: var(--ink); }
+.fc-msg { margin: 8px 0 14px; }
+.fc-next .btn-gold { width: 100%; height: 44px; margin-top: auto; border-radius: 12px; font-size: 15px; }
+.fc-next .btn-gold:hover { background: var(--vivid); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-line { font-size: 14.5px; } }
-@media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on { animation: none; } }
+@media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-next { min-height: 198px; } }
+@media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
    the quiet row, and the findings grouped like the home's groups, each rule a card (issue-cards.css). */

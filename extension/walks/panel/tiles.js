@@ -121,3 +121,6 @@ export function playJourneys(find) {
   };
   setTimeout(run, 1200);
 }
+
+/** Focus check's box before a pick: a pointer about to press what is framed. */
+export const POINT = '<svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V2h6M22 2h6v6M2 18v6h6"/><path class="cur" d="M15 12l15 6-6.500 2.500L21 27z" fill="var(--gold)"/></svg>';

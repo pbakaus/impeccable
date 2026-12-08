@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -602,10 +602,15 @@ function viewsBox(kinds = null) {
  * `{ tab, path, state, view, last, port, tones }`: state `opening`, `on` or `failed`; `view` the look held on the page,
  * null for the page as it is, and `last` the one to go back to; `port` holds it there, and closing it takes it off.
  * `tones` are Notan's cut-offs, of the page at `path`. A tile hovered shows its look until the pointer leaves.
+ * While a look is on, a click on the page picks what it is about, one for each look (`picks`): the page sends what it is
+ * over the port, and says when it has gone. `copied`: how the last press of Copy went, until something else happens.
  */
 let focus = null;
 let focusTurn = 0;
 let peek = null;
+/** Draws Focus check's screen as it now is. */
+let drawFocus = null;
+let focusCopied = null;
 const pathOf = (url) => pageOf(url).split('?')[0];
 
 async function openFocus() {
@@ -614,7 +619,8 @@ async function openFocus() {
   const loads = pageLoads;
   const was = focus;
   was?.port?.disconnect();
-  focus = { tab: null, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null };
+  focus = { tab: null, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null, picks: {}, copied: null };
+  drawFocus?.();
   if (was?.state === 'failed') render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== focusTurn) return;
@@ -628,11 +634,18 @@ async function openFocus() {
     return;
   }
   const port = chrome.tabs.connect(tab.id, { name: 'impeccable-focus', frameId: 0 });
+  port.onMessage?.addListener((msg) => {
+    if (focus?.port !== port || !['squint', 'notan'].includes(msg?.look)) return;
+    setPick(msg.look, msg.pick ?? null);
+  });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (focus?.port !== port) return;
-    // The page went. The next one opens it as it finishes loading, or now if it already has.
+    // The page went, and what was picked on it. The next one opens it as it finishes loading, or now if it already has.
     focus.port = null;
+    focus.picks = {};
+    focus.copied = null;
+    drawFocus?.();
     if (loads !== pageLoads) void openFocus();
   });
   Object.assign(focus, { state: 'on', port, tones: answer.tones });
@@ -647,10 +660,38 @@ function lookOver() {
   focus.port.postMessage({ view, tones: focus.tones });
 }
 
+/** What a look's click picked on the page, or null: nothing any more. */
+function setPick(look, pick) {
+  focus.picks[look] = pick;
+  focus.copied = null;
+  drawFocus?.(true);
+}
+/** The look the screen is about: the one seen, or with neither on, the last. */
+const focusGoal = () => peek ?? focus?.view ?? focus?.last ?? 'squint';
+function unpick() {
+  const look = focusGoal();
+  if (!focus?.picks[look]) return;
+  focus.port?.postMessage({ clear: look });
+  setPick(look, null);
+}
+async function copyPick() {
+  const look = focusGoal();
+  const pick = focus?.picks[look];
+  if (!pick) return;
+  const said = await navigator.clipboard.writeText(COPY.focus.forAgent(hereUrl.split('#')[0], look, pick)).then(() => 'copied', () => 'uncopied');
+  if (focus?.picks[look] !== pick) return;
+  focus.copied = said;
+  drawFocus?.();
+  clearTimeout(focusCopied);
+  if (said === 'copied') focusCopied = setTimeout(() => { if (focus?.copied === 'copied') { focus.copied = null; drawFocus?.(); } }, 2600);
+}
+// Esc takes back the pick, here as on the page. The cog's menu, open over it, has Esc first.
+document.addEventListener?.('keydown', (event) => { if (event.key === 'Escape' && focus && !pre.menu) unpick(); }, true);
+
 function leaveFocus() {
   focusTurn += 1;
   focus?.port?.disconnect();
-  focus = peek = null;
+  focus = peek = drawFocus = null;
 }
 
 function focusBox() {
@@ -677,18 +718,47 @@ function focusBox() {
     made.insertAdjacentHTML?.('afterbegin', PICTURES[kind]);
     return made;
   });
+  const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
   const box = el('div', { class: 'fc' },
-    el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('heading')), one('p', 'fc-line', { ...each('line'), off: words.off })),
-    el('div', { class: 'fc-tiles' }, tiles), el('div', { class: 'fc-next' }, one('b', '', each('ask')), one('p', '', each('next'))), off);
+    el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('question'))),
+    el('div', { class: 'fc-tiles' }, tiles), next, off);
+  let drawn = null;
+  /** The box under the tiles: what to click, or what was, with its request. Drawn again only when it says something else. */
+  const drawNext = (goal, on) => {
+    const pick = focus?.picks?.[goal];
+    const copied = focus?.copied;
+    const now = JSON.stringify([goal, pick ?? on, copied]);
+    if (now === drawn) return;
+    const same = drawn !== null && JSON.stringify(JSON.parse(drawn).slice(0, 2)) === JSON.stringify([goal, pick ?? on]);
+    drawn = now;
+    const held = next.contains?.(document.activeElement) ? document.activeElement.dataset.act : null;
+    next.classList.toggle('has', !!pick);
+    next.classList.toggle('in', false);
+    if (pick) {
+      const clear = el('button', { class: 'fc-x', type: 'button', 'data-act': 'focus-clear', 'aria-label': words.clear, title: words.clear, onclick: unpick }, icon('close'));
+      const name = pick.text ? `“${pick.text}”` : pick.kind;
+      next.replaceChildren(el('div', { class: 'fc-who' }, el('b', { title: name, text: name }), pick.text ? el('small', { text: pick.kind }) : null, clear),
+        el('p', { class: 'fc-msg', text: copied === 'copied' ? words.paste : copied === 'uncopied' ? words.uncopied : words[goal].next }),
+        button('focus-copy', copied === 'copied' ? words.copied : words.copy, 'gold', () => { void copyPick(); }));
+    } else {
+      const idle = el('div', { class: 'fc-idle' }, el('b', { text: words[goal].ask }), el('p', { text: on ? words[goal].how : words.off }));
+      idle.insertAdjacentHTML?.('afterbegin', POINT);
+      next.replaceChildren(idle);
+    }
+    if (!same && box.classList.contains('moves')) { void next.offsetWidth; next.classList.toggle('in', true); }
+    if (held) (next.querySelector(`[data-act="${held}"]`) ?? off).focus({ preventScroll: true });
+  };
   const draw = () => {
     const held = focus ? focus.view : 'squint';
     const seen = peek ?? held;
-    const goal = seen ?? focus.last;
-    for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === (text.className.includes('fc-line') ? seen ?? 'off' : goal));
+    const goal = focusGoal();
+    for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === goal);
     tiles.forEach((made, i) => made.setAttribute('aria-pressed', held === kinds[i] ? 'true' : 'false'));
     off.textContent = held ? words.hide : words.show;
+    drawNext(goal, !!seen);
   };
-  const paint = () => { box.classList.add('moves'); draw(); lookOver(); };
+  const paint = () => { box.classList.add('moves'); if (focus) focus.copied = null; draw(); lookOver(); };
+  drawFocus = (moves) => { if (moves) box.classList.add('moves'); draw(); };
   draw();
   return box;
 }

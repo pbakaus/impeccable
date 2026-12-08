@@ -37,26 +37,43 @@ export const COPY = {
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
-  /** Focus check: each look's goal, what to look for, its tile and the look's own name ("fresh eyes", picked 7 December 2026), then what to ask of the page and do about it. */
+  /**
+   * Focus check: each look's one question (picked 8 December 2026), its tile and the look's own name, then the box under
+   * them: what to click on the page, and once it is, what to ask of the agent.
+   */
   focus: {
     squint: {
-      heading: 'See your page with fresh eyes',
-      line: 'What stands out here is what visitors notice first.',
+      question: 'Is your main message easy to spot?',
       tile: 'First look', name: 'Squint',
-      ask: 'Is it what you want them to see?',
-      next: 'If not, make your headline bigger, or tone down whatever is competing with it.',
+      ask: 'What should people notice first?',
+      how: 'Click it on your page. Your agent can help it stand out.',
+      next: 'Ask your agent to make this the first thing people notice.',
+      request: 'Make this the first thing people notice on the page. Make it bigger or bolder, or tone down what competes with it.',
+      proof: 'To check, blur a screenshot of the page: it should be what stands out first.',
     },
     notan: {
-      heading: 'See if your button stands out',
-      line: 'It should be easy to spot, even without color.',
+      question: 'Can you spot your main button without color?',
       tile: 'Main button', name: 'Notan',
-      ask: 'Is your button hard to spot?',
-      next: 'Make it darker or lighter than what’s around it.',
+      ask: 'Which one is your main button?',
+      how: 'Click it on your page. Your agent can make it easier to spot.',
+      next: 'Ask your agent to make this easy to spot, even without color.',
+      request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
+      proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
     },
-    /** With neither on: in place of the look's line. */
-    off: 'This is your page as visitors see it.',
+    /** With neither on, and nothing picked: in place of how. */
+    off: 'Turn the check back on to pick something.',
     hide: 'Show original page',
     show: 'Turn check back on',
+    clear: 'Clear',
+    copy: 'Copy for your agent',
+    copied: 'Copied',
+    paste: 'Now paste it into your agent.',
+    uncopied: 'Couldn’t copy it. Try again.',
+    /** What is copied: the element as the page has it (content/focus-overlay.js `describe`), and what to do with it. */
+    forAgent: (url, kind, { kind: what, text, selector, now }) => [
+      `Page: ${url}`, `Element: ${selector} (${what}${text ? ` “${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”` : ''})`, `Now: ${now}`, '',
+      COPY.focus[kind].request, 'Keep the wording and the rest of the design as they are.', COPY.focus[kind].proof,
+    ].join('\n'),
   },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
   /** Scan's lenses: Check (REN-3110: the detector, alignment and optical as one list), Alignment alone, and Views. */
