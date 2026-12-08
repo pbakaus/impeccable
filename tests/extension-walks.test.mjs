@@ -729,6 +729,69 @@ describe('walk worker', () => {
   // twice its coordinates: a test app's login links were clicked on nothing while the step was filmed.
   // A native list's menu is Chrome's own, outside every picture, and on a Mac a click or an arrow opens it: Talia never
   // got past a test app's "How did you hear about us?".
+  // REN-3192: a frame Chrome runs in a process of its own is handed over waiting, guarded through its own session, and
+  // only then run. Its writes go to the walk's own site only, and held; a sign-in page in it pauses the walk.
+  it('guards a frame in a process of its own before it runs, and holds its writes to the walk’s site', async () => {
+    const { ops, current, command } = await walked();
+    const onSession = [];
+    const real = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = async (target, method, params) => { onSession.push([target.sessionId ?? null, method]); return real(target, method, params); };
+    const frameFire = (sessionId, method, params) => { for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId }, method, params); };
+    const settle5 = () => new Promise((r) => setTimeout(r, 5));
+    try {
+      // Armed on the walk's own tab: frames only, waiting at their start.
+      const asked = args[sent.lastIndexOf('Target.setAutoAttach')];
+      assert.deepEqual([asked?.autoAttach, asked?.waitForDebuggerOnStart, asked?.flatten, asked?.filter], [true, true, true, [{ type: 'iframe' }, { exclude: true }]]);
+      // A frame comes: the guard first, then it runs, all on its own session.
+      fire('Target.attachedToTarget', { sessionId: 'f1', targetInfo: { type: 'iframe', targetId: 'T1', url: 'https://ads.example/slot' }, waitingForDebugger: true });
+      // A frame it already holds, handed over by its own auto-attach as that is turned on: heard, not dropped.
+      frameFire('f1', 'Target.attachedToTarget', { sessionId: 'f1a', targetInfo: { type: 'iframe', targetId: 'T1a', url: 'https://ads.example/inner' }, waitingForDebugger: true });
+      await settle5();
+      assert.deepEqual(onSession.filter(([sid]) => sid === 'f1').map(([, m]) => m), ['Fetch.enable', 'Page.enable', 'Network.enable', 'Network.setBypassServiceWorker', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
+      assert.ok(onSession.some(([sid, m]) => sid === 'f1a' && m === 'Fetch.enable'), 'a frame inside it, handed over early, guarded too');
+      // Its host held before it ran: what its workers start is held too (cross-model read).
+      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('ads.example')), 'the frame’s host held');
+      // Anything but a frame is left alone.
+      fire('Target.attachedToTarget', { sessionId: 'w1', targetInfo: { type: 'worker' }, waitingForDebugger: true });
+      await settle5();
+      assert.equal(onSession.some(([sid]) => sid === 'w1'), false);
+      // Its requests, answered on its own session: a read goes, a write off the site is refused, one to the site held.
+      const answer = async (method, url) => {
+        const from = onSession.length;
+        frameFire('f1', 'Fetch.requestPaused', { requestId: `f-${from}`, resourceType: 'XHR', frameId: 'child', request: { method, url } });
+        await settle5();
+        return onSession.slice(from).filter(([sid, m]) => sid === 'f1' && m.startsWith('Fetch.')).map(([, m]) => m);
+      };
+      assert.deepEqual(await answer('GET', 'https://ads.example/pixel'), ['Fetch.continueRequest'], 'a read goes');
+      assert.deepEqual(await answer('POST', 'https://ads.example/collect'), ['Fetch.failRequest'], 'a write off the site is refused');
+      assert.deepEqual(await answer('POST', 'http://localhost:3000/api/x'), ['Fetch.fulfillRequest'], 'a write to the site is held');
+      // A sign-in button in a frame ("Sign in with Google", One Tap) doesn't pause it (floor read on #1950); nor does a
+      // frame inside the frame. The frame's own top document has a parent (the walked page), as Chrome sends it.
+      frameFire('f1', 'Page.frameNavigated', { frame: { id: 'T1', parentId: 'main', url: 'https://accounts.google.com/gsi/button?client_id=x' } });
+      frameFire('f1', 'Page.frameNavigated', { frame: { id: 'inner', parentId: 'T1', url: 'https://accounts.google.com/signin' } });
+      await settle5();
+      assert.equal(current().state, 'walking', 'a sign-in button is not a sign-in');
+      // A sign-in page in the frame pauses the walk, as on the page.
+      frameFire('f1', 'Page.frameNavigated', { frame: { id: 'T1', parentId: 'main', url: 'https://accounts.google.com/signin' } });
+      await settle5();
+      assert.deepEqual([current().state, current().held], ['paused', 'sign-in']);
+      await command('resume');
+      // A frame the guard can't be put on never runs.
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        onSession.push([target.sessionId ?? null, method]);
+        if (target.sessionId === 'f2' && method === 'Fetch.enable') throw new Error('refused');
+        return real(target, method, params);
+      };
+      fire('Target.attachedToTarget', { sessionId: 'f2', targetInfo: { type: 'iframe', targetId: 'T2' }, waitingForDebugger: true });
+      await settle5();
+      assert.equal(onSession.some(([sid, m]) => sid === 'f2' && m === 'Runtime.runIfWaitingForDebugger'), false);
+      assert.equal(current().state, 'walking', 'a waiting frame left waiting: the walk goes on');
+    } finally {
+      chrome.debugger.sendCommand = real;
+    }
+  });
+
   it('focuses a native list on a click and steps its choice by arrow key, with input and change, never opening its menu', async () => {
     const { ops } = await walked();
     page.seen = {};
@@ -2965,6 +3028,48 @@ describe('walk worker', () => {
     } finally {
       chrome.tabs.create = create;
       await ops.close();
+    }
+  });
+  // A Chrome that won't hand frames over walks nothing (cross-model read): frames in a process of their own would be unguarded.
+  it('opens no walk when Chrome won’t hand frames over', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const kept = answers['Target.setAutoAttach'];
+    const reopen = async () => {
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+      return ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true }).then(() => 'opened', (err) => err.name);
+    };
+    try {
+      answers['Target.setAutoAttach'] = () => { throw new Error('{"message":"Not allowed"}'); };
+      assert.notEqual(await reopen(), 'opened');
+    } finally {
+      if (kept) answers['Target.setAutoAttach'] = kept; else delete answers['Target.setAutoAttach'];
+      await reopen();
+    }
+  });
+
+  // Last, as it ends the walk: a frame already running when Chrome hands it over, which the guard can't be put on, ends
+  // the walk rather than let it drive beside an unguarded frame (cross-model floor read on #1950).
+  it('ends the walk when a frame already running can’t be guarded', async () => {
+    const { ops, current, rearm, dispatch } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    const real = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (target.sessionId === 'late' && method === 'Fetch.enable') throw new Error('refused');
+      return real(target, method, params);
+    };
+    try {
+      // On whichever tab the walk has now, this late in the suite.
+      const { walk: now } = await import('../extension/walks/driver.js');
+      for (const listener of listeners['debugger-event']) listener({ tabId: now.tabId }, 'Target.attachedToTarget', { sessionId: 'late', targetInfo: { type: 'iframe', targetId: 'T-late' }, waitingForDebugger: false });
+      await settle(20);
+      assert.deepEqual([current().state, current().failure?.reason], ['failed', 'unguarded']);
+    } finally {
+      chrome.debugger.sendCommand = real;
     }
   });
 });

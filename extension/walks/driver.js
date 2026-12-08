@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -320,15 +320,91 @@ async function reloadSized() {
 /** Whether the walked tab is on a site the walk only looks at: another site the person let it go to. */
 export const lookOnly = () => Boolean(walk?.adopted && !stillHome(walk.url, walk.writable));
 
-/** A debugger command on a tab, as Chrome answers it. */
-export const send = (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params);
-const sendTo = (tabId) => (method, params) => send(tabId, method, params);
+/** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
+export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
+const sendTo = (tabId, sessionId) => (method, params) => send(tabId, method, params, sessionId);
 
 /** The tab's requests are no longer held, before the debugger leaves it: past `cmd`, which refuses once the walk is ending. */
 async function unhook(tab) {
   shutWrites();
   tab.writesOpen = false;
+  for (const sessionId of tab.frames ?? []) await send(tab.tabId, 'Fetch.disable', undefined, sessionId).catch(() => undefined);
   await send(tab.tabId, 'Fetch.disable').catch(() => undefined);
+}
+
+/**
+ * A frame in a process of its own, handed over waiting before it runs (guard.js `arm`, REN-3192): the guard goes on it,
+ * as on the walked page, then it runs. Its requests are judged as a frame's are (reads go anywhere, writes only to the
+ * walk's sites, and held as the walk's are), a sign-in page it goes to pauses the walk, and frames inside it come the
+ * same way. One the guard can't be put on is left waiting: it never runs.
+ */
+async function frameAttached({ sessionId, targetInfo, waitingForDebugger }) {
+  const tab = walk;
+  if (!tab || typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
+  const to = sendTo(tab.tabId, sessionId);
+  // Known from its first moment, before any await: frames it already holds, which its own auto-attach hands over as it
+  // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
+  (tab.frames ??= new Set()).add(sessionId);
+  (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url });
+  try {
+    await to('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await to('Page.enable');
+    await to('Network.enable');
+    // As on the walked page: what a service worker would answer for the frame passes its hold instead.
+    await to('Network.setBypassServiceWorker', { bypass: true });
+    await to('Target.setAutoAttach', FRAME_TARGETS);
+    // Its host is held before it runs (one already running, from now): what its workers start too (cross-model read).
+    await frameLoads(tab, targetInfo.url);
+    if (walk !== tab) return;
+    if (waitingForDebugger !== false) await to('Runtime.runIfWaitingForDebugger');
+  } catch {
+    // One waiting is left waiting: it never runs. One already running when handed over can't be left unguarded: the
+    // walk ends rather than drive beside it.
+    if (waitingForDebugger === false && walk === tab) void endWalk({ event: 'stopped', by: 'guard', reason: 'unguarded' }, 'unguarded');
+  }
+}
+
+/** Google's embedded sign-in buttons and One Tap: a frame that offers a sign-in, not one. */
+const signInButton = (url) => {
+  try { const at = new URL(url); return at.hostname === 'accounts.google.com' && at.pathname.startsWith('/gsi/'); } catch { return false; }
+};
+
+/** What a frame's own target says (`frameAttached`): only from one the guard is on. */
+function frameEvent(sessionId, method, params) {
+  const tab = walk;
+  if (!tab) return;
+  if (method === 'Target.attachedToTarget') { if (tab.frames?.has(sessionId)) void frameAttached(params); return; }
+  if (method === 'Target.detachedFromTarget') { tab.frames?.delete(params.sessionId); tab.frameTargets?.delete(params.sessionId); return; }
+  if (!tab.frames?.has(sessionId)) return;
+  // Told which frame it came from: a hook that cares only about the walked page leaves these be.
+  for (const hook of hooks.event) hook(method, params, sessionId);
+  switch (method) {
+    case 'Fetch.requestPaused': {
+      // A frame's own requests: never the top of the walked page (no main frame here), held as the walk's writes are,
+      // with what the page's own get beside that: a sign-in the person is doing, and on a `free` walk, writes from its
+      // own site's frames to where they post (as the page's, below in `onEvent`).
+      const url = params.request?.url;
+      const signIn = heldAtSignIn && isSignInPage(url) ? [webOrigin(url)] : [];
+      const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
+      const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
+      const holds = holding(tab, Date.now());
+      // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
+      const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
+      break;
+    }
+    case 'Page.frameNavigated': {
+      // The frame's own top document (the target's frame: it has a parent, in the walked page) and where it is now:
+      // what a press inside it is judged by (driver.js `frameAt`). A sign-in page there pauses the walk, as on the
+      // page. Not a sign-in button: "Sign in with Google" and One Tap are frames on Google's sign-in host (/gsi/) on
+      // many pages that only offer it. A frame's 401 doesn't either: Chrome asks no password for another site's frame.
+      const own = tab.frameTargets?.get(sessionId);
+      const root = own && params.frame?.id === own.targetId;
+      if (root) own.url = params.frame.url;
+      if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
+      break;
+    }
+  }
 }
 
 /** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
@@ -1185,6 +1261,12 @@ function escaped(url) {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!walk || source.tabId !== walk.tabId) return;
+  // A frame's own target: answered as a frame's (`frameEvent`).
+  if (source.sessionId) { frameEvent(source.sessionId, method, params); return; }
+  if (method === 'Target.attachedToTarget') { void frameAttached(params); return; }
+  // A frame's target gone (it moved to another process, or away): forgotten whole, so a frame now elsewhere is never
+  // judged by where its old target was (cross-model read).
+  if (method === 'Target.detachedFromTarget') { walk.frames?.delete(params.sessionId); walk.frameTargets?.delete(params.sessionId); return; }
   // Paused, the network is not heard: it stays on only so the service-worker bypass holds (`watchNetwork`).
   if (hush && method.startsWith('Network.')) return;
   // The tab as it was when the event came: one that shows the tab off its site ends the walk mid-way through.
@@ -1342,6 +1424,9 @@ async function lost(tab) {
   tab.lost = true;
   tab.lookout = null;
   tab.reader = null;
+  // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
+  tab.frames?.clear();
+  tab.frameTargets?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
   for (const script of tab.newDocument ?? []) script.identifier = null;
   tab.unsealed = new Set();
