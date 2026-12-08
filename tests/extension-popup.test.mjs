@@ -952,6 +952,28 @@ test('the side panel’s cog opens the account in the panel: the email, a way to
   assert.deepEqual([issue(), cog().attributes['aria-expanded']], [['https://github.com/pbakaus/impeccable/issues/new', ['body'], true, false], 'false']);
 });
 
+// Paul's try of the guard chain (8 Dec): the sites his agent may always use were only behind a right-click. Signed in
+// with Pro, the cog opens Options, where they're kept; signed out, or without Pro, it offers nothing of the kind.
+test('the side panel’s cog opens the sites your agent may use, signed in with Pro only', async () => {
+  const pro = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: true } });
+  await pro.press('settings');
+  await pro.press('agent-sites');
+  assert.deepEqual([pro.opened, pro.acts().includes('agent-sites')], [['options'], false], 'Options opens and the menu closes');
+  const without = await sidePanel({ view: STUBS.idle, status: { ...signedIn, pro: false } });
+  if (without.acts().includes('settings')) await without.press('settings');
+  assert.equal(without.acts().includes('agent-sites'), false, 'no Pro');
+  const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false } });
+  await out.press('settings');
+  assert.equal(out.acts().includes('agent-sites'), false, 'signed out');
+});
+
+test('Options shows the sites your agent may always use even before there are any, and says how one is added', async () => {
+  const page = await optionsPage(() => PRODUCTION_STATUS);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([page.el('agent-sites').hidden, page.el('agent-sites-label').textContent, page.el('agent-sites-none').hidden, page.el('agent-sites-none').textContent],
+    [false, 'Sites your agent may always use', false, 'None yet. Your agent asks you the first time it uses a site.']);
+});
+
 // Your personas, from the cog: their own with Remove, the six without (the owner hasn't decided). Remove asks in its own
 // row; No or Escape puts the row back, Yes removes it, here and from the home's grid.
 test('the side panel’s Your personas removes only their own, after Are you sure, and the grid loses it', async () => {

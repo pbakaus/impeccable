@@ -258,6 +258,8 @@ function accountMenu() {
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
       signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
+      // The sites the person's own agent may always use, kept in Options: signed in with Pro, in a build that carries the agent.
+      signedIn && account.pro === true && BUILD.agent ? button('agent-sites', COPY.account.sites, 'sec full', () => { void Promise.resolve(chrome.runtime.openOptionsPage?.()).catch(() => undefined); closeMenu(); }) : null,
       el('button', { class: 'btn btn-sec full', type: 'button', 'data-act': 'help',
         onclick: () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); } },
       COPY.account.help),

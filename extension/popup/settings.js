@@ -61,8 +61,10 @@
   const SITES = 'agentSites';
   async function drawSites() {
     const sites = (await chrome.storage.local.get(SITES))[SITES] ?? [];
-    $('agent-sites').hidden = sites.length === 0;
+    // Shown empty too: the person can see where the list will be before their agent asks for a site.
     $('agent-sites-label').textContent = WORDS.agentSites;
+    $('agent-sites-none').textContent = WORDS.agentSitesNone;
+    $('agent-sites-none').hidden = sites.length > 0;
     $('agent-sites-list').replaceChildren(...sites.map((origin) => {
       const row = document.createElement('li');
       const host = document.createElement('span');

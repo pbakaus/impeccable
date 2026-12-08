@@ -78,7 +78,7 @@ export const COPY = {
     forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
   },
   /** The cog's popover: who is signed in, and Sign out. */
-  account: { title: 'Account', signedIn: 'Signed in as', help: 'Having problems?', signOut: 'Sign out' },
+  account: { title: 'Account', signedIn: 'Signed in as', sites: 'Sites your agent may use', help: 'Having problems?', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',
