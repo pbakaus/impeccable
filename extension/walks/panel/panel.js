@@ -933,6 +933,9 @@ function home() {
       cast()),
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
+      // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
+      account?.update?.link ? el('p', { class: 'line task', 'data-update': '' }, `${COPY.update.line} `,
+        el('a', { href: account.update.link, onclick: (event) => { event.preventDefault(); void chrome.tabs.create({ url: account.update.link, active: true }).catch(() => undefined); } }, COPY.update.get)) : null,
       // Screen on the left and Sees on the right, as tabs on the box's top edge.
       el('div', { class: 'tabs' }, widths(), sights()),
       el('div', { class: 'field' }, box,
@@ -1682,7 +1685,7 @@ async function start() {
     if (PRE[stub]?.levels) { voice = { stop() { voice = null; pre.levels = null; render(); }, drop() {}, retype() {} }; voiceAt = PRE[stub].screen ?? 'home'; }
     view = STUBS[stub] ?? STUBS.idle;
     Object.assign(pre, { history: HISTORY }, PRE[stub] ?? PRE.home);
-    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com' };
+    account = { signedIn: stub !== 'signed-out' && stub !== 'signing-in', pro: stub !== 'not-pro', email: 'dana@example.com', ...(stub === 'home-update' ? { update: { version: '1.5.0.2', link: 'https://impeccable.reviews/app/-/settings/plan' } } : {}) };
     if (pre.personas?.length) choose(pre.pick);
     walker = picked();
     walkUrl = 'https://impeccable.reviews/app/tidy/outings/o-7f3a';

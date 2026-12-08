@@ -172,6 +172,8 @@ b { font-weight: 500; }
 .mid .face { margin-bottom: 12px; }
 .act { font-size: 17px; font-weight: 500; line-height: 1.35; color: var(--ink); }
 .task { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); text-wrap: balance; }
+/* A link inside a quiet line (the update line): the line's own colour, underlined, a touch heavier. */
+.task a { color: var(--ink, currentColor); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .mid .task, .end .task { max-width: 30ch; }
 .plan-head { flex: none; display: flex; align-items: center; gap: 14px; margin-top: 24px; }
 .plan-head .face { box-shadow: 0 0 0 3px var(--paper-raised), 0 0 0 5px var(--gold); }
