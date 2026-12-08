@@ -671,6 +671,35 @@ describe('release.mjs guards', () => {
     assert.match(fresh.stdout, /walk helpers aaaa1111 match pristine main/);
   });
 
+  it('extension --no-walks: attaches only dist/extension-no-walks.zip and skips walk-helper checks', () => {
+    write('site/pages/changelog.astro', `${CHANGELOG}<article>\n  <div class="changelog-version-header"><span class="cf-version">Extension v2.0.0</span></div>\n  <ul class="cf-items">\n    <li><strong>Store build.</strong> Walks held.</li>\n  </ul>\n</article>\n`);
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-m', 'ext changelog');
+    git(workDir, 'push', 'origin', 'main');
+    // Without dist/extension-no-walks.zip it refuses.
+    const missing = runRelease(workDir, 'extension', '--no-walks');
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /Missing artifact: dist\/extension-no-walks\.zip/);
+    // With only dist/extension-no-walks.zip present (and no PRISTINE_DIR or full zips), it passes and attaches only it.
+    write('dist/extension-no-walks.zip', 'fake-no-walks-zip');
+    git(workDir, 'add', 'dist/extension-no-walks.zip');
+    git(workDir, 'commit', '-m', 'add no-walks zip');
+    git(workDir, 'push', 'origin', 'main');
+    const ok = runReleaseWith({ PRISTINE_DIR: path.join(root, 'does-not-exist') }, workDir, 'extension', '--no-walks');
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /gh release create ext-v2\.0\.0.*"dist\/extension-no-walks\.zip"/);
+    assert.doesNotMatch(ok.stdout, /dist\/extension\.zip/);
+    assert.doesNotMatch(ok.stdout, /dist\/extension-firefox\.zip/);
+    assert.match(ok.stdout, /Upload `dist\/extension-no-walks\.zip` to the Chrome Web Store/);
+    assert.doesNotMatch(ok.stdout, /addons\.mozilla\.org/);
+    // Refused on non-extension components.
+    for (const comp of ['skill', 'cli', 'engine']) {
+      const bad = runRelease(workDir, comp, '--no-walks');
+      assert.notEqual(bad.code, 0, comp);
+      assert.match(bad.stderr, /--no-walks applies to the extension release only/);
+    }
+  });
+
   it('refuses when a release artifact is missing', () => {
     fs.rmSync(path.join(workDir, 'dist/universal.zip'));
     git(workDir, 'add', '-A');
