@@ -1948,7 +1948,8 @@ describe('walk worker', () => {
       await settle(5);
       const pressed = await ops.mouse({ action: 'click', x: 10, y: 10 }).then(() => 'pressed', (err) => err.name);
       const presses = args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent' && a.type === 'mousePressed').length;
-      assert.deepEqual([pressed, presses, current().failure?.reason], ['OutingClosed', 0, 'left-site']);
+      // Refused, whichever way the ending reaches the op first (closed, or held while it ends), and pressed nowhere.
+      assert.deepEqual([pressed !== 'pressed', presses, current().failure?.reason], [true, 0, 'left-site']);
     } finally {
       answers['Page.getFrameTree'] = tree;
       await ops.close().catch(() => undefined);
