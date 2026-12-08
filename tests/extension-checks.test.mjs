@@ -509,7 +509,7 @@ async function slopBox(found, stored = {}) {
   const clean = page.add('p', { class: 'scan-clean', text: 'Nothing found on this page.', in: root });
   page.document.getElementById = (id) => page.document.querySelector(`#${id}`);
   const tab = { id: 7, url: 'https://tidy.example/prices', status: 'complete', windowId: 1 };
-  const area = { async get(key) { return typeof key === 'string' ? { [key]: stored[key] } : { ...key }; }, async set(values) { Object.assign(stored, plain(values)); } };
+  const area = { async get(key) { return typeof key === 'string' ? { [key]: stored[key] } : Object.fromEntries(Object.entries(key).map(([name, none]) => [name, stored[name] ?? none])); }, async set(values) { Object.assign(stored, plain(values)); } };
   Object.assign(page.context, { URL, URLSearchParams, navigator: { clipboard: { async writeText(text) { copied.push(text); } } }, fetch: async () => { throw new Error('none'); },
     chrome: { storage: { local: area, sync: area }, tabs: { query: async () => [tab], onUpdated: { addListener() {} } },
       runtime: { getURL: (file) => file, onMessage: { addListener(callback) { hear = callback; } }, sendMessage(message, reply) { sent.push(message); if (message.action === 'get-state') reply({ findings: found, url: tab.url, scanComplete: true }); } } } });
@@ -545,6 +545,21 @@ test('a finding removed in Slop check, the whole page’s too, leaves the count,
   assert.deepEqual(back.sees()[3], '3 removedPut back', 'remembered the next time');
   await back.press(back.page.document.querySelector('.fl-removed').lastChild);
   assert.deepEqual([back.sees(), back.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], null, NONE], []]);
+});
+
+test('a rule turned off on a card takes its outlines off the page at once, with nothing left to hide, until Undo', async () => {
+  const h = await slopBox([said('skipped-heading', 'body', 'h2 then h4', { isPageLevel: true }), said('low-contrast', 'p.note', '2:1')]);
+  const outlines = h.page.document.getElementById('btn-toggle');
+  const card = () => h.list.querySelector('[data-card="low-contrast"]');
+  const turnOff = async () => { await h.press(card().querySelector('[data-a=menu]')); await h.press(card().querySelector('[data-a=off]')); };
+  assert.deepEqual([h.without(), outlines.hidden], [[], false]);
+  await turnOff();
+  assert.deepEqual([h.without(), outlines.hidden, h.sees().slice(0, 2)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '1']]);
+  await h.press(card().querySelector('[data-a=undo]'));
+  assert.deepEqual([h.without(), outlines.hidden], [[], false]);
+  // The only finding: its card still stands, with Undo.
+  const only = await slopBox([said('low-contrast', 'p.note', '2:1')], { disabledRules: ['low-contrast'] });
+  assert.deepEqual([only.without(), only.page.document.getElementById('btn-toggle').hidden, only.sees().slice(0, 3)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '0', ['low-contrast']]]);
 });
 
 test('a removed finding comes back once it is more than 1px from what it was, or says something else', async () => {
