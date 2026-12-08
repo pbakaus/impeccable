@@ -166,6 +166,41 @@ describe('release.mjs guards', () => {
     assert.match(stderr, /pins @impeccable\/cli-darwin-arm64@0\.1\.0.*expected 0\.2\.0/);
   });
 
+  it('engine: refuses when skill/scripts/VERSION disagrees with ENGINE_VERSION', () => {
+    write('skill/scripts/VERSION', '0.0.9\n');
+    git(workDir, 'add', 'skill/scripts/VERSION');
+    git(workDir, 'commit', '-m', 'stale skill engine pin');
+    git(workDir, 'push', 'origin', 'main');
+    const { code, stderr } = runRelease(workDir, 'engine');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /skill\/scripts\/VERSION says 0\.0\.9; expected 0\.1\.0/);
+  });
+
+  it('engine: refuses when Cargo.toml [workspace.package] disagrees with ENGINE_VERSION', () => {
+    write('Cargo.toml', '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.0.9"\n');
+    git(workDir, 'add', 'Cargo.toml');
+    git(workDir, 'commit', '-m', 'stale workspace version');
+    git(workDir, 'push', 'origin', 'main');
+    const { code, stderr } = runRelease(workDir, 'engine');
+    assert.notEqual(code, 0);
+    assert.match(stderr, /Cargo\.toml \[workspace\.package\] says 0\.0\.9; expected 0\.1\.0/);
+  });
+
+  it('engine: refuses when Cargo.toml [workspace.package] version is missing or unreadable', () => {
+    for (const [label, body] of [
+      ['missing version key', '[workspace]\nmembers = []\n\n[workspace.package]\nedition = "2021"\n'],
+      ['virtual workspace without workspace.package', '[workspace]\nmembers = []\n'],
+    ]) {
+      write('Cargo.toml', body);
+      git(workDir, 'add', 'Cargo.toml');
+      git(workDir, 'commit', '-m', label);
+      git(workDir, 'push', 'origin', 'main');
+      const { code, stderr } = runRelease(workDir, 'engine');
+      assert.notEqual(code, 0, label);
+      assert.match(stderr, /Cargo\.toml \[workspace\.package\] says \(missing\); expected 0\.1\.0/);
+    }
+  });
+
   it('engine: refuses with no Pro release key compiled in', () => {
     // Catches (launch review, 10 Nov): an engine tagged while scripts/cli-pro-release-keys.json
     // was {}, which ships a CLI where every Pro build fails its signature check.
