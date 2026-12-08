@@ -3643,7 +3643,7 @@ describe('walk worker', () => {
 
   // Ended by Cancel on Chrome's debugging bar, the end says the same; and a pause while a field's name is read lets no key
   // through (Greptile on this PR).
-  it('says what the persona typed after Cancel on Chrome’s bar, and types nothing when paused while a name is read', async () => {
+  it('says what the persona typed after Cancel on Chrome’s bar, and types and keeps nothing when paused while a name is read', async () => {
     const { ops, current, rearm, dispatch, command } = await walked();
     await ops.close().catch(() => undefined);
     rearm();
@@ -3655,7 +3655,8 @@ describe('walk worker', () => {
     answers['Runtime.evaluate'] = (params) => {
       if (!/function fieldName/.test(params.expression)) return was(params);
       if (go === false) return { result: { value: 'Message' } };
-      return new Promise((resolve) => { go = () => resolve({ result: { value: 'Message' } }); });
+      // The read a pause cuts short names another field: it was never typed in, so the end never names it (Greptile).
+      return new Promise((resolve) => { go = () => resolve({ result: { value: 'Draft' } }); });
     };
     try {
       const from = sent.length;

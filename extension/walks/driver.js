@@ -1909,10 +1909,12 @@ function fieldName() {
   const label = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
 }
-async function markTyped() {
+async function markTyped(at) {
   const tab = walk;
   if (!tab) return;
   const named = await inLookout(`(${fieldName})()`).catch(() => null);
+  // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
+  if (fences !== at) return;
   if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(named.value);
 }
 function rememberTyped(tab) {
@@ -2473,7 +2475,7 @@ export const ops = {
     walk.lastInputAt = Date.now();
     if (action === 'press') {
       await typable(String(key));
-      if (String(key).length === 1) await markTyped();
+      if (String(key).length === 1) await markTyped(at);
       // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
@@ -2483,7 +2485,7 @@ export const ops = {
       for (const [i, ch] of [...text].entries()) {
         if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
         await typable();
-        if (i === 0) await markTyped();
+        if (i === 0) await markTyped(at);
         overtaken(at);
         if (ch === '\n' || ch === '\r') await press('Enter');
         // One code point a key where it has one; anything else is put in as text, as an input method would.
