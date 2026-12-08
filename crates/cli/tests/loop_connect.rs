@@ -1687,12 +1687,19 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     }
     assert!(!b.support().join("cursor-install.json").exists());
     // Cursor the only agent: connect says why nothing connected, not "No coding agent found" (Greptile on #1952).
-    let solo = cursor_box("cursor-old-loop-alone");
+    let mut solo = cursor_box("cursor-old-loop-alone");
     solo.install_loop_version("0.2.5");
     fs::remove_dir_all(solo.home().join(".claude")).unwrap();
     fs::remove_dir_all(solo.home().join(".codex")).unwrap();
+    // Their stand-in executables would still find them (Greptile on #1952): take those away too.
+    fs::remove_file(solo.root.join("bin/claude")).unwrap();
+    fs::remove_file(solo.root.join("bin/codex")).unwrap();
+    solo.env.insert("IMPECCABLE_CLAUDE_BIN".into(), solo.root.join("no-claude").display().to_string());
+    solo.env.insert("IMPECCABLE_CODEX_BIN".into(), solo.root.join("no-codex").display().to_string());
     fs::create_dir_all(solo.home().join(".cursor")).unwrap();
     let alone = solo.run(&["loop", "connect", "--no-taste"]);
+    // Only Cursor was found: no other agent was tried.
+    assert!(text(&alone).contains("Claude Code: not found, skipped.") && text(&alone).contains("Codex: not found, skipped."), "{}", text(&alone));
     assert!(!alone.status.success(), "{}", text(&alone));
     assert!(text(&alone).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&alone));
     assert!(!text(&alone).contains("No coding agent found"), "{}", text(&alone));
