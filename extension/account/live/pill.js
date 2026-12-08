@@ -2,7 +2,7 @@
 // "Field and palette", Loop 01a238e9). The person points at an element of their own page and clicks it; a card under it
 // holds a field and the actions as one recessed palette of icon-over-label keys; while it works a light travels the
 // element's outline; then a pill holds the numbered versions, Compare, the gold Keep and a way out; Keep copies the
-// version for their coding agent. The look is the app's and Loop's (pristine brand.css, design-system/DESIGN.md), light
+// version for their coding agent. The look is the app's and Loop's (the brand's brand.css, design-system/DESIGN.md), light
 // or dark as the person's system is, as Loop follows it. Everything Live draws sits in one fixed root (`.impeccable-live`,
 // its own shadow tree), so nothing on the page moves, and the page's own measurements leave it out (content-script.js `OWN`).
 // Without Loop the pill only says what's missing, as a notice at the foot of the window (REN-3110); it never picks then.
@@ -63,7 +63,7 @@
     grip: svg('<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>'),
   };
 
-  // Tokens from pristine brand.css (light :81, dark :822 and :995) and design-system/tokens.css (rules). The page can't
+  // Tokens from the brand's brand.css (light and dark) and design-system/tokens.css (rules). The page can't
   // load the brand faces into this root, so Albert Sans and JetBrains Mono fall to their own stated stacks.
   const LIGHT = `--paper: oklch(97.8% 0 0); --float: oklch(100% 0 0); --raised-surface: oklch(100% 0 0); --field: oklch(100% 0 0);
       --inset: oklch(95% 0 0); --text: oklch(20% 0 0); --text-2: oklch(39% 0 0); --muted: oklch(48% 0 0);
@@ -308,7 +308,7 @@
 
   /* ------------------------------ the person's moves ------------------------------ */
 
-  /** Where an insert goes against `el`, from the click (loop-mac, REN-2916): its top quarter before, its bottom quarter
+  /** Where an insert goes against `el`, from the click (REN-2916): its top quarter before, its bottom quarter
    * after, else inside where it can hold children, else after. */
   const HOLDS_NONE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|iframe|video|audio|canvas|svg|select|textarea|button|object|picture)$/;
   function placeOf(el, at) {
