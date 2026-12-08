@@ -40,12 +40,21 @@ pub struct Round {
     pub looks: Vec<Look>,
 }
 
+/// What the `round` property tells the agent. It is the whole instruction for sending a round to Loop: only a session
+/// whose service lists `loop.post` reads it, so no one free or signed out is told of it (REN-3177).
+const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
+Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
+First shoot each sketch (impeccable shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>) and name that png as the card's picture. \
+Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
+The answer's looks gives each letter's card id. Words with a pick are that card's steer; words alone ask for three more: re-roll and post again with the same question_key. \
+When the answer says loop.connected false, or the post is refused, open the decision page as usual. A round with comps stays on the decision page.";
+
+/// What the card says under its title when the agent gives no notes: the way to ask for other looks.
+const NOTES: &str = "None of these? Say what you'd like instead and you'll get three more.";
+
 /// The `round` property `loop.post` gains in the agent's list.
 pub fn property() -> Value {
-    json!({
-        "type": "string",
-        "description": "A design round's payload file (the serve-question payload; each card names its picture, a png or webp in that file's folder). Posts the looks as one card and uploads the pictures here. Leave out interaction and attachments."
-    })
+    json!({ "type": "string", "description": WHEN })
 }
 
 /// Read the round the agent named: its payload, and every look's picture. Everything is read before anything is sent,
@@ -175,6 +184,7 @@ pub fn arguments(mut args: Map<String, Value>, round: &Round) -> Result<Map<Stri
         args.insert("title".into(), json!(title));
     }
     args.remove("kind");
+    args.entry("notes").or_insert_with(|| json!(NOTES));
     args.extend(interaction(round));
     Ok(args)
 }
@@ -320,6 +330,10 @@ mod tests {
         assert!(arguments(args(json!({ "round": "p.json", "interaction": {} })), &round).is_err());
         let kept = arguments(args(json!({ "round": "p.json", "from": "me", "question_key": "k", "wait_seconds": 20 })), &round).unwrap();
         assert_eq!((kept["title"].as_str(), kept["from"].as_str(), kept.contains_key("round")), (Some("Pick a look"), Some("me"), false));
+        // Catches a card that gives no way to ask for other looks, and the agent's own notes overwritten.
+        assert_eq!(kept["notes"], NOTES);
+        let own = arguments(args(json!({ "round": "p.json", "notes": "Mine." })), &round).unwrap();
+        assert_eq!(own["notes"], "Mine.");
     }
 
     #[test]

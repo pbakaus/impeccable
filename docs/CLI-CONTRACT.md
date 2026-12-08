@@ -3869,8 +3869,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   folder, of a round's payload file, the JSON `serve-question` takes. An
   absolute path, one with `..`, or one that resolves outside the working folder
   once links are followed is refused before anything is read. A
-  list without `loop.post` gains nothing. A `loop.post` carrying `round` is read
-  here before anything is sent:
+  list without `loop.post` gains nothing. The property's description is the
+  whole instruction for when to send a round here (a direction or layout round
+  whose cards are HTML sketches with no generated comp: shoot each sketch with
+  `impeccable shot`, name the png as the card's `picture`, post once; fall back
+  to the decision page when the answer says `loop.connected` false or the post
+  is refused); the skill carries none of it, so a free or signed-out session
+  never reads it. With no `notes` from the agent the card says
+  `None of these? Say what you'd like instead and you'll get three more.`
+  A `loop.post` carrying `round` is read here before anything is sent:
   - The looks are the payload's `options` whose `verdict` is not `declined`, in
     order, then `canonCard` under the id `canon`: 2 to 4 of them. Each gives its
     `id`, its `label` (the name, one line, 80 characters) and its `thesis`, else
