@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -88,8 +88,10 @@ async function clear(name) {
     // Over (the socket went, the tab closed, it failed): nothing is coming back to wait for.
     if (!ON_TAB.includes(state)) throw fail('OutingClosed', 'no tab is open');
     if (state === 'paused' || current().ask) { waited = true; await new Promise((go) => { held.push(go); }); continue; }
-    // Not before the server's scripts are back on after a sign-in pause or a take-over (driver.js `seal`). Paused again
-    // meanwhile, or its scripts still off at a sign-in: the op waits, as for any pause.
+    // Not before the walk is guarded again after a hand-back, a write window's change or a debugger that came back
+    // (driver.js `guardReady`), nor before the server's scripts are back on after a sign-in pause or a take-over
+    // (driver.js `seal`). Paused again meanwhile, or its scripts still off at a sign-in: the op waits, as for any pause.
+    await guardReady();
     await fresh();
     if (current().state !== 'walking' || current().ask) continue;
     const signIn = await signInNow();

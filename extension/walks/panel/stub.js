@@ -93,6 +93,7 @@ export const STUBS = {
   'failed-connection': run(walking, [{ type: 'fail', reason: 'connection' }]),
   'failed-switched-off': run(walking, [{ type: 'fail', reason: 'switched-off' }]),
   'failed-left-site': run(walking, [{ type: 'fail', reason: 'left-site' }]),
+  'failed-unguarded': run(walking, [{ type: 'fail', reason: 'unguarded' }]),
   'failed-unanswered': run(walking, [{ type: 'fail', reason: 'unanswered' }]),
 };
 

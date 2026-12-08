@@ -67,7 +67,7 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; void heldMayChange(); } }
+export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -79,18 +79,31 @@ const holding = (tab, at) => !tab.free && !tab.writesOpen && !persons(at);
 export const writesHeld = (at = Date.now()) => Boolean(walk) && holding(walk, at);
 /** Tells whoever follows the hold that it may have changed: resolves once they have caught up. */
 const heldMayChange = () => Promise.all(hooks.held.map((hook) => Promise.resolve().then(hook).catch(() => undefined)));
+/** The guard's latest change, until Chrome has it: the network rules a hand-back or a write window calls for. */
+let restoring = Promise.resolve();
+/**
+ * Resolves once the walk is guarded as it stands: its network rules caught up with the last change of who drives or of
+ * the write hold, and a debugger that came back armed again, with the page checked against the walk's sites. Every op
+ * that acts waits on it (control.js `clear`), so none runs in between. A guard that can't be put back ends the walk.
+ */
+export async function guardReady() {
+  await restoring;
+  const tab = walk;
+  if (tab?.attaching) await tab.attaching;
+}
 /** Counts each close: a Yes given after one opens nothing (a late Yes to a deed the server already gave up on). */
 let writesShut = 0;
 export const writesNow = () => writesShut;
 function shutWrites() {
   writesShut += 1;
   if (walk) walk.writesOpen = false;
-  void heldMayChange();
+  restoring = heldMayChange();
 }
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
-  return heldMayChange();
+  restoring = heldMayChange();
+  return restoring;
 }
 
 /**
@@ -1694,8 +1707,9 @@ async function adopt(name, allow, free, named, signInPage) {
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
     await sizeTo(device);
-    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };
   } catch (err) {
@@ -2109,7 +2123,8 @@ export const ops = {
     else if (walk) walk.writesOpen = true;
     else throw fail('OutingClosed', 'no tab is open');
     // Open only once nothing else holds them either: the deed comes next.
-    await heldMayChange();
+    restoring = heldMayChange();
+    await restoring;
     return {};
   },
 
