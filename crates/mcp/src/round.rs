@@ -47,7 +47,7 @@ Send a direction or layout round here, in place of the decision page, when every
 First shoot each sketch (impeccable shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>) and set that card's picture to the png it writes. \
 Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer; words alone ask for three more: re-roll and post again with the same question_key. \
-When the answer says loop.connected false, or the post is refused, open the decision page as usual. A round with comps stays on the decision page.";
+When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
 
 /// What the card says under its title when the agent gives no notes: the way to ask for other looks.
 const NOTES: &str = "None of these? Say what you'd like instead and you'll get three more.";
@@ -216,9 +216,16 @@ pub fn closed(sent: &Value) -> bool {
     sent.pointer("/loop/connected") == Some(&Value::Bool(false))
 }
 
-/// The service refused the post (pictures a personal space can't keep, a plan without Loop): its own line, then
-/// where the round goes instead, so the person still gets pictures to choose from and not a list of words.
+/// The service refused the post. A refusal no second post can fix (pictures a personal space can't keep, a plan
+/// without Loop, a limit reached) gets its own line and then where the round goes instead, so the person still has
+/// pictures to choose from and not a list of words. Any other refusal (no workspace named, a question_key another
+/// session holds) is the agent's to fix and post again, and is passed on as it came.
 pub fn refused(mut reply: Value, path: &str) -> Value {
+    let kind = reply.pointer("/result/structuredContent/kind").and_then(Value::as_str);
+    let reason = reply.pointer("/result/structuredContent/reason").and_then(Value::as_str);
+    if !(matches!(kind, Some("plan" | "limit")) || reason == Some("personal-space")) {
+        return reply;
+    }
     if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
         content.push(json!({ "type": "text", "text": format!("Loop can't take this round here: {}.", page(path)) }));
     }
@@ -382,10 +389,19 @@ mod tests {
         assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
         let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
         assert!(text.contains("serve-question --start --payload r/payload.json") && !text.contains("in your reply"), "{text}");
-        let reply = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "Pictures are not kept in a personal space yet. Post without them." }] } });
-        let said = refused(reply, "r/payload.json");
-        assert_eq!(said["result"]["content"][0]["text"], "Pictures are not kept in a personal space yet. Post without them.");
-        assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --payload r/payload.json"));
+        let refusal = |text: &str, detail: Value| json!({ "result": { "isError": true, "content": [{ "type": "text", "text": text }], "structuredContent": detail } });
+        let personal = "Pictures are not kept in a personal space yet. Post without them.";
+        for detail in [json!({ "kind": "invalid", "reason": "personal-space" }), json!({ "kind": "plan" }), json!({ "kind": "limit" })] {
+            let said = refused(refusal(personal, detail), "r/payload.json");
+            assert_eq!(said["result"]["content"][0]["text"], personal);
+            assert!(said["result"]["content"][1]["text"].as_str().unwrap().contains("serve-question --start --payload r/payload.json"));
+        }
+        // Catches (walked): a refusal the agent fixes by posting again (no workspace named, a question_key another
+        // session holds) sending the round to the page instead.
+        for detail in [json!({ "kind": "invalid" }), json!({ "kind": "invalid", "reason": "workspace" }), json!({ "kind": "conflict" }), Value::Null] {
+            let fixable = refusal("Name the workspace this folder's repository belongs to.", detail);
+            assert_eq!(refused(fixable.clone(), "r/payload.json"), fixable);
+        }
     }
 
     #[test]

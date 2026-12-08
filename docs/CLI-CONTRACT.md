@@ -3884,8 +3884,8 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   whole instruction for when to send a round here (a direction or layout round
   whose cards are HTML sketches with no generated comp: shoot each sketch with
   `impeccable shot`, set the png it writes as the card's `picture`, post once;
-  fall back to the decision page when the answer says `loop.connected` false or
-  the post is refused); the skill carries none of it, so a free or signed-out
+  serve the round on the decision page when the reply names it, and fix any
+  other refusal and post again); the skill carries none of it, so a free or signed-out
   session never reads it. `context`'s `LOOP_ROUND` part, printed only beside
   `PLAN:`, points the agent at it. With no `notes` from the agent the card says
   `None of these? Say what you'd like instead and you'll get three more.`
@@ -3920,8 +3920,11 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   (`impeccable serve-question --start --payload <the round's path>`), in three
   cases. The service's answer says `loop.connected` false: its `loop.next` is
   replaced by that line and "Then withdraw this card.", and no `loop.answer`
-  follows. The service refuses the post (a personal space keeps no pictures):
-  its own error text is kept and a second text part adds the line. A picture's
+  follows. The service refuses the post for a reason no second post fixes (its
+  `structuredContent` has `kind` `plan` or `limit`, or `reason`
+  `personal-space`, which keeps no pictures): its own error text is kept and a
+  second text part adds the line. Any other refusal (no workspace named, a
+  `question_key` another session holds) is passed on as it came. A picture's
   upload fails: the tool's error says the card is posted but not shown, to post
   again with the same `question_key`, and the line for when that fails too.
   The call has the upload's time allowance. The picture bytes and upload
