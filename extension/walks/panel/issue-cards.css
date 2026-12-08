@@ -99,6 +99,15 @@
 .issue .menu > .offb { align-items: flex-start; }
 .issue .offb .ic { margin-top: 1px; }
 .issue .menu small { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+/* Taking one off the list: what it is for, in a quiet line over it. */
+.issue .menu > .wrong { margin-top: 5px; padding-top: 5px; position: relative; }
+.issue .wrong::before { content: ""; position: absolute; top: 0; left: 10px; right: 10px; height: 1px; background: var(--rule); }
+.issue .wrong p { padding: 7px 10px 3px; font-size: 12.5px; line-height: 17px; color: var(--muted); }
+.issue .wrong button { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; font-weight: 500; line-height: 18px; color: var(--ink); }
+.issue .wrong button:hover { background: var(--paper-deep); }
+.fl-removed { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 16px; font-size: 13.5px; line-height: 18px; color: var(--muted); }
+.fl-removed button { min-height: 34px; padding: 0 8px; border-radius: 9px; font-size: 13.5px; font-weight: 500; color: var(--ink); text-decoration: underline; text-decoration-color: var(--mute-deep); text-underline-offset: 3px; }
+.fl-removed button:hover { background: var(--paper-deep); }
 
 @media (max-width: 440px) {
   .issue .nums { grid-template-columns: repeat(6, 1fr); }

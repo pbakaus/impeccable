@@ -157,6 +157,14 @@ export const COPY = {
       ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
     ].join('\n'),
   },
+  /** A finding taken off a check's list, from its card's menu (issue-cards.js). */
+  removed: {
+    ask: 'Did we get this wrong?',
+    one: 'Remove it from the list',
+    all: (n) => `Remove all ${n} from the list`,
+    count: (n) => `${n} removed`,
+    back: 'Put back',
+  },
   /** Align check, signed out. Its failures are Check's. `miss` is what is off, in the page's own words (content/align-overlay.js `missOf`). */
   alignCheck: {
     question: ['Do your edges, icons', 'and corners ', 'line up?'],
@@ -173,6 +181,8 @@ export const COPY = {
       optical: { name: 'Icons and corners', clean: 'Your icons and corners look right', checked: 'We checked your icons and corners.' },
     },
     clean: 'Everything lines up',
+    /** Every one it found was removed from the list. */
+    left: 'Nothing left to fix',
     checked: 'We checked your edges, icons and corners.',
     heads: ['Now', 'Better'],
     where: 'On your page',

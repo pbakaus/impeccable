@@ -35,6 +35,9 @@
   /** Align check (signed out): the row lit now, and whether it is selected. */
   let lit = null;
   let held = false;
+  /** Align check's findings taken off its list, by row: they have no marks. */
+  let without = new Set();
+  let rowOf = new Map();
 
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -109,6 +112,7 @@
   function drawMarks() {
     marks.replaceChildren();
     for (const f of findings) {
+      if (without.has(rowOf.get(f))) continue;
       const { s, a, off, meet, vertical, gap } = geometry(f);
       const how = `${ARROW[f.fix?.direction] ?? ''} ${f.fix?.px ?? f.measure?.value}px`.trim();
       el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: PATINA_WASH }, marks);
@@ -234,6 +238,8 @@
     host = svg = marks = dim = loupe = quiet = null;
     findings = [];
     spots = [];
+    without = new Set();
+    rowOf = new Map();
   }
 
   /* ------------------------------ the Check list (REN-3110) ------------------------------ */
@@ -311,19 +317,21 @@
   function missOf(f) {
     const kind = String(f.check ?? '').split('.')[1];
     const px = Math.round((f.fix?.px ?? Math.abs(f.measure?.value ?? 0)) * 10) / 10;
+    // `id` and `off`: which finding it is, and by how much, to know one removed from the list when it is found again.
+    const as = (name, way) => ({ id: JSON.stringify([f.check, f.subject?.selector, name, way]), off: kind === 'nested-radius' ? f.subject.at - px : px });
     const about = kind === 'icon-text' && f.anchor ? f.anchor : f.subject;
     const node = query(about?.selector)[0];
     // A corner's label is its radius; any other's is its words, or its bare tag when it has none.
     const words = kind === 'nested-radius' ? node?.getAttribute('aria-label') || (node?.innerText ?? '').trim().split('\n')[0] : about?.label === node?.localName ? '' : about?.label ?? '';
     const name = words ? `“${words.length > 48 ? `${words.slice(0, 47).trimEnd()}…` : words}”` : node?.matches('img, svg, picture, video, canvas') ? 'Picture' : 'Box';
-    if (kind === 'nested-radius') return { card: 'corner', name, say: `Round to ${px}px, not ${f.subject.at}px` };
+    if (kind === 'nested-radius') return { card: 'corner', name, say: `Round to ${px}px, not ${f.subject.at}px`, ...as(name, '') };
     const way = f.fix?.direction ?? (f.measure?.value > 0 ? 'up' : 'down');
-    return { card: kind === 'icon-text' ? 'icon' : way === 'left' || way === 'right' ? 'side' : 'up', name, say: `${px}px ${TOO[way] ?? 'off'}` };
+    return { card: kind === 'icon-text' ? 'icon' : way === 'left' || way === 'right' ? 'side' : 'up', name, say: `${px}px ${TOO[way] ?? 'off'}`, ...as(name, way) };
   }
 
   /**
    * Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. `marked` (Align
-   * check): with alignment's marks at rest, as `show` has them, and each row's `miss`.
+   * check): with alignment's marks at rest, as `show` has them, once the panel says which are still on its list (`align-marks`), and each row's `miss`.
    */
   function showCheck(found, scope = '', marked = false) {
     findings = marked ? found.align ?? [] : [];
@@ -335,7 +343,8 @@
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
-    drawMarks();
+    marks.replaceChildren();
+    rowOf = new Map(rows.map((row, i) => [row.f, i]));
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
     spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: marked && r.kind === 'alignment' } : null));
     return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
@@ -364,6 +373,7 @@
       sized(msg.capture).then((capture) => { if (msg.turn === focusTurn) focus(msg.index, capture, msg.as); reply({ ok: true }); });
       return true;
     }
+    else if (msg?.action === 'align-marks') { without = new Set(msg.without); if (svg) drawMarks(); reply({ ok: true }); }
     else if (msg?.action === 'align-blur') { blur(); reply({ ok: true }); }
     else if (msg?.action === 'align-clear') { clear(); reply({ ok: true }); }
     return false;

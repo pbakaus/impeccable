@@ -9,13 +9,15 @@
 // This is Slop check's; `create(kind)` makes another check its own (Align check's: panel.js), with what is its own in `kind`:
 // `group(findings)`, a group with nothing found saying so (`none`), `words` by type, `heads` over the two drawings, `where` and `pick` over its places, each with its own
 // `label`. Such a check's cards have no page to read and can't be turned off.
-globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create }))((kind = null) => {
+// A check that gives `remove` (`render`) lets a finding be taken off its list from the dots; `removed` remembers which.
+globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), { create, removed }))((kind = null) => {
   const ICONS = {
     target: '<circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/>',
     dots: '<circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/>',
     out: '<path d="M8 6h10v10M18 6L6 18"/>',
     off: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
+    minus: '<path d="M6 6l12 12M18 6L6 18"/>',
     tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     chev: '<path d="M5 9l7 7 7-7"/>',
   };
@@ -136,7 +138,7 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
     c.drawn = drawn;
     const { items } = rule;
     // A place keeps its own state when the scan finds another before it.
-    const moved = (i) => (i === null || i < 0 ? null : items.findIndex((item) => item.selector === before[i]?.selector));
+    const moved = (i) => (i === null || i < 0 ? null : items.findIndex((item) => item.selector === before[i]?.selector && item.label === before[i]?.label));
     c.at = Math.max(0, moved(c.at) ?? 0);
     const peeked = moved(c.peek);
     c.peek = peeked === -1 ? null : peeked;
@@ -198,6 +200,7 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
    * Draws `findings` into `container`. `turnedOff`: the rules off now; one still among the findings stands as off.
    * `onLight(selector, 'peek' | 'held', item)` on the page (null: nothing), `onCopy(rule, wholePage)` answering whether it did,
    * `onRule(rule, isOff)`, `describe(rule)`: its own description.
+   * `remove`, when findings can be taken off the list: `{ words, run(items), rest() }`, `run` drawing the list again without them and `rest` answering where the focus goes once none is left.
    */
   function render(container, findings, turnedOff, handlers) {
     on = handlers;
@@ -308,10 +311,34 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
     c.dots.setAttribute('aria-expanded', 'false');
     if (back) c.dots.focus();
   }
+  /** Taking a finding off the list: the one the card shows, all of the card's, or both. A closed card of several shows none. */
+  function removing(c) {
+    if (!on.remove) return null;
+    const { words } = on.remove;
+    const n = c.rule.items.length;
+    const i = n === 1 ? 0 : !open.has(c.key) ? -1 : c.peek ?? (held?.c === c ? held.i : firstOf(c));
+    if (n > 1 && i >= 0 && c.peek === null) aim(c, i); // the card says which it is
+    const button = (text, which) => el('button', { type: 'button', 'data-a': 'remove', 'data-i': which }, icon('minus'), text);
+    return el('div', { class: 'wrong', role: 'group', 'aria-labelledby': 'issue-wrong' }, el('p', { id: 'issue-wrong' }, words.ask),
+      i >= 0 ? button(words.one, i) : null, n > 1 ? button(words.all(n), 'all') : null);
+  }
+  /** The focus goes to the place after the one removed, or to the next card, or, past the last, the one before. */
+  async function remove(c, which) {
+    const all = [...list.querySelectorAll('.issue')];
+    const at = all.indexOf(c.li);
+    const items = which === 'all' ? c.rule.items : [c.rule.items[which]];
+    shut();
+    letGo();
+    await on.remove.run(items);
+    const next = c.li.isConnected ? c : cards.get([...all.slice(at), ...all.slice(0, at).reverse()].find((li) => li.isConnected)?.dataset.card);
+    const to = next === c && c.nums ? c.nums[Math.min(which, c.nums.length - 1)] : next ? next.toggle : on.remove.rest();
+    to?.focus({ preventScroll: true });
+    to?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+  }
   function openMenu(c, byKey) {
     const box = el('div', { class: 'menu', role: 'group', 'aria-label': `More for ${c.rule.name}` },
       el('button', { type: 'button', 'data-a': 'copy' }, ...face(c)), link(c, undefined, icon('out'), 'Read more'), ...(kind ? [] : [el('hr'),
-      el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site')))]));
+      el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site')))]), ...[removing(c)].filter(Boolean));
     // After the row, so Tab goes from the dots into it.
     c.fold.before(box);
     c.li.classList.add('menu-on');
@@ -353,6 +380,7 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
     if (a === 'menu') { const mine = menu?.c === c; shut(); if (!mine) openMenu(c, event.detail === 0); return; }
     if (a === 'copy') { void copy(c, button); return; }
     if (a === 'more') { shut(); return; }
+    if (a === 'remove') { void remove(c, button.dataset.i === 'all' ? 'all' : Number(button.dataset.i)); return; }
     if (a === 'open') { shut(); if (open.has(c.key)) open.delete(c.key); else open.add(c.key); }
     if (a === 'show') { if (held?.c === c) drop(); else hold(c, firstOf(c)); }
     if (a === 'num') { const i = Number(button.dataset.i); if (held?.c === c && held.i === i) drop(); else hold(c, i); }
@@ -393,5 +421,49 @@ globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create 
     window.addEventListener('blur', () => shut());
   }
 
-  return { render, leave, letGo };
-});
+  return { render, leave, letGo, focus: (key) => cards.get(key)?.toggle.focus({ preventScroll: true }) };
+}, (() => {
+  // The findings taken off a check's list, kept in this browser alone, and without the page's address or words: a hash of
+  // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding.
+  const KEY = 'removedFindings';
+  const MOST = 2000;
+  let all = new Map();
+  /** cyrb53 */
+  function hash(text) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (const c of text) { a = Math.imul(a ^ c.codePointAt(0), 2654435761); b = Math.imul(b ^ c.codePointAt(0), 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  }
+  const of = (check, url, id) => hash(JSON.stringify([check, String(url ?? '').split('#')[0], id]));
+  async function load() {
+    try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = new Map(saved); } catch { /* what is known here */ }
+  }
+  return {
+    load,
+    has(check, url, { id, off = 0 }) { const was = all.get(of(check, url, id)); return was !== undefined && Math.abs(was - off) <= 1; },
+    /** Takes `found` (`{ id, off }` each) off the list, or with `back` puts them on it again. */
+    async set(check, url, found, back = false) {
+      await load();
+      for (const { id, off = 0 } of found) { const key = of(check, url, id); all.delete(key); if (!back) all.set(key, off); }
+      all = new Map([...all].slice(-MOST));
+      try { await chrome.storage.local.set({ [KEY]: [...all] }); } catch { /* until the panel closes */ }
+    },
+    /** The line at the end of the list: how many were taken off it, and Put back. */
+    line(n, words, putBack) {
+      const line = document.createElement('p');
+      const count = document.createElement('span');
+      const back = document.createElement('button');
+      line.className = 'fl-removed';
+      count.setAttribute('role', 'status');
+      count.textContent = words.count(n);
+      back.setAttribute('type', 'button');
+      back.textContent = words.back;
+      back.addEventListener('click', putBack);
+      line.append(count, back);
+      return line;
+    },
+  };
+})());

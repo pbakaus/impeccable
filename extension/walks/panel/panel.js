@@ -389,7 +389,9 @@ async function runCheck() {
   const failed = answer?.ok !== true || !Array.isArray(answer.rows);
   if (failed && stillLoading()) { checked.held = true; return; }
   if (failed) { checked = { ...checked, state: 'failed', why: answer?.why ?? '' }; render(); return; }
+  if (alignOnly()) { await removed?.load(); if (turn !== checkTurn) return; }
   checked = { ...checked, state: answer.rows.length ? 'found' : 'clean', rows: answer.rows, missed: answer.missed ?? [] };
+  if (alignOnly()) markMisses();
   render();
 }
 
@@ -451,19 +453,37 @@ const alignCards = globalThis.ImpeccableIssueCards?.create({
   words: Object.fromEntries(Object.entries(COPY.alignCheck.cards).map(([card, { now, gain }]) => [card, { draw: ALIGN_PAIRS[card], box: ALIGN_BOX, now, gain }])),
   group: (rows) => (rows.length ? ALIGN_PARTS.filter((part) => !checked?.missed?.includes(part)).map((part) => {
     const { name, clean } = COPY.alignCheck.groups[part];
+    // Found, and all of it removed from the list: no group, as it doesn't line up by that.
+    const found = checked.rows.some(({ kind }) => kind === part);
     const rules = Object.entries(COPY.alignCheck.cards).filter(([, card]) => card.part === part).map(([type, card]) => ({ type, name: card.name,
-      items: rows.flatMap((row, index) => (row.miss.card === type ? [{ selector: row.where, label: COPY.alignCheck.place(row.miss), index }] : [])) })).filter(({ items }) => items.length);
-    return { key: part, label: name, count: rules.reduce((sum, { items }) => sum + items.length, 0), none: rules.length ? '' : clean, rules };
-  }) : []),
+      items: rows.flatMap((row) => (row.miss.card === type ? [{ selector: row.where, label: COPY.alignCheck.place(row.miss), index: row.n - 1 }] : [])) })).filter(({ items }) => items.length);
+    return { key: part, label: name, count: rules.reduce((sum, { items }) => sum + items.length, 0), none: found ? '' : clean, rules };
+  }).filter(({ none, rules }) => none || rules.length) : []),
 });
 /** How a card lights its place on the page: pointed at (`peek`), selected (`held`), or null for nothing. All the page's side of it is content/align-overlay.js. */
 function lightMiss(index, as) {
   if (checked?.tab == null) return;
   void Promise.resolve(chrome.runtime.sendMessage(as ? { action: 'align-focus', tabId: checked.tab, index, as } : { action: 'align-blur', tabId: checked.tab })).catch(() => undefined);
 }
+/** The findings taken off the list, kept for the page (issue-cards.js `removed`). `kept`: the rows still on it. */
+const removed = globalThis.ImpeccableIssueCards?.removed;
+const isRemoved = ({ miss }) => removed?.has('align', checked.url, miss) === true;
+const kept = () => checked.rows.filter((row) => !isRemoved(row));
+/** The page's marks are of what is on the list. */
+function markMisses() {
+  void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-marks', tabId: checked.tab, without: checked.rows.flatMap((row) => (isRemoved(row) ? [row.n - 1] : [])) })).catch(() => undefined);
+}
+async function takeOff(rows, back = false) {
+  const at = checked;
+  await removed.set('align', at.url, rows.map(({ miss }) => miss), back);
+  if (checked !== at) return;
+  markMisses();
+  render();
+}
 const alignActions = {
+  remove: { words: COPY.removed, run: (items) => takeOff(items.map(({ index }) => checked.rows[index])), rest: () => app.querySelector('.fl-removed button') },
   onLight: (selector, as, item) => lightMiss(item?.index, selector === null ? null : as),
-  onCopy: (type) => copyMisses(checked.rows.filter(({ miss }) => miss.card === type)),
+  onCopy: (type) => copyMisses(kept().filter(({ miss }) => miss.card === type)),
 };
 let sayAlign = null;
 async function copyMisses(rows) {
@@ -473,8 +493,9 @@ async function copyMisses(rows) {
 
 function alignPage() {
   const words = COPY.alignCheck;
-  const { rows } = checked;
+  const rows = kept();
   const n = rows.length;
+  const off = checked.rows.filter(isRemoved);
   const again = button('check-again', words.again, 'sec', () => { void runCheck(); });
   const next = el('div', { class: `fc-next${n ? ' has' : ''}` });
   if (n) {
@@ -493,7 +514,7 @@ function alignPage() {
     sayAlign = null;
     const ran = ALIGN_PARTS.filter((part) => !checked.missed.includes(part));
     const { clean, checked: done } = ran.length === 1 ? words.groups[ran[0]] : words;
-    next.append(el('div', { class: 'fc-idle', role: 'status' }, el('span', { class: 'ac-ok' }, icon('check')), el('b', { text: clean }), el('p', { text: done })));
+    next.append(el('div', { class: 'fc-idle', role: 'status' }, el('span', { class: 'ac-ok' }, icon('check')), el('b', { text: off.length ? words.left : clean }), el('p', { text: done })));
   }
   const held = alignList.contains?.(document.activeElement) ? document.activeElement : null;
   alignCards?.render(alignList, rows, [], alignActions);
@@ -501,7 +522,8 @@ function alignPage() {
   if (held) queueMicrotask(() => { if (held.isConnected) held.focus({ preventScroll: true }); });
   const [first, second, marked] = words.question;
   return el('div', { class: 'fc ac', 'data-state': checked.state },
-    el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), next, again, n ? alignList : null);
+    el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), next, again, n ? alignList : null,
+    off.length ? removed.line(off.length, COPY.removed, async () => { await takeOff(off, true); alignCards.focus(off[0].miss.card); }) : null);
 }
 
 /* ------------------------------ alignment (REN-2750) ------------------------------ */

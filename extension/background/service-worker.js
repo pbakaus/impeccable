@@ -428,7 +428,7 @@ const stillShowing = (tabId) => chrome.tabs.get(tabId).then((tab) => (tab.active
 async function alignStep(msg) {
   const { tabId, action } = msg;
   if (action === 'align-show') await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
-  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
+  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : action === 'align-marks' ? { action, without: msg.without } : { action });
   // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
   // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
   // `as`: Align check's, pointed at (`peek`) or selected (`held`); a row lit already stays as it is (`done`).
@@ -566,7 +566,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // is addressed to the offscreen document; it answers, this worker stays out.
   if (msg && msg.target === 'impeccable-offscreen') return false;
 
-  if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
+  if (['align-show', 'align-marks', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
     if (msg.action === 'align-clear') nextCheckTurn(msg.tabId);
     alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
