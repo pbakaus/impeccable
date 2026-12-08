@@ -292,7 +292,20 @@ fn command_needs_autonomy_check(command: Option<&str>) -> bool {
 fn command_needs_subagent_auth(command: Option<&str>) -> bool {
     match command {
         None => true,
-        Some(c) => matches!(c, "critique" | "new-work" | "craft" | "animate" | "document" | "visualize" | "live" | "generate"),
+        Some(c) => matches!(
+            c,
+            "init"
+                | "teach"
+                | "shape"
+                | "critique"
+                | "new-work"
+                | "craft"
+                | "animate"
+                | "document"
+                | "visualize"
+                | "live"
+                | "generate"
+        ),
     }
 }
 
@@ -2864,6 +2877,12 @@ mod boot_directive_budget_tests {
         for cmd in ["overdrive", "critique", "visualize", "document", "bolder", "quieter", "distill", "extract"] {
             let out = boot_in(&tmp, &["--command", cmd], &[]);
             assert!(out.contains("AUTONOMY_DIRECTIVE_CHECK:"), "--command {cmd} should keep AUTONOMY_DIRECTIVE_CHECK: {out}");
+        }
+
+        // Commands that resume into new-work without rerunning context keep SUBAGENT_AUTHORIZATION.
+        for cmd in ["init", "teach", "shape"] {
+            let out = boot_in(&tmp, &["--command", cmd], &[]);
+            assert!(out.contains("SUBAGENT_AUTHORIZATION:"), "--command {cmd} should keep SUBAGENT_AUTHORIZATION: {out}");
         }
 
         // Critique keeps SUBAGENT_AUTHORIZATION and drops IMAGE_GEN_AVAILABLE.
