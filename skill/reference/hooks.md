@@ -61,8 +61,11 @@ Self-serve stops at `ignore-value`; ask the user before adding `ignore-file` or 
 5. **Inline waivers**: prefer config ignores; use `impeccable-disable <rule>` (whole file) or `impeccable-disable-line` / `impeccable-disable-next-line` (one line, optional reason after `:` or `--`) only when a standalone exported file must carry its own waiver (`--no-inline-ignores` or `--no-config` bypasses it).
 
 ```bash
+{{scripts_path}}/impeccable hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
 {{scripts_path}}/impeccable hooks ignore-value bounce-easing bounce-ball --shared --reason "Agent: literal ball-bounce animation"
 {{scripts_path}}/impeccable hooks ignore-value design-system-font-size "*" --file "src/overlay/widget.js" --reason "Widget uses its own type scale"
+{{scripts_path}}/impeccable hooks ignore-rule overused-font --all-values --reason "User asked to ignore overused fonts generally"
+{{scripts_path}}/impeccable hooks ignore-file "src/legacy/Card.tsx"
 ```
 
 ## Constraints and failure modes
