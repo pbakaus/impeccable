@@ -33,7 +33,7 @@ export const COPY = {
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
     /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
-    scanning: { slop: 'Scanning', align: 'Checking alignment and optical', heat: 'Finding what stands out' },
+    scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
@@ -145,7 +145,7 @@ export const COPY = {
     },
     place: ({ name, say }) => `${say}: ${name}`,
     /** What the agent gets: the page, then each fix in page order, in the instrument's own words too. */
-    forAgent: (url, rows) => [`Page: ${url}`, '', 'Small alignment fixes:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail}`), '',
+    forAgent: (url, rows) => [`Page: ${url}`, '', 'Small fixes to make things line up:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail.replace('optical text centre', 'visual text center')}`), '',
       'Keep the wording and the rest of the design as they are.'].join('\n'),
   },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
