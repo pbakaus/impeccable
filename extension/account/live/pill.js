@@ -692,6 +692,7 @@
     page: 'Check couldn’t measure this page.',
   };
   let checkTimer = 0;
+  const ELSEWHERE = 'A rule elsewhere on the page may also apply here';
   /** S.chk: { gen, on: the version's number or 0, draw, state: measuring | done | failed, rows, checked, missed, why, open } */
   const onView = () => (S.cur ? { on: S.cur, draw: S.draw } : { on: 0, draw: 0 });
   const sameView = (c) => c.on === onView().on && c.draw === onView().draw;
@@ -732,7 +733,9 @@
     if (!a?.ok) { S.chk = { ...mine, state: 'failed', why: a?.why === 'timeout' || a?.why === 'gone' ? a.why : 'page' }; draw(); return; }
     const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
     const known = (list) => (Array.isArray(list) ? list.filter((k) => k in KINDS) : []);
-    S.chk = { ...mine, state: 'done', rows, checked: known(a.checked), missed: known(a.missed) };
+    // `elsewhere`: a counted rule elsewhere on the page may also apply inside the pick (its list can't say), so the pick's
+    // design is never called fine; its own misses still show.
+    S.chk = { ...mine, state: 'done', rows, checked: known(a.checked), missed: known(a.missed), elsewhere: a.elsewhere === true };
     draw();
   }
 
@@ -746,7 +749,8 @@
     const named = (where) => where && !c.on && ![...hidden].some((name) => O().unescape(where).includes(name));
     return [`Check of ${checkedWhat(c)}, measured in the browser:`,
       ...c.rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`),
-      ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`)].join('\n');
+      ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`),
+      ...(c.elsewhere ? [ELSEWHERE] : [])].join('\n');
   }
 
   /** Fix: the designer draws again from the pick, steered by what Check measured (its words and amounts, no selectors). */
@@ -793,7 +797,8 @@
     // Each kind that ran and found nothing says so in one row; each that couldn't run says that, plainly.
     const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k));
     const still = (fine.length ? `<div class="row still"><span></span><span>${fine.map((k, i) => (i ? KINDS[k].toLowerCase() : KINDS[k])).join(', ')}</span><span class="m">fine</span><span></span></div>` : '')
-      + c.missed.map((k) => `<div class="row still"><span></span><span>${KINDS[k]} wasn’t checked</span><span></span><span></span></div>`).join('');
+      + c.missed.map((k) => `<div class="row still"><span></span><span>${KINDS[k]} wasn’t checked</span><span></span><span></span></div>`).join('')
+      + (c.elsewhere ? `<div class="row still"><span></span><span>${ELSEWHERE}</span><span></span><span></span></div>` : '');
     const foot = c.rows.length
       ? `<div class="foot"><button type="button" class="k key" data-c="copy">${c.copied ? 'Copied' : 'Copy'}</button>${c.on ? '' : '<button type="button" class="k key" data-c="fix">Fix</button>'}</div>`
       : c.missed.length ? '<div class="foot"><span></span><button type="button" class="k key" data-c="again">Check again</button></div>' : '';

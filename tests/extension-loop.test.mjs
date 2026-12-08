@@ -1011,6 +1011,31 @@ describe('Live via Loop: the worker and the pill together', () => {
     await page.evaluate(() => { ImpeccableLive.pill.close(); document.getElementById('otp:551177').remove(); });
   });
 
+  // Catches (REN-3145) a pick whose design can't be fully vouched for (a counted rule elsewhere on the page may also apply
+  // inside it) reading as fine, or saying nothing: its own misses show, the list says why, and Copy says it too.
+  it('says a rule elsewhere may also apply, keeps the pick’s own misses, and never calls its design fine', async () => {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } });
+      window.chrome.runtime.sendMessage = async (m) => {
+        if (m.liveLoop.check) return { ok: true, checked: ['design', 'alignment', 'optical'], missed: [], elsewhere: true, rows: [{ n: 1, kind: 'design', what: 'Low contrast text', fix: '', where: '#hero h1', box: null }] };
+        return m.liveLoop.draw ? { ok: true, drawId: 'de' } : { ok: true };
+      };
+    });
+    await direct({ ownerGen: 15, own: true, until: 60_000 });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(450);
+    const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
+    assert.deepEqual(await ui('.checks .row[data-n]'), ['1Low contrast text Design']);
+    assert.ok((await ui('.checks .row.still')).includes('A rule elsewhere on the page may also apply here'));
+    const copyKey = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Copy'));
+    await copyKey.click();
+    await tick(50);
+    assert.ok((await page.evaluate(() => window.__copied)).endsWith('A rule elsewhere on the page may also apply here'));
+    await page.evaluate(() => ImpeccableLive.pill.close());
+  });
+
   it('keeps every name in the secret field around the pick out of what leaves', async () => {
     await page.evaluate(() => {
       document.body.insertAdjacentHTML('beforeend', '<style>#otp-551177 b { color: red; } b.pickme { font-weight: 700; }</style><div data-impeccable-secret-field id="otp-wrap" style="margin:0 80px"><div id="otp-551177"><b class="pickme" style="display:block;width:120px;height:30px">x</b></div></div>');
