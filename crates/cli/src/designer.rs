@@ -1030,10 +1030,34 @@ mod imp {
         let _ = shared.to_loop(binding, &v);
     }
 
+    /// A refusal for a drawless transaction: an ask (critique, audit) names no draw at all; a removal or an apply keeps
+    /// the keep's frame, with an empty drawId.
+    fn refuse_drawless(shared: &Shared, binding: u64, tx: &str, op: &str, reason: &str, detail: Option<&str>) {
+        if !READS.contains(&op) {
+            return refuse_to_loop(shared, binding, tx, "", reason, detail);
+        }
+        let mut v = json!({ "t": "refused", "txId": tx, "reason": reason });
+        if let Some(d) = detail {
+            v["detail"] = Value::String(d.to_string());
+        }
+        let _ = shared.to_loop(binding, &v);
+    }
+
     fn handle_from_loop(shared: &Shared, binding: u64, msg: Value) {
         let kind = msg["t"].as_str().unwrap_or("").to_string();
         if ["remove", "apply", "critique", "audit"].contains(&kind.as_str()) {
             return take_drawless(shared, binding, &kind, &msg);
+        }
+        // An ask Loop let go (the pick changed, the page went, the key was pressed again): forget it, queued or handed,
+        // so its findings are refused and nothing reaches the agent for it.
+        if kind == "cancel" && msg["drawId"].as_str().unwrap_or("").is_empty() {
+            let tx = msg["txId"].as_str().unwrap_or("");
+            let mut st = shared.state.lock().unwrap();
+            if st.binding == binding && st.keeps.get(tx).is_some_and(|k| READS.contains(&k.op)) {
+                st.keeps.remove(tx);
+                st.queue.retain(|q| q["txId"].as_str() != Some(tx));
+            }
+            return;
         }
         let draw = msg["drawId"].as_str().unwrap_or("").to_string();
         if draw.is_empty() {
@@ -1138,7 +1162,7 @@ mod imp {
             return;
         }
         if let Err(reason) = owner::check(&origin_of(&item), &shared.tree) {
-            refuse_to_loop(shared, binding, &tx, "", "not-your-server", Some(&reason));
+            refuse_drawless(shared, binding, &tx, op, "not-your-server", Some(&reason));
             return;
         }
         let mut st = shared.state.lock().unwrap();
@@ -1196,7 +1220,9 @@ mod imp {
                         st.keeps.remove(&tx);
                     }
                     drop(st);
-                    if live {
+                    if live && draw.is_empty() {
+                        refuse_drawless(shared, binding, &tx, item["t"].as_str().unwrap_or(""), "not-your-server", Some(&reason));
+                    } else if live {
                         refuse_to_loop(shared, binding, &tx, &draw, "not-your-server", Some(&reason));
                     }
                 }
@@ -1563,6 +1589,22 @@ mod imp {
             shared.state.lock().unwrap().binding = 1;
             let element = json!({ "name": "Reserve", "html": "<div class=\"reserve\"></div>", "css": "" });
             let source = json!({ "file": "book.html", "line": 118 });
+            let mut from_loop = BufReader::new(loops);
+            // An ask on a page nobody here serves is refused, naming no draw.
+            let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+            handle_from_loop(&shared, 1, json!({ "t": "critique", "txId": "c0", "origin": format!("http://127.0.0.1:{dead}"), "element": element, "source": source }));
+            let mut line = String::new();
+            from_loop.read_line(&mut line).unwrap();
+            let refused: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!((refused["t"].clone(), refused["txId"].clone(), refused.get("drawId")), (json!("refused"), json!("c0"), None), "{refused}");
+            // Asks Loop lets go are forgotten, queued or handed: none reaches the agent, and no findings are taken.
+            handle_from_loop(&shared, 1, json!({ "t": "critique", "txId": "c2", "origin": origin, "element": element, "source": source }));
+            handle_from_loop(&shared, 1, json!({ "t": "cancel", "txId": "c2" }));
+            assert!(shared.state.lock().unwrap().queue.is_empty(), "a cancelled ask stayed queued");
+            handle_from_loop(&shared, 1, json!({ "t": "critique", "txId": "c3", "origin": origin, "element": element, "source": source }));
+            assert_eq!(next_item(&shared)["txId"], json!("c3"));
+            handle_from_loop(&shared, 1, json!({ "t": "cancel", "txId": "c3" }));
+            assert!(findings(&shared, &json!({ "txId": "c3", "findings": [] })).get("error").is_some(), "a cancelled ask took findings");
             handle_from_loop(&shared, 1, json!({ "t": "audit", "txId": "c1", "origin": origin, "element": element, "source": source }));
             handle_from_loop(&shared, 1, json!({ "t": "remove", "txId": "r1", "origin": origin, "element": element, "source": source }));
 
@@ -1575,8 +1617,8 @@ mod imp {
 
             let rows = json!([{ "n": 1, "kind": "P1", "what": "Reserve is 36 px tall", "fix": "Make it 44 px", "where": ".reserve .btn" }]);
             assert_eq!(findings(&shared, &json!({ "txId": "c1", "findings": rows }))["ok"], true);
-            let mut line = String::new();
-            BufReader::new(loops).read_line(&mut line).unwrap();
+            line.clear();
+            from_loop.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({ "t": "findings", "txId": "c1", "findings": rows }));
             // Once.
             assert!(findings(&shared, &json!({ "txId": "c1", "findings": rows })).get("error").is_some());
