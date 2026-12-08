@@ -308,7 +308,7 @@ check "logout: whoami says not signed in" 'grep -q "^Not signed in" "$H/whoami2.
 if [ $critiques = 1 ]; then
   # The free CLI never pitches Pro mid-task (REN-3177, #1923): a signed-out save prints its path and nothing else.
   critique critique2; rc=$?
-  check "critique: a signed-out save suggests nothing" '[ $rc = 0 ] && [ -f "$(sed -n 1p "$H/critique2.out")" ] && [ -z "$(sed -n 2p "$H/critique2.out")" ]'
+  check "critique: a signed-out save suggests nothing" '[ $rc = 0 ] && [ -f "$(sed -n 1p "$H/critique2.out")" ] && [ "$(grep -c . "$H/critique2.out")" = 1 ] && ! grep -qiE "\bPro\b|impeccable login" "$H/critique2.err"'
 fi
 expire "$B"; as_home "$B" whoami > "$H/sb3.out" 2>&1; rc=$?
 check "sibling: after sign-out, B's refresh is refused" '[ $rc != 0 ] && grep -q "^Your sign-in expired" "$H/sb3.out"'
