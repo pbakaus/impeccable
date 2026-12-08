@@ -1063,6 +1063,20 @@ describe('agent journeys that start on their own', async () => {
     assert.deepEqual([h.allowed, h.starts], [[], []]);
   });
 
+  // A check-in an alarm starts while a sign-out is still under way starts nothing (cross-model read).
+  it('starts nothing from a check-in while a sign-out is still under way', async () => {
+    const h = harness({ sites: ['http://localhost:3000'] });
+    let finish;
+    const forgetting = h.agent.forget(new Promise((done) => { finish = done; }));
+    await forgetting;
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.notices.length], [[], 0]);
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.agent.checkIn();
+    assert.equal(h.starts.length, 1, 'once it has finished, check-ins go on');
+  });
+
   // A press while a sign-out is clearing the notices: nothing starts under the sign-in that's going (cross-model read).
   it('does nothing for a press while a sign-out is clearing its notices', async () => {
     let go = null;

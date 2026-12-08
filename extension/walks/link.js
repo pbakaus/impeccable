@@ -253,11 +253,13 @@ let claiming = false;
 async function claim(still, kept, handoff, allowed = async () => true) {
   if (claiming || isLive(current()) || !still()) return { ok: false, why: 'busy' };
   claiming = true;
+  // Anything else that took the browser meanwhile (the person's own agent opening a page) is seen after the waits.
+  const was = current().state;
   try {
     await chrome.storage.session.set({ handoff: kept });
     await chrome.storage.local.set({ linked: true });
     // Checked last, after every wait: nothing between this and the walk being under way lets a removal slip past.
-    if (!(await allowed()) || !still()) { await chrome.storage.session.remove('handoff').catch(() => undefined); return { ok: false, why: 'busy' }; }
+    if (!(await allowed()) || !still() || current().state !== was || isLive(current())) { await chrome.storage.session.remove('handoff').catch(() => undefined); return { ok: false, why: 'busy' }; }
     rearm();
     dispatch({ type: 'handoff', handoff });
   } finally {

@@ -301,12 +301,16 @@ const ANSWERS = {
   async 'sign-out'() {
     // Before anything waits, every check-in and press still under way is no longer wanted (`forget` moves its generation
     // at once), then a journey their agent started ends: theirs alone (REN-3189, cross-model read).
-    const forgetting = agent.forget();
-    await endAgentJourney().catch(() => undefined);
-    const resume = loop?.accountChanging();
+    // Check-ins and presses stay off until the whole sign-out has finished, tokens included (cross-model read).
+    let finished;
+    const forgetting = agent.forget(new Promise((done) => { finished = done; }));
     try {
-      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await forgetting; await chrome.storage.session.set({ personaCreate: null });
-    } finally { resume?.(); }
+      await endAgentJourney().catch(() => undefined);
+      const resume = loop?.accountChanging();
+      try {
+        await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await forgetting; await chrome.storage.session.set({ personaCreate: null });
+      } finally { resume?.(); }
+    } finally { finished(); }
     return status();
   },
   async server({ server }) {
@@ -315,14 +319,17 @@ const ANSWERS = {
     const moved = server !== issuer;
     // A journey their agent started belongs to the server it came from: check-ins under way are let go at once, and it
     // ends before the switch (REN-3189, cross-model read).
-    const forgetting = moved ? agent.forget() : null;
-    if (moved) await endAgentJourney().catch(() => undefined);
-    const resume = loop?.accountChanging();
-    issuer = server;
+    let finished = () => {};
+    const forgetting = moved ? agent.forget(new Promise((done) => { finished = done; })) : null;
     try {
-      await chrome.storage.local.set({ accountServer: server });
-      if (moved) { hadPro = null; await forgetting; await chrome.storage.local.remove('appForSite').catch(() => undefined); }
-    } finally { resume?.(); }
+      if (moved) await endAgentJourney().catch(() => undefined);
+      const resume = loop?.accountChanging();
+      issuer = server;
+      try {
+        await chrome.storage.local.set({ accountServer: server });
+        if (moved) { hadPro = null; await forgetting; await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+      } finally { resume?.(); }
+    } finally { finished(); }
     return status().then(checkedIn);
   },
 };

@@ -407,9 +407,17 @@ function frameEvent(sessionId, method, params) {
       const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
       const holds = holding(tab, Date.now());
+      const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
-      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
+        // Counted as the page's are, and a write held at a sign-in tells the panel so (cross-model read).
+        if (became === 'refused' && !reads(params)) tab.refusedWrites = (tab.refusedWrites ?? 0) + 1;
+        if (became === 'held') {
+          tab.heldWrites = (tab.heldWrites ?? 0) + 1;
+          if (atSignIn) for (const hook of hooks.withheld) hook();
+        }
+      })));
       break;
     }
     case 'Page.frameNavigated': {
@@ -1147,7 +1155,14 @@ function submitsAt(at, enter, start) {
       const sends = tag === 'button' ? type === '' || type === 'submit' : tag === 'input' && (type === 'submit' || type === 'image' || (enter && !/^(?:button|reset|checkbox|radio|file|range|color)$/.test(type)));
       if (!reads && sends) return said[0] ?? 'the form’s submit button';
     }
-    if (el.closest(control) === el) break;
+    if (el.closest(control) === el) {
+      // A control inside a component that is itself a switch (role="switch" on its host, a button in its shadow root)
+      // presses the switch (cross-model read): asked about as one.
+      for (let host = up(el); host; host = up(host)) {
+        if (host.getAttribute?.('role') === 'switch' || host.getAttribute?.('aria-pressed') != null) return norm(host.getAttribute('aria-label') ?? '') || 'the switch';
+      }
+      break;
+    }
     el = up(el);
   }
   return null;
@@ -2364,6 +2379,8 @@ export const ops = {
         if (walk.agent) return null;
         const hit = await frameAt(px, py).catch(() => ({ off: 'null' }));
         if (hit.off !== null) throw fail('NotAllowed', 'a journey never reaches into a frame on another site');
+        // Paused or taken over while Chrome hit-tested: nothing more of this goes to the page.
+        overtaken(at);
         return hit.node;
       };
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
@@ -2390,11 +2407,24 @@ export const ops = {
         if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
+        [m.downX, m.downY] = [m.x, m.y];
         walk.lastInputAt = Date.now();
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
       }
       if (action === 'up' || action === 'click') {
-        if (action === 'up') await onOwnSite(m.x, m.y);
+        if (action === 'up') {
+          try {
+            await onOwnSite(m.x, m.y);
+          } catch (err) {
+            // Refused where the pointer is now (or paused meanwhile): let go where it was pressed, on the walk's own site,
+            // so no drag is left held down.
+            if (m.down) {
+              m.down = false;
+              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.downX ?? m.x, y: m.downY ?? m.y, button: 'left', buttons: 0, clickCount: 1 }).catch(() => undefined);
+            }
+            throw err;
+          }
+        }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });

@@ -174,7 +174,10 @@ for (const [name, run] of Object.entries(ops)) {
       // something, the debugger is off, or the guard is still coming back.
       if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
       if (req?.open === true) {
+        // A close that comes while this waits wins: the open never undoes it.
+        const shut = writesNow();
         await guardReady();
+        if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
         if (stopped) throw fail('Stopped', 'the person stopped this journey');
         if (!walk || walk.lost || current().state !== 'walking') throw fail('Paused', 'the journey is paused');
         // Looked at again after the wait, and never with a sign-in on the page, or one that can't be read (cross-model

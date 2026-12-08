@@ -76,9 +76,10 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     // No notice to show (a build without the permission): no check-in, so no agent waits on one.
     if (!chrome.notifications) return;
     // The server asked, and this sign-in: an answer that comes after a sign-out or a switch is the old one's.
+    if (forgetting > 0) return;
     const server = issuer();
     const at = generation;
-    const live = () => at === generation && server === issuer();
+    const live = () => at === generation && server === issuer() && forgetting === 0;
     const journeys = await session.waiting({ auto: Boolean(auto) }).catch(() => null);
     if (!journeys || !live()) return;
     // Not nows the server has yet to hear.
@@ -135,19 +136,19 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     },
 
     /** Signed out, or another server: its notices go, and its list with them. */
-    async forget() {
+    async forget(until) {
       generation += 1;
-      // Its list goes first, and no press does anything until it has (cross-model read): a press that lands while the
-      // notices are still being cleared starts nothing under the sign-in that's going.
+      // Its list goes first, and no press or check-in does anything until the sign-out or switch `until` names has
+      // finished (cross-model read): one that starts meanwhile starts nothing under the sign-in that's going.
       forgetting += 1;
-      try {
+      const clearing = (async () => {
         writes = writes.then(() => chrome.storage.session.remove(SHOWN)).catch(() => undefined);
         const open = await Promise.resolve().then(() => chrome.notifications?.getAll()).catch(() => ({}));
         await Promise.all(Object.keys(open ?? {}).filter((notice) => notice.startsWith(NOTICE)).map((notice) => chrome.notifications.clear(notice).catch(() => undefined)));
         await writes;
-      } finally {
-        forgetting -= 1;
-      }
+      })();
+      void Promise.all([clearing.catch(() => undefined), Promise.resolve(until).catch(() => undefined)]).finally(() => { forgetting -= 1; });
+      await clearing;
     },
 
     /**
