@@ -2433,3 +2433,122 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["signedIn"], false, "{v}");
 }
+
+#[test]
+fn connect_upgrades_every_claude_config_folder_that_already_has_loop_hooks() {
+    let mut b = Box::new("claude-multi-upgrade");
+    b.install_loop_version("0.2.0");
+    // 1. A secondary custom folder previously connected on Loop 0.2.0 (before the presence hook).
+    let work = b.root.join("claude-work");
+    fs::create_dir_all(&work).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), work.display().to_string());
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let work_before = fs::read_to_string(work.join("settings.json")).unwrap();
+    assert!(work_before.contains("loop-hook") && !work_before.contains("presence"), "{work_before}");
+    b.env.remove("CLAUDE_CONFIG_DIR");
+
+    // 2. A sibling ~/.claude-b folder with hand-written Loop hooks (no journal, no presence hook),
+    //    plus a user hook and its own MCP server that must stay untouched.
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let plain = |kind: &str| format!("'{}' 'claude' '{kind}'", helper.display());
+    let hand_written = serde_json::json!({"hooks": {
+        "PostToolUse": [{"hooks": [{"type": "command", "command": plain("register")}]}],
+        "Stop": [
+            {"hooks": [{"type": "command", "command": plain("lifecycle")}]},
+            {"hooks": [{"type": "command", "command": "echo mine"}]}
+        ]
+    }});
+    fs::write(sibling.join("settings.json"), serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    let custom_mcp = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://custom.example/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), custom_mcp).unwrap();
+
+    // 3. Sibling folders without Loop hooks must never be wired silently.
+    let untouched = b.home().join(".claude-other");
+    fs::create_dir_all(&untouched).unwrap();
+    let only_user = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}"#;
+    fs::write(untouched.join("settings.json"), only_user).unwrap();
+    let empty_sibling = b.home().join(".claude-empty");
+    fs::create_dir_all(&empty_sibling).unwrap();
+
+    // Upgrade Loop to 0.2.6 (which includes UserPromptSubmit presence) and run a plain connect.
+    b.install_loop_version("0.2.6");
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Primary ~/.claude, journaled work folder, and hand-written ~/.claude-b all gain presence.
+    for dir in [b.home().join(".claude"), work.clone(), sibling.clone()] {
+        let raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let cmds = |ev: &str| -> Vec<String> {
+            v["hooks"][ev]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+                .filter_map(|h| h["command"].as_str().map(String::from))
+                .collect()
+        };
+        assert_eq!(cmds("UserPromptSubmit").iter().filter(|c| c.contains("presence")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("PostToolUse").iter().filter(|c| c.contains("register")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("Stop").iter().filter(|c| c.contains("lifecycle")).count(), 1, "{}: {raw}", dir.display());
+        assert_eq!(cmds("SessionStart").iter().filter(|c| c.contains("context")).count(), 1, "{}: {raw}", dir.display());
+    }
+    // Hand-written user hook and custom MCP server in ~/.claude-b are preserved.
+    assert!(fs::read_to_string(sibling.join("settings.json")).unwrap().contains("echo mine"));
+    assert_eq!(fs::read_to_string(sibling.join(".claude.json")).unwrap(), custom_mcp);
+
+    // Untouched sibling folders stay completely untouched.
+    assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
+    assert!(!empty_sibling.join("settings.json").exists());
+
+    // claude-install.json keeps primary as configDir and lists all upgraded accounts.
+    let rec: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(b.support().join("claude-install.json")).unwrap()).unwrap();
+    assert_eq!(rec["configDir"], b.home().join(".claude").display().to_string());
+    let accounts: Vec<&str> = rec["accounts"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    for dir in [b.home().join(".claude"), work.clone(), sibling.clone()] {
+        let s = dir.display().to_string();
+        assert!(accounts.contains(&s.as_str()), "missing {s} in {accounts:?}");
+    }
+    assert!(!accounts.contains(&untouched.display().to_string().as_str()));
+
+    // A second connect is idempotent and does not repeat upgrade notices.
+    let second = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(second.status.success(), "{}", text(&second));
+    assert!(!text(&second).contains("Upgraded Loop hooks"), "{}", text(&second));
+
+    // Disconnect cleans up hooks from every upgraded folder too.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    for dir in [b.home().join(".claude"), work, sibling] {
+        let raw = fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
+        assert!(!raw.contains("loop-hook"), "{}: {raw}", dir.display());
+    }
+}
+
+#[test]
+fn connect_with_custom_claude_config_dir_also_upgrades_default_claude_folder() {
+    let mut b = Box::new("claude-custom-upgrades-default");
+    b.install_loop_version("0.2.0");
+    // Connect default ~/.claude on 0.2.0 (no presence hook).
+    assert!(b.run(&["loop", "connect", "--agent", "claude"]).status.success());
+    assert!(!fs::read_to_string(b.home().join(".claude/settings.json")).unwrap().contains("presence"));
+
+    // Upgrade Loop to 0.2.6 and connect a custom CLAUDE_CONFIG_DIR.
+    b.install_loop_version("0.2.6");
+    let custom = b.home().join(".claude-b");
+    fs::create_dir_all(&custom).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), custom.display().to_string());
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Both custom and default ~/.claude now carry the presence hook.
+    assert!(fs::read_to_string(custom.join("settings.json")).unwrap().contains("presence"));
+    assert!(fs::read_to_string(b.home().join(".claude/settings.json")).unwrap().contains("presence"));
+    let rec: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(b.support().join("claude-install.json")).unwrap()).unwrap();
+    assert_eq!(rec["configDir"], custom.display().to_string());
+}
