@@ -1273,11 +1273,6 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     || (b.kind == Kind::Media && b.how == "glyph ink" && a.is_text())
                     || (is_compact_swatch(a) && b.is_text())
                     || (is_compact_swatch(b) && a.is_text()));
-            // A painted, padded box whose own first content already meets the
-            // other side is lined up by that content (REN-3225, class a).
-            if content_meets(atoms, a, edge, y.v) || content_meets(atoms, b, edge, x.v) {
-                continue;
-            }
             if !optical_bearing && !icon_label_centrey && sup_a >= 1 && sup_b >= 1 {
                 counts.patterns_skipped += 1;
                 continue;
@@ -1297,6 +1292,12 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                 if (aa - ab).abs() > 1.0 { aa < ab } else { a.order > b.order }
             };
             let (mover, anchor, mr, ar, sup) = if a_moves { (i, j, x, y, sup_b) } else { (j, i, y, x, sup_a) };
+            // A painted, padded box that would move, whose own first content
+            // already meets the anchor, is lined up by that content (a header
+            // band over a card's body). REN-3225, class a.
+            if content_meets(atoms, &atoms[mover], edge, ar.v) {
+                continue;
+            }
             let delta_abs = (ar.v - mr.v).abs();
             // Above MAX_DELTA, the widened 16px cluster window applies only
             // when the outlier itself is a structural box (`>= 120x36px`), not
@@ -1390,7 +1391,7 @@ fn follows_parent_text(atoms: &[Atom], a: &Atom) -> bool {
 /// Text inside its own painted pill or badge: the pill's border is the edge
 /// a reader lines up, not the text in its padding.
 fn text_in_own_pill(atoms: &[Atom], a: &Atom) -> bool {
-    a.is_text() && atoms.iter().any(|o| o.kind == Kind::Surface && o.el == a.el && o.rect.l < a.rect.l - 1.0)
+    a.is_text() && atoms.iter().any(|o| o.kind == Kind::Surface && o.el == a.el && o.rect.l < a.rect.l - 1.0 && o.rect.h() < 32.0)
 }
 
 /// A painted box whose own first content (the first text or picture inside
@@ -1404,7 +1405,11 @@ fn content_meets(atoms: &[Atom], surface: &Atom, edge: Edge, at: f64) -> bool {
     }
     let first = atoms
         .iter()
-        .filter(|o| (o.is_text() || o.kind == Kind::Media) && (o.el == surface.el || o.ancestors.contains(&surface.el)))
+        // A painted child (a badge leading the band) counts by its own box.
+        .filter(|o| {
+            !o.decor
+                && ((o.el == surface.el && o.kind != Kind::Surface) || o.ancestors.contains(&surface.el))
+        })
         .min_by_key(|o| o.order);
     first.is_some_and(|o| {
         readings(o, edge).0.iter().any(|r| (r.v - at).abs() < edge.min_delta().max(1.0))
@@ -1545,10 +1550,11 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
                 .max_by(|&p, &q| atoms[p].rect.b.total_cmp(&atoms[q].rect.b))
         };
         let Some(fc) = foot(c) else { continue };
-        let others: Vec<usize> = peers.iter().filter_map(|&p| foot(p)).collect();
-        // Move only when the others agree on a line this one misses.
+        // The same kind of footer in each card, and at least two others
+        // agreeing on a line this one misses: then it's clear which moves.
+        let others: Vec<usize> = peers.iter().filter_map(|&p| foot(p)).filter(|&o| shape(atoms[o].el) == shape(atoms[fc].el)).collect();
         let Some(&line) = others.first() else { continue };
-        if others.iter().all(|&o| (atoms[o].rect.t - atoms[line].rect.t).abs() <= 0.5) {
+        if others.len() >= 2 && others.iter().all(|&o| (atoms[o].rect.t - atoms[line].rect.t).abs() <= 0.5) {
             push(found, Edge::Top, fc, line, (atoms[fc].rect.t, "box top"), (atoms[line].rect.t, "box top"), "cards of one kind side by side whose footers sit on different lines");
         }
     }
@@ -1614,7 +1620,8 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         }
         // REN-3225, unrelated neighbours: a pill's text and an inline tag
         // after a name are placed by something other than the grid line.
-        if text_in_own_pill(atoms, a) || follows_parent_text(atoms, a) {
+        // A badge-sized painted box isn't a column of the page's grid.
+        if text_in_own_pill(atoms, a) || follows_parent_text(atoms, a) || (a.kind == Kind::Surface && a.rect.h() < 24.0) {
             continue;
         }
         let (rs, _) = readings(a, Edge::Left);
