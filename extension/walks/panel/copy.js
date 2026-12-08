@@ -66,8 +66,8 @@ export const COPY = {
       request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
       proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
       why: {
-        fact: 'Light and dark guide attention even more than color',
-        by: 'Maureen Stone', link: 'https://builtin.com/articles/dataviz-color-tableau', role: ', color researcher',
+        fact: 'Light and dark have a powerful effect on attention',
+        by: 'Maureen Stone', link: 'https://www.perceptualedge.com/articles/b-eye/choosing_colors.pdf', role: ', color researcher',
         ours: 'Use them to point people to your main button.',
       },
     },
