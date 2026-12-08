@@ -83,6 +83,47 @@ export const writesHeld = (at = Date.now()) => Boolean(walk) && holding(walk, at
  * (cross-model read). Lifted by an open write window, a take-over, and a free walk alone.
  */
 export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.writesOpen && driver.by !== 'takeover';
+/**
+ * The origin boundary (REN-3192): whether nothing the walk causes may write outside its own origins right now, from a
+ * frame, a popup or a worker, whatever the write hold says. Up while the walk drives, through any write window and any
+ * sign-in pause (a page can bring one on itself); down while the person drives (taken over), on a `free` walk (its
+ * server asks before a submit, and its page may write to any origin but ours), and for the person's own agent, trusted
+ * at the agent (REN-2053).
+ */
+export const boundaryHeld = () => Boolean(walk) && !walk.free && !walk.agent && driver.by !== 'takeover';
+/**
+ * At a sign-in pause, the origin of the tab's top document: what it sends itself is the person signing in, and a sign-in
+ * on another site posts to itself step after step (Google, Okta, Auth0). Its frames and workers stay held. Else `null`.
+ */
+export const signingInFrom = () => (walk && driver.by === 'sign-in' ? webOrigin(walk.url) : null);
+/** Every host a frame of the walked tab was loaded from, this walk: what its workers and popups start is held too. */
+export const frameHosts = () => [...(walk?.frameHosts ?? [])];
+/** An address's host by name, lower case, no trailing dot; `null` when it has none (about:blank, data:). */
+const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase().replace(/\.$/, '') || null; } catch { return null; } };
+/**
+ * A page loading in or beside the walked tab (a frame's, a popup's): its host joins what the network rules hold
+ * (net-hold.js ELSEWHERE_OUT and the hold), so a worker it starts never runs ahead of them. Resolves once they have it;
+ * rules Chrome won't take end the walk (net-hold.js).
+ */
+function frameLoads(tab, url) {
+  const host = hostOf(url);
+  if (!host) return Promise.resolve();
+  // A host already asked for gives back that ask, settled or not: a second frame from it, asked for while its rules are
+  // still going in, waits for them as the first does (Greptile on #1945).
+  const loading = (tab.frameLoading ??= new Map()).get(host);
+  if (loading) return loading;
+  (tab.frameHosts ??= new Set()).add(host);
+  restoring = heldMayChange();
+  tab.frameLoading.set(host, restoring);
+  return restoring;
+}
+/** Every frame already in the tab (an adopted tab's, or one the debugger came back to): their hosts, as above. */
+function noteFrames(tab, tree) {
+  const urls = [];
+  const each = (node) => { if (node !== tree) urls.push(node.frame.url); for (const child of node.childFrames ?? []) each(child); };
+  each(tree);
+  return Promise.all(urls.map((url) => frameLoads(tab, url)));
+}
 /** Tells whoever follows the hold that it may have changed: resolves once they have caught up. */
 const heldMayChange = () => Promise.all(hooks.held.map((hook) => Promise.resolve().then(hook).catch(() => undefined)));
 /** The guard's latest change, until Chrome has it: the network rules a hand-back or a write window calls for. */
@@ -1160,6 +1201,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // page's), never the walk's own doing, and only then may it reach a sign-in page.
       const signIn = heldAtSignIn && isSignInPage(params.request?.url) ? [new URL(params.request.url).origin] : [];
       const top = params.resourceType === 'Document' && params.frameId === tab.mainFrame;
+      // A frame's page, before it loads: its host joins what the network rules hold (net-hold.js ELSEWHERE_OUT), so a
+      // shared worker it starts never runs ahead of them. Its request waits for that; one the rules can't take ends the walk.
+      const ready = params.resourceType === 'Document' && !top ? frameLoads(tab, params.request?.url) : Promise.resolve();
       // A consent page, while the person's own agent has the tab or is paused at a sign-in: refused as a site it may
       // not be on. The person may, once they take the tab over.
       const consent = tab.agent && top && driver.by !== 'takeover' && isConsentPage(params.request?.url);
@@ -1172,8 +1216,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
       // Another site, on a walk of the person's own tab: held until the person says whether it may go there.
       // A form sent to it is never asked about; a question that fails leaves the move refused.
-      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : Promise.resolve();
-      void asking.then(() => held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
+      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
+      // Not once the walk is ending: a frame's page whose host the rules couldn't take never loads (cross-model read).
+      void asking.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
         say({ event: 'blocked', what: 'navigation', url });
       }, holds, tab.agent).then((became) => {
@@ -1189,7 +1234,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         // A request that never went out never finishes either: it is not something the network is busy with.
         if (became === 'continued' || !params.networkId || !tab.inflight.delete(params.networkId)) return;
         if (tab.inflight.size === 0) tab.quietSince = Date.now();
-      }));
+      })));
       break;
     }
     case 'Runtime.bindingCalled':
@@ -1210,6 +1255,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       void refuseDownload(params.url).then((refused) => { if (!refused) note('download-kept'); });
       break;
     case 'Page.windowOpen': {
+      // A popup's page, as soon as the walk hears of it: what its workers start is held too (cross-model read). Chrome
+      // gives no way to hold a popup before it loads (guard.js threat note), so this narrows that moment, no more.
+      void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
       break;
@@ -1353,6 +1401,8 @@ async function rearm(tab) {
   if (walk !== tab) return;
   tab.mainFrame = frameTree.frame.id;
   tab.loader = frameTree.frame.loaderId;
+  // Frames already there (they may have come while the debugger was off): their hosts are held from now (cross-model read).
+  noteFrames(tab, frameTree);
   if (tab.sized) await sizeTo(tab.sized);
   if (tab.metrics) await cmd('Emulation.setDeviceMetricsOverride', tab.metrics);
   // Not while a sign-in pause or a take-over has them off (`seal`): they go back on before the walk's next op.
@@ -1722,6 +1772,8 @@ async function adopt(name, allow, free, named, signInPage) {
     const { frameTree } = await cmd('Page.getFrameTree');
     walk.mainFrame = frameTree.frame.id;
     walk.loader = frameTree.frame.loaderId;
+    // Frames the person's tab already has: their hosts held from the start, before the rules go up (cross-model read).
+    noteFrames(walk, frameTree);
     // The person's history before the walk is theirs: going back never reaches it.
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
