@@ -840,6 +840,7 @@ dependencies = [
 name = "impeccable-wasm"
 version = "0.1.35"
 dependencies = [
+ "base64",
  "impeccable-comp",
  "impeccable-core",
  "impeccable-detect",
