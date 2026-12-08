@@ -32,6 +32,12 @@
   let findings = [];
   /** What a focus spotlights, by row: `{ s, a, gap, label }` in document coordinates (align's misses, or Check's rows). */
   let spots = [];
+  /** Align check (signed out): the row lit now, and whether it is selected. */
+  let lit = null;
+  let held = false;
+  /** Align check draws its own marks (content/align-marks.js), and its lit finding. `chosen`: the one selected, also while another is pointed at. */
+  let gold = null;
+  let chosen = null;
 
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -134,32 +140,69 @@
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
+    gold?.clear();
+    gold = null;
     drawMarks();
+  }
+
+  /** What is seen of the page, in its own px: with the page pinched larger on a trackpad, less than the window, and what Chrome captures. */
+  function seen() {
+    const { scale = 1, offsetLeft = 0, offsetTop = 0 } = globalThis.visualViewport ?? {};
+    return { x: scrollX + offsetLeft, y: scrollY + offsetTop, w: innerWidth / scale, h: innerHeight / scale };
   }
 
   /**
    * Brings finding `index` into view if it is not, and answers where its gap is in the viewport and the scale of a
    * capture of the visible tab (device px per CSS px). The panel takes the capture, then calls `focus`.
    */
-  async function prepare(index) {
+  async function prepare(index, as) {
     const spot = spots[index];
     if (!spot) return null;
+    // Lit already: it stays. Another one lit: off first, or the capture would have it.
+    if (as && lit === index) { held = as === 'held'; if (gold) { chosen = held ? index : null; gold.far(null); } return { done: true }; }
+    const painted = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
+    if (gold) return prepareGold(index, as, painted);
+    if (as && lit !== null) { hush(); await painted(); }
     const box = spot.s;
-    const inView = box.y >= scrollY && box.y + Math.min(box.h, 48) <= scrollY + innerHeight;
+    const view = seen();
+    const inView = box.y >= view.y && box.y + Math.min(box.h, 48) <= view.y + view.h;
     if (!inView) {
-      scrollTo({ top: Math.max(0, box.y - innerHeight / 3), behavior: 'instant' });
+      scrollTo({ top: Math.max(0, box.y - view.h / 3 - (view.y - scrollY)), behavior: 'instant' });
       // Two frames for the scroll to paint, or 100 ms: a hidden tab runs no frames, and a prepare that never ends would
       // hold the tab's lane in the worker, and the clear queued behind it.
-      await Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
+      await painted();
     }
-    return { scrollX, scrollY, width: innerWidth };
+    const { x, y, w } = seen();
+    return { scrollX: x, scrollY: y, width: w };
+  }
+
+  /**
+   * The same for Align check. Pointing never scrolls the page: one out of view has only its way there said. Selecting does,
+   * once. The marks step aside for the capture, and a capture still good serves again, with nothing more to do.
+   */
+  async function prepareGold(index, as, painted) {
+    if (!gold.has(index)) return null;
+    if (as === 'held' && chosen !== index && gold.go(index)) await painted();
+    if (as === 'held') chosen = index;
+    if (as !== 'held' && !gold.inView(index)) {
+      if (!held) hush();
+      gold.far(index);
+      return { done: true };
+    }
+    if (gold.ready()) { focus(index, null, as); return { done: true }; }
+    gold.away(true);
+    await painted();
+    const { x, y, w } = seen();
+    return { scrollX: x, scrollY: y, width: w };
   }
 
   /** Dims the page around finding `index` and, given a capture of the visible tab, magnifies its gap. */
-  function focus(index, capture) {
+  function focus(index, capture, as) {
     const spot = spots[index];
     if (!spot || !svg) return;
-    blur();
+    if (!gold) blur();
+    if (as) { lit = index; held = as === 'held'; }
+    if (gold) { gold.light(index); return; }
     const { s, a, gap: g, label, zoom = true, k: near = ZOOM, gutter = true } = spot;
     const pad = 10;
     // Wide enough on the left to keep an alignment miss's own tag, which sits in the gutter beside its edge, out of the dim.
@@ -175,8 +218,9 @@
     if (!capture?.dataUrl || !zoom) return;
     // The loupe sits beside the spotlight, right of it if there is room, else left; centred on the gap.
     const scale = capture.imageWidth / capture.width;
-    const left = r + 24 + LOUPE <= scrollX + innerWidth ? r + 24 : Math.max(scrollX + 8, x - 24 - LOUPE);
-    const top = Math.min(Math.max(g.y - LOUPE / 2, scrollY + 8), scrollY + innerHeight - LOUPE - 8);
+    const view = seen();
+    const left = r + 24 + LOUPE <= view.x + view.w ? r + 24 : Math.max(view.x + 8, x - 24 - LOUPE);
+    const top = Math.min(Math.max(g.y - LOUPE / 2, view.y + 8), view.y + view.h - LOUPE - 8);
     // The capture is of the viewport: the gap's place in it is its document place less the scroll at capture.
     const cx = (g.x - capture.scrollX) * scale;
     const cy = (g.y - capture.scrollY) * scale;
@@ -193,12 +237,30 @@
   /** Back to the marks alone; a focus still on its way (capturing, decoding) no longer lands. */
   function blur() {
     focusTurn += 1;
+    chosen = null;
+    hush();
+  }
+  function hush() {
     dim?.replaceChildren();
     loupe?.classList.remove('on');
+    gold?.unlight();
+    lit = null;
+    held = false;
   }
+
+  // Pressing the page lets go of what is selected, as on Slop check (content-script.js).
+  globalThis.document?.addEventListener?.('pointerdown', (event) => {
+    // On a mark of ours the press is its own (`pick`).
+    if ((!held && chosen === null) || gold?.isOwn(event.target)) return;
+    blur();
+    void Promise.resolve(chrome.runtime.sendMessage({ action: 'page-pointer-active', pressed: true })).catch(() => undefined);
+  }, { passive: true, capture: true });
 
   /** Takes everything off the page. */
   function clear() {
+    blur();
+    gold?.clear();
+    gold = null;
     host?.remove();
     quiet?.remove();
     host = svg = marks = dim = loupe = quiet = null;
@@ -268,27 +330,53 @@
         const g = instrument === 'align' && box ? geometry(f) : null;
         rows.push({
           kind: KIND[instrument], what: WHAT[f.check] ?? f.summary ?? f.subject?.label ?? '', fix: fixOf(f), where: f.fix?.selector ?? f.subject?.selector ?? '', detail: f.summary ?? '',
-          box, anchor: g?.a ?? null, gap: g?.gap ?? (box && OPTICAL_GAP[f.check]?.(box)) ?? null, k: instrument === 'optical' ? ZOOM / 2 : ZOOM,
+          f, box, anchor: g?.a ?? null, gap: g?.gap ?? (box && OPTICAL_GAP[f.check]?.(box)) ?? null, k: instrument === 'optical' ? ZOOM / 2 : ZOOM,
         });
       }
     }
     return { rows: rows.sort(before).map((row, i) => ({ ...row, n: i + 1 })), unsure };
   }
 
-  /** Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. */
-  function showCheck(found, scope = '') {
+  /** How far off, in Align check's words, by the way it should move. */
+  const TOO = { left: 'too far right', right: 'too far left', up: 'too low', down: 'too high' };
+  /** A miss as Align check's card has it: which card, its name as the page has it, and what is off. */
+  function missOf(f) {
+    const kind = String(f.check ?? '').split('.')[1];
+    const px = Math.round((f.fix?.px ?? Math.abs(f.measure?.value ?? 0)) * 10) / 10;
+    // `id` and `off`: which finding it is, and by how much, to know one removed from the list when it is found again.
+    const as = (name, way) => ({ id: JSON.stringify([f.check, f.subject?.selector, name, way]), off: kind === 'nested-radius' ? f.subject.at - px : px });
+    const about = kind === 'icon-text' && f.anchor ? f.anchor : f.subject;
+    const node = query(about?.selector)[0];
+    // A corner's label is its radius; any other's is its words, or its bare tag when it has none.
+    const words = kind === 'nested-radius' ? node?.getAttribute('aria-label') || (node?.innerText ?? '').trim().split('\n')[0] : about?.label === node?.localName ? '' : about?.label ?? '';
+    const name = words ? `“${words.length > 48 ? `${words.slice(0, 47).trimEnd()}…` : words}”` : node?.matches('img, svg, picture, video, canvas') ? 'Picture' : 'Box';
+    if (kind === 'nested-radius') return { card: 'corner', name, say: `Round to ${px}px, not ${f.subject.at}px`, ...as(name, '') };
+    const way = f.fix?.direction ?? (f.measure?.value > 0 ? 'up' : 'down');
+    return { card: kind === 'icon-text' ? 'icon' : way === 'left' || way === 'right' ? 'side' : 'up', name, say: `${px}px ${TOO[way] ?? 'off'}`, ...as(name, way) };
+  }
+
+  /**
+   * Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. `marked` (Align
+   * check): with marks of its own (content/align-marks.js), drawn once the panel says which rows are on its list (`align-marks`), and each row's `miss`.
+   */
+  function showCheck(found, scope = '', marked = false) {
     findings = [];
     const { rows, unsure, gone } = rowsOf(found, scope);
+    if (marked) for (const row of rows) if (row.f) row.miss = missOf(row.f);
     if (gone) return { rows, unsure, gone };
     mount();
     const { w, h } = size();
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
-    marks.replaceChildren();
+    drawMarks();
+    gold?.clear();
+    gold = marked ? globalThis.__impeccableAlignMarks : null;
+    const tell = (index, pick) => { void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-point', index, ...(pick ? { pick } : {}) })).catch(() => undefined); };
+    gold?.show(rows.flatMap((row, i) => (row.f ? [[i, { f: row.f, say: row.miss.say, node: query(row.f.subject?.selector)[0] }]] : [])), seen, { point: (i) => tell(i), pick: (i) => tell(i, true) });
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
     spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
-    return { rows: rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
+    return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
   }
 
   /** A capture's own pixel width, for its scale: the worker passes the image alone. */
@@ -307,13 +395,14 @@
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
     // A pick's check (REN-3145) quiets the page before its scan, so the detector's outlines never flash on it.
     else if (msg?.action === 'check-quiet') { mount(); reply({ ok: true }); }
-    else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
+    else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '', msg.marked === true) });
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
-    else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
+    else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index, msg.as).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
     else if (msg?.action === 'align-focus') {
-      sized(msg.capture).then((capture) => { if (msg.turn === focusTurn) focus(msg.index, capture); reply({ ok: true }); });
+      sized(msg.capture).then((capture) => { gold?.keep(capture); if (msg.turn === focusTurn) focus(msg.index, capture, msg.as); reply({ ok: true }); });
       return true;
     }
+    else if (msg?.action === 'align-marks') { gold?.list(new Set(msg.without)); reply({ ok: true }); }
     else if (msg?.action === 'align-blur') { blur(); reply({ ok: true }); }
     else if (msg?.action === 'align-clear') { clear(); reply({ ok: true }); }
     return false;

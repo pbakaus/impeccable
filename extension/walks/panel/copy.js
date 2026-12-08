@@ -8,6 +8,13 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; }
 /** A short list in a sentence: 'design', 'design and optical', 'design, alignment and optical'. */
 const and = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
+/** An element's words, short, for an agent. */
+const cut = (text) => (text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text);
+/** Heat map's scores, 0 to 1: one under the first blends in, one from the second on stands out. */
+const BLENDS_IN_UNDER = 0.35;
+const STANDS_OUT_FROM = 0.6;
+const standing = (t) => (t < BLENDS_IN_UNDER ? 'blends' : t < STANDS_OUT_FROM ? 'middle' : 'stands');
+
 export const COPY = {
   product: 'Impeccable',
 
@@ -21,6 +28,107 @@ export const COPY = {
     later: 'Not now',
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  /** The signed-out home (locked 4 December 2026, build/extension-captures/uiux/COPY-DECISION.md) and its tools' screens. */
+  out: {
+    headline: 'Before you ship',
+    look: 'The look',
+    feel: 'The feel',
+    slop: ['Slop check', 'See what looks vibe coded'],
+    focus: ['Focus check', 'See what stands out'],
+    align: ['Align check', 'See what’s off'],
+    heat: ['Heat map', 'Where eyes go'],
+    journeys: ['Journeys', 'How your users find their way'],
+    pro: 'PRO',
+    /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
+    scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
+    /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
+    slopGroup: 'Vibe coded',
+  },
+  /**
+   * Focus check: each look's one question (picked 8 December 2026), its tile and the look's own name, then the box under
+   * them: what to click on the page, and once it is, what to ask of the agent. `why`, between the two (locked 8 December
+   * 2026): the fact, who says it (the link, then the rest of the credit), and what it means for their page, in our words.
+   */
+  focus: {
+    squint: {
+      question: 'Can you spot your main message\u00a0at\u00a0a\u00a0glance?', marked: 'main message',
+      tile: 'First look', name: 'Squint',
+      ask: 'What should people notice first?',
+      how: 'Click it on your page. Your agent can help it stand out.',
+      next: 'Ask your agent to make this the first thing people notice.',
+      request: 'Make this the first thing people notice on the page. Make it bigger or bolder, or tone down what competes with it.',
+      proof: 'To check, blur a screenshot of the page: it should be what stands out first.',
+      why: {
+        fact: 'People get a feel for your page in less than a blink',
+        by: 'Google Research', link: 'https://research.google/blog/users-love-simple-and-familiar-designs-why-websites-need-to-make-a-great-first-impression/', role: '',
+        ours: 'Give them one clear thing to see.',
+      },
+    },
+    notan: {
+      question: 'Can you spot your main button without color?', marked: 'main button',
+      tile: 'Main button', name: 'Notan',
+      ask: 'Which one is your main button?',
+      how: 'Click it on your page. Your agent can make it easier to spot.',
+      next: 'Ask your agent to make this easy to spot, even without color.',
+      request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
+      proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
+      why: {
+        fact: 'Light and dark have a powerful effect on attention',
+        by: 'Maureen Stone', link: 'https://www.perceptualedge.com/articles/b-eye/choosing_colors.pdf', role: ', color researcher',
+        ours: 'Use them to point people to your main button.',
+      },
+    },
+    /** Under the two small pages of each look's picture. */
+    stands: 'Stands out',
+    lost: 'Gets lost',
+    /** With neither on, and nothing picked: in place of how. */
+    off: 'Turn the check back on to pick something.',
+    hide: 'Show original page',
+    show: 'Turn check back on',
+    clear: 'Clear',
+    copy: 'Copy for your agent',
+    copied: 'Copied',
+    paste: 'Now paste it into your agent.',
+    uncopied: 'Couldn’t copy it. Try again.',
+    /** What is copied: the element as the page has it (content/focus-overlay.js `describe`), and what to do with it. */
+    forAgent: (url, kind, { kind: what, text, selector, now }) => [
+      `Page: ${url}`, `Element: ${selector} (${what}${text ? ` “${cut(text)}”` : ''})`, `Now: ${now}`, '',
+      COPY.focus[kind].request, 'Keep the wording and the rest of the design as they are.', COPY.focus[kind].proof,
+    ].join('\n'),
+  },
+  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is Focus check's, and its words for copying. */
+  heat: {
+    question: ['Does your best part', 'blend in or ', 'stand\u00a0out?'],
+    from: 'Blends in',
+    to: 'Stands out',
+    bar: 'Colors from blends in to stands out',
+    how: 'How we calculate it',
+    howSpoken: 'How we calculate it, opens in a new tab',
+    page: 'https://impeccable.style/heat-map',
+    why: {
+      fact: 'People notice what looks different from what’s around it',
+      by: 'Jeremy Wolfe', link: 'https://search.bwh.harvard.edu/new/pubs/FiveFactors_Wolfe-Horowitz_2017.pdf', role: ', vision researcher',
+    },
+    ask: 'What matters most here?',
+    click: 'Click it on your page to see how much it stands out.',
+    off: 'Turn the heat map back on to pick something.',
+    hide: 'Show original page',
+    show: 'Turn heat map back on',
+    next: ({ t }) => ({
+      blends: 'It blends in right now. Ask your agent to help it stand out.',
+      middle: 'It’s in the middle. Ask your agent to help it stand out more.',
+      stands: 'It already stands out. Ask your agent to keep the rest calmer.',
+    })[standing(t)],
+    failed: 'Couldn’t make a heat map of this page',
+    failedHow: 'Give it a moment to finish loading, then try again.',
+    again: 'Try again',
+    forAgent: (url, { kind, text, selector, t }) => [
+      `Page: ${url}`, `Element: ${selector} (${kind}${text ? ` “${cut(text)}”` : ''})`, `How much it stands out on this screen: ${Math.round(t * 100)} of 100`, '',
+      standing(t) === 'stands' ? 'This is the most important thing here, and it already stands out. Keep it as it is, and calm what competes with it.'
+        : 'This matters most on this screen. Make it stand out: more contrast with the background, or a stronger color. Calm what competes with it.',
+      'Keep the wording and the rest of the design as they are.', 'To check, make the heat map again: this should be one of the strongest spots.',
+    ].join('\n'),
+  },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
   /** Scan's lenses: Check (REN-3110: the detector, alignment and optical as one list), Alignment alone, and Views. */
   lens: { check: 'Check', alignment: 'Alignment', views: 'Views' },
@@ -49,6 +157,47 @@ export const COPY = {
       ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
     ].join('\n'),
   },
+  /** A finding taken off a check's list, from its card's menu (issue-cards.js). */
+  removed: {
+    ask: 'Did we get this wrong?',
+    one: 'Remove it from the list',
+    all: (n) => `Remove all ${n} from the list`,
+    count: (n) => `${n} removed`,
+    back: 'Put back',
+  },
+  /** Align check, signed out. Its failures are Check's. `miss` is what is off, in the page's own words (content/align-overlay.js `missOf`). */
+  alignCheck: {
+    question: ['Do your edges, icons', 'and corners ', 'line up?'],
+    found: (n) => (n === 1 ? '1 small thing to fix' : `${n} small things to fix`),
+    how: (n) => (n === 1 ? 'See it in the list below.' : 'One message covers all of them.'),
+    copy: (n) => (n === 1 ? 'Copy for your agent' : `Copy all ${n} for your agent`),
+    copied: 'Copied',
+    paste: 'Now paste it into your agent.',
+    uncopied: 'Couldn’t copy it. Try again.',
+    again: 'Check again',
+    /** The two groups, by the part of the check each is from. `clean`: that part ran and found nothing; `checked` when it ran alone. */
+    groups: {
+      alignment: { name: 'Edges', clean: 'Your edges line up', checked: 'We checked your edges.' },
+      optical: { name: 'Icons and corners', clean: 'Your icons and corners look right', checked: 'We checked your icons and corners.' },
+    },
+    clean: 'Everything lines up',
+    /** Every one it found was removed from the list. */
+    left: 'Nothing left to fix',
+    checked: 'We checked your edges, icons and corners.',
+    heads: ['Now', 'Better'],
+    where: 'On your page',
+    pick: 'Point at one to see it up close.',
+    cards: {
+      side: { part: 'alignment', name: 'A little too far left or right', now: 'Starts just past the line.', gain: 'Starts on the same line.' },
+      up: { part: 'alignment', name: 'A little too high or low', now: 'One sits off the row.', gain: 'All sit on one row.' },
+      icon: { part: 'optical', name: 'Icons a little high or low', now: 'The icon sinks below the word.', gain: 'The icon is level with the word.' },
+      corner: { part: 'optical', name: 'Corners too round for their box', now: 'The gap is wider at the corner.', gain: 'The gap is the same all the way round.' },
+    },
+    place: ({ name, say }) => `${say}: ${name}`,
+    /** What the agent gets: the page, then each fix in page order, in the instrument's own words too. */
+    forAgent: (url, rows) => [`Page: ${url}`, '', 'Small fixes to make things line up:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail.replace('optical text centre', 'visual text center')}`), '',
+      'Keep the wording and the rest of the design as they are.'].join('\n'),
+  },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
   views: {
     drawing: 'Drawing what’s on screen…',
@@ -73,8 +222,11 @@ export const COPY = {
     /** What the agent gets: the page, then each fix, one per line. */
     forAgent: (url, findings) => [`Alignment on ${url}:`, ...findings.map((f) => `- ${f.summary}`)].join('\n'),
   },
-  /** The cog's popover: who is signed in, and Sign out. */
-  account: { title: 'Account', signedIn: 'Signed in as', help: 'Having problems?', signOut: 'Sign out' },
+  /**
+   * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
+   * account (the store build, or a server not yet offering sign-in), `settings` on Slop check, whose settings it holds.
+   */
+  account: { title: 'Account', noAccount: 'Help', settings: 'Settings', signedIn: 'Signed in as', help: 'Report an issue', signOut: 'Sign out' },
   /** Your personas, from the cog: the person's own, each with Remove (asking `ask.title` first), and the six everyone has. */
   yours: {
     title: 'Your personas',

@@ -2603,12 +2603,12 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
     and answers any other client's call to one with the tool error
     `Loop doesn't support <harness> yet.` without reaching the service.
-  - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
-    impeccable loop update` after `connected.` and in status (`update` in `--json`).
-  - Cursor on a Loop too old to wake it (below 0.2.6) is connected not at all: no MCP entry, record, Loop line or
-    hooks. Connect prints `Cursor: not connected. Update Loop to use it with Cursor: impeccable loop update` (a JSON
-    row with `result: "update"`), which with `--agent cursor` is its error (exit 1); among every agent the others
-    still connect.
+  - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
+    connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
+    can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop
+    update` (a JSON row with `result: "update"`), which with `--agent` is its error (exit 1); among every agent the
+    others still connect, and when none could, those lines are the failure. Status says the same update line
+    (`update` in `--json`).
   - `loop disconnect` still undoes any earlier connection, and the descriptions of the harnesses not offered stay
     for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
@@ -3145,11 +3145,22 @@ ci-runs-tests, design-tokens, reduced-motion, real-packages; paying:
 dependency-scanning, error-tracking, reversible-migrations, no-giant-files,
 current-dependencies; scale: infrastructure-as-code), a one-line reason and
 `Ask your agent: /impeccable foundations <id>`, then one line per other item
-(`✓` in place, `✗` to fix with its id, `·` not checked). When the next item is
+(`✓` in place, `✗` to fix with its id, `·` not checked), leaving out the items that
+don't apply. Those follow, after a blank line, as one line per reason in roadmap
+order: `Not applicable here (<reason>): <titles, comma-separated>`, where the reason
+is `no web app`, `no interface files`, `no database migrations`, `a library, with
+nothing of its own to deploy` or `notes only, no code` (REN-3206). Whether an item
+applies comes from the project's layout, never from a read: no web app at all (a
+web app whose layout isn't recognised stays not checked), no migrations folder, a
+package project with no app, a repository of notes alone, or no interface file
+(which covers the detector's readable-contrast and no-generic-ai-patterns too). When the next item is
 `secrets-out-of-repo` the terminal lists up to five `file:line (kind)`
 locations, never the value; for `no-giant-files`, up to five files with their
 line counts. A folder with no files prints `Nothing to check yet: ...`.
-`--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
+`--json` prints `{"items": {id: state}, "notApplicable": [{"id", "why"}], "next": id | null}`
+and nothing else, where `why` is `no-web-app`, `no-ui`, `no-migrations`, `library` or
+`notes-only`; an id is never in both. The scanner's listing pass (what a host scanning
+a repository's tree reads) carries the same `notApplicable` beside `items` and `wanted`.
 The deployed site's answers are kept for a day in `foundations-site.json`
 under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. It uploads nothing, signed

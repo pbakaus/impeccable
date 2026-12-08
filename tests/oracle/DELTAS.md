@@ -7661,6 +7661,10 @@ From pristine-design-system's REN-3109 design-system study (verdict on REN-3109,
 
 So Live works for Cursor users. Cursor's `stop` hook holds while Loop waits, and Loop's helper wakes the open conversation with Cursor's `followup_message`. `harnesses-catalog` is re-recorded: Cursor's `loop.offered` turns `true` and `wakes.since` is `0.2.6` (it was `0.2.0`), the Loop its lifecycle walk passes on. Nothing else moved.
 
+## Recorded 2026-12-08: Foundations names what doesn't apply (REN-3206)
+
+New cases `foundations-library` and `foundations-library-json`: a Rust CLI repository. Its web-app, interface, migrations and deploy items used to show as `· … (not checked)` rows that could never apply. They now print as one line per reason (`Not applicable here (no web app): …`), and `--json` carries them as `notApplicable: [{id, why}]`, never also in `items`. No existing golden changed.
+
 ## Recorded 2026-12-08: design health leaves the CLI (REN-3177)
 
 Paul (Loop card 01a253ec): design health is removed from the CLI. The `health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique are gone. DESIGN.md sync stays, switched only by the `design` upload kind, and its renewal verb is renamed `health-design-refresh` → `design-refresh`. The four `health-design-{on,off,invalid,missing}` cases and goldens are deleted with the verb. `health-design-refresh-signed-out` and `-invalid` become `design-refresh-signed-out` and `-invalid`; their goldens are byte-identical (empty output, exit 0 and 1), moved, and replayed from the binary. New case, recorded from the binary and read by hand: `health-removed` (`health on` → `Unknown command: "health"` and the help pointer on stderr, exit 1). No other golden moved (`cli`, `setup`, `status`, `critiques`, `detect-fixture`, `detect-config` and `detect-scope` replayed from the binary, 0 failing).
