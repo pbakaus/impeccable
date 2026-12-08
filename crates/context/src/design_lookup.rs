@@ -266,8 +266,10 @@ fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
                 in_component = false;
             } else if comp_level.is_some() {
                 // A component named by its subheading: the map lists it, so lookup must find it by name too.
-                in_component = true;
-                if let Some(name) = component_heading_name(t[level..].trim()) {
+                // A heading that only groups a list (`### Overview`) names no component; the rows under it stay components.
+                let named = component_heading_name(t[level..].trim());
+                in_component = named.is_some();
+                if let Some(name) = named {
                     let detail = lines[idx + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).filter(|l| !l.starts_with('#'));
                     out.push(Entry {
                         name: format!("{name} (component)"),
@@ -568,5 +570,10 @@ mod tests {
         assert!(out.contains("AlertDialog (component): Destructive confirm modal. (DESIGN.md:9)"), "{out}");
         let out = lookup(design, "DESIGN.md", &dir, &["shape".into()]);
         assert!(!out.contains("Shape (component)"), "{out}");
+        // A grouping subheading (Greptile on #1933) keeps the table under it as components.
+        let grouped = "---\nname: Demo\n---\n\n# Demo\n\n## Components\n\n### Overview\n\n| Component | Use |\n|---|---|\n| AlertDialog | Destructive confirm |\n";
+        let out = lookup(grouped, "DESIGN.md", &dir, &["alert-dialog".into()]);
+        assert!(out.contains("AlertDialog (component)"), "{out}");
+        assert!(crate::design_map::map(grouped, &dir, "DESIGN.md").contains("Components (1): AlertDialog"));
     }
 }

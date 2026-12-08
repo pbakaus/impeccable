@@ -116,8 +116,11 @@ pub fn map(design: &str, root: &Path, path: &str) -> String {
                     comp_level = None;
                     in_component = false;
                 } else {
-                    in_component = true;
-                    if let Some(name) = component_heading_name(heading) {
+                    // A component's own heading: its bullets are its properties. A heading that only groups a
+                    // list (`### Overview`) names no component, and the rows under it stay components.
+                    let name = component_heading_name(heading);
+                    in_component = name.is_some();
+                    if let Some(name) = name {
                         if !components.contains(&name) {
                             components.push(name);
                         }
