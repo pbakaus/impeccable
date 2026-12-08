@@ -140,3 +140,30 @@ fn the_brief_spells_commands_the_way_the_designer_was_launched() {
     assert!(!text.contains("run impeccable designer"), "{text}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+// Catches (REN-2916, pristine-live's film) a version whose css Loop's preview would silently drop reaching Loop:
+// `designer answer` refuses it, naming the version and the selector, before it talks to any designer.
+#[test]
+fn answer_refuses_a_version_with_css_not_rooted_at_v_root() {
+    let dir = std::env::temp_dir().join(format!("impeccable-designer-root-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok = r#"{"html":"<div class=\"card\">A</div>","css":".v-root { padding: 1rem }"}"#;
+    let bad = r#"{"html":"<div class=\"card\">B</div>","css":"@media (min-width: 40em) { .v-root { gap: 1rem } .card h2 { margin: 0 } }"}"#;
+    std::fs::write(dir.join("v.json"), format!("[{ok},{bad},{ok}]")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &dir)
+        .env("IMPECCABLE_HOME", dir.join(".impeccable"))
+        .env("IMPECCABLE_CREDENTIAL_STORE", "file")
+        .env("IMPECCABLE_NO_UPDATE_CHECK", "1")
+        .env("IMPECCABLE_TELEMETRY", "off")
+        .args(["designer", "answer", "d1", "v.json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("Version 2") && err.contains("`.card h2`") && err.contains(".v-root"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
