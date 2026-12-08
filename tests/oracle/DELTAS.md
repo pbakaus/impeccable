@@ -7680,3 +7680,7 @@ Paul (Loop card 01a25422): Foundations uploads go too. A full `detect` and `impe
 ## Recorded 2026-12-08: the `foundations` verb leaves the CLI
 
 Foundations is now a feature of GitHub-connected repositories in the app, matching the skill removal (#1979). The `foundations` CLI verb and `crates/cli/src/foundations*` are removed while `crates/foundations-scan` stays in the workspace for host-side scans. The `foundations-library` and `foundations-library-json` cases and goldens are deleted with the verb. `cli-help` is re-recorded from the binary without the `foundations [path]` row; new case `foundations-removed` (`impeccable foundations` -> `Unknown command: "foundations"` and the help pointer on stderr, exit 1) is recorded from the binary and read by hand. No other golden moved.
+
+## Recorded 2026-12-08: Antigravity pre-allows Impeccable MCP tools
+
+`impeccable loop connect` now writes `"mcp(impeccable/*)"` into `<root>/antigravity-cli/settings.json`'s `permissions.allow` for Antigravity (matching Codex and Cursor), managed through `crates/agents` `mcp_approvals` and removed cleanly on disconnect. `harnesses-catalog` is re-recorded from the binary: Antigravity's `loop.approvesTools` flips from `false` to `true`. Nothing else moved.
