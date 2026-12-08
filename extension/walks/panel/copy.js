@@ -44,7 +44,7 @@ export const COPY = {
    */
   focus: {
     squint: {
-      question: 'Is your main message easy to spot?',
+      question: 'Is your main message easy to spot?', marked: 'main message',
       tile: 'First look', name: 'Squint',
       ask: 'What should people notice first?',
       how: 'Click it on your page. Your agent can help it stand out.',
@@ -58,7 +58,7 @@ export const COPY = {
       },
     },
     notan: {
-      question: 'Can you spot your main button without color?',
+      question: 'Can you spot your main button without color?', marked: 'main button',
       tile: 'Main button', name: 'Notan',
       ask: 'Which one is your main button?',
       how: 'Click it on your page. Your agent can make it easier to spot.',

@@ -704,8 +704,11 @@ function focusBox() {
   const words = COPY.focus;
   const kinds = ['squint', 'notan'];
   // Every wording is there, in one place, and one is seen: the room is the longest's, so nothing moves between them.
-  const one = (tag, cls, texts) => el('div', { class: 'fc-one' }, Object.entries(texts).map(([kind, text]) => el(tag, { class: cls, 'data-for': kind, text })));
-  const each = (part) => Object.fromEntries(kinds.map((kind) => [kind, words[kind][part]]));
+  const asks = el('div', { class: 'fc-one' }, kinds.map((kind) => {
+    const { question, marked } = words[kind];
+    const [before, after] = question.split(marked);
+    return el('h2', { class: 'fc-goal', 'data-for': kind }, before, el('em', { text: marked }), after);
+  }));
   const off = button('focus-off', '', 'sec', () => { focus.view = focus.view ? null : focus.last; peek = null; paint(); });
   const tiles = kinds.map((kind) => {
     const over = () => { peek = kind; paint(); };
@@ -727,7 +730,7 @@ function focusBox() {
   }));
   const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
   const box = el('div', { class: 'fc' },
-    el('div', { 'aria-live': 'polite' }, one('h2', 'fc-goal', each('question'))),
+    el('div', { 'aria-live': 'polite' }, asks),
     el('div', { class: 'fc-tiles' }, tiles), why, next, off);
   let drawn = null;
   let goalWas = null;

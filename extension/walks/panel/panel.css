@@ -563,8 +563,13 @@ b { font-weight: 500; }
 .fc-one > .on { visibility: visible; }
 .fc.moves .fc-one > .on { animation: fc-in .26s var(--ease); }
 @keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
-.fc-goal { margin: 6px 0 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-align: center; text-wrap: balance; }
-.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; }
+.fc-goal { width: 100%; max-width: 15em; margin: 0 auto; font-size: 27px; font-weight: 700; line-height: 33px; letter-spacing: -.02em; color: var(--ink); text-align: center; text-wrap: balance; }
+/* What to look for, marked as with a highlighter: nearly square ends, so it isn't taken for a button. */
+.fc-goal em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: linear-gradient(var(--vivid), var(--vivid)) 0 0 / 100% 100% no-repeat; color: var(--on-gold); font-style: normal; white-space: nowrap; }
+.fc.moves .fc-one > .fc-goal.on { animation: none; }
+.fc.turned .on em { animation: fc-mark .45s .05s var(--ease) both; }
+@keyframes fc-mark { from { background-size: 0 100%; } }
+.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
 .fc .out-tile { height: 196px; padding: 16px 10px; }
 .fc .out-tile b { font-size: 16px; text-wrap: balance; }
 .fc .out-tile[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); box-shadow: inset 0 0 0 2px var(--ink); }
@@ -575,13 +580,15 @@ b { font-weight: 500; }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
 /* Why the look matters: its picture (tiles.js `PAIRS`), at rest on the finished frame, then the fact, who says it, and ours. */
-.fc-why, .fc-why + .fc-next { margin-top: 32px; }
+/* Both looks' text takes the same lines at every width, so the space around it is the same too. */
+.fc-why { margin-top: 32px; }
+.fc-why + .fc-next { margin-top: 28px; }
 .fc-why > div { min-width: 0; display: flex; gap: 20px; align-items: center; justify-content: center; }
 .fc-pict { flex: none; width: 164px; }
 .fc-pict svg { display: block; width: 100%; overflow: visible; }
 .fc-lab { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 5px; font-size: 12px; line-height: 16px; text-align: center; color: var(--muted); }
 .fc-lab b { font-weight: 600; color: var(--ink); }
-.fc-say { min-width: 0; max-width: 270px; font-size: 14px; line-height: 20px; color: var(--text); text-wrap: pretty; }
+.fc-say { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; color: var(--text); text-wrap: pretty; }
 .fc-say strong { display: block; font-size: 16px; font-weight: 700; line-height: 21px; letter-spacing: -.01em; color: var(--ink); text-wrap: balance; }
 .fc-by { display: block; margin: 1px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--muted); }
 .fc-by a { color: inherit; text-decoration: underline; text-decoration-color: oklch(13% 0 0 / .35); text-underline-offset: 3px; }
@@ -595,7 +602,7 @@ b { font-weight: 500; }
 @keyframes fc-blur { from { filter: blur(0); } }
 @keyframes fc-gray { from { filter: grayscale(0); } }
 /* The box: what to click on the page, then what was clicked, on one row however long its text, and Copy. */
-.fc-next { display: flex; flex-direction: column; min-height: 152px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+.fc-next { display: flex; flex-direction: column; min-height: 146px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
 .fc-next.has { background: var(--paper-raised); box-shadow: var(--edge); }
 .fc-next.in > * { animation: fc-in .26s var(--ease); }
 .fc-next b { font-size: 16px; font-weight: 600; color: var(--ink); }
@@ -615,16 +622,18 @@ b { font-weight: 500; }
 .fc-next .btn-gold:hover { background: var(--vivid); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 520px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-next { min-height: 164px; } }
-@media (max-width: 520px) {
+@media (max-width: 530px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 23.5px; line-height: 29px; } .fc-tiles { margin-top: 20px; } .fc-next { min-height: 164px; } }
+@media (max-width: 530px) {
   .fc-why, .fc-why + .fc-next { margin-top: 24px; }
   .fc-why > div { gap: 12px; }
   .fc-pict { width: 134px; }
   .fc-lab { gap: 8px; font-size: 11.5px; }
-  .fc-say { flex: 1; font-size: 13.5px; line-height: 18px; }
+  .fc-say { max-width: 270px; font-size: 13.5px; line-height: 18px; }
   .fc-say strong { font-size: 15px; line-height: 19px; }
+  .fc-say p { max-width: 176px; }
   .fc-by { font-size: 12px; line-height: 17px; letter-spacing: -.01em; }
 }
+@media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
 @media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
 @media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
 
