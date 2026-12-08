@@ -2042,7 +2042,8 @@ describe('walk worker', () => {
 
   // A frame on another site can start a shared worker (Chrome's tab -1, its own site as initiator): its host joins the
   // rules before its page loads, so the worker never runs ahead of them (Codex on #1945; measured on Chrome for Testing 158).
-  it('holds what a frame’s workers start, from before the frame’s page loads', async () => {
+  // A second frame from that host, asked for while the rules are still going in, waits for them too (Greptile on #1945).
+  it('holds what a frame’s workers start, from before the frame’s page loads, a second frame from its host too', async () => {
     const { ops, rearm, dispatch } = await walked();
     page.seen = {};
     const dnr = chrome.declarativeNetRequest;
@@ -2052,16 +2053,17 @@ describe('walk worker', () => {
       const from = sent.length;
       dnr.updateSessionRules = async (change) => {
         await settle(40);
-        const continued = args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === 'frame-doc');
+        const continued = args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && ['frame-doc', 'frame-doc-2'].includes(a.requestId));
         await updateSessionRules.call(dnr, change);
         if (change.addRules?.some((rule) => rule.condition.initiatorDomains?.includes('widget.example'))) ruledBeforeLoad ??= !continued;
       };
       fire('Fetch.requestPaused', { requestId: 'frame-doc', resourceType: 'Document', frameId: 'child', request: { method: 'GET', url: 'https://widget.example/embed' } });
+      fire('Fetch.requestPaused', { requestId: 'frame-doc-2', resourceType: 'Document', frameId: 'child-2', request: { method: 'GET', url: 'https://widget.example/other' } });
       await settle(150);
       assert.equal(ruledBeforeLoad, true, 'the frame’s host held before its page loads');
       const elsewhere = dnr.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
       assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('widget.example')), 'its workers and popups held, as the walk’s site’s');
-      assert.ok(args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === 'frame-doc'), 'then it loads');
+      for (const id of ['frame-doc', 'frame-doc-2']) assert.ok(args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === id), `then ${id} loads`);
     } finally {
       dnr.updateSessionRules = updateSessionRules;
       // A fresh walk for the tests after this one, as `walked` opens it: this one's frame hosts stay with it.
