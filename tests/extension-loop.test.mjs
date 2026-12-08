@@ -1034,6 +1034,18 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.ok((await page.evaluate(() => window.__copied)).endsWith('A rule elsewhere on the page may also apply here'));
     await page.evaluate(() => ImpeccableLive.pill.close());
+    // No design misses of its own: still never fine, even from an answer that counted design as checked.
+    await page.evaluate(() => {
+      window.chrome.runtime.sendMessage = async (m) => (m.liveLoop.check ? { ok: true, checked: ['design', 'alignment', 'optical'], missed: [], elsewhere: true, rows: [] } : m.liveLoop.draw ? { ok: true, drawId: 'df' } : { ok: true });
+    });
+    await direct({ ownerGen: 16, own: true, until: 60_000 });
+    await page.mouse.move(hero.x + 12, hero.y + 12);
+    await page.mouse.click(hero.x + 12, hero.y + 12);
+    await tick(450);
+    const still = await ui('.checks .row.still');
+    assert.ok(still.includes('A rule elsewhere on the page may also apply here'), JSON.stringify(still));
+    assert.ok(!still.some((t) => /^Design/.test(t) && /fine$/.test(t)), `design never fine: ${JSON.stringify(still)}`);
+    await page.evaluate(() => ImpeccableLive.pill.close());
   });
 
   it('keeps every name in the secret field around the pick out of what leaves', async () => {

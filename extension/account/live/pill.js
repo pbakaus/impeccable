@@ -795,7 +795,8 @@
     const rows = c.rows.map((r) => `<button type="button" class="k row" data-n="${r.n}"><span class="num">${r.n}</span><span>${esc(r.what)}</span>
       <span class="m">${esc(r.fix)}</span><span class="w">${esc(KINDS[r.kind] ?? r.kind)}</span></button>`).join('');
     // Each kind that ran and found nothing says so in one row; each that couldn't run says that, plainly.
-    const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k));
+    // A rule elsewhere may also apply: design is never called fine, whatever the answer counted as checked.
+    const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k) && !(c.elsewhere && k === 'design'));
     const still = (fine.length ? `<div class="row still"><span></span><span>${fine.map((k, i) => (i ? KINDS[k].toLowerCase() : KINDS[k])).join(', ')}</span><span class="m">fine</span><span></span></div>` : '')
       + c.missed.map((k) => `<div class="row still"><span></span><span>${KINDS[k]} wasn’t checked</span><span></span><span></span></div>`).join('')
       + (c.elsewhere ? `<div class="row still"><span></span><span>${ELSEWHERE}</span><span></span><span></span></div>` : '');
