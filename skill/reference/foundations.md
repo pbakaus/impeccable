@@ -4,48 +4,44 @@ Walk the user through the foundations every shipped project needs, fixing one at
 
 ## Without an argument: the roadmap
 
-Run:
-
-```
+```bash
 {{scripts_path}}/impeccable foundations
 ```
 
-It checks the project's files (and runs the design detector), asks npm about the root `package.json`'s dependencies and the deployed site about HTTPS, headers, email DNS and `security.txt` (each once a day), and prints a count, the **Next up** item with why it matters, and every other item: `✓` in place, `✗` to fix, `·` not checked (it needs the network, or the project gives no evidence either way). Pass a path for one app in a monorepo.
+Pass a path for one monorepo app. It scans project files, runs the design detector, checks root `package.json` against npm, and probes the deployed site for HTTPS, headers, email DNS, and `security.txt` (cached daily). Output prints a count, **Next up** with why it matters, and all items (`✓` passing, `✗` failing, `·` unchecked due to network or missing evidence).
 
-Relay the count and the Next up item in two or three sentences, and offer to fix it now. List the other `✗` items in one line by name. Do not explain the `·` items unless asked. If it prints `Nothing to check yet`, say so and stop. If the next item is `secrets-out-of-repo`, the output names the file and line of each key: never print, copy or quote the key itself.
+Relay the count and Next up in two or three sentences and offer to fix it now; list remaining `✗` items on one line by name, skipping `·` unless asked. Stop if it prints `Nothing to check yet`. On `secrets-out-of-repo`, the output names file and line: never print, copy, or quote any secret value.
 
 ## With an id: fix that one item
 
-`/impeccable foundations <id>` fixes one item. Read what "done" means for that id below, look at the project to find the smallest change that gets there, make it in the project's own stack and conventions, then re-run `{{scripts_path}}/impeccable foundations --json --recheck` and confirm `items["<id>"]` is `"checked"`. If so, say it in one line and name the new Next up. If it is still `"failing"`, say what the check still misses and fix that; never game it with a stub. If the id is absent from `items` (the CLI can't judge it: a dependency outside npm, a site it can't find or reach, or contrast in an app whose components only the regex engine reads), verify the definition below yourself, say what you checked, and don't claim the CLI did.
+`/impeccable foundations <id>` fixes one item. Read its definition below, make the smallest idiomatic change in the project's stack, then run `{{scripts_path}}/impeccable foundations --json --recheck` and verify `items["<id>"]` is `"checked"`. If checked, confirm in one line and name the new Next up; if `"failing"`, fix what remains without stubbing. If `<id>` is absent from `items` (non-npm dependency, unreachable site, or regex-only contrast check), verify the definition manually and report what you checked without claiming the CLI verified it.
 
-Ask before anything that needs the user: an account (Sentry, a host), a key, legal wording, or a product decision. Write placeholders they must fill in only when they agree, and say exactly which lines.
-
-Site items count once deployed. The site is the first of `homepage` in `package.json`, a `CNAME`, Astro `site`, Next `metadataBase`, `Sitemap:` in `robots.txt`, or a canonical / `og:url`; none, and they send nothing (add `homepage` once the user gives the URL).
+Ask before anything needing the user (accounts, keys, legal wording, product decisions); write placeholders only with consent and cite exact lines. Site checks apply once deployed, resolving the first of `package.json` `homepage`, `CNAME`, Astro `site`, Next `metadataBase`, `Sitemap:` in `robots.txt`, or canonical/`og:url` (add `homepage` once the user supplies the URL).
 
 ## What "done" means
 
-Web items (`app-icons`, `not-found-page`, `social-previews`, `legal-pages`, `error-tracking`) need a web UI. Server frameworks need markup templates or served markup pages; an API-only server sends none of them. Rails with `config.api_only = true` is never web.
+Web items (`app-icons`, `not-found-page`, `social-previews`, `legal-pages`, `error-tracking`) require a web UI (server frameworks need templates or served pages; API-only servers and Rails `config.api_only = true` skip them).
 
-- **secrets-out-of-repo**: no tracked file holds a private key or a key in a known format. Public Firebase client config is not a leak. Tracked env files fail on real values under `_`-separated secret name segments (KEY, SECRET, TOKEN, PASSWORD, PASSWD, PWD, CREDENTIAL, PRIVATE), or URLs with passwords. Public-prefixed names, variable references and obvious placeholders do not count. A DSN or URL without a password is not secret evidence. Example/sample/template env files do not count. Move real secrets to an untracked env file or the host's secret store. Rotate any exposed credential (history keeps it); never repeat its value.
-- **readable-contrast**: the detector finds no low-contrast text in the full scan. Run `{{scripts_path}}/impeccable detect --json .`, fix each `low-contrast` finding at its token or style, preferring a shared token. A page that runs a script or takes another host's stylesheet, or a project too large to walk, sends nothing.
-- **no-generic-ai-patterns**: the detector finds none of its generic-AI pattern rules. Fix the findings from `{{scripts_path}}/impeccable detect --json .` in the project's own design language; PRODUCT.md and DESIGN.md say what that is.
-- **not-found-page**: the framework's own not-found page exists: Next `app/not-found.tsx` (or `pages/404`), SvelteKit `src/routes/+error.svelte`, Nuxt `error.vue`, Astro or Gatsby `src/pages/404`, Remix or React Router an `ErrorBoundary` in `app/root` or a `$.tsx` splat route, a client-routed SPA a catch-all `path="*"` route, a static or Hugo or Jekyll site a `404.html`. It links home, in the product's voice.
-- **app-icons**: a favicon and a large app icon, as image files in the public folders (including `public/icons/`, `static/icons/`, `public/images/`), or local images linked by `rel="icon"`, `rel="apple-touch-icon"` or a web manifest. Source components do not count. Ask for the logo if there is none; never invent a brand mark.
-- **social-previews**: a share image in `og:image`, `twitter:image`, framework metadata (including Nuxt `ogImage` and Next `generateMetadata` with `openGraph.images`), or an `opengraph-image` file. `twitter:card` alone and comments do not count. Aim for 1200×630.
-- **legal-pages**: a privacy page and a terms page, as routes or files named `privacy` and `terms` (or `tos`), linked from the footer. Draft them only if asked, marked as drafts, never as legal advice.
-- **readme-runs**: notes-only repos send nothing. Otherwise, install and run commands for this project appear in README code blocks or code spans, and every named package script exists. Scaffolding commands do not count.
-- **ci-runs-tests**: a CI command runs tests on pushes or pull requests. Notes-only repos send nothing. Missing CI, checkout/setup alone, or only recognised non-test commands (install, build, lint, format, typecheck, deploy, echo) fails. An unclassified command sends nothing.
-- **design-tokens**: a project colour custom property is defined and used through `var()`, or there is a recognised tokens file or theme source. Unused definitions and third-party variables do not count.
-- **reduced-motion**: motion has a real reduced-motion guard. CSS animation, transitions, Web Animations, Svelte directives, Motion components and Tailwind `animate-*` count as motion; commented guards do not.
-- **real-packages**: every direct npm dependency exists under that exact name. Failing names the missing: invented (find the one meant) or private (name its registry in `.npmrc`).
-- **dependency-scanning**: Dependabot (`.github/dependabot.yml`) or Renovate is configured for the project's package managers.
-- **error-tracking**: an error-tracking SDK (Sentry, Bugsnag, Rollbar, Honeybadger, Highlight, LogRocket, Datadog RUM) is a dependency and initialised at the app's entry. Read the DSN from the environment.
-- **reversible-migrations**: every migration has a down step the tool can run: knex, Sequelize, TypeORM or umzug files export `down`, Rails uses `def change` or `def down`, Laravel has `down()`, golang-migrate has a `.down.sql` beside each `.up.sql`, dbmate and goose have a non-empty down section.
-- **no-giant-files**: no hand-written source file is over 1,000 lines. Split along its seams without changing behaviour.
-- **current-dependencies**: no direct npm dependency's range is over one major behind latest (0.x: the minor). Upgrade the listed ones one at a time, testing after each.
-- **infrastructure-as-code**: the hosting setup lives in the repo (`wrangler.toml`, `vercel.json`, a `Dockerfile`, Terraform, and the like). Libraries and notes-only repos send nothing without it; an Expo app needs `eas.json`.
-- **https-enforced**: `http://` redirects to `https://` on the same host (or www twin) and HTTPS sends `Strict-Transport-Security` with `max-age` ≥ 15552000.
-- **certificate-renews**: the certificate has ≥ 14 days left; failing means auto-renewal broke.
-- **security-headers**: the home page sends `X-Content-Type-Options: nosniff`, a `Referrer-Policy`, and `X-Frame-Options` or CSP `frame-ancestors`; set them at the host.
-- **email-authentication**: the domain publishes SPF (`v=spf1`) and DMARC (`_dmarc` `v=DMARC1`). The user adds DNS records: draft them from the services that send their mail (`p=none` first).
+- **secrets-out-of-repo**: no tracked file contains private keys or known key formats (public Firebase client config is fine). Tracked env files fail on real values under `_`-separated secret segments (`KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `PWD`, `CREDENTIAL`, `PRIVATE`) or URLs with passwords (public-prefixed names, variable refs, placeholders, passwordless DSNs/URLs, and example/sample/template env files are exempt). Move secrets to an untracked env file or host secret store, advise rotating exposed keys, and never echo the value.
+- **readable-contrast**: zero `low-contrast` findings in `{{scripts_path}}/impeccable detect --json .`; fix at the shared token or style (skips scripted/external-stylesheet pages or oversized repos).
+- **no-generic-ai-patterns**: zero generic-AI findings from `{{scripts_path}}/impeccable detect --json .`, fixed in the project's PRODUCT.md / DESIGN.md language.
+- **not-found-page**: framework-native 404 linking home in product voice: Next `app/not-found.tsx` or `pages/404`, SvelteKit `src/routes/+error.svelte`, Nuxt `error.vue`, Astro/Gatsby `src/pages/404`, Remix/React Router `ErrorBoundary` in `app/root` or `$.tsx` splat, client SPA catch-all `path="*"`, static/Hugo/Jekyll `404.html`.
+- **app-icons**: favicon plus large app icon image files in public folders (`public/icons/`, `static/icons/`, `public/images/`) or local images linked via `rel="icon"`, `rel="apple-touch-icon"`, or a web manifest (components do not count; ask for a logo rather than inventing a brand mark).
+- **social-previews**: share image (aim for 1200×630) in `og:image`, `twitter:image`, framework metadata (Nuxt `ogImage`, Next `generateMetadata` `openGraph.images`), or an `opengraph-image` file (`twitter:card` alone and comments do not count).
+- **legal-pages**: `privacy` and `terms` (or `tos`) routes/files linked from the footer; draft only if asked, labeled as drafts, never legal advice.
+- **readme-runs**: non-notes repos include install and run commands in README code blocks/spans with every named package script present (scaffolding commands do not count).
+- **ci-runs-tests**: non-notes repos run tests in CI on push or PR (missing CI, checkout/setup only, or purely install/build/lint/format/typecheck/deploy/echo fails; unclassified commands stay unchecked).
+- **design-tokens**: a project color custom property defined and consumed via `var()`, or a recognized tokens/theme file (unused or third-party vars do not count).
+- **reduced-motion**: active reduced-motion guard for CSS animations/transitions, Web Animations, Svelte directives, Motion components, or Tailwind `animate-*` (commented guards fail).
+- **real-packages**: every direct npm dependency exists under that exact name (fix invented names; declare private registries in `.npmrc`).
+- **dependency-scanning**: Dependabot (`.github/dependabot.yml`) or Renovate configured for the project's package managers.
+- **error-tracking**: SDK (Sentry, Bugsnag, Rollbar, Honeybadger, Highlight, LogRocket, Datadog RUM) installed and initialized at app entry reading DSN from env.
+- **reversible-migrations**: every migration has a runnable down step (knex/Sequelize/TypeORM/umzug export `down`, Rails `def change`/`def down`, Laravel `down()`, golang-migrate paired `.down.sql`, dbmate/goose non-empty down section).
+- **no-giant-files**: no hand-written source file exceeds 1,000 lines; split along seams without changing behavior.
+- **current-dependencies**: no direct npm dependency range is over one major behind latest (0.x: one minor); upgrade one at a time and test each.
+- **infrastructure-as-code**: hosting config lives in the repo (`wrangler.toml`, `vercel.json`, `Dockerfile`, Terraform, etc.; Expo needs `eas.json`; libraries skip when no hosting config exists; notes-only repos skip).
+- **https-enforced**: `http://` redirects to `https://` on the same host (or www twin) with `Strict-Transport-Security` `max-age` >= 15552000.
+- **certificate-renews**: TLS certificate has >= 14 days remaining.
+- **security-headers**: home page sends `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options` or CSP `frame-ancestors`.
+- **email-authentication**: domain publishes SPF (`v=spf1`) and DMARC (`_dmarc` `v=DMARC1`); draft DNS records from the user's mail senders (`p=none` first).
 - **security-txt**: `/.well-known/security.txt` is plain text with a `Contact:` line (ask which address).
