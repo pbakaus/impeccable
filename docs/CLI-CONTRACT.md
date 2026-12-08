@@ -2836,6 +2836,20 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `{ok, agents:[{agent, label, result: connected|not_found|failed, signIn, then,
   error}]}`, or `{ok:false, error}` when nothing could be tried (no Loop, an
   unknown agent). It exits 0 only when every agent asked for connected.
+- `impeccable loop connect --upgrade [--agent claude|codex|antigravity|cursor] [--json]`
+  runs an upgrade-only pass over every config folder for offered agents (including
+  `~/.claude`, `~/.claude-*`, `CLAUDE_CONFIG_DIR`, committed journals, and Loop's
+  install records) that already carries Loop hooks, adding any hook it is missing.
+  Folders without Loop hooks are skipped untouched; `mcpServers`, tool approvals,
+  and rule files are never rewritten. `--json` prints one object on stdout:
+  `{ok, cliVersion, loopVersion, folders:[{agent, path, had, added, skipped, reason?, error?}]}`,
+  where each hook name in `had` and `added` is `<Event>:<kind>` (for example
+  `UserPromptSubmit:presence`), `reason` is `no_loop_hooks` or `loop_update_required`
+  when `skipped` is true, and `cliVersion` is always present (including on errors
+  such as missing Loop, non-macOS, or invalid flags) so Loop can verify the CLI
+  version before acting on it. Exits 0 iff `ok` is true. `impeccable loop update`
+  reruns this same upgrade-only pass after updating Loop so new hooks reach every
+  already-hooked folder with no extra step.
 - `impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]` gives each
   detected agent (or the one named) the `impeccable` MCP server and nothing else:
   no hooks, no instruction or taste block, no Loop records, and no platform check,
