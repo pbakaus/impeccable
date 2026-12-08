@@ -1103,6 +1103,13 @@ mod imp {
         }
     }
 
+    /// `next`'s reply to the agent; a request it can't be written to goes back for the agent's next `next`.
+    fn hand_over(shared: &Shared, conn: &mut UnixStream, item: Value) {
+        if send_line(conn, &item).is_err() {
+            requeue(shared, item);
+        }
+    }
+
     /// A request whose `next` was gone before it could hear it (the agent's shell timed the command out mid-wait):
     /// back at the front, unhanded, for the agent's next `next`, which checks it again as any other.
     fn requeue(shared: &Shared, item: Value) {
@@ -1191,13 +1198,7 @@ mod imp {
         }
         let reply = match req["op"].as_str().unwrap_or("") {
             "ping" => json!({ "ok": true }),
-            "next" => {
-                let item = next_item(shared);
-                if send_line(&mut conn, &item).is_err() {
-                    requeue(shared, item);
-                }
-                return;
-            }
+            "next" => return hand_over(shared, &mut conn, next_item(shared)),
             "answer" => answer(shared, &req),
             "applied" => applied(shared, &req),
             "stop" => {
@@ -1298,11 +1299,10 @@ mod imp {
                 st.keeps.insert("t2".into(), Keep { draw: "d1".into(), handed: true });
                 st.queue.push_back(json!({ "t": "draw", "drawId": "d2", "txId": "t3" }));
             }
-            // The agent's end is gone: the reply can't be written, so neither request is lost.
-            assert!(send_line(&mut serve, &draw).is_err());
-            requeue(&shared, keep.clone());
-            requeue(&shared, draw.clone());
-            requeue(&shared, json!({ "t": "idle" }));
+            // The agent's end is gone: each reply can't be written, so neither request is lost.
+            hand_over(&shared, &mut serve, keep);
+            hand_over(&shared, &mut serve, draw);
+            hand_over(&shared, &mut serve, json!({ "t": "idle" }));
             let st = shared.state.lock().unwrap();
             let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
             assert_eq!(order, [json!("t1"), json!("t2"), json!("t3")]);
