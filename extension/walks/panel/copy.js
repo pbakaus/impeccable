@@ -20,7 +20,7 @@ export const COPY = {
     start: 'Start',
     later: 'Not now',
   },
-  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', moreStore: 'Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
+  signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', moreStore: 'Live redesigns what you point at, personas try your app, and all of it learns your taste.', moreLive: 'Live redesigns what you point at, and it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
   /** Scan's lenses: Check (REN-3110: the detector, alignment and optical as one list), Alignment alone, and Views. */
   lens: { check: 'Check', alignment: 'Alignment', views: 'Views' },

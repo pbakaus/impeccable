@@ -1486,6 +1486,22 @@ test('the store build’s Pro invite names your agent in this browser, Live and 
   assert.match(words(h.body), /your agent works in this browser, Live redesigns what you point at, personas try your app/);
 });
 
+// The walks-held store build (REN-3192's fallback): signed in with Pro, Scan is home with the account's cog; signed out,
+// the invite names Live alone.
+test('the walks-held store build makes Scan home when signed in, and invites to Live alone', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-held-'));
+  stages.push(dir);
+  stageStore(SOURCE, path.join(dir, 'extension'), { walks: false });
+  const root = path.join(dir, 'extension');
+  const pro = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: true, pro: true, email: 'dana@example.com' }, root });
+  assert.equal(pro.body.dataset.screen, 'scan');
+  assert.ok(pro.app.querySelector('[data-act="settings"]'), 'the account’s cog');
+  assert.equal(pro.app.querySelector('[data-act="back"]'), null, 'nowhere to go back to');
+  const out = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root });
+  assert.match(words(out.body), /Live redesigns what you point at, and it learns your taste/);
+  assert.doesNotMatch(words(out.body), /personas try your app|your agent works/);
+});
+
 test('the Firefox popup shows no sign-in and no Pro', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'impeccable-firefox-'));
   stages.push(dir);

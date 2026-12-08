@@ -257,7 +257,7 @@ function accountMenu() {
     el('div', { class: 'acct', id: 'account-menu', role: 'dialog', 'aria-label': COPY.account.title },
       signedIn && account.email ? el('p', { class: 'acct-who' }, el('small', { text: COPY.account.signedIn }), el('b', { 'data-email': true, text: account.email }),
         account.planLine ? el('small', { class: 'acct-plan', text: account.planLine }) : null) : null,
-      signedIn ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
+      signedIn && BUILD.walks ? button('your-personas', COPY.yours.title, 'sec full', openYours) : null,
       el('button', { class: 'btn btn-sec full', type: 'button', 'data-act': 'help',
         onclick: () => { void chrome.tabs.create({ url: helpUrl(), active: true }).catch(() => undefined); closeMenu(); } },
       COPY.account.help),
@@ -307,7 +307,7 @@ function scan() {
   const back = () => { leaveLens(); pre.screen = pre.back ?? 'home'; render(); };
   const lens = pre.lens ?? 'check';
   return [
-    el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', back), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null),
+    BUILD.walks ? el('div', { class: 'top' }, button('back', COPY.top.back, 'sec sm', back), el('span', { class: 'grow' }), hostOf(hereUrl) ? el('span', { class: 'where' }, el('b', { text: hostOf(hereUrl) })) : null) : scanTop({ withCog: true }),
     el('div', { class: 'seg lens', role: 'group', 'aria-label': COPY.top.scan }, LENSES.map((to) => el('button', {
       type: 'button', 'data-act': `lens-${to}`, 'aria-pressed': lens === to ? 'true' : 'false',
       onclick: () => { if (lens === to) return; leaveLens(); pre.lens = to; render(); if (to === 'alignment') void checkAlign(); if (to === 'views') void drawViews(); },
@@ -1504,7 +1504,7 @@ function signedOut() {
   const pro = el('button', { class: 'pro', type: 'button', 'data-act': 'sign-in', disabled: pre.signingIn, onclick: () => { void signIn(pro); } }, mark('mark'), el('span', { text: COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'arrow', text: '→' }));
   // The cog where the home has it: the way to report a problem, for someone who can't sign in. Under Scan, one line on
   // what Pro adds and its button (only where the build signs in: without the account the panel shows `terminal`).
-  return [scanTop({ withCog: true }), scanBox(), el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${BUILD.agent ? COPY.signedOut.more : COPY.signedOut.moreStore}` })),
+  return [scanTop({ withCog: true }), scanBox(), el('div', { class: 'foot pro-foot' }, el('p', { class: 'pro-line' }, el('b', { text: COPY.signedOut.lead }), el('span', { text: ` ${!BUILD.walks ? COPY.signedOut.moreLive : BUILD.agent ? COPY.signedOut.more : COPY.signedOut.moreStore}` })),
     signInFailed && !pre.signingIn ? el('p', { class: 'err', role: 'alert', text: COPY.signedOut.failed }) : null, pro,
     pre.signingIn ? el('p', { class: 'task', role: 'status', text: COPY.signedOut.signingIn }) : null)];
 }
@@ -1592,6 +1592,8 @@ function screen() {
   if (account.signedIn !== true) return 'signed-out';
   if (account.pro === false) return 'not-pro';
   if (pre.connected) return 'connected';
+  // A build without walks: Scan is home, and Live works on the person's own pages (shared/build.js `walks`).
+  if (!BUILD.walks) return 'scan';
   return pre.screen;
 }
 
