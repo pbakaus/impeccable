@@ -886,8 +886,8 @@ fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
 fn prompts_reach_loop_for_pair_only_from_a_loop_that_reads_them() {
     // Catches (REN-2485): Pair needs to know when the person last prompted each session; the
     // prompt-submit hook goes in for Claude Code, Codex and Cursor only with a Loop whose helper reads it,
-    // and disconnect takes it out again.
-    for (version, wanted) in [("0.2.2", false), ("0.2.3", true)] {
+    // and disconnect takes it out again. Cursor's needs the Loop that wakes it too (0.2.6, REN-2916): full or nothing.
+    for (version, wanted) in [("0.2.2", false), ("0.2.6", true)] {
         let b = cursor_box(&format!("presence-{version}"));
         b.install_loop_version(version);
         fs::create_dir_all(b.home().join(".cursor")).unwrap();
@@ -1672,9 +1672,10 @@ printf '%s\n' "$*" >> "$HOME/cursor-calls"
 
 #[test]
 fn cursor_connect_roundtrip_merges_and_gates_hooks() {
+    // 0.2.6 is the first Loop whose wake for Cursor has been walked (REN-2916); 0.2.5 gets no hooks.
     for (name, version, wake) in [
-        ("cursor-new", "0.2.0", true),
-        ("cursor-old", "0.1.4", false),
+        ("cursor-new", "0.2.6", true),
+        ("cursor-old", "0.2.5", false),
     ] {
         let b = cursor_box(name);
         b.install_loop_version(version);
@@ -1720,11 +1721,13 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         let hooks = read("hooks.json");
         if wake {
             let h = &hooks["hooks"];
-            assert_eq!(h.as_object().unwrap().len(), 3);
+            // 0.2.6 also reads prompts (presence), so Loop follows the person to this session.
+            assert_eq!(h.as_object().unwrap().len(), 4);
             for (event, kind, timeout) in [
                 ("sessionStart", "lifecycle", 10),
                 ("afterMCPExecution", "register", 10),
                 ("stop", "lifecycle", 3600),
+                ("beforeSubmitPrompt", "presence", 5),
             ] {
                 let entries = h[event].as_array().unwrap();
                 let entry = entries
@@ -2149,12 +2152,12 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
+fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Cursor, Copilot, opencode), and status or connect silent about why.
-    // Claude Code, Codex and Antigravity (back under REN-3139) connect.
+    // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
+    // Claude Code, Codex, Antigravity (back under REN-3139) and Cursor (back under REN-2916) connect.
     let b = every_agent("full-or-nothing", "0.2.6");
-    let unsupported = [("cursor", "Cursor"), ("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
+    let unsupported = [("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2166,30 +2169,31 @@ fn loop_is_full_or_nothing_claude_code_codex_and_antigravity_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected."), "{said}");
-    // The hook file itself, not the install record: 0.2.6 is the first Loop that wakes Antigravity.
+    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Cursor: connected."), "{said}");
+    // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
+    assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
+    assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
     assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
-    assert!(!read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {
         assert!(status.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{status}");
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = row["agent"] == "claude" || row["agent"] == "codex" || row["agent"] == "antigravity";
+        let full = ["claude", "codex", "antigravity", "cursor"].iter().any(|a| row["agent"] == *a);
         assert_eq!(row["supported"], full, "{row}");
     }
     // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
-    let mcp = b.run(&["loop", "connect", "--mcp-only", "--agent", "cursor"]);
+    let mcp = b.run(&["loop", "connect", "--mcp-only", "--agent", "copilot"]);
     assert!(mcp.status.success(), "{}", text(&mcp));
-    assert!(read(&b.home().join(".cursor/mcp.json")).contains("\"impeccable\""));
-    assert!(loop_hooks_in(&b, "cursor").is_empty());
+    assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""));
+    assert!(loop_hooks_in(&b, "copilot").is_empty());
 }
 
 #[test]
@@ -2233,23 +2237,20 @@ fn a_refresh_takes_loop_out_of_an_earlier_unsupported_connect_and_keeps_its_serv
     // Catches (REN-3045, impeccable-cli's review on #1882): an install connected before full or nothing keeping
     // Loop's hooks and line in Cursor and Copilot, half-connected forever. The next refresh takes out the hooks, the
     // line and the record, and leaves the impeccable MCP server (Impeccable's other tools) and Claude Code's Loop.
+    // Copilot stands for every harness Loop isn't offered for (Cursor is offered again, REN-2916).
     let mut b = every_agent("refresh-cleans", "0.2.4");
-    b.env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "cursor,copilot".into());
-    for agent in ["cursor", "copilot", "claude"] {
+    b.env.insert("IMPECCABLE_TEST_LOOP_AS_BEFORE".into(), "copilot".into());
+    for agent in ["copilot", "claude"] {
         let out = b.run(&["loop", "connect", "--agent", agent, "--no-taste"]);
         assert!(out.status.success(), "{agent}: {}", text(&out));
     }
-    assert!(!loop_hooks_in(&b, "cursor").is_empty() && !loop_hooks_in(&b, "copilot").is_empty(), "the earlier connect");
+    assert!(!loop_hooks_in(&b, "copilot").is_empty(), "the earlier connect");
     assert!(read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
     b.env.remove("IMPECCABLE_TEST_LOOP_AS_BEFORE");
     let out = b.run(&["switches-refresh", "--now"]);
     assert!(out.status.success(), "{}", text(&out));
-    for harness in ["cursor", "copilot"] {
-        assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
-    }
+    assert!(loop_hooks_in(&b, "copilot").is_empty(), "copilot: {:?}", loop_hooks_in(&b, "copilot"));
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(!read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
-    assert!(read(&b.home().join(".cursor/mcp.json")).contains("\"impeccable\""), "Cursor keeps Impeccable's server");
     assert!(read(&b.home().join(".copilot/mcp-config.json")).contains("\"impeccable\""), "Copilot keeps Impeccable's server");
     assert!(b.claude_hooks_present(), "Claude Code keeps Loop");
     // A second refresh has nothing left to take out.
