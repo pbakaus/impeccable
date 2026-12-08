@@ -1436,8 +1436,12 @@ fn inside(a: &Atom, el: ElId) -> bool {
     a.el == el || a.ancestors.contains(&el)
 }
 
-fn content(a: &Atom) -> bool {
-    !a.decor && (a.is_text() || (a.kind == Kind::Media && a.how != "marker box" && a.how != "chart frame"))
+/// Something a reader lines up by: text, or a picture or icon. A hidden-from-
+/// assistive-tech icon still counts when it is a control's (inside a button
+/// or link); elsewhere aria-hidden marks decoration.
+fn content(dom: &dyn Dom, a: &Atom) -> bool {
+    let control_icon = || a.ancestors.iter().any(|&e| matches!(dom.tag_name(e).to_ascii_lowercase().as_str(), "button" | "a"));
+    (a.is_text() || (a.kind == Kind::Media && a.how != "marker box" && a.how != "chart frame")) && (!a.decor || (a.kind == Kind::Media && control_icon()))
 }
 
 fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
@@ -1454,10 +1458,15 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     // 1. The top bar's first control starts on the page's content column.
     if let (Some(h), Some(m)) = (header, main) {
         let hr = dom.rect(h);
-        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
-        let title = (0..atoms.len())
-            .filter(|&i| inside(&atoms[i], m) && atoms[i].is_text() && !atoms[i].decor && !inside(&atoms[i], h))
-            .min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t).then(atoms[p].rect.l.total_cmp(&atoms[q].rect.l)));
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        // The page's title: its first h1, else its first h2 (a notice line
+        // above it isn't the content column).
+        let heading = |level: &str| {
+            (0..atoms.len())
+                .filter(|&i| inside(&atoms[i], m) && atoms[i].is_text() && !atoms[i].decor && !inside(&atoms[i], h) && tag(atoms[i].el) == level)
+                .min_by_key(|&i| atoms[i].order)
+        };
+        let title = heading("h1").or_else(|| heading("h2"));
         if let (Some(l), Some(t)) = (lead, title) {
             let over = atoms[t].rect.l >= hr.x - 1.0 && atoms[t].rect.l <= hr.x + hr.width;
             if over && atoms[t].rect.t > atoms[l].rect.b {
@@ -1469,8 +1478,8 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
     }
     // 2. The sidebar's top item sits on the top bar's centre line.
     if let (Some(h), Some(a)) = (header, aside) {
-        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
-        let top = (0..atoms.len()).filter(|&i| inside(&atoms[i], a) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t));
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        let top = (0..atoms.len()).filter(|&i| inside(&atoms[i], a) && content(dom, &atoms[i])).min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t));
         if let (Some(l), Some(t)) = (lead, top) {
             let (lr, tr) = (atoms[l].rect, atoms[t].rect);
             let side_by_side = tr.r <= lr.l && tr.t < lr.b + MAX_REGION_DELTA && tr.b > lr.t - MAX_REGION_DELTA;
@@ -1498,13 +1507,26 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
                 .map(|m| (m, t))
         })
         .collect();
+    // The row an icon and its label share: their nearest common ancestor.
+    let row_of = |m: usize, t: usize| -> Option<ElId> {
+        atoms[t].ancestors.iter().rev().copied().find(|e| atoms[m].el == *e || atoms[m].ancestors.contains(e))
+    };
+    // Rows of one list are as wide as each other; wrapped chips aren't.
+    let same_list = |(m1, t1): (usize, usize), (m2, t2): (usize, usize)| match (row_of(m1, t1), row_of(m2, t2)) {
+        (Some(r1), Some(r2)) => {
+            let (a, b) = (dom.rect(r1), dom.rect(r2));
+            (a.x - b.x).abs() <= 1.0 && (a.width - b.width).abs() <= 1.0 && (a.y - b.y).abs() >= a.height.min(b.height) - 1.0
+        }
+        _ => false,
+    };
     for &(m1, t1) in &rows {
         // Those on the same icon line within reach, and how many labels hold each x.
         let col: Vec<(usize, usize)> = rows
             .iter()
             .copied()
             .filter(|&(m2, t2)| {
-                (atoms[m2].rect.l - atoms[m1].rect.l).abs() <= 1.0
+                ((m2, t2) == (m1, t1) || same_list((m1, t1), (m2, t2)))
+                    && (atoms[m2].rect.l - atoms[m1].rect.l).abs() <= 1.0
                     && atoms[m2].landmark == atoms[m1].landmark
                     && (atoms[t2].rect.t - atoms[t1].rect.t).abs() <= 160.0
             })
@@ -1524,38 +1546,25 @@ fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
             }
         }
     }
-    // 4. Cards of one kind side by side in a row: their footers share a line.
+    // 4. Bands of one kind side by side (card footers in a row of cards) that
+    // end on one line but start on different ones: one is taller than the
+    // others, so the cards' footers don't line up.
     let shape = |el: ElId| shape_of(dom, el);
-    let cards: Vec<usize> = (0..atoms.len()).filter(|&i| atoms[i].kind == Kind::Surface && is_structural_box(&atoms[i])).collect();
-    for &c in &cards {
-        let peers: Vec<usize> = cards
+    let bands: Vec<usize> = (0..atoms.len()).filter(|&i| atoms[i].kind == Kind::Surface && !atoms[i].decor).collect();
+    for &c in &bands {
+        let cr = atoms[c].rect;
+        let peers: Vec<usize> = bands
             .iter()
             .copied()
             .filter(|&o| {
-                o != c
-                    && shape(atoms[o].el) == shape(atoms[c].el)
-                    && (atoms[o].rect.t - atoms[c].rect.t).abs() <= 1.0
-                    && (atoms[o].rect.h() - atoms[c].rect.h()).abs() <= 1.0
-                    && (atoms[o].rect.l >= atoms[c].rect.r || atoms[o].rect.r <= atoms[c].rect.l)
+                let or = atoms[o].rect;
+                o != c && shape(atoms[o].el) == shape(atoms[c].el) && (or.b - cr.b).abs() <= 1.0 && (or.l >= cr.r || or.r <= cr.l)
             })
             .collect();
-        if peers.is_empty() {
-            continue;
-        }
-        // A footer: the last piece of content in the card, in its lower part.
-        let foot = |card: usize| {
-            let cr = atoms[card].rect;
-            (0..atoms.len())
-                .filter(|&i| i != card && atoms[i].ancestors.contains(&atoms[card].el) && content(&atoms[i]) && atoms[i].rect.t > cr.t + cr.h() / 2.0)
-                .max_by(|&p, &q| atoms[p].rect.b.total_cmp(&atoms[q].rect.b))
-        };
-        let Some(fc) = foot(c) else { continue };
-        // The same kind of footer in each card, and at least two others
-        // agreeing on a line this one misses: then it's clear which moves.
-        let others: Vec<usize> = peers.iter().filter_map(|&p| foot(p)).filter(|&o| shape(atoms[o].el) == shape(atoms[fc].el)).collect();
-        let Some(&line) = others.first() else { continue };
-        if others.len() >= 2 && others.iter().all(|&o| (atoms[o].rect.t - atoms[line].rect.t).abs() <= 0.5) {
-            push(found, Edge::Top, fc, line, (atoms[fc].rect.t, "box top"), (atoms[line].rect.t, "box top"), "cards of one kind side by side whose footers sit on different lines");
+        // At least two others agreeing on where they start.
+        let Some(&line) = peers.first() else { continue };
+        if peers.len() >= 2 && peers.iter().all(|&o| (atoms[o].rect.t - atoms[line].rect.t).abs() <= 0.5) {
+            push(found, Edge::Top, c, line, (cr.t, "box top"), (atoms[line].rect.t, "box top"), "bands of one kind side by side (card footers) that end on one line but start on different ones");
         }
     }
 }
