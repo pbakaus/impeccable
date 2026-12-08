@@ -11,6 +11,16 @@
   const L = globalThis.ImpeccableLive;
   if (L.pill) { L.pill.start(); return; }
 
+  /**
+   * What the page shows in the pick's place: a version, or the original. `viewGen` moves on every real change, so a
+   * check that ran while the view changed, even and back, is never taken as the original's (render.js steps the
+   * original aside, and a version keeping its id answers to its selector meanwhile).
+   */
+  let onScreen = null;
+  let viewGen = 0;
+  const showView = (el, v, key, ...rest) => { viewGen++; onScreen = key; L.render.show(el, v, key, ...rest); };
+  const restoreView = () => { if (onScreen !== null) { viewGen++; onScreen = null; } L.render.restore(); };
+
   /** The actions Live draws, in the skill bar's order, with its icons (crates/live/src/vocabulary.rs). */
   const ACTIONS = [
     ['bolder', 'Bolder', '<rect x="6" y="12" width="4" height="7" rx="0.5"/><rect x="14" y="5" width="4" height="14" rx="0.5"/>'],
@@ -253,8 +263,8 @@
   /** Shows the version on view again, or the element itself: after trying another one out of sight. */
   function showCurrent() {
     const v = S.versions[S.cur - 1];
-    if (v) L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
-    else L.render.restore();
+    if (v) showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+    else restoreView();
   }
 
   /** Renders a variant and shows what was on view again, all in one task: nothing paints between. */
@@ -263,7 +273,7 @@
     let v;
     try {
       v = { index: raw.index, css: raw.css ?? '', html: raw.edits ? L.edits.apply(S.pick.html, raw.edits).html : raw.html, raw };
-      L.render.show(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
+      showView(S.el, v, `live-${v.index}`, S.pick.urls, inserting());
     } catch {
       v = null;
     }
@@ -285,7 +295,7 @@
   function fail(why) {
     if (port) send({ stop: true });
     S.draw++; S.streaming = false;
-    L.render.restore();
+    restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
     set('asking');
@@ -328,7 +338,7 @@
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
     S.draw++; S.streaming = false;
-    L.render.restore();
+    restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
 
@@ -444,7 +454,7 @@
     S.draw++; S.streaming = false; S.line = ''; S.cmp = false;
     // Written while the press still counts as the person's: the clipboard takes nothing later.
     const copied = copy(instruction(v));
-    L.render.restore();
+    restoreView();
     const how = await copied;
     if (how === 'copied') { S.versions = []; S.cur = 0; set('kept'); return; }
     // Not copied: the versions are still there to keep.
@@ -701,7 +711,7 @@
   function checkNow() {
     clearTimeout(checkTimer);
     if (!checkable()) return;
-    const base = { gen: selGen, ...onView(), open: true };
+    const base = { gen: selGen, ...onView(), viewGen, open: true };
     const target = checkTarget();
     if (!target) { S.chk = { ...base, state: 'failed', why: 'gone' }; draw(); return; }
     const mine = { ...base, state: 'measuring' };
@@ -716,8 +726,9 @@
     if (S.chk !== mine) return;
     // Another check of the tab took over (the side panel's): nothing is said, and the key is there to press again.
     if (a?.why === 'replaced') { S.chk = null; draw(); return; }
-    // A result only for what was measured: a version shown, or the pick gone, while it measured is said, never shown.
-    if (!sameView(mine) || checkTarget()?.node !== target.node) { S.chk = { ...mine, state: 'failed', why: 'moved' }; draw(); return; }
+    // A result only for what was measured: a version shown at any point while it measured (even and back), or the pick
+    // gone, is said, never shown.
+    if (!sameView(mine) || mine.viewGen !== viewGen || checkTarget()?.node !== target.node) { S.chk = { ...mine, state: 'failed', why: 'moved' }; draw(); return; }
     if (!a?.ok) { S.chk = { ...mine, state: 'failed', why: a?.why === 'timeout' || a?.why === 'gone' ? a.why : 'page' }; draw(); return; }
     const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
     const known = (list) => (Array.isArray(list) ? list.filter((k) => k in KINDS) : []);
@@ -905,7 +916,7 @@
     if (S.mode === 'working' || S.mode === 'ready') {
       stop();
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
-      L.render.restore();
+      restoreView();
       set(S.el ? 'asking' : 'picking');
     }
     LP = { ownerGen, until: Date.now() + ms, drawId: null, ids: [], last: '', rev: 0, mode: 'pick', engine: 'designer', place: null, removing: false };
@@ -927,7 +938,7 @@
     // comes back where the person can ask again.
     if (designer || S.mode === 'working' || S.mode === 'ready') {
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false;
-      L.render.restore();
+      restoreView();
       set(S.el ? 'asking' : 'picking');
       return;
     }
@@ -940,7 +951,7 @@
     dropDraw();
     LP.drewWith = 'designer';
     S.draw++; S.streaming = true; S.versions = []; S.cur = 0; S.cmp = false; S.line = '';
-    L.render.restore();
+    restoreView();
     set('working');
     const out = O().element(S.pick.html, S.pick.css, { secret: inSecret(), hidden: secretNames() });
     const element = { name: inSecret() ? S.el.localName : S.pick.label, html: out.html, css: out.css };
@@ -1024,7 +1035,7 @@
       dropDraw();
       if (port) send({ stop: true });
       S.draw++; S.streaming = false; S.versions = []; S.cur = 0; S.cmp = false; S.el = null; S.pick = null; S.line = '';
-      L.render.restore();
+      restoreView();
       set('picking');
       return { outcome: 'done' };
     }
@@ -1033,7 +1044,7 @@
     if (!original && at === 0) return { outcome: 'stale' };
     if (cmd.kind === 'version') {
       S.cur = at;
-      if (at) showCurrent(); else L.render.restore();
+      if (at) showCurrent(); else restoreView();
       draw();
       return { outcome: 'done' };
     }
@@ -1162,7 +1173,7 @@
       LP = null;
     }
     if (S.streaming) send({ stop: true });
-    L.render.restore();
+    restoreView();
     cancelAnimationFrame(loop);
     removeEventListener('pointermove', onMove, true);
     S.point = null;

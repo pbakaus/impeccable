@@ -949,6 +949,36 @@ describe('Live via Loop: the worker and the pill together', () => {
     await page.evaluate(() => ImpeccableLive.pill.close());
   });
 
+  // Catches (Greptile on #1976) a check answered as the original's after a version that keeps its id was shown while it
+  // measured and the original came back before the answer: the worker measured the version through the original's selector.
+  it('never takes a check as the original’s when a version showed while it measured, even and back', async () => {
+    await page.evaluate(() => {
+      window.__sent = [];
+      window.__held = new Promise((r) => { window.__release = r; });
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) { await window.__held; return { ok: true, rows: [], checked: ['design', 'alignment', 'optical'], missed: [] }; }
+        return m.liveLoop.draw ? { ok: true, drawId: 'dh' } : { ok: true };
+      };
+    });
+    await direct({ ownerGen: 13, own: true, until: 60_000 });
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(450);
+    assert.equal((await page.evaluate(() => window.__sent)).filter((m) => m.check).length, 1, 'the check is out, its answer held');
+    // A version keeping the id shows, then the original comes back, all before the answer.
+    await direct({ ownerGen: 13, versions: { drawId: 'dh', variants: [{ id: 'v1', n: 1, html: '<section id="hero"><h1>One</h1></section>', css: '' }] } });
+    const { selGen } = (await direct({ report: true })).state;
+    await direct({ ownerGen: 13, cmd: { kind: 'version', variantId: 'original' }, selGen });
+    await page.evaluate(() => window.__release());
+    await tick(50);
+    const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
+    assert.deepEqual(await ui('.checks .say'), ['What’s on view changed while Check measured.']);
+    assert.deepEqual(await ui('.chk'), ['Check'], 'no count from a check of the wrong design');
+    await page.evaluate(() => ImpeccableLive.pill.close());
+  });
+
   // Catches (Greptile on #1976) a secret field's name reaching the agent through Copy when the check's selector escapes it,
   // and misses past the 60th dropped, so a kind whose misses all came late read as fine.
   it('copies no secret field name however its selector is escaped, and counts every miss', async () => {
