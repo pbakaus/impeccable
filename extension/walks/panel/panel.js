@@ -2016,7 +2016,7 @@ function yours() {
 
 /* ------------------------------ signed out, and no account ------------------------------ */
 
-const MARK = ['M5 2.5 L13.5 2.5 L5.5 21.5 L5 21.5 Q2.5 21.5 2.5 19 L2.5 5 Q2.5 2.5 5 2.5 Z', 'M16.5 2.5 L19 2.5 Q21.5 2.5 21.5 5 L21.5 19 Q21.5 21.5 19 21.5 L8.5 21.5 Z'];
+const MARK = ['M5.621 2.5H13.357L6.164 21.5H5.621Q2.5 21.5 2.5 18.379V5.621Q2.5 2.5 5.621 2.5Z', 'M16.343 2.5H18.379Q21.5 2.5 21.5 5.621V18.379Q21.5 21.5 18.379 21.5H9.15Z'];
 function mark(cls) {
   const svg = document.createElementNS(SVG, 'svg');
   svg.setAttribute('class', cls);
