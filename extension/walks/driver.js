@@ -107,9 +107,14 @@ const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase().repla
  */
 function frameLoads(tab, url) {
   const host = hostOf(url);
-  if (!host || (tab.frameHosts ??= new Set()).has(host)) return Promise.resolve();
-  tab.frameHosts.add(host);
+  if (!host) return Promise.resolve();
+  // A host already asked for gives back that ask, settled or not: a second frame from it, asked for while its rules are
+  // still going in, waits for them as the first does (Greptile on #1945).
+  const loading = (tab.frameLoading ??= new Map()).get(host);
+  if (loading) return loading;
+  (tab.frameHosts ??= new Set()).add(host);
   restoring = heldMayChange();
+  tab.frameLoading.set(host, restoring);
   return restoring;
 }
 /** Every frame already in the tab (an adopted tab's, or one the debugger came back to): their hosts, as above. */
