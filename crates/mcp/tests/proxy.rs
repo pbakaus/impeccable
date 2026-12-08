@@ -213,14 +213,14 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
     }
 }
 
-// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex and Antigravity keeps
-// Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.* aliases, the inbox), and is told why when
-// it calls one.
+// Catches (REN-3045) Loop's tools offered half-way: every client but Claude Code, Codex, Antigravity and Cursor (both
+// its app and cursor-agent, REN-2916) keeps Impeccable's other tools and gets none of Loop's (loop.*, the needs_you.*
+// aliases, the inbox), and is told why when it calls one.
 #[test]
-fn only_claude_code_codex_and_antigravity_are_listed_loops_tools() {
+fn only_claude_code_codex_antigravity_and_cursor_are_listed_loops_tools() {
     for (client, loop_listed) in [
         ("claude-code", true), ("codex-mcp-client", true), ("claude-ai", false), ("Codex Desktop", false), ("", false),
-        ("cursor-vscode", false), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
+        ("cursor-vscode", true), ("Cursor", true), ("github-copilot-developer", false), ("opencode", false), ("antigravity-client", true), ("gemini-cli-mcp-client", false),
     ] {
         let (names, _) = session_as(client, &[]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
@@ -229,7 +229,7 @@ fn only_claude_code_codex_and_antigravity_are_listed_loops_tools() {
         assert!(has("taste.get") && has("apps_list"), "{client} keeps Impeccable's other tools: {names:?}");
     }
     let lines = [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "cursor-vscode" } } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "github-copilot-developer" } } }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.post", "arguments": {} } }),
     ];
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -238,7 +238,7 @@ fn only_claude_code_codex_and_antigravity_are_listed_loops_tools() {
     serve(input.as_bytes(), &mut out, &mut Vec::new(), up.clone());
     let reply: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
     assert_eq!(reply["result"]["isError"], true);
-    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support Cursor yet.");
+    assert_eq!(reply["result"]["content"][0]["text"], "Loop doesn't support GitHub Copilot yet.");
     assert_eq!(up.by_id(2), Value::Null);
 }
 

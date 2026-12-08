@@ -207,9 +207,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             if code == 0 && !help {
                 crate::setup_report::schedule(io);
                 // Impeccable's tools for every coding agent here, as install's sign-in adds them.
-                crate::install_sign_in::add_mcp(io);
+                let tools_added = crate::install_sign_in::add_mcp(io);
                 scan_after_login(io, &engines, pack.rule_pack);
                 crate::loop_install::after_login(io);
+                // Read after the steps above, so the lines include what they just connected (REN-3177, Paul:
+                // "the formatting and line breaks in the cli are all over the place").
+                impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io);
                 // Every upload kind starts off (REN-2530): the person learns where to choose.
                 let line = impeccable_account::uploads::after_login(io);

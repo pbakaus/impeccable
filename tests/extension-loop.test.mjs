@@ -692,21 +692,21 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(700);
   });
 
-  it('draws with Instant when Loop’s line says so, and sends its kept version for the designer to write', async () => {
-    // Instant's engine: answers a snap with nothing, and a draw with two versions.
+  it('draws with Instant when Loop’s line says so, from words spoken while pointing, and sends its kept version for the designer to write', async () => {
+    // Instant's engine: answers a snap with nothing, and a draw with two versions, the second a while after the first.
     await page.evaluate(() => {
       window.__asks = [];
       ImpeccableLive.connect = () => {
         const heard = [];
         return { onMessage: { addListener: (f) => heard.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
           postMessage(m) {
-            const say = (x) => setTimeout(() => heard.forEach((f) => f(x)), 5);
+            const say = (x, ms = 5) => setTimeout(() => heard.forEach((f) => f(x)), ms);
             if (m.snap) say({ snap: null });
             if (m.draw) {
               window.__asks.push(m.draw.ask);
               say({ draw: m.draw.id, variant: { index: 0, html: '<section class="hero"><h1>Warm</h1></section>', css: '' } });
-              say({ draw: m.draw.id, variant: { index: 1, html: '<section class="hero"><h1>Warmer</h1></section>', css: '' } });
-              setTimeout(() => heard.forEach((f) => f({ draw: m.draw.id, done: true })), 20);
+              say({ draw: m.draw.id, variant: { index: 1, html: '<section class="hero"><h1>Warmer</h1></section>', css: '' } }, 400);
+              say({ draw: m.draw.id, done: true }, 420);
             }
           } };
       };
@@ -717,14 +717,26 @@ describe('Live via Loop: the worker and the pill together', () => {
     await cmd('mode', { mode: 'pick' });
     await cmd('engine', { engine: 'instant' });
     await tick(50);
-    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant], ['instant', true]);
+    assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant, w.lastState().capabilities.voice], ['instant', true, true]);
     const draws = w.toLoop.filter((m) => m.type === 'draw').length;
+    // Point and speak (REN-2869): no click; Loop's line sends the words heard while the pointer is on the hero.
     const box = await (await page.$('#hero')).boundingBox();
     await page.mouse.move(box.x + 10, box.y + 10);
-    await page.mouse.click(box.x + 10, box.y + 10);
     await tick(50);
+    assert.equal(w.lastState().pick, undefined, 'pointing alone picks nothing');
+    // The page moves the hero out from under a still pointer (a scroll, a layout shift): words then take what is under
+    // the pointer as they arrive, here nothing pickable, never the element the pointer last moved over.
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = '400px'; });
+    await cmd('steer', { text: 'cooler' });
+    await tick(100);
+    assert.deepEqual([w.lastState().pick, await page.evaluate(() => window.__asks)], [undefined, []]);
+    await page.evaluate(() => { document.getElementById('hero').style.marginTop = ''; });
     await cmd('steer', { text: 'warmer' });
-    await tick(300);
+    await tick(200);
+    // The first version is Loop's as it lands, while its line still shows the rest coming (REN-2868).
+    assert.deepEqual([w.lastState().versions.length, w.lastState().drawing?.engine], [1, 'instant']);
+    await tick(400);
+    assert.equal(w.lastState().drawing, undefined, 'the last version is in: Loop leaves working');
     assert.equal(w.toLoop.filter((m) => m.type === 'draw').length, draws, 'nothing goes to the designer to draw');
     assert.deepEqual(await page.evaluate(() => window.__asks), ['warmer']);
     const versions = w.lastState().versions;

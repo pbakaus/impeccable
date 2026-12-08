@@ -86,18 +86,20 @@ fn record_telemetry(io: &mut Io, on: bool) {
 /// found here. An entry already there is kept, so a second run adds nothing, and the
 /// agent's other servers are never touched. A sign-in to a service other than production
 /// or staging (a local rehearsal) adds none and says nothing: agents never point at it.
-pub(crate) fn add_mcp(io: &mut Io) {
+/// Whether it gave at least one agent the server, so the closing lines don't send the person to add it by hand.
+pub(crate) fn add_mcp(io: &mut Io) -> bool {
     // A sign-in kept in its own Impeccable home (a walk or a rehearsal) never points this machine's agents at
     // that home's binary (REN-3139, Paul's walk): they keep the tools they have.
     if own_home(&io.env) {
         io.err("This sign-in has its own Impeccable home, so your agents keep the tools they have. To point one here: impeccable loop connect --mcp-only\n");
-        return;
+        return false;
     }
     // The tools serve the account just signed in to, never the one Loop happens to use.
-    let Some(service) = signed_in_service(&io.env) else { return };
+    let Some(service) = signed_in_service(&io.env) else { return false };
     let before = io.env.insert(ACCOUNT_VAR.into(), service);
+    let mut added = false;
     if crate::loop_connect::known_account(io) {
-        connect_mcp_and_say(io);
+        added = connect_mcp_and_say(io);
         // How we build reaches Codex at each session start (REN-3028).
         crate::codex_session::install(io);
     }
@@ -105,6 +107,7 @@ pub(crate) fn add_mcp(io: &mut Io) {
         Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),
         None => io.env.remove(ACCOUNT_VAR),
     };
+    added
 }
 
 const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
@@ -121,8 +124,11 @@ fn signed_in_service(env: &std::collections::HashMap<String, String>) -> Option<
     impeccable_account::config::Account::from_env(env).ok().map(|a| a.issuer)
 }
 
-fn connect_mcp_and_say(io: &mut Io) {
+fn connect_mcp_and_say(io: &mut Io) -> bool {
     let (connected, report, _) = crate::loop_connect::connect_mcp(io, None);
+    // Added for real: a row that still needs a hand edit (`manualMcp`, opencode's .jsonc) isn't, so the closing
+    // lines keep the service's step for it (Greptile on #1944).
+    let added = report["agents"].as_array().is_some_and(|rows| rows.iter().any(|r| r["result"] == "connected" && r["manualMcp"].is_null()));
     match connected {
         Ok(text) => io.err(&text),
         // No agent on this machine: nothing to rerun, the message says so.
@@ -131,6 +137,7 @@ fn connect_mcp_and_say(io: &mut Io) {
             "{e}\nRun impeccable loop connect --mcp-only once that is sorted.\n"
         )),
     }
+    added
 }
 
 fn no_agent_found(report: &serde_json::Value) -> bool {

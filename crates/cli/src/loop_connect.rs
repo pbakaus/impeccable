@@ -241,6 +241,10 @@ const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 // The first Loop whose helper waits for Antigravity in the background and answers its `permit` hook (REN-3139):
 // 0.2.6, the first release containing pristine #10621 (loop-mac). No presence hook yet: Loop's helper maps
 // Antigravity's events to SessionStart, PreToolUse, PostToolUse and Stop only.
+// The Loop Cursor's lifecycle walk passes on (loop-mac, REN-2916): its helper answers a held `stop` with Cursor's
+// `followup_message`. Older Loops get "Update Loop to use it with Cursor".
+const CURSOR_WAKE: semver::Version = semver::Version::new(0, 2, 6);
+
 const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(0, 2, 6);
 
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
@@ -351,12 +355,13 @@ const AGENTS: &[AgentDescription] = &[
         root: ".cursor", root_env: None, root_env_suffix: None, mcp_file: "mcp.json", mcp_in_home: false, mcp_manual_file: None,
         mcp_format: McpFormat::Json { section: "mcpServers" }, registration: Registration::Journal,
         rule: "rules/impeccable.mdc", rule_override: None, rule_existing_only: false, post_add: &["mcp", "enable", "impeccable"], follow_up: None,
-        record: RecordLayout::Global, approve_tools: true, wake_gate: Some(CLI_WAKE),
+        record: RecordLayout::Global, approve_tools: true, wake_gate: Some(CURSOR_WAKE),
         plugin: None, hooks: &[
-            hook("sessionStart", None, "lifecycle", 10, false, Some(CLI_WAKE)),
-            hook("afterMCPExecution", None, "register", 10, false, Some(CLI_WAKE)),
-            hook("stop", None, "lifecycle", 3600, false, Some(CLI_WAKE)),
-            hook("beforeSubmitPrompt", None, "presence", 5, false, Some(PRESENCE)),
+            hook("sessionStart", None, "lifecycle", 10, false, Some(CURSOR_WAKE)),
+            hook("afterMCPExecution", None, "register", 10, false, Some(CURSOR_WAKE)),
+            hook("stop", None, "lifecycle", 3600, false, Some(CURSOR_WAKE)),
+            // Gated on the wake too: on a Loop that can't wake Cursor, Loop writes nothing there (full or nothing).
+            hook("beforeSubmitPrompt", None, "presence", 5, false, Some(CURSOR_WAKE)),
         ],
     },
     AgentDescription {
@@ -460,11 +465,13 @@ pub(crate) fn loop_harnesses() -> Vec<LoopHarness> {
 /// nowhere else: connect writes none of its hooks, line or record there and says why, refresh takes out what an
 /// earlier connect wrote (`drop_unoffered`), status names it unsupported, login's offer leaves it out, and the
 /// MCP proxy hides Loop's tools from it. Their descriptions stay, for when one passes its lifecycle walk:
-/// - Cursor, GitHub Copilot CLI and opencode: no lifecycle walk has passed.
+/// - GitHub Copilot CLI and opencode: no lifecycle walk has passed.
 ///
 /// Antigravity is back (REN-3139, Loop answer 01a24f0a): its Stop no longer holds the TUI, because Loop's helper
 /// waits in the background and wakes agy through its own permission prompt (the `permit` hook).
-const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity"];
+/// Cursor is back (REN-2916, so Live works in Cursor): its `stop` hook holds while Loop waits and wakes the open
+/// conversation with Cursor's `followup_message`.
+const FULL_LIFECYCLE: &[&str] = &["claude", "codex", "antigravity", "cursor"];
 
 /// Whether Loop is offered for `harness` (see `FULL_LIFECYCLE`).
 pub(crate) fn offered(harness: &str) -> bool {
@@ -519,6 +526,10 @@ fn wakes_since(d: &AgentDescription) -> Option<semver::Version> {
         .chain(d.wake_gate.clone())
         .max()
 }
+
+/// Agents whose connect writes nothing (no MCP entry, record or Loop line) on a Loop too old to wake them, only the
+/// update step. Codex follows in its own change (impeccable-lead).
+const NOTHING_UNTIL_WOKEN: &[&str] = &["cursor"];
 
 /// The step for an installed Loop too old to wake `d`'s sessions, if it is (an unknown version is never nagged).
 fn update_step(d: &AgentDescription, loop_version: Option<&semver::Version>) -> Option<String> {
@@ -700,7 +711,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     write_launcher(io)?;
     let mut out = String::new();
     let mut rows = Vec::new();
-    let (mut connected, mut failed) = (0, 0);
+    let (mut connected, mut failed, mut need_update) = (0, 0, 0);
     let installed_loop = bundle_version(&helper).as_deref().and_then(loop_version);
     for d in AGENTS {
         let (harness, label) = (d.harness, d.label);
@@ -719,6 +730,20 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             rows.push(json!({ "agent": harness, "label": label, "result": "not_found" }));
             continue;
         };
+        // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never
+        // reach it (Paul, 4 Dec, "Pull Loop from them until they can be woken"; impeccable-lead on #1952).
+        if NOTHING_UNTIL_WOKEN.contains(&harness) {
+            if let Some(step) = update_step(d, installed_loop.as_ref()) {
+                // Said, not a failure, as for an agent Loop isn't offered for; alone (`--agent`) it is the answer.
+                if only.is_some() {
+                    return Err(format!("{label}: not connected. {step}"));
+                }
+                need_update += 1;
+                out.push_str(&format!("{label}: not connected. {step}\n"));
+                rows.push(json!({ "agent": harness, "label": label, "result": "update", "update": step }));
+                continue;
+            }
+        }
         let file = rule_file(harness, &agent.root);
         let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
         let result = connect_one(io, &agent, &helper, &support);
@@ -746,6 +771,11 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                 rows.push(json!({ "agent": harness, "label": label, "result": "failed", "error": e }));
             }
         }
+    }
+    // Nothing connected because every agent found needs a newer Loop: that's why, not "no coding agent found"
+    // (Greptile on #1952).
+    if connected == 0 && failed == 0 && need_update > 0 {
+        failed = need_update;
     }
     if connected > 0 {
         out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
