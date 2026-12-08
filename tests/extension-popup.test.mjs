@@ -1380,9 +1380,9 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
 
 // Align check's own page, with the cards as a stand-in that keeps what it was given (the real ones: extension-checks.test.mjs).
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
-async function alignCheck(t, check) {
+async function alignCheck(t, check, { removed, ...cards } = {}) {
   const drawn = {};
-  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on) { Object.assign(drawn, { groups: kind.group(rows), on }); }, letGo() {}, leave() {} }) };
+  globalThis.ImpeccableIssueCards = { create: (kind) => ({ render(_, rows, _off, on) { Object.assign(drawn, { groups: kind.group(rows), on }); }, letGo() {}, leave() {}, ...cards }), ...(removed ? { removed } : {}) };
   t.after(() => { delete globalThis.ImpeccableIssueCards; });
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check });
   await h.press('out-align');
@@ -1406,6 +1406,27 @@ test('Align check’s page: how many small things to fix, one message for all, a
   h.drawn.on.onLight('.note', 'held', { index: 2 });
   h.drawn.on.onLight(null);
   assert.deepEqual(h.sent.slice(-2), [{ action: 'align-focus', tabId: 1, index: 2, as: 'held' }, { action: 'align-blur', tabId: 1 }]);
+});
+
+// Which are removed, as issue-cards.js keeps it, and the line that says so.
+const removing = (off = new Set()) => ({ off, async load() {}, has: (check, _url, { id }) => off.has(`${check} ${id}`), async set(check, _url, found, back) { for (const { id } of found) off[back ? 'delete' : 'add'](`${check} ${id}`); },
+  line(n, words, putBack) { const line = document.createElement('p'); line.className = 'fl-removed'; line.textContent = `${words.count(n)} ${words.back}`; line.putBack = putBack; return line; } });
+
+test('a miss removed in Align check leaves the list, the number, what is copied and the page, until it is put back', async (t) => {
+  const row = (n, card, name, say) => { const one = miss(card, name, say); return { ...one, n, miss: { ...one.miss, id: name } }; };
+  const h = await alignCheck(t, { ok: true, rows: [row(1, 'side', 'title', '4px too far left'), row(2, 'side', 'note', '3px too far right')], missed: [], url: 'https://tidy.example/' }, { removed: removing(), focus() {} });
+  const marks = () => h.sent.filter((m) => m.action === 'align-marks').at(-1).without;
+  const items = () => h.drawn.groups.flatMap(({ rules }) => rules.flatMap((rule) => rule.items));
+  assert.deepEqual([asked(h)[0], marks()], ['2 small things to fix', []]);
+  await h.drawn.on.remove.run([items()[0]]);
+  assert.deepEqual([asked(h)[0], items().map((item) => item.label), marks()], ['1 small thing to fix', ['3px too far right: “note”'], [0]]);
+  const copied = clipboard();
+  await h.press('check-copy');
+  assert.equal(copied[0].includes('title'), false);
+  await h.drawn.on.remove.run(items());
+  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed').textContent], ['Nothing left to fix', [0, 1], '2 removed Put back']);
+  await h.app.querySelector('p.fl-removed').putBack();
+  assert.deepEqual([asked(h)[0], marks(), h.app.querySelector('p.fl-removed')], ['2 small things to fix', [], null]);
 });
 
 test('Align check says everything lines up only for the parts that ran', async (t) => {

@@ -38,6 +38,7 @@ export function smallPage({ width = 1000, height = 800, globals = {} } = {}) {
     constructor(tag) { Object.assign(this, { localName: tag, childNodes: [], parentNode: null, attributes: new Map(), heard: new Map(), states: new Set(), hidden: false, inert: false, css: {}, box: [0, 0], value: '' }); this.style = { setProperty(name, value) { this[name] = value; } }; }
     get tagName() { return this.localName.toUpperCase(); }
     get nodeType() { return 1; }
+    get childElementCount() { return this.children.length; }
     get children() { return this.childNodes.filter((node) => node instanceof Element); }
     get parentElement() { return this.parentNode instanceof Element && !this.parentNode.host ? this.parentNode : null; }
     get firstChild() { return this.childNodes[0] ?? null; }
@@ -74,6 +75,7 @@ export function smallPage({ width = 1000, height = 800, globals = {} } = {}) {
     }
     append(...nodes) { this.put(nodes); }
     insertBefore(node, next) { node.remove(); this.put([node], next ? this.childNodes.indexOf(next) : undefined); }
+    after(...nodes) { this.parentNode.put(nodes, this.parentNode.childNodes.indexOf(this) + 1); }
     before(...nodes) { this.parentNode.put(nodes, this.parentNode.childNodes.indexOf(this)); }
     replaceChildren(...nodes) { for (const node of this.childNodes) node.parentNode = null; this.childNodes = []; this.put(nodes); }
     remove() { if (!this.parentNode) return; if (this.contains(document.activeElement)) document.activeElement = document.body; this.parentNode.childNodes = this.parentNode.childNodes.filter((node) => node !== this); this.parentNode = null; }

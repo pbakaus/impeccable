@@ -959,6 +959,25 @@ describe('extension instruments', () => {
   });
 });
 
+describe('Slop check’s cards, open on a tab', () => {
+  it('have the page told what is off their list, and the toolbar’s number without it until the next scan', async () => {
+    const h = scannerHarness({ existingHost: true });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    await vm.runInContext('sendScanToTab(7)', h.context);
+    const { scanId } = h.tabMessages.at(-1);
+    const found = () => new Promise((resolve) => h.listeners.message({ action: 'findings', scanId, findings: [{ selector: 'p', findings: [{ type: 'x' }, { type: 'y' }] }], scanComplete: true }, { tab: { id: 7 } }, resolve));
+    await found();
+    const without = [['p', 'x', 'd']];
+    h.listeners.message({ action: 'slop-cards', tabId: 7, without }, { id: 'test', url: 'https://example.test/', tab: { id: 7 } }, () => {});
+    assert.deepEqual([badges.at(-1), h.tabMessages.at(-1).action], ['2', 'scan'], 'a page can’t say so');
+    h.listeners.message({ action: 'slop-cards', tabId: 7, without }, { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' }, () => {});
+    assert.deepEqual([badges.at(-1), JSON.parse(JSON.stringify(h.tabMessages.at(-1)))], ['1', { tabId: 7, action: 'slop-cards', without }]);
+    await vm.runInContext('sendScanToTab(7)', h.context);
+    assert.equal(vm.runInContext('getState(7).removed', h.context), 0);
+  });
+});
+
 // Heat map: the worker takes the page alone, the core scores it at CSS size, and the page gets the scores.
 describe('Heat map’s scores', () => {
   const plain = (value) => JSON.parse(JSON.stringify(value));
