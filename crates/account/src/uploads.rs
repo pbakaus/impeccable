@@ -76,11 +76,15 @@ fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
 }
 
 /// What an older per-feature `on` or `status` adds while `kind`'s own switch is still off: nothing goes until then.
+/// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
+pub fn signed_in(io: &Io) -> bool {
+    Account::from_env(&io.env).is_ok_and(|a| crate::store::Store::new(&a).state().is_some_and(|s| s.signed_in))
+}
+
 pub fn still_off(io: &Io, kind: Kind) -> Option<String> {
     let account = Account::from_env(&io.env).ok()?;
     // Someone signed out sends nothing and reads nothing new.
-    let signed_in = crate::store::Store::new(&account).state().is_some_and(|s| s.signed_in);
-    (signed_in && !on(&account).contains(&kind)).then(|| format!("Nothing is sent until you turn it on in your own terminal: impeccable uploads on {}\n", kind.id()))
+    (signed_in(io) && !on(&account).contains(&kind)).then(|| format!("Nothing is sent until you turn it on in your own terminal: impeccable uploads on {}\n", kind.id()))
 }
 
 /// Switch `kinds` on with no question asked: only for tests, which stand in for a person who said yes. No command

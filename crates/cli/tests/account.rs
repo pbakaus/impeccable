@@ -966,7 +966,7 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     let dir = account.dir();
     impeccable_account::store::private_dir(&dir).unwrap();
-    let offer = |line: &str| std::fs::write(dir.join("sign-in-offered"), line).unwrap();
+    let offer = |line: &str| std::fs::write(dir.join("sign-in-open"), line).unwrap();
     let plan_lines = || {
         let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
         assert!(out.status.success());
@@ -1164,6 +1164,59 @@ fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own(
 /// Claude Code's user-level Impeccable hook, as `hooks on` at user scope writes it: guarded on the
 /// user skill's launcher, which is there. With it, the hook is Claude Code's one source of How we
 /// build lines and CLAUDE.md holds no block.
+#[test]
+fn context_fills_how_we_build_in_the_background_for_a_signed_in_boot_only() {
+    // Catches (REN-3182 review): HOW_WE_BUILD lines reaching only harnesses whose session hook
+    // fills the cache, or a signed-out boot asking the service or keeping anything.
+    let fake = Fake::start();
+    let mut env = fake.env("hwb-boot");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    // No git repository: the person's own copy.
+    let project = home.join("notes");
+    std::fs::create_dir_all(&project).unwrap();
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":[],"me":["skiplayouts","a11y"],"teamSet":false,"meSet":true}"#);
+    let context = || {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let account_dir = || std::fs::read_dir(std::path::Path::new(&env["IMPECCABLE_HOME"]).join("account")).ok()
+        .and_then(|mut d| d.next()).map(|e| e.unwrap().path());
+    // Signed out: no line, no read, nothing kept.
+    assert!(!context().contains("HOW_WE_BUILD"));
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(fake.record.lock().unwrap().agents_reads.is_empty());
+    assert!(account_dir().is_none_or(|d| !d.join("agent-lines-personal.json").exists()));
+
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let cache = account_dir().unwrap().join("agent-lines-personal.json");
+    assert!(!cache.exists());
+    // Signed in with no copy: this boot starts the read. Its worker may land before this same boot
+    // reads the cache, so either outcome is fine here; a later boot must print the line.
+    let _ = context();
+    // A worker that lost the sign-in to the boot's other workers on a loaded machine is started
+    // again by the next boot, as a person's next session would; give each boot a few seconds.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let mut next_boot = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !cache.exists() {
+        assert!(std::time::Instant::now() < until, "the background read never kept the choices");
+        if std::time::Instant::now() > next_boot {
+            let _ = context();
+            next_boot = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let reads = fake.record.lock().unwrap().agents_reads.clone();
+    assert!(reads.iter().all(|r| !r.starts_with("repo=")), "{reads:?}");
+    let text = context();
+    assert_eq!(text.lines().filter(|l| l.starts_with("HOW_WE_BUILD")).collect::<Vec<_>>(), vec!["HOW_WE_BUILD: skip-layouts"], "{text}");
+}
+
 fn wire_user_claude_hook(home: &std::path::Path) {
     let launcher = home.join(".claude/skills/impeccable/scripts/impeccable");
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
@@ -1274,7 +1327,7 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     env.insert("IMPECCABLE_ACCOUNT_URL".into(), staging.into());
     let offer = impeccable_account::config::Account { issuer: staging.into(), home: closed_home.clone() }.dir();
     std::fs::create_dir_all(&offer).unwrap();
-    std::fs::write(offer.join("sign-in-offered"), "0 99999999999\n").unwrap();
+    std::fs::write(offer.join("sign-in-open"), "0 99999999999\n").unwrap();
     let out = impeccable(&env, &["login", "--no-browser"]).current_dir(&closed).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
@@ -1288,38 +1341,43 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
 }
 
 #[test]
-fn help_lists_the_pro_commands_as_pro_only_once_sign_in_is_open() {
-    // Catches (Paul's hold on #1865, impeccable-lead): Pro commands in --help before launch, or
-    // listed with no plan, which reads as Free. Closed is pinned by the oracle's cli-help case.
+fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
+    // Catches (REN-3177, Paul: never feel freemium): Pro commands listed in the free tool's help, or
+    // `impeccable pro` before launch. Open, help gains one `pro` row and `pro` lists Pro's commands.
     let root = fake::temp_home("help-pro-rows");
     let env = std::collections::HashMap::from([
         ("HOME".to_string(), root.to_string_lossy().into_owned()),
         ("USERPROFILE".to_string(), root.to_string_lossy().into_owned()),
         ("IMPECCABLE_HOME".to_string(), root.join("data").to_string_lossy().into_owned()),
+        ("IMPECCABLE_ACCOUNT_URL".to_string(), "http://127.0.0.1:9".to_string()),
         ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
     ]);
-    let help = || String::from_utf8(impeccable(&env, &["--help"]).output().unwrap().stdout).unwrap();
-    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  foundations ", "  journeys "];
-    let closed = help();
-    assert!(closed.contains("  detect "), "{closed}");
-    assert!(pro.iter().all(|row| !closed.contains(row)) && !closed.contains("Pro"), "{closed}");
+    let run = |args: &[&str]| String::from_utf8(impeccable(&env, args).output().unwrap().stdout).unwrap();
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  journeys "];
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
+    // The cache 4.13.4 and earlier trust is not this CLI's: theirs saying open never opens it (Greptile on #1923).
     std::fs::write(account.dir().join("sign-in-offered"), "1 99999999999\n").unwrap();
-    let open = help();
-    for row in pro {
-        let line = open.lines().find(|l| l.starts_with(row)).unwrap_or_else(|| panic!("{row} missing:\n{open}"));
-        assert!(line.contains("Pro"), "{line}");
+    for open in [false, true] {
+        std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+        let help = run(&["--help"]);
+        assert!(help.contains("  detect ") && help.contains("  foundations "), "{help}");
+        assert!(pro.iter().all(|row| !help.contains(row)), "{help}");
+        assert_eq!(help.contains("  pro "), open, "{help}");
+        assert_eq!(help.contains("Pro"), open, "{help}");
+        let explained = run(&["pro"]);
+        assert_eq!(pro.iter().all(|row| explained.contains(row)), open, "{explained}");
+        assert_eq!(std::fs::read_to_string(account.dir().join("sign-in-offered")).unwrap(), "1 99999999999\n", "never written");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
-    // Catches (REN-3045): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity read, while Loop
-    // works in neither: the page's set gives it none, and `loop connect --agent antigravity` refuses and writes none.
-    // (While Antigravity was offered, a refresh kept its line there: `switch_sync::keeps_loop_line`, REN-2509.)
+fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
+    // Catches (REN-3045, REN-3139): a Loop line in ~/.gemini/GEMINI.md, which Gemini CLI and Antigravity both read,
+    // before Antigravity is connected (even with the page's Loop switch on), and none once it is: a refresh keeps the
+    // line there exactly while Antigravity is connected (`switch_sync::keeps_loop_line`, REN-2509).
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
@@ -1339,7 +1397,8 @@ fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
     let read = || std::fs::read_to_string(&gemini).unwrap_or_default();
     let loop_line = "Ask the person through Loop: loop.post (Impeccable)";
     let refresh = || assert!(impeccable(&env, &["switches-refresh", "--now"]).current_dir(&project).status().unwrap().success());
-    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
+    // The page holds the Loop switch: still no line before Antigravity is connected, since Gemini CLI has no Loop.
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste","loop"]}"#);
     refresh();
     assert!(read().contains("Before UI work: taste.get") && !read().contains(loop_line), "Gemini CLI alone has no Loop: {}", read());
 
@@ -1361,12 +1420,14 @@ fn gemini_md_gets_no_loop_line_while_loop_is_not_offered_in_antigravity() {
     let mut connecting = with_agy.clone();
     connecting.remove("IMPECCABLE_ACCOUNT_URL");
     let out = impeccable(&connecting, &["loop", "connect", "--agent", "antigravity", "--no-taste"]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Loop doesn't support Antigravity yet."), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(read().contains(loop_line), "connect wrote the line: {}", read());
+
+    // The page still says only taste; the refresh keeps Antigravity's Loop line beside it.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste"]}"#);
     let out = impeccable(&with_agy, &["switches-refresh", "--now"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(!read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
+    assert!(read().contains(loop_line) && read().contains("Before UI work: taste.get"), "{}", read());
 }
 
 #[cfg(target_os = "macos")]
@@ -1514,6 +1575,12 @@ exit 0
         }
         traces.sort();
         traces.dedup();
+        // Gemini CLI reads Antigravity's ~/.gemini: Antigravity's Loop there is its own, not Gemini CLI's (REN-3139).
+        if !offered {
+            let offered_roots: Vec<_> = harnesses.iter().filter(|o| o["loop"]["offered"] == true)
+                .filter_map(|o| loop_roots.iter().find(|(r, _)| *r == o["id"]).map(|(_, d)| home.join(d))).collect();
+            traces.retain(|t| !offered_roots.iter().any(|r| std::path::Path::new(t).starts_with(r)));
+        }
         let tools = tools_for(&client_of(id));
         let loop_tools = tools.iter().any(|t| t.starts_with("loop") || t.starts_with("inbox"));
         let connect_line = connect_said.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("-").to_string();

@@ -358,7 +358,7 @@ fn report_after_sign_in(io: &mut Io, done: &LoggedIn, env: &std::collections::Ha
             match &done.entitlement {
                 Ok(Entitlement { pro: true, .. }) => {
                     let outcome = pro::refresh(&done.account, &pro::verify::pinned_keys(&env));
-                    pro::report(io, &outcome);
+                    pro::report_after_sign_in(io, &outcome);
                 }
                 Ok(_) => {
                     pro::settle(&done.account, done.login, false);

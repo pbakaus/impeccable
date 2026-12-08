@@ -180,12 +180,6 @@ fn project_root(snapshot: &SavedReport) -> Option<&std::path::Path> {
         .and_then(|p| p.parent())
 }
 
-/// Signed out: at most once a day per project, so a run of critiques costs the
-/// customer's agent one line, not one per report.
-fn signed_out_nudge(account: &Account, root: Option<&std::path::Path>, report: Report) -> Option<String> {
-    daily_nudge(account, root, "sign-in", format!("With Impeccable Pro, keep this {}'s history: npx impeccable login\n", report.noun()))
-}
-
 fn daily_nudge(account: &Account, root: Option<&std::path::Path>, kind: &str, line: String) -> Option<String> {
     use sha2::{Digest, Sha256};
     let project = root.map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
@@ -231,7 +225,7 @@ pub(crate) enum Stop {
     /// Sync off, CI, or a sign-in the service would not widen: say nothing.
     Silent,
     OptOut,
-    SignedOut(Account),
+    SignedOut,
     NoAccount(String),
     Slow,
     Unreadable,
@@ -262,7 +256,7 @@ pub(crate) fn ready(io: &Io, root: Option<&std::path::Path>) -> Result<(Account,
     }
     match crate::store::Store::new(&account).state().filter(|s| s.signed_in) {
         Some(state) => Ok((account, state)),
-        None => Err(Stop::SignedOut(account)),
+        None => Err(Stop::SignedOut),
     }
 }
 
@@ -355,19 +349,13 @@ pub(crate) fn send(
 
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let started = Instant::now();
-    let (env, cwd) = (io.env.clone(), io.cwd.clone());
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
     let stopped = |stop: Stop| match stop {
         Stop::Silent => None,
         Stop::OptOut => None,
-        Stop::SignedOut(account) => {
-            if quiet || !crate::sign_in_offer::offered_for(&env, &cwd) {
-                None
-            } else {
-                signed_out_nudge(&account, root, report)
-            }
-        }
+        // Signed out, a saved report is whole as it is: nothing about Pro or an account (REN-3177).
+        Stop::SignedOut => None,
         Stop::NoAccount(e) => not_saved(e),
         Stop::Slow => not_saved(SLOW),
         Stop::Unreadable => not_saved(format!("your sign-in couldn't be read; {RELOGIN}")),
@@ -478,7 +466,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     }
     if choice == "status" {
         io.out(if enabled(io) {
-            if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
+            if !crate::uploads::signed_in(io) {
+                "Critique sync: on; nothing is sent while you're signed out.\n"
+            } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
                 "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n"
             } else {
                 "Critique sync: on.\n"

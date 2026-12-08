@@ -1,7 +1,8 @@
-//! Whether the CLI may offer sign-in at all. Before launch nothing published may
+//! Whether the CLI may name sign-in and Pro at all. Before launch nothing published may
 //! invite anyone to sign in, so the account service says when it's open: the
-//! boolean `impeccable_sign_in_offered` in its OAuth metadata. Missing, offline or
-//! any error reads as closed.
+//! boolean `impeccable_sign_in_open` in its OAuth metadata. Missing, offline or
+//! any error reads as closed. (`impeccable_sign_in_offered`, which 4.13.4 and before
+//! read to pitch Pro at install, stays false for good: REN-3177.)
 
 use crate::config::Account;
 use crate::http::Client;
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Kill switch: true never offers sign-in, whatever the service says.
 pub const NEVER_OFFER_SIGN_IN: bool = false;
 
-const FIELD: &str = "impeccable_sign_in_offered";
+const FIELD: &str = "impeccable_sign_in_open";
 /// A read is kept a day; a failed one an hour, so a brief outage doesn't hide the offer all day.
 const KEEP: u64 = 86_400;
 const KEEP_FAILED: u64 = 3_600;
@@ -105,7 +106,7 @@ fn now() -> u64 {
 
 /// The kept answer and whether it is still current.
 fn cached(account: &Account) -> Option<(bool, bool)> {
-    let s = std::fs::read_to_string(account.dir().join("sign-in-offered")).ok()?;
+    let s = std::fs::read_to_string(account.dir().join("sign-in-open")).ok()?;
     let (offered, until) = s.trim().split_once(' ')?;
     Some((offered == "1", now() < until.parse::<u64>().ok()?))
 }
@@ -125,7 +126,7 @@ fn refresh(account: &Account) -> bool {
 fn keep(dir: &Path, offered: bool, until: u64) {
     if crate::store::private_dir(dir).is_ok() {
         let line = format!("{} {until}\n", u8::from(offered));
-        let _ = crate::store::write_private(&dir.join("sign-in-offered"), line.as_bytes());
+        let _ = crate::store::write_private(&dir.join("sign-in-open"), line.as_bytes());
     }
 }
 
@@ -134,7 +135,7 @@ fn spawn_refresh(account: &Account) {
     if crate::store::private_dir(&account.dir()).is_err() {
         return;
     }
-    if !claim(&account.dir(), "sign-in-offered", now() / REFRESH_SPACING) {
+    if !claim(&account.dir(), "sign-in-open", now() / REFRESH_SPACING) {
         return;
     }
     let mut cmd = std::process::Command::new(me);
@@ -178,7 +179,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sign-in-offer-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let claim = |minute| claim(&dir, "sign-in-offered", minute);
+        let claim = |minute| claim(&dir, "sign-in-open", minute);
         assert!(claim(10));
         // A boot that read the clock in minute 9 claims after minute 10's boot did.
         assert!(claim(9));
@@ -188,7 +189,7 @@ mod tests {
         assert!(super::claim(&dir, "plan", 11));
         let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         left.sort();
-        assert_eq!(left, ["plan.started-11", "sign-in-offered.started-11"]);
+        assert_eq!(left, ["plan.started-11", "sign-in-open.started-11"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

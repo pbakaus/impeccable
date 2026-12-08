@@ -530,7 +530,7 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       ...(str(s.working, 80) ? { working: s.working } : {}),
       // The pill's screen, for a note's picture alone: never sent to Loop.
       viewport: rectOf({ x: 0, y: 0, ...s.viewport }),
-      versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id).slice(0, 64), n: Number(v.n) })) : [],
+      versions: Array.isArray(s.versions) ? s.versions.slice(0, VARIANTS_MAX).map((v) => ({ id: String(v.id).slice(0, 64), n: Number(v.n), ...(Number.isInteger(v.dropped) && v.dropped > 0 ? { dropped: v.dropped } : {}) })) : [],
       shownVariantId: s.shownVariantId ? String(s.shownVariantId).slice(0, 64) : null,
     };
   }

@@ -288,7 +288,8 @@ export const PRODUCTION_ACCOUNT_URL = 'https://api.impeccable.style';
 
 /**
  * The launch flag: true only when the account server's metadata says
- * `impeccable_sign_in_offered: true`. A missing field, no network or any
+ * `impeccable_sign_in_open: true` (REN-3177: `impeccable_sign_in_offered`, which
+ * released CLIs read, stays false for good). A missing field, no network or any
  * error counts as off (CLAUDE.md "Launch flags"), which here means the check
  * runs. IMPECCABLE_ACCOUNT_URL points it at another server, as the engine does.
  */
@@ -296,7 +297,7 @@ export async function signInOffered(base = process.env.IMPECCABLE_ACCOUNT_URL ||
   try {
     const res = await fetch(`${base.replace(/\/+$/, '')}/.well-known/oauth-authorization-server`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return false;
-    return (await res.json())?.impeccable_sign_in_offered === true;
+    return (await res.json())?.impeccable_sign_in_open === true;
   } catch {
     return false;
   }

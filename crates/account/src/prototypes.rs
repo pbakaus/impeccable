@@ -100,7 +100,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
 
 fn stopped(stop: Stop) -> Option<String> {
     Some(match stop {
-        Stop::Silent | Stop::OptOut | Stop::SignedOut(_) => return None,
+        Stop::Silent | Stop::OptOut | Stop::SignedOut => return None,
         Stop::NoAccount(e) => e,
         Stop::Slow => "Impeccable took too long to answer".into(),
         Stop::Unreadable => format!("your sign-in couldn't be read; {RELOGIN}"),

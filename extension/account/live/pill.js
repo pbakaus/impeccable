@@ -620,7 +620,8 @@
         ...(LP?.mode === 'insert' && LP.place ? { place: LP.place } : {}) } : null,
       // For the worker's picture of a note: the screen the rect is measured in. Loop never sees it.
       viewport: { w: innerWidth, h: innerHeight },
-      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1 })) : [],
+      // `dropped`: how many of a version's style rules didn't make it onto the page; Loop's line says some didn't apply.
+      versions: LP ? ids().map((vid, i) => ({ id: vid, n: i + 1, ...(S.versions[i]?.dropped ? { dropped: S.versions[i].dropped } : {}) })) : [],
       shownVariantId: LP && S.cur ? ids()[S.cur - 1] ?? null : null,
       // Instant draws here, in the pill: Loop's line shows it working as it shows the designer's.
       ...(LP?.drewWith === 'instant' && S.mode === 'working' ? { working: `instant-${S.draw}` } : {}),
@@ -704,7 +705,9 @@
   function loopVersions({ drawId, variants }) {
     if (drawId !== LP.drawId || S.mode !== 'working') return;
     const sorted = [...variants].sort((a, b) => a.n - b.n);
-    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' } }));
+    // Each version's dropped count now, not only when it's shown: Loop's line hears about every version at once.
+    S.versions = sorted.map((v, i) => ({ index: i, html: v.html, css: v.css ?? '', raw: { html: v.html, css: v.css ?? '' },
+      dropped: L.sanitize.scoped(v.css ?? '', `count-${i}`, S.pick.urls).dropped }));
     LP.ids = sorted.map((v) => v.id);
     S.streaming = false;
     S.mode = 'ready'; S.cur = 1;

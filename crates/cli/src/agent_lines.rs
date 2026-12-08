@@ -95,8 +95,8 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
         }
         return;
     };
-    let (from, ids) = if remote.team_set { ("team", remote.team) } else { ("me", remote.me.or(remote.team)) };
-    let mut ids = ids.unwrap_or_default();
+    let rev = remote.rev;
+    let (from, mut ids) = impeccable_account::switches::in_force(remote);
     if with_loop && !ids.iter().any(|i| i == "loop") {
         ids.push("loop".into());
     }
@@ -108,7 +108,7 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool) {
     if json {
         let v = json!({
             "from": from,
-            "rev": remote.rev,
+            "rev": rev,
             "ids": on.iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "lines": on.iter().map(|(_, l)| l).collect::<Vec<_>>(),
         });
@@ -168,7 +168,7 @@ mod tests {
             let (io, _) = io_at(&dir);
             let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
             impeccable_account::store::private_dir(&account.dir()).unwrap();
-            std::fs::write(account.dir().join("sign-in-offered"), format!("{} 99999999999\n", u8::from(open))).unwrap();
+            std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
         };
         offer(true);
         let (mut io, out) = io_at(&dir);
@@ -187,6 +187,32 @@ mod tests {
         for_session(&mut io, "claude");
         drop(io);
         assert_eq!((text(&out.stdout), text(&out.stderr)), (String::new(), String::new()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches (REN-3182): a How we build choice that changes how the skill works (`skiplayouts`,
+    // `skipdirections`, printed by `context`) turning into an agent line or an `agent-lines` id.
+    #[test]
+    fn skill_choices_never_become_agent_lines() {
+        let dir = std::env::temp_dir().join(format!("agent-lines-skips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, _) = io_at(&dir);
+        let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
+            "remote": {"rev": 2, "me": ["skiplayouts", "a11y", "skipdirections"], "team": [], "teamSet": false}});
+        impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
+        let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        let (mut io, out) = io_at(&dir);
+        print(&mut io, false, false, false);
+        drop(io);
+        assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{a11y}\n"));
+        let (mut io, out) = io_at(&dir);
+        print(&mut io, true, false, false);
+        drop(io);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout.borrow()).unwrap();
+        assert_eq!(v["ids"], serde_json::json!(["a11y"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

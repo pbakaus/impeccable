@@ -307,15 +307,20 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     if verb == "status" {
-        io.out(if read(io).is_some_and(|v| v["sync"] != false) {
-            if crate::stale_grant::status(io, "setup:write") {
-                "Setup status: on, but this sign-in can't save yet. Run npx impeccable login.\n"
-            } else {
-                "Setup status: on. This machine reports where Impeccable is installed, once a day.\n"
-            }
-        } else {
+        let on = read(io).is_some_and(|v| v["sync"] != false);
+        io.out(if !on {
             "Setup status: off.\n"
+        } else if !crate::uploads::signed_in(io) {
+            // Signed out, nothing is sent: never say it reports (REN-3177).
+            "Setup status: on; nothing is sent while you're signed out.\n"
+        } else if crate::stale_grant::status(io, "setup:write") {
+            "Setup status: on, but this sign-in can't save yet. Run npx impeccable login.\n"
+        } else {
+            "Setup status: on. This machine reports where Impeccable is installed, once a day.\n"
         });
+        if on {
+            if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Setup) { io.out(&line); }
+        }
         return 0;
     }
     let Some(local_lock) = lock(io, Duration::from_secs(5)) else {
