@@ -7672,3 +7672,7 @@ Paul (Loop card 01a253ec): design health is removed from the CLI. The `health` v
 ## Recorded 2026-12-08: the Foundations results upload leaves the CLI (REN-3177)
 
 Paul (Loop card 01a25422): Foundations uploads go too. A full `detect` and `impeccable foundations` no longer send `POST /cli/v1/foundations`; the `foundations` upload kind, `nextToFix` in `detect --json` and the `Next to fix:` line go with it. `impeccable foundations` prints exactly as before. No golden moved: the corpus has no signed-in scan and no `foundations` case (`design-refresh`, `health`, `cli`, `setup`, `status`, `critiques`, `detect-fixture`, `detect-config` and `detect-scope` replayed from the binary, 0 failing).
+
+## Recorded 2026-12-08: the `foundations` verb leaves the CLI
+
+Foundations is now a feature of GitHub-connected repositories in the app, matching the skill removal (#1979). The `foundations` CLI verb and `crates/cli/src/foundations*` are removed while `crates/foundations-scan` stays in the workspace for host-side scans. The `foundations-library` and `foundations-library-json` cases and goldens are deleted with the verb. `cli-help` is re-recorded from the binary without the `foundations [path]` row; new case `foundations-removed` (`impeccable foundations` -> `Unknown command: "foundations"` and the help pointer on stderr, exit 1) is recorded from the binary and read by hand. No other golden moved.

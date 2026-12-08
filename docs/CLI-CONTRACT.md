@@ -3057,114 +3057,15 @@ creates one. The first upload carrying `was` that gets a 2xx removes the saved
 id, whether the service moved the stream or left it, so later uploads send no
 `was`. A failed upload keeps it for the next one.
 
-## Foundations states (REN-1581)
+## `foundations` (removed)
 
-`impeccable foundations` works the states below out on this machine and prints
-them; nothing sends them anywhere. The Foundations results upload
-(`POST /cli/v1/foundations` after a full scan) was removed with design health
-(Paul, Loop cards 01a253ec and 01a25422).
-
-`items` maps only these 18 ids to `checked` or `failing`; an item without
-evidence either way is left out.
-
-- Detector classes. Non-advisory built-in `slop` findings establish
-  `no-generic-ai-patterns: failing`; `low-contrast` findings establish
-  `readable-contrast: failing`. A pass means "none found by the scan" and is
-  sent only where the scan could have found one. Ignores and unresolved styles
-  can't establish a pass: no pass is sent when a UI file carries an inline
-  ignore, `ignore-values` is set, or (for contrast) a scanned page loads a
-  remote stylesheet or any script. Either pass needs at least one file read by the static HTML engine and no other
-  non-style file (component or script) left to the regex engine, since low
-  contrast and many slop rules never run on regex-only files. Both need every rule of
-  the class enabled, no advisory finding of it, and no `--no-advisory`.
-- Project files (`crates/cli/src/foundations/local.rs`), when the scanned root
-  is a git work tree's top: one offline walk, sorted, skipping dependency,
-  build and hidden directories, capped at 20,000 files, 100,000 directory
-  entries, 6,000 file reads and 512 KiB per file (files over 2 MiB are never
-  read). Past a cap only states a found file proves are sent (a found CI
-  config passes; a missing guard no longer fails). `ci-runs-tests`, `dependency-scanning`, `app-icons`,
-  `not-found-page`, `social-previews`, `legal-pages`, `reduced-motion`,
-  `design-tokens`, `secrets-out-of-repo`, `error-tracking`,
-  `infrastructure-as-code`, `readme-runs`, `no-giant-files` and
-  `reversible-migrations`; the checks are documented in that file.
-  `app-icons`, `not-found-page`, `social-previews`, `legal-pages` and
-  `error-tracking` are sent only for a web project (an app framework or its config, an HTML entry, markup templates/served pages, or pages/routes UI files;
-  server dependencies alone do not count, and Rails `config.api_only = true`,
-  React Native and Expo are never web), and `not-found-page`
-  only for a framework it knows; the framework comes from the root's own
-  manifest or config. `secrets-out-of-repo` reads `git ls-files` (a git
-  failure in a repository sends nothing) and each tracked text file whole,
-  up to 256 MiB in all, for well-known key formats (a private key needs its
-  body; obvious placeholders with EXAMPLE, a six-character ascending run or
-  six repeats don't count) and, in tracked env files other than
-  `.env.example`/`.sample`/`.template`, a non-empty value under a
-  secret name segment separated by `_` (KEY, SECRET, TOKEN, PASSWORD,
-  PASSWD, PWD, CREDENTIAL, PRIVATE), or a URL carrying a password. DSN is
-  not a secret name segment; URLs without passwords do not count. Public
-  prefixes (`PUBLIC_`, `NEXT_PUBLIC_`, `VITE_`, ...), `$VAR`/`${VAR}`
-  references and placeholders (empty, changeme/change-me, your-/your_,
-  xxx, <...>, example, placeholder, todo, dummy, test) do not count.
-  Google API matches are skipped in Firebase client config (authDomain,
-  firebaseapp.com or messagingSenderId in the same file) and files named
-  google-services.json or GoogleService-Info.plist; other key formats still
-  count. Neither a value nor a path ever leaves the
-  machine. Run on a folder inside a repository, `ci-runs-tests` and
-  `dependency-scanning` also read the top's config, and `readme-runs` is
-  sent only when the folder has its own README. Web items look where the
-  app lives: an Astro `srcDir`/`publicDir`, or the one folder beside the
-  root holding a framework config; a layout without any conventional web
-  folder sends nothing for them.
-- `real-packages` and `current-dependencies` need the network and are never sent.
-
-Project-file evidence for the affected items (comments do not count):
-
-| Item | Checked | Failing or omitted |
-|---|---|---|
-| `ci-runs-tests` | A recognised test command in CI, on push or pull request for GitHub. | Notes-only repos send nothing. Missing CI, checkout/setup alone, or only recognised non-test commands (install, build, lint, format, typecheck, deploy, echo) fails. Any unclassified command sends nothing. |
-| `app-icons` | Favicon and large image files in known public folders, including icons/images subfolders, or local image links/manifest entries anywhere. | Missing either fails in a recognised web layout. Source components are not icons. |
-| `social-previews` | `og:image`, `twitter:image`, Nuxt `ogImage`, Next `openGraph.images` (including `generateMetadata`), or a share-image file. | No image fails; `twitter:card` alone is insufficient. |
-| `reduced-motion` | A real reduced-motion guard, or UI without detected motion. | Motion without a guard fails, including Web Animations, Svelte directives, Motion components and Tailwind animation classes. |
-| `design-tokens` | A project colour custom property defined and used through `var()`, or a recognised tokens/theme source. | Twenty hard-coded colours without tokens fails; otherwise omitted. HTML entities, unused colour definitions and third-party variables do not supply evidence. |
-| `readme-runs` | Project install/run commands in README code blocks or spans, with existing package scripts. | Notes-only repos send nothing. Missing commands/scripts fails otherwise. Scaffolding and prose do not count. |
-| `infrastructure-as-code` | Hosting config in the project; `eas.json` for Expo/React Native. | Notes-only repos, package libraries without app evidence and a bare React Native app without `eas.json` send nothing. Missing config fails otherwise, an Expo app without `eas.json` included. |
-
-
-
-A detector `failing` wins over a project-file `checked`. The edit hook never
-runs any of this.
-
-## `foundations [path] [--json] [--recheck]`
-
-Runs the project-file checks and the detector's full scan of `path` (default:
-the working directory; detect's own output is discarded) and prints the
-roadmap: `Foundations: <n> of <m> in place`, where `m` counts the items with a
-state, then `Next up:` with the first failing item in roadmap order (launch:
-secrets-out-of-repo, readable-contrast, no-generic-ai-patterns,
-not-found-page, app-icons, social-previews, legal-pages, readme-runs,
-ci-runs-tests, design-tokens, reduced-motion, real-packages; paying:
-dependency-scanning, error-tracking, reversible-migrations, no-giant-files,
-current-dependencies; scale: infrastructure-as-code), a one-line reason and
-`Ask your agent: /impeccable foundations <id>`, then one line per other item
-(`✓` in place, `✗` to fix with its id, `·` not checked), leaving out the items that
-don't apply. Those follow, after a blank line, as one line per reason in roadmap
-order: `Not applicable here (<reason>): <titles, comma-separated>`, where the reason
-is `no web app`, `no interface files`, `no database migrations`, `a library, with
-nothing of its own to deploy` or `notes only, no code` (REN-3206). Whether an item
-applies comes from the project's layout, never from a read: no web app at all (a
-web app whose layout isn't recognised stays not checked), no migrations folder, a
-package project with no app, a repository of notes alone, or no interface file
-(which covers the detector's readable-contrast and no-generic-ai-patterns too). When the next item is
-`secrets-out-of-repo` the terminal lists up to five `file:line (kind)`
-locations, never the value; for `no-giant-files`, up to five files with their
-line counts. A folder with no files prints `Nothing to check yet: ...`.
-`--json` prints `{"items": {id: state}, "notApplicable": [{"id", "why"}], "next": id | null}`
-and nothing else, where `why` is `no-web-app`, `no-ui`, `no-migrations`, `library` or
-`notes-only`; an id is never in both. The scanner's listing pass (what a host scanning
-a repository's tree reads) carries the same `notApplicable` beside `items` and `wanted`.
-The deployed site's answers are kept for a day in `foundations-site.json`
-under the Impeccable home; `--recheck` asks the site again (REN-2729).
-Exit 0; 1 for an unknown option or a missing folder. It uploads nothing, signed
-in or not; `--quiet` and `--github` are accepted and change nothing.
+`impeccable foundations` is no longer a CLI command: Foundations lives in the
+app for GitHub-connected repositories. Invoking `foundations` answers
+`Unknown command: "foundations"` on stderr with exit 1, and `impeccable --help`
+does not list it. The scanner crate (`impeccable-foundations-scan`) and its
+listing pass (including `notApplicable` with reasons `no-web-app`, `no-ui`,
+`no-migrations`, `library`, and `notes-only`) remain for host-side repository
+scans.
 
 ## `install` names no plan and asks no sign-in
 
@@ -3315,7 +3216,7 @@ kind on, a signed-in account with `design:write`, CI unset, and no telemetry
 opt-out in either the invocation or scanned root (an opt-out prints the daily
 `Not saved to Impeccable: ...` line outside `--json`, `--quiet` and `--github`).
 Sign-in requests `design:write` only when `scopes_supported` advertises it.
-Hooks, partial scans, non-repos and `impeccable foundations` never upload it.
+Hooks, partial scans and non-repos never upload it.
 The first successful upload per sign-in prints the notice above to stderr.
 `--json` (including `-json`), `--quiet` and `--github` suppress it without
 marking it shown. A login-keyed marker in the account store prevents repeats;

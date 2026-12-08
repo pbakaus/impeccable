@@ -145,6 +145,8 @@ check "health: a signed-in scan saves no counts" '! grep -qE "^(Saved this scan|
 check "health: detect --json carries no upload fields" 'jq -e . "$H/saved.json" >/dev/null && ! grep -qE "\"(savedTo|healthNext|nextToFix)\"" "$H/saved.json"'
 "$BIN" health status > "$H/health.out" 2>&1; rc=$?
 check "health: the health command is gone" '[ $rc = 1 ] && grep -q "^Unknown command: \"health\"" "$H/health.out"'
+"$BIN" foundations > "$H/foundations.out" 2>&1; rc=$?
+check "foundations: the foundations command is gone" '[ $rc = 1 ] && grep -q "^Unknown command: \"foundations\"" "$H/foundations.out"'
 
 # 4. --json output stays free of notices.
 (cd "$R" && "$BIN" detect --json .) > "$H/json.out" 2> "$H/json.err"

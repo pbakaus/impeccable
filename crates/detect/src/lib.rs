@@ -82,7 +82,6 @@ Commands:
   context                          Read project context and task-focused taste
   whoami                           Show the signed-in account
   status                           Show what Impeccable is connected to for you, and the one next step
-  foundations [path]               Check which product foundations this project has in place
   pro                              What Impeccable Pro and Team add
 
 Options:

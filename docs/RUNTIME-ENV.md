@@ -112,10 +112,10 @@ backend, ask the keychain, or replace the CLI itself.
 
 ## DESIGN.md sync after a full scan (`crates/account/src/design_sync.rs`)
 
-Design health (the `impeccable health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique) is gone (Paul, Loop card 01a253ec, 8 Dec 2026), and so is the Foundations results upload (Loop card 01a25422): no scan counts or foundations states leave the machine, and `impeccable foundations` is local only. A signed-in `detect` still feeds one upload, DESIGN.md, under the `design` upload kind, off until the person turns it on (REN-2530).
+Design health (the `impeccable health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique) is gone, and so are the `impeccable foundations` verb and its results upload: no scan counts or foundations states leave the machine. A signed-in `detect` still feeds one upload, DESIGN.md, under the `design` upload kind, off until the person turns it on.
 
 **When it runs.** All of these must hold:
-- `detect` scanned one local directory that is the top of a git work tree: the working directory or a single directory target, with no `--scope`, no `--cdp`, no piped input, no URL, and no file left unscanned. Hook scans and `impeccable foundations` never upload.
+- `detect` scanned one local directory that is the top of a git work tree: the working directory or a single directory target, with no `--scope`, no `--cdp`, no piped input, no URL, and no file left unscanned. Hook scans never upload.
 - `CI` is unset or empty, someone is signed in, and the `design` switch is on. These read only the environment, `uploads.json` and the sign-in's `state.json`, before `detect` is asked for a report, so a run that can't upload pays nothing for it.
 - Telemetry is on: no `DO_NOT_TRACK` or `IMPECCABLE_NO_TELEMETRY`, and no `"telemetry": false` in the user config or in the project config of either the working directory or the scanned root. An opt-out says so at most once a day (`Not saved to Impeccable: ...`), never under `--quiet`, `--json` or `--github`.
 

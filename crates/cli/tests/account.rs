@@ -1361,7 +1361,7 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
     for open in [false, true] {
         std::fs::write(account.dir().join("sign-in-open"), format!("{} 99999999999\n", u8::from(open))).unwrap();
         let help = run(&["--help"]);
-        assert!(help.contains("  detect ") && help.contains("  foundations "), "{help}");
+        assert!(help.contains("  detect ") && !help.contains("  foundations "), "{help}");
         assert!(pro.iter().all(|row| !help.contains(row)), "{help}");
         assert_eq!(help.contains("  pro "), open, "{help}");
         assert_eq!(help.contains("Pro"), open, "{help}");

@@ -155,7 +155,6 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
         "detect" => detect(rest, io, &engines, pack.rule_pack),
-        "foundations" => crate::foundations::run(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
         "login" => {
@@ -588,7 +587,6 @@ const KNOWN_VERBS: &[&str] = &[
     "whoami",
     "status",
     "world",
-    "foundations",
     "journeys",
     "setup",
     "setup-report",
