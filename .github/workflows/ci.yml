@@ -259,6 +259,27 @@ jobs:
           exit 0
       - run: cargo test --workspace --no-fail-fast
 
+  # Loop, the designer serve module (`designer::imp`), and the Keychain store
+  # compile only on macOS, so Linux and Windows CI never build or test them.
+  # Compile the workspace targets and run the macOS-gated CLI tests without Chrome.
+  rust-macos:
+    runs-on: macos-15
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check workspace targets on macOS
+        run: cargo check --workspace --all-targets
+      - name: Run macOS-gated CLI tests
+        run: |
+          cargo test -p impeccable --lib designer::
+          cargo test -p impeccable --lib loop_connect::
+          cargo test -p impeccable --test designer --test loop_connect
+
   launcher-windows:
     runs-on: namespace-profile-impeccable-windows
     needs: changes

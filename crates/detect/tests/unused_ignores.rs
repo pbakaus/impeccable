@@ -392,8 +392,8 @@ fn a_css_scan_does_not_judge_element_rule_waivers() {
 }
 
 #[test]
-fn the_design_health_scan_leaves_unused_ignores_out() {
-    let dir = std::env::temp_dir().join(format!("impeccable-unused-health-{}", std::process::id()));
+fn the_full_scan_leaves_unused_ignores_out() {
+    let dir = std::env::temp_dir().join(format!("impeccable-unused-full-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(fixture_dir().join("brand.css"), dir.join("brand.css")).unwrap();
@@ -428,7 +428,7 @@ fn the_design_health_scan_leaves_unused_ignores_out() {
     assert!(json_findings(&out)
         .iter()
         .any(|f| f["antipattern"] == UNUSED_IGNORE_ID));
-    // ...but the snapshot design health uploads is the one without it.
+    // ...but the full-scan snapshot is the one without it.
     assert!(with_flag
         .findings
         .iter()

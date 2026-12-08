@@ -52,9 +52,9 @@ pub const BOOT_CHOICES: [&str; 2] = ["skiplayouts", "skipdirections"];
 
 /// The repository key `context`'s boot reads How we build under: `Some(None)` for the person's own
 /// cache, `Some(Some(key))` for a repository's. From `origin`, the read the boot already made for
-/// Taste ([`crate::health::Origin::boot_repo_key`]): no git process and no write of its own. `None`
+/// Taste ([`crate::repo::Origin::boot_repo_key`]): no git process and no write of its own. `None`
 /// when there is no account folder for this service, or the key can't be known that way.
-pub fn boot_key(io: &Io, origin: &crate::health::Origin) -> Option<Option<String>> {
+pub fn boot_key(io: &Io, origin: &crate::repo::Origin) -> Option<Option<String>> {
     let account = Account::from_env(&io.env).ok()?;
     if !account.dir().is_dir() {
         return None;
@@ -221,7 +221,7 @@ impl Link {
             .is_some_and(|s| s.signed_in && s.login == self.login)
     }
 
-    /// `GET /cli/v1/agents?repo=<key>`, the repository key health uploads use; `None` on
+    /// `GET /cli/v1/agents?repo=<key>`, the repository key uploads use; `None` on
     /// any failure.
     /// `GET /cli/v1/agents` with no repository: the person's own set, over an all-on team
     /// (a team's set reaches agents through SessionStart).
@@ -243,7 +243,7 @@ impl Link {
         answer["rev"].as_u64()
     }
 
-    /// `GET /cli/v1/agents?repo=<key>`: the sets for one repository, by the key health uploads
+    /// `GET /cli/v1/agents?repo=<key>`: the sets for one repository, by the key uploads
     /// send (never a name). A key out of the sign-in's reach reads as no repository.
     pub fn fetch_repo(&mut self, key: &str) -> Option<Remote> {
         let url = format!("{}/cli/v1/agents?repo={key}", self.account.issuer);
@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     /// What the router does at boot: the key, then the choices under it.
-    fn choices(io: &Io, origin: &crate::health::Origin) -> Option<String> {
+    fn choices(io: &Io, origin: &crate::repo::Origin) -> Option<String> {
         boot_key(io, origin).and_then(|key| boot_choices(io, key.as_deref()))
     }
 
@@ -285,7 +285,7 @@ mod tests {
         io.env.remove("IMPECCABLE_ACCOUNT_URL");
         // Catches (#1862 review): another sign-in on the same service getting this one's choices.
         let state = crate::store::State {
-            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
             token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
         };
@@ -317,7 +317,7 @@ mod tests {
         ]);
         let (mut io, _) = Io::captured_reader(Box::new(std::io::empty()), project.clone(), env);
         let account = Account::from_env(&io.env).unwrap();
-        let none = crate::health::Origin::from_raw(Ok(None));
+        let none = crate::repo::Origin::from_raw(Ok(None));
         // No account folder for this service: nothing, and no git asked.
         assert_eq!(choices(&io, &none), None);
         crate::store::private_dir(&account.dir()).unwrap();
@@ -360,7 +360,7 @@ mod tests {
     fn boot_choices_take_the_key_from_the_boots_origin_read_and_start_no_git() {
         // Catches (REN-3182 review): the boot path asking git again, or writing a repository id,
         // for a key the Taste origin read already answers.
-        use crate::health::{Origin, GIT_RUNS};
+        use crate::repo::{Origin, GIT_RUNS};
         let root = std::env::temp_dir().join(format!("boot-choices-origin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
@@ -437,7 +437,7 @@ mod tests {
         let entry = json!({"issuer": account.issuer, "fetchedAt": crate::session::now(),
             "remote": {"rev":1,"team":[],"me":["skiplayouts"],"teamSet":false,"meSet":true}});
         crate::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
-        let none = crate::health::Origin::from_raw(Ok(None));
+        let none = crate::repo::Origin::from_raw(Ok(None));
         assert_eq!(boot_key(&io, &none), None);
         assert_eq!(choices(&io, &none), None);
         std::fs::remove_dir_all(root).unwrap();
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(run_refresh(&["--personal".into()], &mut io), 0);
         assert!(!path.exists());
         let state = crate::store::State {
-            schema: 1, foundations: false, taste: false, scopes: vec![], issuer: account.issuer.clone(),
+            schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
             token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0,
         };

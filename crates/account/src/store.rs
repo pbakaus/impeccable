@@ -43,8 +43,6 @@ pub enum Backend {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct State {
     #[serde(default)]
-    pub foundations: bool,
-    #[serde(default)]
     pub taste: bool,
     pub schema: u32,
     #[serde(default)]
@@ -501,7 +499,6 @@ impl Store {
     ) -> Result<(), String> {
         let generation = previous.map(|s| s.generation + 1).unwrap_or(1);
         let tomb = State {
-            foundations: false,
             taste: false,
             scopes: Vec::new(),
             schema: 1,
@@ -1013,7 +1010,6 @@ mod release_gate_tests {
         let home = std::env::temp_dir().join(format!("gate-{}", crate::oauth::random_b64(12)));
         let store = Store::new(&Account { home: home.clone(), issuer: "http://127.0.0.1:1".into() });
         let kept = State {
-            foundations: false,
             taste: true,
             schema: 1,
             scopes: Vec::new(),
