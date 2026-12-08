@@ -547,6 +547,17 @@ test('a finding removed in Slop check, the whole page’s too, leaves the count,
   assert.deepEqual([back.sees(), back.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], null, NONE], []]);
 });
 
+test('what is removed on one of an app’s own routes stays on the others, and a section of the page is the same page', async () => {
+  const { removed } = (await slopBox([])).page.context.ImpeccableIssueCards;
+  const miss = { id: 'side title' };
+  for (const check of ['slop', 'align']) {
+    await removed.set(check, 'https://tidy.example/#/products', [miss]);
+    await removed.set(check, 'https://tidy.example/prices', [miss]);
+    assert.deepEqual(['#/products', '#/checkout', '#!products', '', 'prices#faq'].map((at) => [at, removed.has(check, `https://tidy.example/${at}`, miss)]),
+      [['#/products', true], ['#/checkout', false], ['#!products', false], ['', false], ['prices#faq', true]]);
+  }
+});
+
 test('a rule turned off on a card takes its outlines off the page at once, with nothing left to hide, until Undo', async () => {
   const h = await slopBox([said('skipped-heading', 'body', 'h2 then h4', { isPageLevel: true }), said('low-contrast', 'p.note', '2:1')]);
   const outlines = h.page.document.getElementById('btn-toggle');

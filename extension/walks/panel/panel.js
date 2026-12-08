@@ -587,8 +587,8 @@ function blurMiss(tab = aligned?.tab) {
   if (tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-blur', tabId: tab })).catch(() => undefined);
 }
 
-/** A page, apart from its fragment: a jump within it keeps the check, another page does not. */
-const pageOf = (url) => String(url ?? '').split('#')[0];
+/** A jump within a page keeps its check; another page does not, nor an app's own route (shared/findings-report.js). */
+const { pageOf } = globalThis.ImpeccableReport;
 
 function alignBox() {
   // Another tab came to the front, or this one went to another page: a check of its own (checkAlign clears the
@@ -716,7 +716,8 @@ let peek = null;
 /** Draws Focus check's screen as it now is. */
 let drawFocus = null;
 let focusCopied = null;
-const pathOf = (url) => pageOf(url).split('?')[0];
+/** As content/select.js has it. */
+const pathOf = (url) => pageOf(url).replace(/\?[^#]*/, '');
 
 async function openFocus() {
   if (unread()) return;
@@ -783,7 +784,7 @@ async function copyPick() {
   const look = focusGoal();
   const pick = focus?.picks[look];
   if (!pick) return;
-  const said = await navigator.clipboard.writeText(COPY.focus.forAgent(hereUrl.split('#')[0], look, pick)).then(() => 'copied', () => 'uncopied');
+  const said = await navigator.clipboard.writeText(COPY.focus.forAgent(pageOf(hereUrl), look, pick)).then(() => 'copied', () => 'uncopied');
   if (focus?.picks[look] !== pick) return;
   focus.copied = said;
   drawFocus?.();
@@ -983,7 +984,7 @@ function unheat() {
 async function copyHeat() {
   const pick = heat?.pick;
   if (!pick) return;
-  const said = await navigator.clipboard.writeText(COPY.heat.forAgent(hereUrl.split('#')[0], pick)).then(() => 'copied', () => 'uncopied');
+  const said = await navigator.clipboard.writeText(COPY.heat.forAgent(pageOf(hereUrl), pick)).then(() => 'copied', () => 'uncopied');
   if (heat?.pick?.selector !== pick.selector) return;
   heat.copied = said;
   drawHeat?.();

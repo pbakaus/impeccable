@@ -504,7 +504,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   }
-  const of = (check, url, id) => hash(JSON.stringify([check, String(url ?? '').split('#')[0], id]));
+  const of = (check, url, id) => hash(JSON.stringify([check, ImpeccableReport.pageOf(url), id]));
   async function load() {
     try { const saved = (await chrome.storage.local.get(KEY))?.[KEY]; if (Array.isArray(saved)) all = new Map(saved); } catch { /* what is known here */ }
   }

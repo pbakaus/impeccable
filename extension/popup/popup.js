@@ -54,8 +54,8 @@ let activeTabId = null;
 let windowId = null;
 /** The front tab's address as last heard, to tell a move of its #fragment (a section spy as the page scrolls) from a navigation. */
 let tabUrl = '';
-/** Whether two addresses are the same document: the same but for the #fragment. */
-const samePage = (a, b) => typeof a === 'string' && typeof b === 'string' && a.split('#')[0] === b.split('#')[0];
+/** Whether two addresses are the same page: the same but for a section's #fragment. */
+const samePage = (a, b) => typeof a === 'string' && typeof b === 'string' && ImpeccableReport.pageOf(a) === ImpeccableReport.pageOf(b);
 let currentScan = null;
 let revision = 0;
 /** The findings shown (a scan's partial results too), a scan under way, and why this page can't be scanned. */

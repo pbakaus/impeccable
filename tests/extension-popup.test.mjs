@@ -353,6 +353,7 @@ test('the popup is the detector alone, with no account', async () => {
 // The walk side panel (walks/panel/panel.js), run as a module against a stub DOM and a stubbed Chrome.
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
+await import('../extension/shared/findings-report.js'); // panel.html loads it first
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
 async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
@@ -1497,6 +1498,17 @@ test('a page moving its own #fragment draws nothing again: the home, or the View
   assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
 });
 
+test('an app’s own route in the #fragment is another page: the Views lens draws it', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'https://tidy.example/#/products', views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
+  await h.press('scan');
+  await h.press('lens-views');
+  const drawn = () => h.sent.filter((m) => m.action === 'views').length;
+  const before = drawn();
+  await h.navigate('https://tidy.example/#/checkout');
+  await h.loaded();
+  assert.ok(drawn() > before);
+});
+
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
 test('Scan’s Views lens draws again when the page loads again at the same address', async () => {
   const drawn = [{ kind: 'notan', dataUrl: 'data:image/webp;base64,notan' }];
@@ -2275,6 +2287,19 @@ test('Slop check scans a reloaded page again, and keeps its results as the #frag
   h.to({ status: 'complete' });
   await h.wait(0);
   assert.equal(h.scans(), 2);
+});
+
+test('an app’s own route in the #fragment is another page: Slop check scans it', async (t) => {
+  const h = await slopCheck(t);
+  h.finish();
+  for (const [route, scans] of [['#/products', 2], ['#/checkout', 3], ['#!help', 4]]) {
+    h.to({ status: 'loading', url: `https://example.test/page${route}` });
+    h.to({ status: 'complete' });
+    await h.wait(800);
+    assert.deepEqual([route, h.scans()], [route, scans]);
+    h.say('scan-started');
+    h.say('findings-updated', { findings: FOUND, url: `https://example.test/page${route}`, scanComplete: true });
+  }
 });
 
 test('a scan that failed in Slop check is tried again only when asked', async (t) => {
