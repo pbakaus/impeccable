@@ -110,20 +110,18 @@ backend, ask the keychain, or replace the CLI itself.
 | `IMPECCABLE_NO_BROWSER` | Truthy: as `login --no-browser`. | unset |
 | `IMPECCABLE_LOGIN_TIMEOUT` | Seconds `login` waits for the browser. | `300` |
 
-## DESIGN.md sync and Foundations uploads after a full scan (`crates/account/src/design_sync.rs`, `foundations_sync.rs`)
+## DESIGN.md sync after a full scan (`crates/account/src/design_sync.rs`)
 
-Design health (the `impeccable health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique) is gone (Paul, Loop card 01a253ec, 8 Dec 2026): no scan counts leave the machine. A signed-in `detect` still feeds two uploads, each under its own `impeccable uploads` kind, off until the person turns it on (REN-2530).
+Design health (the `impeccable health` verb, its `health.json` setting, scan counts sent to `/cli/v1/health/scans`, the scan a sign-in made of its repository and the refresh after a saved critique) is gone (Paul, Loop card 01a253ec, 8 Dec 2026), and so is the Foundations results upload (Loop card 01a25422): no scan counts or foundations states leave the machine, and `impeccable foundations` is local only. A signed-in `detect` still feeds one upload, DESIGN.md, under the `design` upload kind, off until the person turns it on (REN-2530).
 
-**When they run.** All of these must hold:
-- `detect` scanned one local directory that is the top of a git work tree: the working directory or a single directory target, with no `--scope`, no `--cdp`, no piped input, no URL, and no file left unscanned. Hook scans never upload. `impeccable foundations` feeds the Foundations upload the same way; it never sends DESIGN.md.
-- `CI` is unset or empty, someone is signed in, and the kind's switch is on (`design` or `foundations`). These read only the environment, `uploads.json` and the sign-in's `state.json`, before `detect` is asked for a report, so a run that can't upload pays nothing for it.
+**When it runs.** All of these must hold:
+- `detect` scanned one local directory that is the top of a git work tree: the working directory or a single directory target, with no `--scope`, no `--cdp`, no piped input, no URL, and no file left unscanned. Hook scans and `impeccable foundations` never upload.
+- `CI` is unset or empty, someone is signed in, and the `design` switch is on. These read only the environment, `uploads.json` and the sign-in's `state.json`, before `detect` is asked for a report, so a run that can't upload pays nothing for it.
 - Telemetry is on: no `DO_NOT_TRACK` or `IMPECCABLE_NO_TELEMETRY`, and no `"telemetry": false` in the user config or in the project config of either the working directory or the scanned root. An opt-out says so at most once a day (`Not saved to Impeccable: ...`), never under `--quiet`, `--json` or `--github`.
 
 **Which repository.** `repoKey` is the SHA-256 of the `origin` remote in one spelling (`crates/account/src/repo.rs`): credentials dropped, `git@host:path` and `ssh://` read as `https://host/path`, SSH host aliases read as the host they stand for, scheme and host lower-cased, a GitHub path lower-cased, a trailing `/` and `.git` removed. A repo without `origin` gets a random id instead, kept under `$IMPECCABLE_HOME/health/repos/` by the repo's path (the folder keeps its old name, so those keys never change). `label` is the repo's name: the last path segment of the normalized remote, or the folder's name with no remote at all. A repository that gains an `origin` sends its old key as `was` until one upload lands. Critiques and prototypes name their repository the same way.
 
 **DESIGN.md.** `POST {account}/cli/v1/design` with the root's DESIGN.md (up to 64 KB) and the filtered metadata of its sidecar, only when their digest changed since the last upload from this sign-in (kept as `$IMPECCABLE_HOME/health/repos/<hash>.design`). It needs the `design:write` scope; an older sign-in gets one notice to sign in again. The whole upload has one 2-second budget; a token due for refresh is renewed by the hidden `design-refresh` verb, detached, so the rotation can finish after `detect` stops waiting. The upload holds the design admission lock from its last switch check through the POST and the digest write, and `impeccable uploads off design` takes the same lock, so no upload starts or saves after `off` returns. The first upload of a sign-in says `Saved your DESIGN.md to your account, and again whenever it changes.` and `To stop: impeccable uploads off design` once on stderr.
-
-**Foundations.** `POST {account}/cli/v1/foundations` with the scan's foundations states (`items`), a fresh `scanId`, `scannedAt`, `repoKey`, `label` and `was`, only with the grant's foundations consent (an older sign-in without it gets one notice). One request, one 2-second deadline, no retry; a failure is one line. The service's answer may name the next item to fix, printed once (`Next to fix: ...`) or kept as `nextToFix` in `--json` output.
 
 ## Pro dispatch (`crates/account/src/pro`)
 

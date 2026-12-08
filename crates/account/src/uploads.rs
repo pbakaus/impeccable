@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Design,
-    Foundations,
     Critiques,
     Screenshots,
     Prototypes,
@@ -23,13 +22,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] =
-        [Kind::Design, Kind::Foundations, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
+    pub const ALL: [Kind; 5] = [Kind::Design, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
 
     pub fn id(self) -> &'static str {
         match self {
             Kind::Design => "design",
-            Kind::Foundations => "foundations",
             Kind::Critiques => "critiques",
             Kind::Screenshots => "screenshots",
             Kind::Prototypes => "prototypes",
@@ -41,12 +38,11 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// What goes and when, as the requests build it (design_sync.rs, foundations_sync.rs, critiques.rs, critique_frames.rs,
+    /// What goes and when, as the requests build it (design_sync.rs, critiques.rs, critique_frames.rs,
     /// prototypes.rs, setup.rs). A change to a request's fields changes this text in the same commit.
     pub fn sends(self) -> &'static str {
         match self {
             Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
-            Kind::Foundations => "After each full scan of a repository (impeccable detect or impeccable foundations): the repository's name and key and the state of each foundations check, never code or file names.",
             Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
             Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
             Kind::Prototypes => "Each prototype you accept: its target path, how many variants it had, when, and the repository's key.",

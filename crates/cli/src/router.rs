@@ -15,7 +15,7 @@ fn buffers_upload_json(args: &[String], io: &Io) -> bool {
         return false;
     }
     args.first().is_some_and(|verb| match verb.as_str() {
-        "detect" | "foundations" | "live-accept" => true,
+        "detect" | "live-accept" => true,
         "critique-storage" | "audit-storage" => args.get(1).is_some_and(|a| a == "write"),
         v if v.starts_with("live") => false,
         v => !matches!(v, "hook" | "hook-before-edit") && is_scan(args, io),
@@ -31,10 +31,8 @@ pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
         let (code, mut urls) = impeccable_account::receipt::capture(|| run_inner(args, io, pack));
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
-        let mut next = impeccable_account::receipt::take_next();
         if args.iter().any(|a| matches!(a.as_str(), "--quiet" | "--github")) {
             urls.clear();
-            next = None;
         }
         let out = cap.stdout.borrow();
         let value = serde_json::from_slice::<serde_json::Value>(&out).or_else(|e| {
@@ -49,19 +47,12 @@ pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             } else { Err(e) }
         });
         if let Ok(mut value) = value {
-            // Foundations leads when a scan saved several pages (receipt::saved_first).
             if let Some(url) = urls.first() {
                 if value.is_array() { value = serde_json::json!({"findings": value}); }
                 if value.is_object() {
                     value["savedTo"] = url.as_str().into();
                     if urls.len() > 1 { value["savedPages"] = serde_json::json!(urls); }
                 }
-            }
-            // What to fix next, as the Foundations page orders it, with its line for the agent (REN-2687). Its own
-            // key: `foundations --json` already answers `next` with an id.
-            if let Some(next) = next {
-                if value.is_array() { value = serde_json::json!({"findings": value}); }
-                if value.is_object() { value["nextToFix"] = next; }
             }
             io.out(&format!("{}\n", serde_json::to_string_pretty(&value).unwrap()));
         } else { io.out(&String::from_utf8_lossy(&out)); }
@@ -465,8 +456,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     }
 }
 
-/// `detect`, then the uploads a full scan feeds (DESIGN.md, Foundations) once the output is out. They never change
-/// what it printed or its exit code. Hook scans don't come through here.
+/// `detect`, then DESIGN.md sync of a full scan once the output is out. It never changes what detect printed or its
+/// exit code. Hook scans don't come through here.
 fn detect(
     args: &[String],
     io: &mut Io,
@@ -491,13 +482,10 @@ fn detect(
             return 1;
         }
     }
-    // Most runs can't upload (signed out, CI, every switch off): those don't pay for a report.
-    let design = impeccable_account::design_sync::wanted(io);
-    let foundations = impeccable_account::foundations_sync::wanted(io);
-    if !design && !foundations {
+    // Most runs can't upload (signed out, CI, the switch off): those don't pay for a report.
+    if !impeccable_account::design_sync::wanted(io) {
         return impeccable_detect::cli::run_detect_with_pack(args, io, engines, rule_pack);
     }
-    let started = std::time::SystemTime::now();
     let mut report = None;
     let code =
         impeccable_detect::cli::run_detect_reporting(args, io, engines, rule_pack, &mut report);
@@ -507,15 +495,7 @@ fn detect(
         let quiet = args
             .iter()
             .any(|a| matches!(a.as_str(), "--quiet" | "--json" | "-json" | "--github"));
-        let root = std::path::PathBuf::from(&full.root);
-        if design {
-            impeccable_account::design_sync::after_scan(io, &root, quiet);
-        }
-        if foundations {
-            let consented = impeccable_account::foundations_sync::consented(io);
-            let items = crate::foundations::from_scan(&full.root, &full, consented, &io.env);
-            impeccable_account::foundations_sync::after_scan(io, &root, &items, started, quiet);
-        }
+        impeccable_account::design_sync::after_scan(io, std::path::Path::new(&full.root), quiet);
     }
     code
 }

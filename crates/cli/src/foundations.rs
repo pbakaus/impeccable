@@ -1,8 +1,7 @@
 //! Foundations: the roadmap every project needs. A full `detect` and
 //! `impeccable foundations` settle what they can from the project's files,
-//! the detector and the deployed site those files name (`site`), and a signed-in CLI with foundations consent
-//! uploads the states (`impeccable_account::foundations_sync`). An item with no
-//! evidence either way is left out, never sent as a pass.
+//! the detector and the deployed site those files name (`site`), on this machine; nothing is uploaded. An item with
+//! no evidence either way is left out, never claimed as a pass.
 
 mod local;
 pub(crate) mod registry;
@@ -135,36 +134,6 @@ const ITEMS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The states a full scan supports: the project's own files, then the
-/// detector's two classes. A detector failure wins over a file pass.
-pub(crate) fn from_scan(
-    root: &str,
-    full: &impeccable_detect::cli::FullScan,
-    foundations_wanted: bool,
-    env: &std::collections::HashMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut items: BTreeMap<String, String> = BTreeMap::new();
-    // Only a git work tree's top uploads, and only with foundations
-    // consent: anything else pays nothing here.
-    if !foundations_wanted || !std::path::Path::new(root).join(".git").exists() {
-        return items;
-    }
-    let local = local::scan(std::path::Path::new(root));
-    for (id, s) in &local.items {
-        items.insert(id.to_string(), s.as_str().to_string());
-    }
-    for (id, s) in detector(full, &local) {
-        items.insert(id.to_string(), s.to_string());
-    }
-    for (id, s) in outside(std::path::Path::new(root), env, false) {
-        items.insert(id.to_string(), s.to_string());
-    }
-    for (id, s) in packages(std::path::Path::new(root), env).items {
-        items.insert(id.to_string(), s.to_string());
-    }
-    items
-}
-
 /// The registry's two items, only for a git work tree's top: a subfolder's
 /// package.json isn't the one its repository installs first.
 fn packages(root: &std::path::Path, env: &std::collections::HashMap<String, String>) -> registry::Report {
@@ -260,13 +229,13 @@ pub(crate) fn run(
     rule_pack: Option<&'static dyn impeccable_core::rule_pack::RulePack>,
 ) -> i32 {
     let mut json = false;
-    let mut quiet = false;
     let mut recheck = false;
     let mut path = None;
     for a in args {
         match a.as_str() {
             "--json" | "-json" => json = true,
-            "--quiet" | "--github" => quiet = true,
+            // Accepted as before; the verb uploads nothing, so they change nothing.
+            "--quiet" | "--github" => {}
             "--recheck" => recheck = true,
             "--help" | "-h" => {
                 io.out(USAGE);
@@ -292,7 +261,6 @@ pub(crate) fn run(
         io.err(&format!("Not a folder: {}\n", root.display()));
         return 1;
     }
-    let started = std::time::SystemTime::now();
     let local = local::scan(&root);
     // The detector's two classes, through the same full scan `detect` runs,
     // with its output kept off the terminal.
@@ -340,10 +308,6 @@ pub(crate) fn run(
         ));
     } else {
         print_roadmap(io, &items, next, &local, &registry);
-    }
-    // Upload as a full `detect` does: only a real full scan, and only of a git work tree's top.
-    if full.is_some() && impeccable_account::foundations_sync::wanted(io) {
-        impeccable_account::foundations_sync::after_scan(io, &root, &items, started, json || quiet);
     }
     0
 }

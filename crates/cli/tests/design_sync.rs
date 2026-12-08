@@ -134,8 +134,8 @@ fn health_is_an_unknown_command() {
 
 #[test]
 fn a_signed_in_full_scan_saves_no_scan_counts_and_detect_is_unchanged() {
-    // Catches: design health's counts still leaving the machine (at sign-in or on a full scan) once removed, or an
-    // upload changing what detect prints or its exit code.
+    // Catches: design health's counts or Foundations results still leaving the machine (at sign-in or on a full scan)
+    // once removed, or an upload changing what detect prints or its exit code.
     let fake = Fake::start();
     {
         let mut k = fake.knobs.lock().unwrap();
@@ -153,6 +153,7 @@ fn a_signed_in_full_scan_saves_no_scan_counts_and_detect_is_unchanged() {
     run(&env, &root, &["detect", "."]);
     assert_eq!(fake.hits("/cli/v1/design"), 1, "the control: a full scan's DESIGN.md went");
     assert_eq!(fake.hits("/cli/v1/health/scans"), 0);
+    assert_eq!(fake.hits("/cli/v1/foundations"), 0);
     assert_eq!(out.stdout, signed_out.stdout);
     assert_eq!(out.status.code(), signed_out.status.code());
 }
@@ -638,14 +639,13 @@ fn upload_features_share_one_grant_and_keep_independent_consent() {
     std::fs::write(root.join("DESIGN.md"), "# Site\n").unwrap();
     run(&env, &root, &["detect", "--json", "."]);
     assert_eq!(fake.record.lock().unwrap().designs.len(), 1);
-    assert_eq!(fake.record.lock().unwrap().foundations.len(), 1);
 
     // A new grant can decline one feature without losing any other scope.
     fake.knobs.lock().unwrap().design_denied = true;
     login_with(&env, &["--force"]);
     run(&env, &root, &["detect", "--json", "."]);
     assert_eq!(fake.record.lock().unwrap().designs.len(), 1);
-    assert_eq!(fake.record.lock().unwrap().foundations.len(), 2);
+    assert_eq!(fake.hits("/cli/v1/foundations"), 0);
 }
 
 #[test]
@@ -686,43 +686,39 @@ fn design_notice_is_once_after_success_and_again_after_sign_in() {
 }
 
 #[test]
-fn stale_design_and_foundations_grants_require_current_service_offering() {
+fn a_stale_design_grant_requires_the_current_service_offering() {
     let notice = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.";
-    for feature in ["design", "foundations"] {
-        let (fake, env) = signed_in(&format!("stale-{feature}"));
-        let root = repo(&env, Some("https://github.com/acme/stale"));
-        std::fs::write(root.join("DESIGN.md"), "# Design\n").unwrap();
-        assert!(
-            !String::from_utf8_lossy(&run(&env, &root, &["detect", "."]).stderr).contains(notice)
-        );
-        {
-            let mut k = fake.knobs.lock().unwrap();
-            k.design = feature == "design";
-            k.foundations = feature == "foundations";
-        }
-        for args in [
-            vec!["detect", "--quiet", "."],
-            vec!["detect", "--json", "."],
-            vec!["hook-before-edit"],
-        ] {
-            let out = run(&env, &root, &args);
-            assert!(!String::from_utf8_lossy(&out.stderr).contains(notice));
-        }
-        let first = run(&env, &root, &["detect", "."]);
-        assert_eq!(
-            String::from_utf8_lossy(&first.stderr)
-                .matches(notice)
-                .count(),
-            1,
-            "{feature}"
-        );
-        let metadata = fake.hits("/.well-known/oauth-authorization-server");
-        let second = run(&env, &root, &["detect", "."]);
-        assert!(!String::from_utf8_lossy(&second.stderr).contains(notice));
-        assert_eq!(
-            fake.hits("/.well-known/oauth-authorization-server"),
-            metadata
-        );
+    let (fake, env) = signed_in("stale-design");
+    let root = repo(&env, Some("https://github.com/acme/stale"));
+    std::fs::write(root.join("DESIGN.md"), "# Design\n").unwrap();
+    assert!(
+        !String::from_utf8_lossy(&run(&env, &root, &["detect", "."]).stderr).contains(notice)
+    );
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.design = true;
     }
+    for args in [
+        vec!["detect", "--quiet", "."],
+        vec!["detect", "--json", "."],
+        vec!["hook-before-edit"],
+    ] {
+        let out = run(&env, &root, &args);
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(notice));
+    }
+    let first = run(&env, &root, &["detect", "."]);
+    assert_eq!(
+        String::from_utf8_lossy(&first.stderr)
+            .matches(notice)
+            .count(),
+        1
+    );
+    let metadata = fake.hits("/.well-known/oauth-authorization-server");
+    let second = run(&env, &root, &["detect", "."]);
+    assert!(!String::from_utf8_lossy(&second.stderr).contains(notice));
+    assert_eq!(
+        fake.hits("/.well-known/oauth-authorization-server"),
+        metadata
+    );
 }
 

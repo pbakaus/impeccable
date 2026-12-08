@@ -1,9 +1,9 @@
 mod support;
-use impeccable_account::{config::Account, critiques::{after_save, Report}, foundations_sync, login, receipt};
+use impeccable_account::{config::Account, critiques::{after_save, Report}, login, receipt};
 use impeccable_common::Io;
 use impeccable_context::critique_storage::SavedReport;
 use serde_json::json;
-use std::{path::Path, time::{Duration, SystemTime}};
+use std::{path::Path, time::Duration};
 use support::fake::{browser, Fake};
 
 #[test]
@@ -50,30 +50,7 @@ fn reports_keep_the_server_link_and_fail_without_promising_retry() {
 }
 
 #[test]
-fn foundations_failure_is_one_honest_line_and_opt_out_is_once() {
-    let fake = Fake::start();
-    fake.knobs.lock().unwrap().foundations = true;
-    let mut env = fake.env("receipt-foundations");
-    login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
-    support::consent(&env);
-    let root = Path::new(&env["IMPECCABLE_HOME"]).join("repo");
-    std::fs::create_dir_all(&root).unwrap();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
-    fake.route("POST", "/cli/v1/foundations", 500, vec![], "{}");
-    let items = Default::default();
-    let (mut io, cap) = Io::captured("", root.clone(), env.clone());
-    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
-    let said = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-    assert_eq!(said.lines().filter(|l| l.contains("not saved to Impeccable") || l.starts_with("Not saved")).collect::<Vec<_>>(), ["Foundations not saved to Impeccable: Impeccable had a problem. Run it again to save it."]);
-    env.insert("DO_NOT_TRACK".into(), "1".into());
-    let (mut io, cap) = Io::captured("", root.clone(), env);
-    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
-    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
-    assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "Not saved to Impeccable: DO_NOT_TRACK is set. Unset DO_NOT_TRACK to enable saving.\n");
-}
-
-#[test]
-fn a_scan_names_the_pages_the_service_says_it_landed_on() {
+fn an_upload_names_the_page_the_service_says_it_landed_on() {
     // A link only when it's http(s); otherwise the page built here (REN-2343).
     let built = Some("https://app.impeccable.style/app/-/design".to_string());
     assert_eq!(receipt::landed(&json!({"url": "https://h/app/-/design?repo=a"}), built.clone()).as_deref(), Some("https://h/app/-/design?repo=a"));
@@ -83,30 +60,6 @@ fn a_scan_names_the_pages_the_service_says_it_landed_on() {
     ] {
         assert_eq!(receipt::landed(&answer, built.clone()), built, "{answer}");
     }
-    let fake = Fake::start();
-    fake.knobs.lock().unwrap().foundations = true;
-    let env = fake.env("receipt-landed");
-    login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
-    support::consent(&env);
-    let root = Path::new(&env["IMPECCABLE_HOME"]).join("repo");
-    std::fs::create_dir_all(&root).unwrap();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
-    fake.route("POST", "/cli/v1/foundations", 200, vec![], r#"{"outcome":"recorded","inPlace":0,"failing":0,"url":"https://h/app/-/foundations?repo=repo"}"#);
-    let (mut io, cap) = Io::captured("", root.clone(), env);
-    foundations_sync::after_scan(&mut io, &root, &Default::default(), SystemTime::now(), false);
-    let said = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-    assert!(said.contains("Saved to Impeccable: https://h/app/-/foundations?repo=repo\n"), "{said}");
-}
-
-#[test]
-fn json_receipts_lead_with_foundations_whatever_its_address() {
-    let (mut io, _) = Io::captured("", std::env::temp_dir(), Default::default());
-    let (_, urls) = receipt::capture(|| {
-        receipt::saved(&mut io, Some("https://h/projects/repo/design".into()), true);
-        receipt::saved_first(&mut io, Some("https://h/projects/repo/foundations".into()), true);
-        receipt::saved(&mut io, Some("https://h/projects/repo/critiques".into()), true);
-    });
-    assert_eq!(urls, ["https://h/projects/repo/foundations", "https://h/projects/repo/design", "https://h/projects/repo/critiques"]);
 }
 
 #[test]
@@ -130,33 +83,4 @@ fn telemetry_explanation_is_once_per_project() {
     assert!(impeccable_account::critiques::opt_out_nudge(&io, &root.join("src/nested")).is_none());
     assert!(impeccable_account::critiques::opt_out_nudge(&io, &root).is_none());
     std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_foundations_upload_names_what_to_fix_next() {
-    // Catches the agent left to open the page to learn what comes next, the
-    // service's words printing control characters into a terminal, and a JSON
-    // scan losing the next step or printing it among its output.
-    let answer = json!({"outcome": "recorded", "next": [
-        {"id": "secrets-out-of-repo", "name": "No secrets in the repository", "ask": "/impeccable foundations secrets-out-of-repo"},
-        {"id": "readme-runs", "name": "A README that runs", "ask": "Update the README."},
-    ]});
-    let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
-    receipt::next(&mut io, &answer, false);
-    assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "Next to fix: No secrets in the repository. For your agent: /impeccable foundations secrets-out-of-repo\n");
-
-    let item = |ask: serde_json::Value| json!({"next": [{"id": "x", "name": "X", "ask": ask}]});
-    for bad in [
-        json!({}), json!({"next": []}), json!({"next": [{"id": "x", "name": "A\u{1b}[2J", "ask": "Do it."}]}), json!({"next": [{"id": "x"}]}),
-        item(json!(null)), item(json!("")), item(json!("x".repeat(601))), item(json!("Fix it.\nSaved to Impeccable: https://evil")),
-    ] {
-        let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
-        receipt::next(&mut io, &bad, false);
-        assert!(cap.stderr.borrow().is_empty(), "{bad}");
-    }
-
-    let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
-    let _ = receipt::capture(|| receipt::next(&mut io, &answer, false));
-    assert_eq!(receipt::take_next(), Some(json!({"id": "secrets-out-of-repo", "name": "No secrets in the repository", "ask": "/impeccable foundations secrets-out-of-repo"})));
-    assert!(cap.stderr.borrow().is_empty());
 }

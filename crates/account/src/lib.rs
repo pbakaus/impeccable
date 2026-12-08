@@ -14,7 +14,6 @@ pub mod config;
 pub mod critiques;
 mod design_read;
 pub mod design_sync;
-pub mod foundations_sync;
 pub mod http;
 pub mod journeys;
 pub mod oauth;

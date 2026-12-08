@@ -109,7 +109,7 @@ fn every_path(env: &HashMap<String, String>, root: &Path) -> String {
     said
 }
 
-// Catches (REN-2530): any upload leaving before the person chose it: DESIGN.md, Foundations, a critique, its
+// Catches (REN-2530): any upload leaving before the person chose it: DESIGN.md, a critique, its
 // screenshots, a prototype or the setup report (or scan counts at all); and the off line missing from human output or
 // leaking into --json and --quiet.
 #[test]

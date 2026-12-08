@@ -3044,35 +3044,28 @@ counted. Local choice, machine key and daily attempts live in
 The hidden `setup-report` worker is an implementation entrypoint and prints
 nothing.
 
-## Foundations sync (REN-1581)
+## A repository that gains an origin (REN-2047)
 
-After a full `detect` of a git work tree's top (or `impeccable foundations` of
-one), the CLI sends `POST /cli/v1/foundations` when the `foundations` upload kind
-is on (`impeccable uploads on foundations`, off until the person turns it on) and
-its token grants `foundations:write`. Sign-in requests that scope only when OAuth
-metadata lists it in `scopes_supported`. Existing sign-ins without the scope send
-nothing to this route, get one notice to sign in again once the service offers
-it, and their scans don't compute foundations at all.
-
-The v1 body contains only `version`, `scanId` (a fresh UUID), `repoKey`,
-`scannedAt` (when the scan started), `productType` and `items`, plus an optional
-`label`: the repo's name (`crates/account/src/repo.rs`), sent only when known.
-
-**A repository that gains an origin (REN-2047).** A repository with no
+A repository with no
 `origin` is keyed by SHA-256 of a random id saved under
 `$IMPECCABLE_HOME/health/repos/<sha256 of its canonical top>`; with one, by its
 normalized remote. When the remote resolves and that saved id is still there,
-every upload that carries `repoKey` (foundations, DESIGN.md, critiques and
-prototypes) also sends optional `was`: the 64-hex
+every upload that carries `repoKey` (DESIGN.md, critiques and prototypes) also sends optional `was`: the 64-hex
 lowercase key the saved id gave it, so the service can move the person's own
 stream to the new key. A pushed repository only reads the saved id, never
 creates one. The first upload carrying `was` that gets a 2xx removes the saved
 id, whether the service moved the stream or left it, so later uploads send no
 `was`. A failed upload keeps it for the next one.
 
-`productType` is `null`: the detector does not classify products. `items` maps
-only these 18 ids, the ones the service accepts, to `checked` or `failing`
-(`covered` is never sent yet); an item without evidence either way is left out.
+## Foundations states (REN-1581)
+
+`impeccable foundations` works the states below out on this machine and prints
+them; nothing sends them anywhere. The Foundations results upload
+(`POST /cli/v1/foundations` after a full scan) was removed with design health
+(Paul, Loop cards 01a253ec and 01a25422).
+
+`items` maps only these 18 ids to `checked` or `failing`; an item without
+evidence either way is left out.
 
 - Detector classes. Non-advisory built-in `slop` findings establish
   `no-generic-ai-patterns: failing`; `low-contrast` findings establish
@@ -3140,15 +3133,6 @@ Project-file evidence for the affected items (comments do not count):
 A detector `failing` wins over a project-file `checked`. The edit hook never
 runs any of this.
 
-This follows `uploads off foundations`, CI and telemetry opt-outs, including both
-the working directory and scanned root. Hooks and partial scans never upload. The
-request has a two-second deadline and no retries. Every successful upload names
-its Foundations page; failures print one `Foundations not saved to Impeccable:`
-line with a next step. A failure leaves detect's output and exit code intact.
-Its lines are suppressed for `--json` (including `-json`), `--quiet` and
-`--github`. The switch is rechecked after the token is read, so `uploads off
-foundations` during a scan stops the request.
-
 ## `foundations [path] [--json] [--recheck]`
 
 Runs the project-file checks and the detector's full scan of `path` (default:
@@ -3168,10 +3152,8 @@ line counts. A folder with no files prints `Nothing to check yet: ...`.
 `--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
 The deployed site's answers are kept for a day in `foundations-site.json`
 under the Impeccable home; `--recheck` asks the site again (REN-2729).
-Exit 0; 1 for an unknown option or a missing folder. After printing, a
-signed-in CLI sends its foundations states exactly as a full `detect` does
-(Foundations sync above, same switch and opt-outs, `--json` keeps notices off
-stderr). It never sends DESIGN.md.
+Exit 0; 1 for an unknown option or a missing folder. It uploads nothing, signed
+in or not; `--quiet` and `--github` are accepted and change nothing.
 
 ## `install` names no plan and asks no sign-in
 
@@ -3479,7 +3461,7 @@ without a repo key. A repo with no remote also sends optional `place`: its paren
 folder's name only (never a path), cleaned like `label` and at most 60
 characters, so two clones with one name can be told apart (REN-2313). It is
 left out when the parent is the home folder, whose name is usually the
-person's login. Foundations and design uploads send `place` by
+person's login. Design uploads send `place` by
 the same rule.
 
 After a variant accept that succeeds (`live-accept --variant N`, directly or
@@ -3852,9 +3834,7 @@ Until Pro is on sale, the CLI names Pro only to an account that has it. An accou
 
 Every successful upload prints `Saved to Impeccable: <url>`. The link is the
 http(s) `url` the service's answer names when it names one (REN-2343), else a
-page built here: foundations use `/-/foundations?repo=<encoded uploaded label>`
-(without a label, `/-/foundations`),
-DESIGN.md uses `/-/design`, and critiques, audits and prototypes use
+page built here: DESIGN.md uses `/-/design`, and critiques, audits and prototypes use
 `/-/critiques`, relative to the account's known app home. Custom services without
 a known app home cannot supply a derived page link.
 
@@ -3865,7 +3845,7 @@ Successful local report writes always return a JSON object with `path`, even
 when signed out, opted out or unable to upload; `savedTo` is optional. With reports
 turned off nothing is written, and the object is `{"saved": false, "reportsOff": true,
 "message"}` with no `path`. When several pages were saved, `savedPages` lists them all and
-`savedTo` prefers Foundations. `live-poll --json` streams unbuffered, so it
+`savedTo` names the first. `live-poll --json` streams unbuffered, so it
 records an accepted variant before writing that accept event (waiting two
 seconds at most, even if DNS stalls) and puts the page on it as `savedTo`;
 plain `live-poll` keeps the accept last and prints the receipt on stderr.
