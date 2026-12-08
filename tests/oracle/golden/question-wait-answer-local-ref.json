@@ -1,0 +1,7 @@
+{
+  "stdout": "ANSWER: {\"optionId\":\"challenger-a\",\"steer\":\"\",\"board\":\".impeccable/reference/fixture-press-board.webp\",\"hero\":\".impeccable/mocks/worlds/fixture-press-hero.webp\",\"buildPath\":\"code\",\"buildPathFlipped\":false}\nCHOSEN CARD: open the chosen world's board and hero images now, before any code (use the workspace-relative paths in ANSWER above; never download them yourself). They set the craft bar the build must reach.\nBUILD PATH: code (the round’s recorded default). Code-led: no comp is owed; a comp that already rendered rides at the finish review as the critique reference, and the ambition lives in the direction contract.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
