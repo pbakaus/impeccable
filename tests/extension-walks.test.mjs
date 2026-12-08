@@ -3256,6 +3256,63 @@ describe('walk worker', () => {
       chrome.debugger.sendCommand = real;
     }
   });
+
+  // The network rules spare, in the walked tab, what the walk's own host sends: a name, so its other ports and
+  // subdomains too. Those frames are left to the Fetch hold, which judges exact origins in the page's process and in a
+  // frame's own: the rules' exemption never lets one write anywhere the hold wouldn't.
+  it('holds a frame on a host the network rules spare by its exact origin, in the page’s process or its own', async (t) => {
+    // A clock of its own, past any press an earlier test's clock left: no press is the person's here.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 3_600_000 });
+    const { command, current, ops, rearm, dispatch } = await walked();
+    // A walk of its own, and a fresh one left for the tests after: a sign-in the walk already let go of isn't paused at again.
+    const fresh = async () => {
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+      await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true }).catch(() => undefined);
+    };
+    await fresh();
+    // On whichever tab the walk has now, this late in the suite.
+    const { walk: now } = await import('../extension/walks/driver.js');
+    const tab = now.tabId;
+    fireOn(tab, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'spared', url: 'http://localhost:3000/' } });
+    await settle(5);
+    const onSession = [];
+    const real = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = async (target, method, params) => { onSession.push([target.sessionId ?? null, method]); return real(target, method, params); };
+    const frameFire = (sessionId, method, params) => { for (const listener of listeners['debugger-event']) listener({ tabId: tab, sessionId }, method, params); };
+    const answer = async (sessionId, url) => {
+      const from = onSession.length;
+      const params = { requestId: `x-${from}`, resourceType: 'XHR', frameId: 'child', request: { method: 'POST', url } };
+      if (sessionId) frameFire(sessionId, 'Fetch.requestPaused', params);
+      else fireOn(tab, 'Fetch.requestPaused', params);
+      await settle(5);
+      return onSession.slice(from).filter(([sid, m]) => sid === sessionId && m.startsWith('Fetch.')).map(([, m]) => m);
+    };
+    try {
+      for (const [moment, exempt, sib] of [['walking', 'FRAMES', 'sib'], ['paused at a sign-in', 'FRAMES_OUT', 'sib2']]) {
+        if (moment === 'paused at a sign-in') {
+          page.seen = { password: true };
+          await command('pause');
+          await command('resume');
+          assert.deepEqual([current().state, current().held], ['paused', 'sign-in']);
+        }
+        fireOn(tab, 'Target.attachedToTarget', { sessionId: sib, targetInfo: { type: 'iframe', targetId: `T-${sib}`, url: 'http://app.localhost:3000/widget' }, waitingForDebugger: true });
+        await settle(5);
+        const rules = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.tabIds?.includes(tab) && rule.condition.excludedInitiatorDomains);
+        assert.ok(rules.some((rule) => rule.condition.excludedInitiatorDomains.includes('localhost')), `${moment}: ${exempt} spares what localhost sends`);
+        // localhost:4000 in the page's process, app.localhost:3000 in its own: both under the spared name.
+        for (const [sessionId, origin] of [[null, 'http://localhost:4000'], [sib, 'http://app.localhost:3000']]) {
+          assert.deepEqual(await answer(sessionId, `${origin}/collect`), ['Fetch.failRequest'], `${moment}: ${origin} writing to itself is refused`);
+          assert.deepEqual(await answer(sessionId, 'http://localhost:3000/api/x'), ['Fetch.fulfillRequest'], `${moment}: ${origin} writing to the walk’s site is held`);
+        }
+      }
+    } finally {
+      chrome.debugger.sendCommand = real;
+      page.seen = {};
+      await fresh();
+    }
+  });
 });
 
 // The badge's own script, on a stand-in page: the glow on a walk of the person's own tab, and when it goes.
