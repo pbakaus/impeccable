@@ -217,11 +217,11 @@ Provocative questions that might unlock better solutions:
 #### All Findings
 In chat, give its count in one line, or the whole table when this run saves no snapshot. Every finding that survived synthesis, one row each: `| ID | P | H | Where | What | Fix |`.
 
-<codex>
 #### Run Notes
-Keep this compact. Include status for target slug, ignore list, assessment independence, CLI detector, browser visibility, overlay injection, live server cleanup, and temp-file cleanup. For failed or skipped steps, give the concrete observed reason and the fallback signal used. In the final chat response, also include snapshot write and trend read status after persistence has run.
+Keep this compact: each skipped or failed step with the observed reason and the fallback used, then snapshot write and trend read status once persistence has run. Run Notes are final-chat only and never go in the persisted snapshot body, which is written before persistence finishes and would archive stale status.
 
-Codex Run Notes are final-chat only. Do not include this section in the persisted snapshot body, because persistence, trend read, and temp cleanup happen after the snapshot write and would otherwise archive stale status such as "pending after persistence."
+<codex>
+Codex Run Notes also give status for target slug, ignore list, assessment independence, CLI detector, browser visibility, overlay injection, live server cleanup, and temp-file cleanup.
 </codex>
 
 **Remember**:
@@ -254,9 +254,7 @@ Skip this step if the Setup slug was null (vague or root-level target), and say 
 
    Copy the delivered report for later commands to read. If you are composing it for the first time in this heredoc, you skipped Deliver the Report; go back and send it.
 
-   <codex>
-   Codex: exclude Run Notes from the temp body file (see Run Notes above).
-   </codex>
+   Exclude Run Notes from the temp body file (see Run Notes above).
 
 2. **Write line 1 below (the metadata JSON) to a second temp file** with your file tool (shell only: a quoted heredoc); never put page text in a command. Run line 2:
    ```
