@@ -669,6 +669,9 @@ describe('walk worker', () => {
     // Chrome's hit test: the page itself, unless a test says otherwise (driver.js `frameAt`).
     'DOM.getNodeForLocation': () => ({ backendNodeId: 1, frameId: 'main' }),
     'DOM.describeNode': () => ({ node: { nodeName: 'BUTTON' } }),
+    // A free walk reads a click from the node Chrome hits (driver.js `clickedControl`): nothing to ask, unless a test says.
+    'DOM.resolveNode': () => ({ object: { objectId: 'hit' } }),
+    'Runtime.callFunctionOn': () => ({ result: { value: null } }),
     // Chrome commits a new document at the address, then loads it.
     'Page.navigate': ({ url }) => {
       const loaderId = `nav-${(navigations += 1)}`;
@@ -2358,6 +2361,7 @@ describe('walk worker', () => {
     const badgeIn = async () => { fire('Runtime.executionContextCreated', { context: { id: 77, name: 'impeccable-walk-badge', auxData: { frameId: 'main' } } }); await settle(5); };
     const seenSince = (at) => args.slice(at).flatMap((p, i) => {
       if (sent[at + i] === 'Input.dispatchMouseEvent') return [p.type];
+      if (sent[at + i] === 'Runtime.callFunctionOn' && p.functionDeclaration?.includes('submitsAt')) return ['submitsAt'];
       if (sent[at + i] !== 'Runtime.evaluate') return [];
       if (p.contextId === 77) return /veil\((true|false)\)/.test(p.expression) ? [p.expression.includes('veil(true)') ? 'hide' : 'show'] : [];
       if (p.expression.includes('submitsAt')) return ['submitsAt'];
