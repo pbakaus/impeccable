@@ -575,8 +575,7 @@ b { font-weight: 500; }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
 .fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
 /* Why the look matters: its picture (tiles.js `PAIRS`), at rest on the finished frame, then the fact, who says it, and ours. */
-.fc-why { margin-top: 18px; }
-.fc-why + .fc-next { margin-top: 18px; }
+.fc-why, .fc-why + .fc-next { margin-top: 32px; }
 .fc-why > div { min-width: 0; display: flex; gap: 20px; align-items: center; justify-content: center; }
 .fc-pict { flex: none; width: 164px; }
 .fc-pict svg { display: block; width: 100%; overflow: visible; }
@@ -596,7 +595,7 @@ b { font-weight: 500; }
 @keyframes fc-blur { from { filter: blur(0); } }
 @keyframes fc-gray { from { filter: grayscale(0); } }
 /* The box: what to click on the page, then what was clicked, on one row however long its text, and Copy. */
-.fc-next { display: flex; flex-direction: column; min-height: 176px; margin-top: 24px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
+.fc-next { display: flex; flex-direction: column; min-height: 152px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
 .fc-next.has { background: var(--paper-raised); box-shadow: var(--edge); }
 .fc-next.in > * { animation: fc-in .26s var(--ease); }
 .fc-next b { font-size: 16px; font-weight: 600; color: var(--ink); }
@@ -616,16 +615,17 @@ b { font-weight: 500; }
 .fc-next .btn-gold:hover { background: var(--vivid); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 440px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-next { min-height: 198px; } }
-@media (max-width: 440px) {
-  .fc-why, .fc-why + .fc-next { margin-top: 12px; }
+@media (max-width: 520px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { font-size: 20px; line-height: 26px; } .fc-next { min-height: 164px; } }
+@media (max-width: 520px) {
+  .fc-why, .fc-why + .fc-next { margin-top: 24px; }
   .fc-why > div { gap: 12px; }
   .fc-pict { width: 134px; }
   .fc-lab { gap: 8px; font-size: 11.5px; }
   .fc-say { flex: 1; font-size: 13.5px; line-height: 18px; }
   .fc-say strong { font-size: 15px; line-height: 19px; }
-  .fc-by { font-size: 12px; line-height: 17px; letter-spacing: -.01em; white-space: nowrap; }
+  .fc-by { font-size: 12px; line-height: 17px; letter-spacing: -.01em; }
 }
+@media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
 @media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
