@@ -159,7 +159,7 @@ export function readAgentHandoff(text, server, sites) {
   return readBlock(text, (socket, outing) => startedSocket(socket, outing, server), (url, allow) => {
     const origin = webOrigin(url);
     if (!origin || isOwnPage(url) || !always.has(origin)) throw new Error('not a site the person always allows');
-    if (!allow.every((other) => always.has(other))) throw new Error('drives a site the person does not always allow');
+    if (!allow.every((other) => always.has(other) && !isOwnPage(`${other}/`))) throw new Error('drives a site the person does not always allow');
     return { origin };
   });
 }

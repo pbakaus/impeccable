@@ -78,6 +78,8 @@ describe('agent journey hand-off', () => {
     ['a site it may drive that is not always allowed', { allow: ['https://pay.example'] }, always, 'url'],
     ['any start, with nothing always allowed', {}, [], 'url'],
     ['one of our own pages', { url: 'https://app.impeccable.style/app/acme' }, [...always, 'https://app.impeccable.style'], 'url'],
+    // Nor our own app as a site it may drive, though the person always allows it (cross-model read).
+    ['our own app as a site it may drive', { allow: ['https://app.impeccable-staging.style'] }, [...always, 'https://app.impeccable-staging.style'], 'url'],
     ['a socket on another host', { socket: 'wss://example.com/api/outings/o1/socket' }, always, 'socket'],
   ]) {
     it(`refuses ${label}`, () => {
@@ -2416,9 +2418,11 @@ describe('walk worker', () => {
       return ops.open({ url, name: 'Mira', free: true }).then(() => 'opened', (err) => err.name);
     };
     try {
-      driver.grant([SITE], { agentJourney: true });
+      // Our own app among the sites it was taken on for never joins the walk's, nor gets a write rule (cross-model read).
+      driver.grant([SITE, 'https://app.impeccable-staging.style', 'https://app.impeccable.style'], { agentJourney: true });
       assert.equal(await reopen('http://localhost:4444/admin'), 'NotAllowed', 'another port on this machine');
       assert.equal(await reopen(`${SITE}/`), 'opened');
+      assert.deepEqual(driver.walk.allowed, [SITE], 'our own app is not one of its sites');
       await settle(5);
       assert.deepEqual(await answeredAs('POST', 'https://sik.search.example.com/search', 'Fetch'), ['Fetch.failRequest'], 'free asked, held anyway');
       assert.equal(await ops.cdp({ method: 'Page.startScreencast', params: {} }).then(() => 'filmed', (err) => err.name), 'NotSupported');
@@ -3328,6 +3332,67 @@ describe('walk worker', () => {
     }
   });
 
+
+  // The tab may move between the look before the debugger came and the debugger being on: looked at again with the
+  // hold on, and a walk of a tab now elsewhere, or on a page of ours, doesn't start (cross-model read).
+  for (const [label, url] of [['another site', 'https://bank.example/'], ['a page of ours', 'https://impeccable.reviews/app/acme']]) {
+    it(`starts no walk of the person’s tab that moved to ${label} as the debugger came`, async () => {
+      const { ops } = await ownTab();
+      const tree = answers['Page.getFrameTree'];
+      let reads = 0;
+      // The first look, as the walk is set up, is on the site; by the look after the hold is on, the tab has moved.
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: `moved-${reads}`, url: (reads += 1) === 1 ? `${SHOP}/` : url } } });
+      try {
+        const before = sockets.length;
+        assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21)).ok, true);
+        for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+        await assert.rejects(ops.open({ url: `${SHOP}/`, name: 'Ines' }), { name: 'NotAllowed' });
+      } finally {
+        answers['Page.getFrameTree'] = tree;
+        await ops.close().catch(() => undefined);
+        sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+      }
+    });
+  }
+
+  // A frame already running on the person's tab is guarded before the reload a phone size calls for (cross-model read).
+  it('reloads the person’s tab at phone size only once a frame already running on it is guarded', async () => {
+    const { ops, dispatch } = await ownTab();
+    const { sendCommand } = chrome.debugger;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let reloadedEarly = null;
+    let fired = false;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (target.sessionId === 'early' && method === 'Fetch.enable') await gate;
+      // As Chrome does: frames already there are handed over before auto-attach answers.
+      if (!target.sessionId && method === 'Target.setAutoAttach' && !fired) {
+        fired = true;
+        fireOn(21, 'Target.attachedToTarget', { sessionId: 'early', targetInfo: { type: 'iframe', targetId: 'T-early', url: 'https://widget.example/embed' }, waitingForDebugger: false });
+      }
+      if (method === 'Page.reload') reloadedEarly ??= !released;
+      if (method === 'Page.captureScreenshot') return { data: 'eA==' };
+      return sendCommand(target, method, params);
+    };
+    let released = false;
+    try {
+      const before = sockets.length;
+      assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21, 'phone')).ok, true);
+      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+      const loaded = setInterval(() => fireOn(21, 'Page.lifecycleEvent', { frameId: 'main', name: 'load', loaderId: 'again' }), 2);
+      const opening = ops.open({ url: `${SHOP}/`, name: 'Ines' }).finally(() => clearInterval(loaded));
+      await settle(40);
+      released = true;
+      release();
+      await opening;
+      assert.equal(reloadedEarly, false, 'no reload before the frame is guarded');
+    } finally {
+      chrome.debugger.sendCommand = sendCommand;
+      await ops.close().catch(() => undefined);
+      sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+      dispatch({ type: 'stop' });
+    }
+  });
 
   it('gives back the size of a tab the last worker sized and never let go of, as the next worker starts', async () => {
     await ownTab();

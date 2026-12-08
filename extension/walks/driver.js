@@ -201,7 +201,11 @@ let granted = [];
  * there whatever the server says, and is never filmed, so its pill and Stop stay in view.
  */
 let strict = false;
-export function grant(origins, { agentJourney = false } = {}) { granted = Array.isArray(origins) ? origins : []; strict = agentJourney === true; }
+export function grant(origins, { agentJourney = false } = {}) {
+  // Exact origins, never our own app's (cross-model read): every path a walk opens by takes its sites from here.
+  granted = (Array.isArray(origins) ? origins : []).filter((origin) => typeof origin === 'string' && webOrigin(origin) === origin && !isOwnPage(`${origin}/`));
+  strict = agentJourney === true;
+}
 
 /**
  * The origins one `open` may walk: what the hand-off granted, less whatever the op's own list leaves out. The server
@@ -2038,9 +2042,18 @@ async function adopt(name, allow, free, named, signInPage) {
     // The person's history before the walk is theirs: going back never reaches it.
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
+    // Where the tab is now, with the hold on: it may have moved since it was looked at before the debugger came (cross-model
+    // read). Off its site, or on a page of ours, the walk doesn't start.
+    const now = (await cmd('Page.getFrameTree')).frameTree.frame;
+    const at = now.url + (now.urlFragment ?? '');
+    if (!onSite(at, [site]) || isOwnPage(at)) throw fail('NotAllowed', 'the tab moved off the site it was started on');
+    walk.url = at;
     await sizeTo(device);
-    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules, and
+    // frames already running are guarded first (cross-model read).
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    await guardReady();
+    still();
     if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };

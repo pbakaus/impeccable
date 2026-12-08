@@ -10,6 +10,7 @@
 // its pill on the page and Stop always there. On a site not allowed yet the notice offers "Always allow <site> and
 // start": that press allows it, and the next journey there starts on its own. The server hears either way.
 import { isOutingPage } from '../walks/handoff.js';
+import { isOwnPage } from '../walks/guard.js';
 import { COPY } from '../walks/panel/copy.js';
 
 export const ALARM = 'check-in';
@@ -39,6 +40,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   let ran = false;
   /** Moves on with every `forget`: a check-in still under way from before one shows and keeps nothing. */
   let generation = 0;
+  /** How many `forget`s are under way: a press then does nothing. */
+  let forgetting = 0;
   const shown = async () => {
     const kept = (await chrome.storage.session.get(SHOWN).catch(() => ({})))[SHOWN];
     return kept?.server === issuer() && kept.journeys ? kept.journeys : {};
@@ -134,10 +137,17 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     /** Signed out, or another server: its notices go, and its list with them. */
     async forget() {
       generation += 1;
-      const open = await Promise.resolve().then(() => chrome.notifications?.getAll()).catch(() => ({}));
-      await Promise.all(Object.keys(open ?? {}).filter((notice) => notice.startsWith(NOTICE)).map((notice) => chrome.notifications.clear(notice).catch(() => undefined)));
-      writes = writes.then(() => chrome.storage.session.remove(SHOWN)).catch(() => undefined);
-      await writes;
+      // Its list goes first, and no press does anything until it has (cross-model read): a press that lands while the
+      // notices are still being cleared starts nothing under the sign-in that's going.
+      forgetting += 1;
+      try {
+        writes = writes.then(() => chrome.storage.session.remove(SHOWN)).catch(() => undefined);
+        const open = await Promise.resolve().then(() => chrome.notifications?.getAll()).catch(() => ({}));
+        await Promise.all(Object.keys(open ?? {}).filter((notice) => notice.startsWith(NOTICE)).map((notice) => chrome.notifications.clear(notice).catch(() => undefined)));
+        await writes;
+      } finally {
+        forgetting -= 1;
+      }
     },
 
     /**
@@ -149,15 +159,17 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       const id = notice.slice(NOTICE.length);
       // As a check-in's: the sign-in and server the press was made under, held through every await from the press
       // itself, so a sign-out or switch meanwhile does nothing more for it (cross-model read).
+      if (forgetting > 0) return;
       const at = generation;
       const server = issuer();
-      const still = () => at === generation && server === issuer();
+      const still = () => at === generation && server === issuer() && forgetting === 0;
       await chrome.notifications.clear(notice).catch(() => undefined);
       const journey = (await shown())[id];
       if (!journey || !still()) return;
       if (button === 1) { await decline(id); return; }
       // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
-      const origin = auto && button === 0 ? originOf(journey.url) : null;
+      // Never our own app's: it never joins the person's always-allowed sites (cross-model read).
+      const origin = auto && button === 0 && !isOwnPage(journey.url) ? originOf(journey.url) : null;
       if (origin) {
         await auto.allow(origin);
         if (!still()) return;
