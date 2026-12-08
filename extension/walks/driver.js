@@ -2407,7 +2407,6 @@ export const ops = {
         if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
-        [m.downX, m.downY] = [m.x, m.y];
         walk.lastInputAt = Date.now();
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
       }
@@ -2416,11 +2415,12 @@ export const ops = {
           try {
             await onOwnSite(m.x, m.y);
           } catch (err) {
-            // Refused where the pointer is now (or paused meanwhile): let go where it was pressed, on the walk's own site,
-            // so no drag is left held down.
+            // Refused where the pointer is now (or paused meanwhile): the press is cancelled, never finished, so no drag is
+            // left held down and nothing is clicked. Measured on Chrome for Testing 158: a release with no button fires
+            // neither mouseup nor click, and the next move holds no button (Greptile on #1932).
             if (m.down) {
               m.down = false;
-              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.downX ?? m.x, y: m.downY ?? m.y, button: 'left', buttons: 0, clickCount: 1 }).catch(() => undefined);
+              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
             }
             throw err;
           }

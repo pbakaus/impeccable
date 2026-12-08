@@ -889,7 +889,7 @@ describe('walk worker', () => {
     const { ops, command, current } = await walked();
     page.seen = {};
     const kept = answers['DOM.getNodeForLocation'];
-    const mouse = (from) => args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').map((a) => `${a.type}@${a.x},${a.y}`);
+    const mouse = (from) => args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').map((a) => `${a.type}:${a.button}`);
     try {
       let go;
       answers['DOM.getNodeForLocation'] = () => new Promise((resolve) => { go = () => resolve({ backendNodeId: 1, frameId: 'main' }); });
@@ -909,7 +909,20 @@ describe('walk worker', () => {
       answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 2, frameId: 'nowhere' });
       from = sent.length;
       assert.equal(await ops.mouse({ action: 'up' }).then(() => 'up', (err) => err.name), 'NotAllowed');
-      assert.deepEqual(mouse(from), ['mouseReleased@7,7'], 'let go where it was pressed');
+      assert.deepEqual(mouse(from), ['mouseReleased:none'], 'the press cancelled with no button: nothing clicked');
+      // Paused while the release was checked, the press is cancelled the same way: the click never finishes after the pause.
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 1, frameId: 'main' });
+      await ops.mouse({ action: 'down' });
+      let release;
+      answers['DOM.getNodeForLocation'] = () => new Promise((resolve) => { release = () => resolve({ backendNodeId: 1, frameId: 'main' }); });
+      from = sent.length;
+      const up = ops.mouse({ action: 'up' }).then(() => 'up', (err) => err.name);
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      await command('pause');
+      release();
+      await up;
+      assert.deepEqual(mouse(from), ['mouseReleased:none'], 'a release paused midway clicks nothing');
+      await command('resume');
     } finally {
       answers['DOM.getNodeForLocation'] = kept;
     }
