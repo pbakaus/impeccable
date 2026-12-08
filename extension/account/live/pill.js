@@ -448,8 +448,11 @@
     // A notice takes no keys of the page's: only its own buttons, by Tab, as any button.
     if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice') return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
-    const inner = e.target === host ? $.root.activeElement : e.target;
-    const field = inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable);
+    // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
+    const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
+    // A focused custom element whose root is closed may hold a field we can't see: its keys are its own.
+    const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner === document.activeElement;
+    const field = sealed || (inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable));
     let handled = true;
     if (e.key === 'Escape') back();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && !field && !e.metaKey && !e.ctrlKey && !e.altKey) handled = offerRemove();

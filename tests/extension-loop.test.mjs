@@ -720,6 +720,20 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.deepEqual(now(), ['pick', 'Hero', picked]);
     await page.evaluate(() => document.activeElement.blur());
+    // So is one in a web component's own shadow root, open or closed.
+    await page.evaluate(() => {
+      for (const [tag, mode] of [['x-open-field', 'open'], ['x-sealed-field', 'closed']]) {
+        customElements.define(tag, class extends HTMLElement { constructor() { super(); this.attachShadow({ mode, delegatesFocus: true }).innerHTML = '<input>'; } });
+        document.body.append(document.createElement(tag));
+      }
+    });
+    for (const tag of ['x-open-field', 'x-sealed-field']) {
+      await page.evaluate((t) => document.querySelector(t).focus(), tag);
+      await page.keyboard.press('Backspace');
+      await tick(50);
+      assert.deepEqual(now(), ['pick', 'Hero', picked], tag);
+    }
+    await page.evaluate(() => { document.activeElement.blur(); document.querySelectorAll('x-open-field, x-sealed-field').forEach((el) => el.remove()); });
     await page.keyboard.press('Backspace');
     await tick(50);
     assert.deepEqual(now(), ['remove', 'Hero', picked]);
