@@ -35,9 +35,9 @@
   /** Align check (signed out): the row lit now, and whether it is selected. */
   let lit = null;
   let held = false;
-  /** Align check's findings taken off its list, by row: they have no marks. */
-  let without = new Set();
-  let rowOf = new Map();
+  /** Align check draws its own marks (content/align-marks.js), and its lit finding. `chosen`: the one selected, also while another is pointed at. */
+  let gold = null;
+  let chosen = null;
 
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -112,7 +112,6 @@
   function drawMarks() {
     marks.replaceChildren();
     for (const f of findings) {
-      if (without.has(rowOf.get(f))) continue;
       const { s, a, off, meet, vertical, gap } = geometry(f);
       const how = `${ARROW[f.fix?.direction] ?? ''} ${f.fix?.px ?? f.measure?.value}px`.trim();
       el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: PATINA_WASH }, marks);
@@ -141,6 +140,8 @@
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
+    gold?.clear();
+    gold = null;
     drawMarks();
   }
 
@@ -158,8 +159,9 @@
     const spot = spots[index];
     if (!spot) return null;
     // Lit already: it stays. Another one lit: off first, or the capture would have it.
-    if (as && lit === index) { held = as === 'held'; return { done: true }; }
+    if (as && lit === index) { held = as === 'held'; if (gold) { chosen = held ? index : null; gold.far(null); } return { done: true }; }
     const painted = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
+    if (gold) return prepareGold(index, as, painted);
     if (as && lit !== null) { hush(); await painted(); }
     const box = spot.s;
     const view = seen();
@@ -174,12 +176,33 @@
     return { scrollX: x, scrollY: y, width: w };
   }
 
+  /**
+   * The same for Align check. Pointing never scrolls the page: one out of view has only its way there said. Selecting does,
+   * once. The marks step aside for the capture, and a capture still good serves again, with nothing more to do.
+   */
+  async function prepareGold(index, as, painted) {
+    if (!gold.has(index)) return null;
+    if (as === 'held' && chosen !== index && gold.go(index)) await painted();
+    if (as === 'held') chosen = index;
+    if (as !== 'held' && !gold.inView(index)) {
+      if (!held) hush();
+      gold.far(index);
+      return { done: true };
+    }
+    if (gold.ready()) { focus(index, null, as); return { done: true }; }
+    gold.away(true);
+    await painted();
+    const { x, y, w } = seen();
+    return { scrollX: x, scrollY: y, width: w };
+  }
+
   /** Dims the page around finding `index` and, given a capture of the visible tab, magnifies its gap. */
   function focus(index, capture, as) {
     const spot = spots[index];
     if (!spot || !svg) return;
-    blur();
+    if (!gold) blur();
     if (as) { lit = index; held = as === 'held'; }
+    if (gold) { gold.light(index); return; }
     const { s, a, gap: g, label, zoom = true, k: near = ZOOM, gutter = true } = spot;
     const pad = 10;
     // Wide enough on the left to keep an alignment miss's own tag, which sits in the gutter beside its edge, out of the dim.
@@ -214,18 +237,21 @@
   /** Back to the marks alone; a focus still on its way (capturing, decoding) no longer lands. */
   function blur() {
     focusTurn += 1;
+    chosen = null;
     hush();
   }
   function hush() {
     dim?.replaceChildren();
     loupe?.classList.remove('on');
+    gold?.unlight();
     lit = null;
     held = false;
   }
 
   // Pressing the page lets go of what is selected, as on Slop check (content-script.js).
-  globalThis.document?.addEventListener?.('pointerdown', () => {
-    if (!held) return;
+  globalThis.document?.addEventListener?.('pointerdown', (event) => {
+    // On a mark of ours the press is its own (`pick`).
+    if ((!held && chosen === null) || gold?.isOwn(event.target)) return;
     blur();
     void Promise.resolve(chrome.runtime.sendMessage({ action: 'page-pointer-active', pressed: true })).catch(() => undefined);
   }, { passive: true, capture: true });
@@ -233,13 +259,13 @@
   /** Takes everything off the page. */
   function clear() {
     blur();
+    gold?.clear();
+    gold = null;
     host?.remove();
     quiet?.remove();
     host = svg = marks = dim = loupe = quiet = null;
     findings = [];
     spots = [];
-    without = new Set();
-    rowOf = new Map();
   }
 
   /* ------------------------------ the Check list (REN-3110) ------------------------------ */
@@ -331,10 +357,10 @@
 
   /**
    * Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. `marked` (Align
-   * check): with alignment's marks at rest, as `show` has them, once the panel says which are still on its list (`align-marks`), and each row's `miss`.
+   * check): with marks of its own (content/align-marks.js), drawn once the panel says which rows are on its list (`align-marks`), and each row's `miss`.
    */
   function showCheck(found, scope = '', marked = false) {
-    findings = marked ? found.align ?? [] : [];
+    findings = [];
     const { rows, unsure, gone } = rowsOf(found, scope);
     if (marked) for (const row of rows) if (row.f) row.miss = missOf(row.f);
     if (gone) return { rows, unsure, gone };
@@ -343,10 +369,13 @@
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
-    marks.replaceChildren();
-    rowOf = new Map(rows.map((row, i) => [row.f, i]));
+    drawMarks();
+    gold?.clear();
+    gold = marked ? globalThis.__impeccableAlignMarks : null;
+    const tell = (index, pick) => { void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-point', index, ...(pick ? { pick } : {}) })).catch(() => undefined); };
+    gold?.show(rows.flatMap((row, i) => (row.f ? [[i, { f: row.f, say: row.miss.say, node: query(row.f.subject?.selector)[0] }]] : [])), seen, { point: (i) => tell(i), pick: (i) => tell(i, true) });
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
-    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: marked && r.kind === 'alignment' } : null));
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
     return { rows: rows.map(({ f: _f, anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
   }
 
@@ -370,10 +399,10 @@
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
     else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index, msg.as).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
     else if (msg?.action === 'align-focus') {
-      sized(msg.capture).then((capture) => { if (msg.turn === focusTurn) focus(msg.index, capture, msg.as); reply({ ok: true }); });
+      sized(msg.capture).then((capture) => { gold?.keep(capture); if (msg.turn === focusTurn) focus(msg.index, capture, msg.as); reply({ ok: true }); });
       return true;
     }
-    else if (msg?.action === 'align-marks') { without = new Set(msg.without); if (svg) drawMarks(); reply({ ok: true }); }
+    else if (msg?.action === 'align-marks') { gold?.list(new Set(msg.without)); reply({ ok: true }); }
     else if (msg?.action === 'align-blur') { blur(); reply({ ok: true }); }
     else if (msg?.action === 'align-clear') { clear(); reply({ ok: true }); }
     return false;

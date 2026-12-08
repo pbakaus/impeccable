@@ -3,7 +3,7 @@
 // holds on any page, on Focus check's gray and on Heat map's colors. What a check found has its own marks, not these.
 //
 // `frames(root)` puts the two frames in the check's own shadow root, and the check places them. `picker` hears the pointer
-// and the clicks, and `describe` says what was picked, for the panel. On a dark website the pointing tag is a light one.
+// and the clicks, and `describe` says what was picked, for the panel. On a dark website the pointing tag is a light one; Align check's marks go by the same (`tone`).
 //
 // The frames never take a click. A classic script for the content world; sets globalThis.__impeccableSelect.
 (() => {
@@ -87,6 +87,24 @@
     }
     return dark + Math.max(0, left) * (bright(on) < DARK_UNDER ? 1 : 0);
   }
+  /** The browser's own background for the page: white, or dark where the page asks for its dark scheme. */
+  function bareOf(plain) {
+    plain.style.colorScheme = getComputedStyle(document.documentElement).colorScheme;
+    return over(getComputedStyle(plain).color, '#fff');
+  }
+  /** What is seen behind `el`: its color, whether that is dark, and whether there is a picture or a pattern in it. */
+  function behind(el, plain) {
+    const layers = [];
+    let busy = false;
+    for (let node = el && up(el); node; node = up(node)) {
+      const css = getComputedStyle(node);
+      layers.unshift(css);
+      busy ||= css.backgroundImage !== 'none' && css.backgroundClip !== 'text';
+      if (!seeThrough(css.backgroundColor) && solid(css.backgroundColor)) break;
+    }
+    const color = layers.reduce((under, css) => painted(css, under), bareOf(plain));
+    return { rgb: color.match(/\d+/g).map(Number), dark: bright(color) < DARK_UNDER, busy };
+  }
   let dark = null;
   let darkAt = 0;
   /**
@@ -99,14 +117,20 @@
     darkAt = performance.now();
     const { body, documentElement: html } = document;
     if (!body) return false;
-    // With no background of its own the page has the browser's: white, or dark where the page asks for its dark scheme.
-    plain.style.colorScheme = getComputedStyle(html).colorScheme;
-    const bare = over(getComputedStyle(plain).color, '#fff');
+    const bare = bareOf(plain);
     const css = getComputedStyle(body);
     const { width, height } = body.getBoundingClientRect();
     const share = darkIn(body, css, width * height, painted(getComputedStyle(html), bare), 1);
     dark = share > (dark === null ? 0.5 : dark ? 0.4 : 0.6);
     return dark;
+  }
+
+  /** For a check that draws in `root`: whether the website is dark, and what is behind an element of it. */
+  function tone(root) {
+    const plain = document.createElement('b');
+    plain.style.color = 'Canvas';
+    root.append(plain);
+    return { dark: () => siteIsDark(plain), behind: (el) => behind(el, plain) };
   }
 
   /* ---------------------------------- the frames ---------------------------------- */
@@ -136,11 +160,10 @@
       return made;
     };
     const pointed = mark('over');
-    const plain = document.createElement('b');
-    plain.style.color = 'Canvas';
+    const { dark: isDark } = tone(root);
     const set = mark('set');
-    root.append(Object.assign(document.createElement('style'), { textContent: STYLE }), plain, pointed, set);
-    return { point(r, name) { if (r) pointed.classList.toggle('dark', siteIsDark(plain)); put(pointed, r, name); }, select: (r, name) => put(set, r, name) };
+    root.append(Object.assign(document.createElement('style'), { textContent: STYLE }), pointed, set);
+    return { point(r, name) { if (r) pointed.classList.toggle('dark', isDark()); put(pointed, r, name); }, select: (r, name) => put(set, r, name) };
   }
 
   /* ---------------------------------- what is picked ---------------------------------- */
@@ -289,5 +312,5 @@
   // An app's own route (#/pricing) is another page; a section of this one (#pricing), or its filters, is not.
   const pageNow = () => `${location.origin}${location.pathname}${/^#[/!]/.test(location.hash) ? location.hash : ''}`;
 
-  globalThis.__impeccableSelect = { frames, picker, describe, tagOf, pageNow };
+  globalThis.__impeccableSelect = { frames, tone, picker, describe, tagOf, pageNow };
 })();

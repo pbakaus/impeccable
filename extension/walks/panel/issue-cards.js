@@ -78,6 +78,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
   const open = new Set();
   let off = new Set();
   let held = null;
+  /** The card opened because its finding was pointed at on the page (`reveal`): it closes when another is. */
+  let byPage = null;
 
   const places = (c) => (c.rule.items.length > 1 ? `${c.rule.items.length} places` : '');
   const pointable = (c, i) => !c.page && !c.rule.items[i]?.isHidden;
@@ -106,7 +108,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
   }
 
   function make(key, page, rule) {
-    const c = { key, page, rule, at: 0, peek: null, drawn: '' };
+    const c = { key, page, rule, at: 0, peek: null, told: null, drawn: '' };
     const { name } = rule;
     const fold = `issue-${key.replace(':', '-')}`;
     c.toggle = el('button', { class: 'tog', type: 'button', 'data-a': 'open', 'aria-controls': fold });
@@ -142,6 +144,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     c.at = Math.max(0, moved(c.at) ?? 0);
     const peeked = moved(c.peek);
     c.peek = peeked === -1 ? null : peeked;
+    c.told = moved(c.told);
+    if (c.told === -1) c.told = null;
     if (held?.c === c) { held.i = moved(held.i); if (held.i === -1) letGo(); }
     const focused = c.nums?.indexOf(document.activeElement) ?? -1;
     const refocus = focused >= 0 ? moved(focused) : -1;
@@ -184,8 +188,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
       if (status.textContent !== gone) status.textContent = gone;
       c.show.setAttribute('aria-pressed', String(at >= 0));
       c.show.dataset.tip = at >= 0 ? 'Stop showing' : 'Show on the page';
-      c.nums?.forEach((button, i) => { button.setAttribute('aria-pressed', String(i === at)); button.classList.toggle('peek', i === c.peek); });
-      const shown = c.peek ?? (at >= 0 ? at : c.nums ? null : 0);
+      c.nums?.forEach((button, i) => { button.setAttribute('aria-pressed', String(i === at)); button.classList.toggle('peek', i === (c.peek ?? c.told)); });
+      const shown = c.peek ?? c.told ?? (at >= 0 ? at : c.nums ? null : 0);
       if (c.name) c.name.textContent = shown === null ? PICK : c.names[shown];
     }
   }
@@ -235,6 +239,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
       if (menu?.c === c) shut();
       if (held?.c === c) letGo();
       if (seen === c) leave(true);
+      if (byPage === key) byPage = null;
       tall?.unobserve(c.fold.firstChild);
       cards.delete(key);
     }
@@ -258,6 +263,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
       if (seen && seen !== c) seen.peek = null;
       seen = c;
       c.peek = at;
+      for (const each of cards.values()) each.told = null;
       if (pointable(c, at)) light(c, at, held?.c === c && held.i === at ? 'held' : 'peek');
       sync();
     }, REST);
@@ -279,6 +285,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     clearTimeout(wait);
     if (seen && seen !== c) seen.peek = null;
     held = { c, i };
+    c.told = null;
     c.at = i;
     c.peek = i;
     seen = c;
@@ -289,6 +296,46 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     const { c, i } = held;
     held = null;
     if (seen === c) light(c, i, 'peek'); else on.onLight(null);
+  }
+  /**
+   * A finding pointed at on the page itself (`which(item)`; no `key`: none now): after a rest its card opens, shows that
+   * one, and comes into view, whole if it fits. The focus stays where it is. Once it isn't pointed at the card stays, to
+   * be read. `lights`: the page lights it too, as when it is pointed at here.
+   */
+  let hear = null;
+  function reveal(key, which, lights = false) {
+    clearTimeout(hear);
+    if (!key) return;
+    hear = setTimeout(() => {
+      const c = cards.get(key);
+      const i = c?.rule.items.findIndex(which) ?? -1;
+      if (i < 0 || off.has(c.rule.type)) return;
+      shut();
+      if (byPage !== key) { if (byPage) open.delete(byPage); byPage = open.has(key) ? null : key; }
+      open.add(key);
+      for (const each of cards.values()) each.told = null;
+      c.told = c.at = i;
+      if (lights) {
+        clearTimeout(wait);
+        if (seen && seen !== c) seen.peek = null;
+        seen = c;
+        c.peek = i;
+        light(c, i, held?.c === c && held.i === i ? 'held' : 'peek');
+      }
+      sync();
+      bring(c);
+    }, REST);
+  }
+  /** One pressed on the page: selected, or let go if it was. */
+  function choose(key, which) {
+    clearTimeout(hear);
+    const c = cards.get(key);
+    const i = c?.rule.items.findIndex(which) ?? -1;
+    if (i < 0) return;
+    if (held?.c === c && held.i === i) drop(); else hold(c, i);
+    if (!open.has(key)) { if (byPage) open.delete(byPage); open.add(key); byPage = key; }
+    sync();
+    bring(c);
   }
   /** Nothing selected and nothing looked at. `told`: the page has already let go by itself. */
   function letGo(told = false) {
@@ -350,6 +397,24 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     if (byKey) box.querySelector('button').focus();
   }
 
+  /** Brings a card into view as it will be once open, while it and the one before it open and close. */
+  let bringing = 0;
+  let quietUntil = 0;
+  function bring(c) {
+    const mine = ++bringing;
+    const end = performance.now() + 600;
+    const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    quietUntil = end;
+    (function step() {
+      if (mine !== bringing || !c.li.isConnected) return;
+      const { top } = c.li.getBoundingClientRect();
+      const bottom = top + c.toggle.parentElement.offsetHeight + c.fold.firstChild.offsetHeight;
+      const by = top < 12 ? top - 12 : Math.max(0, Math.min(bottom + 16 - innerHeight, top - 12));
+      const last = performance.now() >= end;
+      if (Math.abs(by) >= 1) scrollBy({ top: still || last ? by : Math.sign(by) * Math.max(1, Math.abs(by) * 0.22), behavior: 'instant' });
+      if (!last) requestAnimationFrame(step);
+    })();
+  }
   /** While a card opens past the panel's foot, the panel follows it, as far as its own top. */
   function follow(li) {
     const end = performance.now() + 420;
@@ -381,7 +446,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     if (a === 'copy') { void copy(c, button); return; }
     if (a === 'more') { shut(); return; }
     if (a === 'remove') { void remove(c, button.dataset.i === 'all' ? 'all' : Number(button.dataset.i)); return; }
-    if (a === 'open') { shut(); if (open.has(c.key)) open.delete(c.key); else open.add(c.key); }
+    bringing += 1;
+    if (a === 'open') { shut(); if (byPage === c.key) byPage = null; if (open.has(c.key)) open.delete(c.key); else open.add(c.key); }
     if (a === 'show') { if (held?.c === c) drop(); else hold(c, firstOf(c)); }
     if (a === 'num') { const i = Number(button.dataset.i); if (held?.c === c && held.i === i) drop(); else hold(c, i); }
     if (a === 'off') { shut(); if (held?.c.rule.type === c.rule.type) letGo(); else leave(true); on.onRule(c.rule.type, true); }
@@ -405,7 +471,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     let x = -1;
     let y = -1;
     document.addEventListener('pointerover', (event) => {
-      if (!cards.size || event.pointerType === 'touch' || (event.clientX === x && event.clientY === y)) return;
+      // Nor does one that a finding pointed at on the page brings by.
+      if (!cards.size || performance.now() < quietUntil || event.pointerType === 'touch' || (event.clientX === x && event.clientY === y)) return;
       x = event.clientX;
       y = event.clientY;
       const c = cardOf(event);
@@ -421,7 +488,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     window.addEventListener('blur', () => shut());
   }
 
-  return { render, leave, letGo, focus: (key) => cards.get(key)?.toggle.focus({ preventScroll: true }) };
+  return { render, leave, letGo, reveal, choose, focus: (key) => cards.get(key)?.toggle.focus({ preventScroll: true }) };
 }, (() => {
   // The findings taken off a check's list, kept in this browser alone, and without the page's address or words: a hash of
   // the check, the page and the finding, with how far off it was. One now more than 1px from that is another finding.

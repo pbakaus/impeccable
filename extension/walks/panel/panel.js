@@ -480,6 +480,14 @@ async function takeOff(rows, back = false) {
   markMisses();
   render();
 }
+/** A mark pointed at, or pressed, on the page: its card opens on it, and it is lit as from here. */
+let markPointed = false;
+function pointMark({ index, pick }) {
+  const row = checked.rows[index];
+  markPointed = !!row;
+  const here = (item) => item.index === index;
+  if (!row) { alignCards.reveal(null); alignCards.leave(); } else if (pick) alignCards.choose(row.miss.card, here); else alignCards.reveal(row.miss.card, here, true);
+}
 const alignActions = {
   remove: { words: COPY.removed, run: (items) => takeOff(items.map(({ index }) => checked.rows[index])), rest: () => app.querySelector('.fl-removed button') },
   onLight: (selector, as, item) => lightMiss(item?.index, selector === null ? null : as),
@@ -2399,7 +2407,8 @@ async function start() {
         if (heat && sender.tab?.id === heat.tab) void workHeat();
       }
       // The pointer back on the page, or a press there, which lets go of what is selected (the page has already).
-      if (message?.action === 'page-pointer-active' && sender.id === chrome.runtime.id && alignOnly() && checked && message.tabId === checked.tab) { if (message.pressed) alignCards?.letGo(true); else alignCards?.leave(true); }
+      if (message?.action === 'page-pointer-active' && sender.id === chrome.runtime.id && alignOnly() && checked && message.tabId === checked.tab) { if (message.pressed) alignCards?.letGo(true); else if (!markPointed) alignCards?.leave(true); }
+      if (message?.action === 'align-point' && sender.id === chrome.runtime.id && alignOnly() && checked?.rows && sender.tab?.id === checked.tab) pointMark(message);
       if (message?.agentPanel !== 'close' || sender.id !== chrome.runtime.id || sender.tab) return;
       void chrome.windows?.getCurrent?.().then((mine) => { if (mine?.id === message.windowId) globalThis.close?.(); }).catch(() => undefined);
     });

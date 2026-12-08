@@ -397,7 +397,7 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   const shown = await inLane(tabId, async () => {
     if (checkTurns.get(tabId) !== turn) return null;
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: design ? ['content/align-overlay.js'] : ['content/select.js', 'content/align-marks.js', 'content/align-overlay.js'] });
     return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}), ...(design ? {} : { marked: true }) });
   });
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
