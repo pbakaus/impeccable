@@ -2354,6 +2354,35 @@ describe('walk worker', () => {
 
   // Nor with a sign-in on the page, before the walk has paused for it (cross-model read): a password typed there would
   // go out through the open window.
+  // An op waits for the latest change of the rules, not only the one it found: a close made while it waited is waited for
+  // too, so no press goes out before the close's rules are up (Greptile on #1957).
+  it('acts only once the latest change of its rules is up', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    let applied = 0;
+    let pressedAt = null;
+    const { sendCommand } = chrome.debugger;
+    try {
+      dnr.updateSessionRules = async (change) => { await settle(30); applied += 1; return updateSessionRules.call(dnr, change); };
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') pressedAt ??= applied;
+        return sendCommand(target, method, params);
+      };
+      const opening = ops.writes({ open: true });
+      await settle(2);
+      const pressing = ops.mouse({ action: 'click', x: 1, y: 1 }).catch(() => undefined);
+      await settle(2);
+      const closing = ops.writes({ open: false });
+      await Promise.all([opening.catch(() => undefined), closing, pressing]);
+      assert.equal(pressedAt, 2, 'pressed only once both changes were up');
+    } finally {
+      dnr.updateSessionRules = updateSessionRules;
+      chrome.debugger.sendCommand = sendCommand;
+    }
+  });
+
   // A close that comes while an open waits for the guard wins: the open never undoes it (cross-model read).
   it('keeps writes closed when a close comes while an open waits for the guard', async () => {
     const { ops } = await walked();
