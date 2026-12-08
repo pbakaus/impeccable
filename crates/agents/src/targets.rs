@@ -178,7 +178,18 @@ pub(super) fn resource_matches(
             };
             Ok(body == expected)
         }
-        "json-entries" => Ok(render::render(s, &resource.path, Some(&bytes))? == bytes),
+        "json-entries" => {
+            // Select the format from the logical target so a symlink to a file with another name
+            // (e.g. antigravity-cli/settings.json -> custom.json) still runs its entries/approvals check.
+            let Some(logical) = targets(&journal.spec)
+                .into_iter()
+                .filter(|p| render::json_entries_file(&journal.spec, p))
+                .find(|p| canonical_target(p).is_ok_and(|physical| physical == resource.path))
+            else {
+                return Ok(false);
+            };
+            Ok(render::render(s, &logical, Some(&bytes))? == bytes)
+        }
         "mcp-approval" => {
             let text = String::from_utf8_lossy(&bytes);
             let path = resource.path.display().to_string();

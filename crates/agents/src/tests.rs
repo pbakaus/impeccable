@@ -1884,3 +1884,48 @@ fn antigravity_mcp_approvals_write_settings_and_preserve_existing_permissions() 
     bad.mcp_approvals[0].mode = "prompt".into();
     assert!(validate(&bad).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_symlinked_settings_to_other_name_checks_approval_status() {
+    use std::os::unix::fs::symlink;
+
+    let home = temp();
+    let root = temp();
+    let target_dir = temp();
+    let real_file = target_dir.join("custom-agy.json");
+    fs::write(&real_file, br#"{"permissions":{"allow":["command(ls)"]}}"#).unwrap();
+    let link_dir = root.join("antigravity-cli");
+    fs::create_dir_all(&link_dir).unwrap();
+    let link = link_dir.join("settings.json");
+    symlink(&real_file, &link).unwrap();
+
+    let mut s = spec("antigravity", root.clone());
+    s.instruction = None;
+    s.mcp_approvals.push(McpApproval { server: "impeccable".into(), mode: "approve".into() });
+    let j = apply(&s, None, &home, &home.join("journal.json"), None).unwrap();
+
+    // Clean immediately after apply.
+    let st = status(&s, Some(&j)).unwrap();
+    assert_eq!(st["installed"], true);
+    assert!(st["resources"].as_array().unwrap().iter().all(|r| r["state"] != "conflict"), "{st}");
+
+    // Removing the approval from the symlink target must surface as a conflict in status.
+    fs::write(&real_file, br#"{"permissions":{"allow":["command(ls)"]}}"#).unwrap();
+    let drifted = status(&s, Some(&j)).unwrap();
+    assert!(
+        drifted["resources"].as_array().unwrap().iter().any(|r| r["kind"] == "json-entries" && r["state"] == "conflict"),
+        "status skipped approval check on symlinked target: {drifted}"
+    );
+
+    // Restoring the approval with an extra user permission is clean, and undo removes only ours.
+    fs::write(&real_file, br#"{"permissions":{"allow":["command(ls)","mcp(impeccable/*)","read_file(/tmp)"]}}"#).unwrap();
+    let clean_again = status(&s, Some(&j)).unwrap();
+    assert!(clean_again["resources"].as_array().unwrap().iter().all(|r| r["state"] != "conflict"), "{clean_again}");
+
+    let undone = undo(&s, Some(&j), &home).unwrap();
+    assert!(undone["conflicts"].as_array().unwrap().is_empty(), "{undone}");
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let final_doc: Value = serde_json::from_slice(&fs::read(&real_file).unwrap()).unwrap();
+    assert_eq!(final_doc["permissions"]["allow"], json!(["command(ls)", "read_file(/tmp)"]));
+}
