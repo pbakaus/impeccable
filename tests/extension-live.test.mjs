@@ -861,9 +861,13 @@ describe('Check list on the page', () => {
     assert.deepEqual(await check.evaluate(() => globalThis.__impeccableAlign.showCheck({}, '.missing')), { rows: [], unsure: false, gone: true }, 'a pick no longer on the page checks nothing');
   });
 
-  // A counted finding outside the pick ("(and 2 more)") may speak for elements inside it the list never names.
-  it('vouches for no design rule in a pick when a counted finding outside it may speak for elements inside', async () => {
+  // Catches (REN-3145) a pick's own design misses dropped because a counted finding elsewhere ("(and 2 more)") may also
+  // speak for it: the pick said "Design wasn't checked" and hid the misses inside it.
+  it('keeps a pick’s own design rows when a counted finding outside it may also speak for elements inside', async () => {
     const counted = { detector: [{ selector: '.hero h1', findings: [{ type: 'low-contrast', name: 'Low contrast text', detail: '3.1:1 (and 2 more)' }] }] };
     assert.deepEqual(await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), counted), { rows: [], unsure: true });
+    const inside = { detector: [...counted.detector, { selector: '.cards .eyebrow:nth-child(2)', findings: [{ type: 'eyebrow', name: 'Label above a heading', detail: 'one' }] }] };
+    const { rows, unsure } = await check.evaluate((f) => globalThis.__impeccableAlign.showCheck(f, '.cards'), inside);
+    assert.deepEqual([rows.map((r) => [r.n, r.kind, r.what]), unsure], [[[1, 'design', 'Label above a heading']], true]);
   });
 });
