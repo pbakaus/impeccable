@@ -1789,50 +1789,92 @@ describe('walk worker', () => {
   });
 
   // What the Fetch hold cannot see (a form posted into a new tab, workers, a frame on another site) is blocked
-  // by Chrome's rules while writes are held, and only then. The walked page's own requests stay the Fetch hold's.
-  it('blocks writes the page cannot be held from only while the walk drives with writes closed', async () => {
+  // by Chrome's rules: to the walk's own sites while writes are held, and to any other site whenever the walk drives,
+  // write window or not (the origin boundary, REN-3192). The walked page's own requests stay the Fetch hold's.
+  it('blocks writes the page cannot be held from: its own sites while writes are closed, any other site whenever the walk drives', async () => {
     const { ops, command, rearm, dispatch } = await walked();
     page.seen = {};
     const { query } = chrome.tabs;
     // The person's own tab, open before the walk.
     chrome.tabs.query = async () => [{ id: 4 }, { id: 11 }];
+    /** Which layers are up: the write hold (writes to any site), the origin boundary (writes to other origins only). */
     const blocking = async () => {
       await settle(5);
-      const rules = chrome.declarativeNetRequest.rules.map(({ condition }) => condition);
-      if (rules.length === 0) return false;
-      for (const rule of rules) {
-        assert.ok(rule.requestMethods.includes('post') && !['get', 'head', 'options'].some((read) => rule.requestMethods.includes(read)));
-        assert.ok(rule.resourceTypes.includes('main_frame'), 'a form posted into a new tab');
+      const rules = chrome.declarativeNetRequest.rules;
+      for (const { condition } of rules) {
+        assert.ok(condition.requestMethods.includes('post') && !['get', 'head', 'options'].some((read) => condition.requestMethods.includes(read)), 'writes only');
       }
-      const frames = rules.find((rule) => rule.tabIds);
-      const elsewhere = rules.find((rule) => rule.excludedTabIds);
-      assert.deepEqual([frames.tabIds, frames.excludedInitiatorDomains], [[11], ['localhost']], 'in the walked tab, only what other sites send');
-      assert.deepEqual([elsewhere.excludedTabIds.sort(), elsewhere.initiatorDomains], [[11, 4].sort(), ['localhost']], 'the walk’s site anywhere else, workers too, not the person’s tabs');
-      return true;
+      // Priority 1 blocks every write; 2 lets through the exact origins the walk may write to; 3 holds even those.
+      const boundary = rules.filter((rule) => rule.priority === 1);
+      const allows = rules.filter((rule) => rule.action.type === 'allow');
+      const hold = rules.filter((rule) => rule.priority === 3);
+      assert.equal(allows.length > 0, boundary.length > 0, 'the walk’s own origins let through whenever the boundary is up');
+      for (const rule of allows) assert.deepEqual([rule.priority, rule.condition.urlFilter], [2, `|${SITE}/`], 'its exact origin: no subdomain, port or scheme beside it');
+      if (boundary.length) {
+        const [framesOut, elsewhereOut, popupPosts] = [boundary.find((r) => r.condition.tabIds), boundary.find((r) => r.condition.initiatorDomains), boundary.find((r) => r.condition.resourceTypes.length === 1)];
+        assert.deepEqual([framesOut.condition.tabIds, framesOut.condition.excludedInitiatorDomains, framesOut.condition.resourceTypes.includes('main_frame')], [[11], undefined, false], 'in the walked tab, every write but its top document’s, whoever sends it');
+        assert.deepEqual([elsewhereOut.condition.excludedTabIds.sort(), elsewhereOut.condition.initiatorDomains], [[11, 4].sort(), ['localhost']], 'what the walk’s site starts anywhere else, workers too');
+        assert.deepEqual([popupPosts.condition.excludedTabIds.sort(), popupPosts.condition.resourceTypes, popupPosts.condition.initiatorDomains], [[11, 4].sort(), ['main_frame'], undefined], 'a form posted into a new tab, whoever posted it');
+      }
+      if (hold.length) {
+        const [frames, elsewhere] = [hold.find((r) => r.condition.tabIds), hold.find((r) => r.condition.excludedTabIds)];
+        assert.deepEqual([frames.condition.tabIds, frames.condition.excludedInitiatorDomains], [[11], ['localhost']], 'in the walked tab, only what other sites send');
+        assert.deepEqual([elsewhere.condition.excludedTabIds.sort(), elsewhere.condition.initiatorDomains], [[11, 4].sort(), ['localhost']], 'the walk’s site anywhere else, not the person’s tabs');
+      }
+      return [hold.length > 0, boundary.length > 0];
     };
     try {
       await ops.close();
       rearm();
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      // [hold, boundary]: an open write window lifts the hold and keeps the boundary; the person driving lifts both.
       for (const [step, act, blocked] of [
-        ['walking', async () => {}, true],
-        ['writes opened', () => ops.writes({ open: true }), false],
-        ['writes closed', () => ops.writes({ open: false }), true],
-        ['paused', () => command('pause'), true],
-        ['going on', () => command('resume'), true],
-        ['taken over', () => command('takeover'), false],
-        ['handed back', () => command('handback'), true],
-        ['ended', () => ops.close(), false],
+        ['walking', async () => {}, [true, true]],
+        ['writes opened', () => ops.writes({ open: true }), [false, true]],
+        ['writes closed', () => ops.writes({ open: false }), [true, true]],
+        ['paused', () => command('pause'), [true, true]],
+        ['going on', () => command('resume'), [true, true]],
+        ['taken over', () => command('takeover'), [false, false]],
+        ['handed back', () => command('handback'), [true, true]],
+        ['ended', () => ops.close(), [false, false]],
       ]) {
         await act();
-        assert.equal(await blocking(), blocked, step);
+        assert.deepEqual(await blocking(), blocked, step);
       }
     } finally {
       chrome.tabs.query = query;
       rearm();
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
+    }
+  });
+
+  // A frame on another site can start a shared worker (Chrome's tab -1, its own site as initiator): its host joins the
+  // rules before its page loads, so the worker never runs ahead of them (Codex on #1945; measured on Chrome for Testing 158).
+  it('holds what a frame’s workers start, from before the frame’s page loads', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    let ruledBeforeLoad = null;
+    try {
+      const from = sent.length;
+      dnr.updateSessionRules = async (change) => {
+        await settle(40);
+        const continued = args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === 'frame-doc');
+        await updateSessionRules.call(dnr, change);
+        if (change.addRules?.some((rule) => rule.condition.initiatorDomains?.includes('widget.example'))) ruledBeforeLoad ??= !continued;
+      };
+      fire('Fetch.requestPaused', { requestId: 'frame-doc', resourceType: 'Document', frameId: 'child', request: { method: 'GET', url: 'https://widget.example/embed' } });
+      await settle(150);
+      assert.equal(ruledBeforeLoad, true, 'the frame’s host held before its page loads');
+      const elsewhere = dnr.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('widget.example')), 'its workers and popups held, as the walk’s site’s');
+      assert.ok(args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === 'frame-doc'), 'then it loads');
+    } finally {
+      dnr.updateSessionRules = updateSessionRules;
+      await ops.close().catch(() => undefined);
     }
   });
 
@@ -2173,10 +2215,10 @@ describe('walk worker', () => {
     // The write held during the pause tells the panel to say how else to sign in (a passkey, a phone): until Continue.
     assert.deepEqual([current().state, current().held, current().withheld], ['paused', 'sign-in', true]);
     // Chrome's network rules say the same as the Fetch hold, row by row: up while it fails a write, down while it lets one go.
-    // The walked tab's own rule follows the Fetch hold; the hold beyond the tab (a popup, a worker) never lifts for the
+    // The walked tab's own hold follows the Fetch hold; the hold beyond the tab (a popup, a worker) never lifts for the
     // person's press, which is theirs in the tab, not a worker's (cross-model read).
-    const ruled = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.tabIds);
-    const beyond = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.excludedTabIds && rule.condition.initiatorDomains);
+    const ruled = () => chrome.declarativeNetRequest.rules.some((rule) => rule.priority === 3 && rule.condition.tabIds);
+    const beyond = () => chrome.declarativeNetRequest.rules.some((rule) => rule.priority === 3 && rule.condition.excludedTabIds);
     for (const [label, act, answer] of [
       ['however long the pause shows', () => t.mock.timers.tick(INPUT_WINDOW_MS * 2), 'fail'],
       ['after a press the page dispatched', () => input('pointerdown', false), 'fail'],
@@ -2190,6 +2232,10 @@ describe('walk worker', () => {
       assert.deepEqual(await signIn(), [`Fetch.${answer}Request`], `the sign-in sent ${label}`);
       assert.equal(ruled(), answer === 'fail', `the network rules ${label}`);
       assert.equal(beyond(), true, `held beyond the tab ${label}`);
+      // The origin boundary stays up for the whole pause, a page can bring one on (REN-3192): only what the tab's top
+      // document sends is let past it, as a sign-in on another site posts to itself. Its frames and workers stay held.
+      const framesOut = chrome.declarativeNetRequest.rules.find((rule) => rule.priority === 1 && rule.condition.tabIds);
+      assert.deepEqual(framesOut?.condition.excludedInitiatorDomains, ['localhost'], `the boundary up, but for the top document ${label}`);
     }
     assert.deepEqual(await answeredAs('POST', 'https://example.com/collect'), ['Fetch.failRequest'], 'never another site');
     assert.equal(await command('resume'), true);

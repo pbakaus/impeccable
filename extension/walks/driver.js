@@ -83,6 +83,23 @@ export const writesHeld = (at = Date.now()) => Boolean(walk) && holding(walk, at
  * (cross-model read). Lifted by an open write window, a take-over, and a free walk alone.
  */
 export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.writesOpen && driver.by !== 'takeover';
+/**
+ * The origin boundary (REN-3192): whether nothing the walk causes may write outside its own origins right now, from a
+ * frame, a popup or a worker, whatever the write hold says. Up while the walk drives, through any write window and any
+ * sign-in pause (a page can bring one on itself); down while the person drives (taken over), on a `free` walk (its
+ * server asks before a submit, and its page may write to any origin but ours), and for the person's own agent, trusted
+ * at the agent (REN-2053).
+ */
+export const boundaryHeld = () => Boolean(walk) && !walk.free && !walk.agent && driver.by !== 'takeover';
+/**
+ * At a sign-in pause, the origin of the tab's top document: what it sends itself is the person signing in, and a sign-in
+ * on another site posts to itself step after step (Google, Okta, Auth0). Its frames and workers stay held. Else `null`.
+ */
+export const signingInFrom = () => (walk && driver.by === 'sign-in' ? webOrigin(walk.url) : null);
+/** Every host a frame of the walked tab was loaded from, this walk: what its workers and popups start is held too. */
+export const frameHosts = () => [...(walk?.frameHosts ?? [])];
+/** An address's host by name, lower case, no trailing dot; `null` when it has none (about:blank, data:). */
+const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase().replace(/\.$/, '') || null; } catch { return null; } };
 /** Tells whoever follows the hold that it may have changed: resolves once they have caught up. */
 const heldMayChange = () => Promise.all(hooks.held.map((hook) => Promise.resolve().then(hook).catch(() => undefined)));
 /** The guard's latest change, until Chrome has it: the network rules a hand-back or a write window calls for. */
@@ -1160,6 +1177,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // page's), never the walk's own doing, and only then may it reach a sign-in page.
       const signIn = heldAtSignIn && isSignInPage(params.request?.url) ? [new URL(params.request.url).origin] : [];
       const top = params.resourceType === 'Document' && params.frameId === tab.mainFrame;
+      // A frame's page, before it loads: its host joins what the network rules hold (net-hold.js ELSEWHERE_OUT), so a
+      // shared worker it starts never runs ahead of them. Its request waits for that; one the rules can't take ends the walk.
+      const frameHost = params.resourceType === 'Document' && !top ? hostOf(params.request?.url) : null;
+      const known = !frameHost || (tab.frameHosts ??= new Set()).has(frameHost);
+      if (!known) { tab.frameHosts.add(frameHost); restoring = heldMayChange(); }
+      const ready = known ? Promise.resolve() : restoring;
       // A consent page, while the person's own agent has the tab or is paused at a sign-in: refused as a site it may
       // not be on. The person may, once they take the tab over.
       const consent = tab.agent && top && driver.by !== 'takeover' && isConsentPage(params.request?.url);
@@ -1172,7 +1195,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
       // Another site, on a walk of the person's own tab: held until the person says whether it may go there.
       // A form sent to it is never asked about; a question that fails leaves the move refused.
-      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : Promise.resolve();
+      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
       void asking.then(() => held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
         say({ event: 'blocked', what: 'navigation', url });
