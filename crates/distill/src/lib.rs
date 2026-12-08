@@ -21,6 +21,7 @@ pub mod css_spans;
 pub mod edit;
 pub mod guards;
 pub mod html_spans;
+pub mod rendered;
 pub mod rewrite_css;
 pub mod rewrite_html;
 pub mod rewrite_jsx;
@@ -72,6 +73,7 @@ pub struct DistillOptions {
     pub no_advisory: bool,
     pub scopes: Vec<String>,
     pub changed: bool,
+    pub rendered: Option<PathBuf>,
 }
 
 impl Default for DistillOptions {
@@ -90,6 +92,7 @@ impl Default for DistillOptions {
             no_advisory: false,
             scopes: Vec::new(),
             changed: false,
+            rendered: None,
         }
     }
 }
@@ -124,6 +127,7 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
     let mut no_inline_ignores = false;
     let mut no_design_system = false;
     let mut no_advisory = false;
+    let mut rendered: Option<String> = None;
 
     let scopes_valid = rule_scopes().join(", ");
     let mut i = 0usize;
@@ -199,6 +203,34 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
                     io.err("Error: --rule requires a rule id\n");
                     return 1;
                 }
+            }
+            "--rendered" => {
+                if rendered.is_some() {
+                    io.err("Error: --rendered may only be specified once\n");
+                    return 1;
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    io.err("Error: --rendered requires a directory path\n");
+                    return 1;
+                };
+                if val.is_empty() || val.starts_with("--") {
+                    io.err("Error: --rendered requires a directory path\n");
+                    return 1;
+                }
+                rendered = Some(val.clone());
+            }
+            a if a.starts_with("--rendered=") => {
+                if rendered.is_some() {
+                    io.err("Error: --rendered may only be specified once\n");
+                    return 1;
+                }
+                let val = a["--rendered=".len()..].trim();
+                if val.is_empty() {
+                    io.err("Error: --rendered requires a directory path\n");
+                    return 1;
+                }
+                rendered = Some(val.to_string());
             }
             "--scope" => {
                 i += 1;
@@ -313,6 +345,11 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
     let inline_ignores_enabled = config_enabled && !no_inline_ignores;
     let design_system_enabled = config_enabled && !no_design_system;
 
+    let rendered_path = rendered.map(|r| {
+        let p = PathBuf::from(&r);
+        if p.is_absolute() { p } else { io.cwd.join(p) }
+    });
+
     let opts = DistillOptions {
         paths,
         write,
@@ -327,6 +364,7 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
         no_advisory,
         scopes,
         changed,
+        rendered: rendered_path,
     };
 
     match execute(&opts) {
@@ -762,6 +800,21 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     files_to_scan.sort();
     files_to_scan.dedup();
 
+    // If `--rendered <dir>` is set, validate the directory early and exclude anything
+    // inside `<dir>` from `files_to_scan` so `--write` can NEVER mutate rendered artifacts
+    // (even when the user scans `.` and `<dir>` is named `out/` or `_site/`).
+    let rendered_root_canon: Option<PathBuf> = match opts.rendered.as_ref() {
+        Some(dir) => {
+            let _ = rendered::walk_rendered_html(dir)?;
+            let canon = std::fs::canonicalize(dir).map_err(|e| {
+                format!("cannot resolve --rendered directory {}: {e}", dir.display())
+            })?;
+            files_to_scan.retain(|p| !canonical_or_raw(p).starts_with(&canon));
+            Some(canon)
+        }
+        None => None,
+    };
+
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
     let linked_css = build_linked_css_index(&files_to_scan, &mut detect_ctx);
 
@@ -783,6 +836,16 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
             &files_to_scan,
             &standalone_css_candidates,
         );
+
+    // Phase 2 Tier 1 (`--rendered <dir>`, Source Map v3): offline resolution against
+    // compiled HTML + CSS source maps in `<rendered_dir>` (strictly read-only).
+    let rendered_css_index = match opts.rendered.as_ref() {
+        Some(dir) => Some(rendered::build_rendered_css_index(
+            dir,
+            &standalone_css_candidates,
+        )?),
+        None => None,
+    };
 
     struct FileResult {
         path: PathBuf,
@@ -907,6 +970,24 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                 }
             }
             (rew, out)
+        } else if let Some(binding) = rendered_css_index
+            .as_ref()
+            .and_then(|idx| idx.bindings.get(&canon))
+            .filter(|_| {
+                !paired_standalone_css
+                    .get(&canon)
+                    .is_some_and(|p| p.is_css_module && p.module_closed_world)
+            })
+        {
+            let r_pages = &rendered_css_index.as_ref().unwrap().pages;
+            process_rendered_standalone_css(
+                &orig,
+                &path_str,
+                binding,
+                r_pages,
+                opts.rules.as_ref(),
+                &mut detect_ctx,
+            )
         } else if let Some(paired) = paired_standalone_css.get(&canon) {
             process_paired_standalone_css(
                 &orig,
@@ -914,6 +995,38 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                 paired,
                 opts.rules.as_ref(),
                 &mut detect_ctx,
+            )
+        } else if let Some(ridx) = rendered_css_index
+            .as_ref()
+            .filter(|idx| !idx.refusals.is_empty())
+        {
+            let (_edits, mut skipped) = rewrite_css::rewrite_css_file(&orig, opts.rules.as_ref());
+            let refusal_msg = ridx
+                .refusals
+                .iter()
+                .map(|r| r.refusal.message())
+                .collect::<Vec<_>>()
+                .join("; ");
+            for s in &mut skipped {
+                s.reason = refusal_msg.clone();
+            }
+            if skipped.is_empty() {
+                skipped.push(SkipRecord {
+                    rule: "rendered-source-map".to_string(),
+                    line: 1,
+                    snippet: path_str.clone(),
+                    reason: refusal_msg,
+                });
+            }
+            (
+                orig.clone(),
+                FileOutcome {
+                    path: path_str,
+                    changed: false,
+                    edits: Vec::new(),
+                    skipped,
+                    diff: String::new(),
+                },
             )
         } else {
             process_source_with_context(
@@ -983,6 +1096,14 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
 
     for item in results.into_iter().flatten() {
         if opts.write && item.outcome.changed {
+            if let Some(ref rendered_root) = rendered_root_canon {
+                if canonical_or_raw(&item.path).starts_with(rendered_root) {
+                    return Err(format!(
+                        "refusing to write inside --rendered directory: {}",
+                        item.path.display()
+                    ));
+                }
+            }
             std::fs::write(&item.path, &item.rewritten)
                 .map_err(|e| format!("cannot write {}: {e}", item.path.display()))?;
         }
@@ -1661,6 +1782,8 @@ fn process_paired_standalone_css(
             project_has_multi_theme: paired.project_has_multi_theme,
             conditional_only_classes: &paired.conditional_only_classes,
             cotoggled_class_groups: &paired.cotoggled_class_groups,
+            mapped_rule_starts: None,
+            selector_overrides: None,
         };
 
         let project_other_css: Vec<&str> = paired
@@ -1759,6 +1882,250 @@ fn process_paired_standalone_css(
                     line: first.line,
                     snippet: first.detail.clone(),
                     reason: "rewrite did not clear any detector finding for this rule".to_string(),
+                });
+            }
+        }
+
+        verified_edits = raw_edits
+            .into_iter()
+            .filter(|e| kept_rules.contains(&e.rule))
+            .collect();
+    }
+
+    let (rewritten, applied) = apply_span_edits(source, verified_edits);
+    let changed = rewritten != source;
+    let diff = if changed {
+        unified_diff(path_str, source, &rewritten)
+    } else {
+        String::new()
+    };
+    (
+        rewritten,
+        FileOutcome {
+            path: path_str.to_string(),
+            changed,
+            edits: applied,
+            skipped,
+            diff,
+        },
+    )
+}
+
+fn process_rendered_standalone_css(
+    source: &str,
+    path_str: &str,
+    binding: &rendered::RenderedSourceBinding,
+    all_pages: &[rendered::RenderedPage],
+    rules: Option<&HashSet<String>>,
+    detect_ctx: &mut DetectContext,
+) -> (String, FileOutcome) {
+    let mut parsed_docs: Vec<StaticDocument> = Vec::with_capacity(binding.page_indices.len());
+    let mut before_page_counts: Vec<HashMap<String, usize>> =
+        Vec::with_capacity(binding.page_indices.len());
+    let mut baseline_without_counts: Vec<HashMap<String, usize>> =
+        Vec::with_capacity(binding.page_indices.len());
+    let mut flagged: HashSet<String> = HashSet::new();
+
+    let before_text_counts = detect_reported_rule_counts(source, path_str, "css", detect_ctx);
+    for r in before_text_counts.keys() {
+        flagged.insert(r.clone());
+    }
+
+    for &page_idx in &binding.page_indices {
+        let page = &all_pages[page_idx];
+        let mut sdoc = StaticDocument::parse(&page.inlined_html);
+        let dir = Path::new(&page.html_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let (css, _) = collect_static_css_text(&sdoc, dir, None, &page.html_path, None, None);
+        build_static_style_map(&mut sdoc, &css, None, &page.html_path);
+        parsed_docs.push(sdoc);
+
+        let with_counts =
+            detect_reported_rule_counts(&page.inlined_html, &page.html_path, "html", detect_ctx);
+        let page_mapped: Vec<rendered::MappedBuiltRule> = binding
+            .mapped_rules
+            .iter()
+            .filter(|m| m.page_idx == page_idx)
+            .cloned()
+            .collect();
+        let without_counts = if !with_counts.is_empty() && !page_mapped.is_empty() {
+            let blanked = rendered::blank_mapped_rules_in_page(page, &page_mapped);
+            let without =
+                detect_reported_rule_counts(&blanked, &page.html_path, "html", detect_ctx);
+            for (rule_id, &w_cnt) in &with_counts {
+                let b_cnt = without.get(rule_id).copied().unwrap_or(0);
+                if w_cnt > b_cnt {
+                    flagged.insert(rule_id.clone());
+                }
+            }
+            without
+        } else {
+            HashMap::new()
+        };
+        before_page_counts.push(with_counts);
+        baseline_without_counts.push(without_counts);
+    }
+
+    let effective = filter_effective_rules(&flagged, rules);
+    let mut verified_edits: Vec<SpanEdit> = Vec::new();
+    let mut skipped: Vec<SkipRecord> = Vec::new();
+
+    for reason in &binding.refusal_reasons {
+        skipped.push(SkipRecord {
+            rule: "rendered-source-map".to_string(),
+            line: 1,
+            snippet: path_str.to_string(),
+            reason: reason.clone(),
+        });
+    }
+
+    if !effective.is_empty() && !parsed_docs.is_empty() {
+        let doc_refs: Vec<&StaticDocument> = parsed_docs.iter().collect();
+        let extra_sources: Vec<String> = binding
+            .page_indices
+            .iter()
+            .map(|&pi| rewrite_css::strip_script_blocks(&all_pages[pi].inlined_html))
+            .collect();
+        let project_other_css: Vec<&str> = binding
+            .other_css_sources
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let doc_ignores: Vec<Option<impeccable_core::inline_ignores::InlineIgnores>> =
+            vec![None; doc_refs.len()];
+        let empty_conditional: HashSet<String> = HashSet::new();
+        let guard = rewrite_css::StandaloneCssGuard {
+            is_css_module: false,
+            module_closed_world: binding.bailout_reason.is_none(),
+            module_bailout_reason: binding.bailout_reason.as_deref(),
+            closed_world_tokens: &binding.closed_world_tokens,
+            open_world_tokens: &binding.open_world_tokens,
+            project_has_multi_theme: binding.project_has_multi_theme,
+            conditional_only_classes: &empty_conditional,
+            cotoggled_class_groups: &[],
+            mapped_rule_starts: Some(&binding.mapped_rule_starts),
+            selector_overrides: Some(&binding.selector_overrides),
+        };
+
+        let (raw_edits_unfiltered, raw_skipped) =
+            rewrite_css::rewrite_css_file_with_standalone_guard(
+                source,
+                &doc_refs,
+                &extra_sources,
+                &project_other_css,
+                &doc_ignores,
+                &guard,
+                Some(&effective),
+            );
+        skipped.extend(raw_skipped);
+        let raw_edits = if detect_ctx.inline_ignores_enabled {
+            filter_inline_ignored_edits(source, raw_edits_unfiltered, &mut skipped)
+        } else {
+            raw_edits_unfiltered
+        };
+
+        // Per-rule post-edit verification: source CSS stays syntactically balanced AND
+        // either `detect_text` or a spliced rendered HTML page strictly lowers findings
+        // for `rule_id` with zero regressions on any other rule.
+        let mut rules_present: Vec<String> = Vec::new();
+        for e in &raw_edits {
+            if !rules_present.contains(&e.rule) {
+                rules_present.push(e.rule.clone());
+            }
+        }
+        let mut kept_rules: HashSet<String> = HashSet::new();
+        for rule_id in rules_present {
+            let rule_edits: Vec<SpanEdit> = raw_edits
+                .iter()
+                .filter(|e| e.rule == rule_id)
+                .cloned()
+                .collect();
+            let (tentative_css, _) = apply_span_edits(source, rule_edits.clone());
+            if tentative_css == source || !css_has_balanced_braces(&tentative_css) {
+                continue;
+            }
+            let mut cleared_any = false;
+            let mut regressed = false;
+
+            let before_txt = before_text_counts.get(&rule_id).copied().unwrap_or(0);
+            if before_txt > 0 {
+                let after_txt_map =
+                    detect_reported_rule_counts(&tentative_css, path_str, "css", detect_ctx);
+                for (other_rule, &after_cnt) in &after_txt_map {
+                    if other_rule != &rule_id {
+                        let prev_cnt = before_text_counts.get(other_rule).copied().unwrap_or(0);
+                        if after_cnt > prev_cnt {
+                            regressed = true;
+                            break;
+                        }
+                    }
+                }
+                let after_txt = after_txt_map.get(&rule_id).copied().unwrap_or(0);
+                if after_txt < before_txt {
+                    cleared_any = true;
+                }
+            }
+
+            for ((&page_idx, before_map), base_map) in binding
+                .page_indices
+                .iter()
+                .zip(before_page_counts.iter())
+                .zip(baseline_without_counts.iter())
+            {
+                let page = &all_pages[page_idx];
+                let page_mapped: Vec<rendered::MappedBuiltRule> = binding
+                    .mapped_rules
+                    .iter()
+                    .filter(|m| m.page_idx == page_idx)
+                    .cloned()
+                    .collect();
+                if page_mapped.is_empty() {
+                    continue;
+                }
+                let patched = rendered::splice_source_edits_into_page(
+                    page,
+                    source,
+                    &page_mapped,
+                    &rule_edits,
+                );
+                if patched == page.inlined_html {
+                    continue;
+                }
+                let after_map =
+                    detect_reported_rule_counts(&patched, &page.html_path, "html", detect_ctx);
+                for (other_rule, &after_cnt) in &after_map {
+                    if other_rule != &rule_id {
+                        let prev_cnt = before_map.get(other_rule).copied().unwrap_or(0);
+                        if after_cnt > prev_cnt {
+                            regressed = true;
+                            break;
+                        }
+                    }
+                }
+                if regressed {
+                    break;
+                }
+                let before_cnt = before_map.get(&rule_id).copied().unwrap_or(0);
+                let base_cnt = base_map.get(&rule_id).copied().unwrap_or(0);
+                let after_cnt = after_map.get(&rule_id).copied().unwrap_or(0);
+                if before_cnt > base_cnt && after_cnt < before_cnt {
+                    cleared_any = true;
+                }
+            }
+
+            if cleared_any && !regressed {
+                kept_rules.insert(rule_id);
+            } else if let Some(first) = rule_edits.first() {
+                skipped.push(SkipRecord {
+                    rule: rule_id,
+                    line: first.line,
+                    snippet: first.detail.clone(),
+                    reason: if regressed {
+                        "rewrite introduced a regression on rendered page".to_string()
+                    } else {
+                        "rewrite did not clear any detector finding for this rule".to_string()
+                    },
                 });
             }
         }
@@ -5875,5 +6242,452 @@ export function Banner({ flag }: { flag: boolean }) {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rendered_tier1_rewrites_source_mapped_css_and_never_mutates_rendered_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-rendered-e2e-astro-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_styles = base.join("src").join("styles");
+        let dist_dir = base.join("dist");
+        let dist_astro = dist_dir.join("_astro");
+        std::fs::create_dir_all(&src_styles).unwrap();
+        std::fs::create_dir_all(&dist_astro).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"name":"rendered-demo"}"#).unwrap();
+
+        let src_css = src_styles.join("home.css");
+        let orig_src_css = r#".hero-grid {
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.hero-title {
+  font-size: 56px;
+  font-weight: 700;
+  letter-spacing: -0.12em;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+"#;
+        std::fs::write(&src_css, orig_src_css).unwrap();
+
+        let built_css_path = dist_astro.join("home.bundle.css");
+        let built_css = ".hero-grid{background-image:linear-gradient(to right,rgba(255,255,255,.06) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.06) 1px,transparent 1px);background-size:40px 40px}\n.hero-title{font-size:56px;font-weight:700;letter-spacing:-0.12em;background:linear-gradient(135deg,#38bdf8,#818cf8);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}\n/*# sourceMappingURL=home.bundle.css.map */\n";
+        std::fs::write(&built_css_path, built_css).unwrap();
+        // Line 0 col 0 -> src 0 line 0 col 0 (`AAAA`); Line 1 col 0 -> src 0 line 6 col 0 (`AAMA`, delta +6).
+        let built_map_path = dist_astro.join("home.bundle.css.map");
+        let built_map = r#"{"version":3,"sources":["../../src/styles/home.css"],"mappings":"AAAA;AAMA"}"#;
+        std::fs::write(&built_map_path, built_map).unwrap();
+
+        let dist_html_path = dist_dir.join("index.html");
+        let dist_html = r#"<!doctype html>
+<html>
+<head><link rel="stylesheet" href="/_astro/home.bundle.css"></head>
+<body style="background:#0b1120;color:#f8fafc">
+  <div class="hero-grid"></div>
+  <h1 class="hero-title">Observe Faster With Deterministic Precision</h1>
+</body>
+</html>
+"#;
+        std::fs::write(&dist_html_path, dist_html).unwrap();
+
+        let outcome = execute(&DistillOptions {
+            paths: vec![src_styles.clone()],
+            rendered: Some(dist_dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            outcome.summary.files_changed, 1,
+            "expected source home.css to be rewritten via --rendered source map: {outcome:?}"
+        );
+        let rewritten = std::fs::read_to_string(&src_css).unwrap();
+        assert!(
+            !rewritten.contains("background-clip: text"),
+            "gradient-text should be fixed:\n{rewritten}"
+        );
+        assert!(
+            !rewritten.contains("letter-spacing: -0.12em"),
+            "extreme-negative-tracking should be fixed:\n{rewritten}"
+        );
+        assert!(
+            !rewritten.contains("background-size: 40px 40px"),
+            "codex-grid-background should be fixed:\n{rewritten}"
+        );
+
+        // Hard invariant: `--write` must NEVER mutate anything inside `--rendered <dir>`.
+        assert_eq!(std::fs::read_to_string(&dist_html_path).unwrap(), dist_html);
+        assert_eq!(std::fs::read_to_string(&built_css_path).unwrap(), built_css);
+        assert_eq!(std::fs::read_to_string(&built_map_path).unwrap(), built_map);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rendered_tier1_refuses_outside_repo_and_symlink_source_maps_e2e() {
+        let outer = std::env::temp_dir().join(format!(
+            "impeccable-rendered-e2e-security-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&outer);
+        let repo = outer.join("repo");
+        let src_styles = repo.join("src").join("styles");
+        let dist_dir = repo.join("dist");
+        std::fs::create_dir_all(&src_styles).unwrap();
+        std::fs::create_dir_all(&dist_dir).unwrap();
+        std::fs::write(repo.join("package.json"), r#"{"name":"sec-demo"}"#).unwrap();
+
+        // 1. Source map pointing outside repo root (`../../outside.css`).
+        let outside_css = outer.join("outside.css");
+        std::fs::write(
+            &outside_css,
+            ".hero-grid {\n  background-image: linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);\n  background-size: 40px 40px;\n}\n",
+        )
+        .unwrap();
+        let src_css = src_styles.join("home.css");
+        std::fs::write(
+            &src_css,
+            ".hero-grid {\n  background-image: linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);\n  background-size: 40px 40px;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.join("bundle.css"),
+            ".hero-grid{background-image:linear-gradient(to right,rgba(255,255,255,.06) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.06) 1px,transparent 1px);background-size:40px 40px}\n/*# sourceMappingURL=bundle.css.map */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.join("bundle.css.map"),
+            r#"{"version":3,"sources":["../../outside.css"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><div class="hero-grid"></div></body></html>"#,
+        )
+        .unwrap();
+
+        let res_outside = execute(&DistillOptions {
+            paths: vec![src_styles.clone()],
+            rendered: Some(dist_dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_outside.summary.files_changed, 0);
+        assert!(
+            res_outside.files.iter().any(|f| f
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("escapes repository root"))),
+            "expected outside-repo refusal reason in skip records: {res_outside:?}"
+        );
+
+        // 2. Symlinked `.css.map` inside `dist` must be refused cleanly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_map = dist_dir.join("real.css.map");
+            std::fs::write(
+                &real_map,
+                r#"{"version":3,"sources":["../src/styles/home.css"],"mappings":"AAAA"}"#,
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(dist_dir.join("bundle.css.map"));
+            symlink(&real_map, dist_dir.join("bundle.css.map")).unwrap();
+
+            let res_symlink = execute(&DistillOptions {
+                paths: vec![src_styles.clone()],
+                rendered: Some(dist_dir.clone()),
+                write: true,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(res_symlink.summary.files_changed, 0);
+            assert!(
+                res_symlink.files.iter().any(|f| f
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason.contains("symlink not permitted"))),
+                "expected symlink refusal reason in skip records: {res_symlink:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn rendered_cli_validates_flag_errors() {
+        let (mut io, cap) = Io::captured("", std::env::temp_dir(), HashMap::new());
+        let code = run_detect_fix(
+            &["detect".into(), "--fix".into(), "--rendered".into()],
+            &mut io,
+        );
+        assert_eq!(code, 1);
+        let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+        assert!(err.contains("--rendered requires a directory path"), "stderr: {err}");
+
+        let empty_dir = std::env::temp_dir().join(format!(
+            "impeccable-rendered-empty-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&empty_dir);
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let (mut io2, cap2) = Io::captured("", empty_dir.clone(), HashMap::new());
+        let code2 = run_detect_fix(
+            &[
+                "detect".into(),
+                "--fix".into(),
+                format!("--rendered={}", empty_dir.display()),
+            ],
+            &mut io2,
+        );
+        assert_eq!(code2, 1);
+        let err2 = String::from_utf8_lossy(&cap2.stderr.borrow()).into_owned();
+        assert!(err2.contains("contains no .html/.htm files"), "stderr: {err2}");
+
+        // Missing directory exits 1 loudly.
+        let missing = empty_dir.join("no-such-dir");
+        let (mut io3, cap3) = Io::captured("", empty_dir.clone(), HashMap::new());
+        let code3 = run_detect_fix(
+            &[
+                "detect".into(),
+                "--fix".into(),
+                "--rendered".into(),
+                missing.to_string_lossy().into_owned(),
+            ],
+            &mut io3,
+        );
+        assert_eq!(code3, 1);
+        let err3 = String::from_utf8_lossy(&cap3.stderr.borrow()).into_owned();
+        assert!(err3.contains("cannot access --rendered"), "stderr: {err3}");
+
+        // Non-directory path exits 1 loudly.
+        let regular_file = empty_dir.join("file.html");
+        std::fs::write(&regular_file, "<html></html>").unwrap();
+        let (mut io4, cap4) = Io::captured("", empty_dir.clone(), HashMap::new());
+        let code4 = run_detect_fix(
+            &[
+                "detect".into(),
+                "--fix".into(),
+                format!("--rendered={}", regular_file.display()),
+            ],
+            &mut io4,
+        );
+        assert_eq!(code4, 1);
+        let err4 = String::from_utf8_lossy(&cap4.stderr.borrow()).into_owned();
+        assert!(err4.contains("not a directory"), "stderr: {err4}");
+
+        let _ = std::fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn rendered_tier1_write_never_mutates_rendered_dir_even_when_scanning_root() {
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-rendered-out-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        // Named `out/` (NOT in `SKIP_DIRS`) so scanning `base` would walk into it unless excluded.
+        let out_dir = base.join("out");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"name":"out-guard"}"#).unwrap();
+
+        let src_css = src_dir.join("home.css");
+        std::fs::write(
+            &src_css,
+            ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n",
+        )
+        .unwrap();
+        let out_css = out_dir.join("bundle.css");
+        let orig_out_css = ".hero-title{font-size:56px;letter-spacing:-0.12em}\n/*# sourceMappingURL=bundle.css.map */\n";
+        std::fs::write(&out_css, orig_out_css).unwrap();
+        let out_map = out_dir.join("bundle.css.map");
+        let orig_out_map = r#"{"version":3,"sources":["../src/home.css"],"mappings":"AAAA"}"#;
+        std::fs::write(&out_map, orig_out_map).unwrap();
+        let out_html = out_dir.join("index.html");
+        let orig_out_html = r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#;
+        std::fs::write(&out_html, orig_out_html).unwrap();
+
+        let outcome = execute(&DistillOptions {
+            paths: vec![base.clone()],
+            rendered: Some(out_dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(outcome.summary.files_changed, 1);
+        assert!(std::fs::read_to_string(&src_css)
+            .unwrap()
+            .contains("-0.04em"));
+        assert_eq!(std::fs::read_to_string(&out_html).unwrap(), orig_out_html);
+        assert_eq!(std::fs::read_to_string(&out_css).unwrap(), orig_out_css);
+        assert_eq!(std::fs::read_to_string(&out_map).unwrap(), orig_out_map);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rendered_tier1_skips_on_truncation_and_dynamic_class_names() {
+        // 1. Truncated rendered directory (> 250 HTML pages) -> skips cleanly with 0 edits.
+        let base = std::env::temp_dir().join(format!(
+            "impeccable-rendered-trunc-dyn-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let dist_dir = base.join("dist");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dist_dir).unwrap();
+        std::fs::write(base.join("package.json"), r#"{"name":"trunc-demo"}"#).unwrap();
+
+        let src_css = src_dir.join("home.css");
+        let orig_css = ".hero-title {\n  font-size: 56px;\n  letter-spacing: -0.12em;\n}\n";
+        std::fs::write(&src_css, orig_css).unwrap();
+        std::fs::write(
+            dist_dir.join("bundle.css"),
+            ".hero-title{font-size:56px;letter-spacing:-0.12em}\n/*# sourceMappingURL=bundle.css.map */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.join("bundle.css.map"),
+            r#"{"version":3,"sources":["../src/home.css"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        for i in 0..=rendered::MAX_RENDERED_HTML {
+            std::fs::write(
+                dist_dir.join(format!("page-{i:03}.html")),
+                r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+            )
+            .unwrap();
+        }
+        let res_trunc = execute(&DistillOptions {
+            paths: vec![src_dir.clone()],
+            rendered: Some(dist_dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_trunc.summary.files_changed, 0, "truncated dir must skip: {res_trunc:?}");
+        assert_eq!(std::fs::read_to_string(&src_css).unwrap(), orig_css);
+
+        // 2. Non-truncated dir with dynamic JS class toggle -> skips cleanly with 0 edits.
+        let dyn_base = base.join("dyn");
+        let dyn_src = dyn_base.join("src");
+        let dyn_dist = dyn_base.join("dist");
+        std::fs::create_dir_all(&dyn_src).unwrap();
+        std::fs::create_dir_all(&dyn_dist).unwrap();
+        std::fs::write(dyn_base.join("package.json"), r#"{"name":"dyn-demo"}"#).unwrap();
+        let dyn_css = dyn_src.join("home.css");
+        std::fs::write(&dyn_css, orig_css).unwrap();
+        std::fs::write(
+            dyn_src.join("app.js"),
+            "export function toggle(el) { el.classList.toggle('hero-title'); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_dist.join("bundle.css"),
+            ".hero-title{font-size:56px;letter-spacing:-0.12em}\n/*# sourceMappingURL=bundle.css.map */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_dist.join("bundle.css.map"),
+            r#"{"version":3,"sources":["../src/home.css"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_dist.join("index.html"),
+            r#"<!doctype html><html><head><link rel="stylesheet" href="bundle.css"></head><body><h1 class="hero-title">Observe Faster With Deterministic Precision</h1></body></html>"#,
+        )
+        .unwrap();
+        let res_dyn = execute(&DistillOptions {
+            paths: vec![dyn_css.clone()],
+            rendered: Some(dyn_dist.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_dyn.summary.files_changed, 0, "dynamic class must skip: {res_dyn:?}");
+        assert_eq!(std::fs::read_to_string(&dyn_css).unwrap(), orig_css);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rendered_tier1_fixtures_end_to_end() {
+        let fixtures_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/distill-fix/rendered-css");
+
+        // 1. Valid Astro fixture (dry-run): rewrites source CSS cleanly.
+        let valid = fixtures_root.join("valid-astro");
+        let valid_res = execute(&DistillOptions {
+            paths: vec![valid.join("src")],
+            rendered: Some(valid.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(valid_res.summary.files_changed, 1, "valid-astro: {valid_res:?}");
+        assert!(valid_res.summary.edits_by_rule.contains_key("codex-grid-background"));
+        assert!(valid_res.summary.edits_by_rule.contains_key("gradient-text"));
+        assert!(valid_res.summary.edits_by_rule.contains_key("extreme-negative-tracking"));
+
+        // 2. Inline base64 source map + scoped Astro selector fixture (dry-run).
+        let inline = fixtures_root.join("inline-sourcemap");
+        let inline_res = execute(&DistillOptions {
+            paths: vec![inline.join("src")],
+            rendered: Some(inline.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(inline_res.summary.files_changed, 1, "inline-sourcemap: {inline_res:?}");
+        assert!(inline_res.summary.edits_by_rule.contains_key("extreme-negative-tracking"));
+
+        // 3. Outside-repo source map escape fixture: must refuse with 0 edits.
+        let outside = fixtures_root.join("outside-repo").join("repo");
+        let outside_res = execute(&DistillOptions {
+            paths: vec![outside.join("src")],
+            rendered: Some(outside.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(outside_res.summary.files_changed, 0, "outside-repo: {outside_res:?}");
+        assert!(
+            outside_res.files.iter().any(|f| f
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("escapes repository root"))),
+            "expected outside-repo refusal: {outside_res:?}"
+        );
+
+        // 4. Preprocessor (.scss) source map target fixture: must skip with 0 edits.
+        let preproc = fixtures_root.join("preprocessor-scss");
+        let preproc_res = execute(&DistillOptions {
+            paths: vec![preproc.join("src")],
+            rendered: Some(preproc.join("dist")),
+            write: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(preproc_res.summary.files_changed, 0, "preprocessor-scss: {preproc_res:?}");
+        assert!(
+            preproc_res.files.iter().any(|f| f
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("preprocessor"))),
+            "expected preprocessor refusal: {preproc_res:?}"
+        );
     }
 }

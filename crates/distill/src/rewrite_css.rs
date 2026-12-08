@@ -64,6 +64,12 @@ pub struct StandaloneCssGuard<'a> {
     pub project_has_multi_theme: bool,
     pub conditional_only_classes: &'a HashSet<String>,
     pub cotoggled_class_groups: &'a [Vec<String>],
+    /// Optional exact source-rule byte offsets (`CssRuleSpan::rule_start`) proven by
+    /// `--rendered` Tier 1 source-map binding (REN-2876 Phase 2).
+    pub mapped_rule_starts: Option<&'a HashSet<usize>>,
+    /// Optional compiled selector override(s) per `source_rule.rule_start` when a
+    /// bundler transformed/hashed the selector in rendered HTML.
+    pub selector_overrides: Option<&'a HashMap<usize, Vec<String>>>,
 }
 
 /// Configuration passed into the CSS rewriter.
@@ -446,12 +452,38 @@ pub fn rewrite_css_rules(
     // after `revert_partial_dark_glow_state_series`.
     let mut removed_orb_classes: Vec<(String, String, usize, usize)> = Vec::new();
     for rule in rules {
-        let matched_els = match_rule_elements(ctx.docs, &rule.selector);
+        let matched_els = if let Some(overrides) = ctx
+            .standalone_guard
+            .and_then(|g| g.selector_overrides)
+            .and_then(|map| map.get(&rule.rule_start))
+        {
+            let mut combined = Vec::new();
+            for sel in overrides {
+                combined.extend(match_rule_elements(ctx.docs, sel));
+            }
+            if combined.is_empty() {
+                match_rule_elements(ctx.docs, &rule.selector)
+            } else {
+                combined
+            }
+        } else {
+            match_rule_elements(ctx.docs, &rule.selector)
+        };
 
         // Safety gate (c): never guess on CSS with no page DOM behind it, on CSS
         // selectors that match zero elements in the page DOM, or on standalone CSS
-        // selectors that fail closed-world proof (REN-2876 Phase 1).
+        // selectors that fail closed-world proof (REN-2876 Phase 1 & Phase 2).
         let standalone_skip_reason: Option<String> = ctx.standalone_guard.and_then(|g| {
+            if let Some(mapped_starts) = g.mapped_rule_starts {
+                if let Some(reason) = g.module_bailout_reason {
+                    return Some(reason.to_string());
+                }
+                if !mapped_starts.contains(&rule.rule_start) {
+                    return Some(
+                        "source rule not mapped from rendered CSS source map".to_string(),
+                    );
+                }
+            }
             if g.is_css_module {
                 if !g.module_closed_world {
                     return Some(

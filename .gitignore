@@ -17,6 +17,9 @@ build/
 # that the generated-file cases point at.
 !tests/oracle/workspaces/**/dist/
 !tests/oracle/workspaces/**/dist/**
+# Rendered-CSS distill-fix fixtures simulate built dist/ outputs for --rendered tests.
+!tests/fixtures/distill-fix/rendered-css/**/dist/
+!tests/fixtures/distill-fix/rendered-css/**/dist/**
 
 # Build artifacts
 *.log

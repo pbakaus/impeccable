@@ -475,6 +475,13 @@ fn detect(
             io.err("Error: --rule requires --fix\n");
             return 1;
         }
+        if args
+            .iter()
+            .any(|a| a == "--rendered" || a.starts_with("--rendered="))
+        {
+            io.err("Error: --rendered requires --fix\n");
+            return 1;
+        }
     }
     // Most runs can't upload (not signed in, CI, opted out): those don't
     // pay for a report.

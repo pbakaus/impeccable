@@ -91,6 +91,8 @@ Options:
   --write             With --fix: apply the fixes to disk in place
   --rule <id>         With --fix: restrict fixes to one or more rule ids
                       (repeatable or comma-separated)
+  --rendered <dir>    With --fix: resolve standalone CSS against built HTML
+                      and CSS source maps in <dir> (offline; read-only)
   --help              Show this help message
 
 Advisory findings:
@@ -890,6 +892,13 @@ fn detect_cli(
     }
     if args.iter().any(|a| a == "--rule" || a.starts_with("--rule=")) {
         io.err("Error: --rule requires --fix\n");
+        return Err(Exit(1));
+    }
+    if args
+        .iter()
+        .any(|a| a == "--rendered" || a.starts_with("--rendered="))
+    {
+        io.err("Error: --rendered requires --fix\n");
         return Err(Exit(1));
     }
     let before_mode = has(&args, "--before");
@@ -1787,6 +1796,29 @@ mod design_note_tests {
         let (_, err) = run(&dir, &page, &CleanHtml);
         assert!(err.contains("purple/violet check is off"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rendered_flag_without_fix_exits_one_loudly() {
+        let dir = std::env::temp_dir();
+        for argv in [
+            vec!["--rendered".to_string(), "dist".to_string()],
+            vec!["--rendered=dist".to_string()],
+        ] {
+            let (mut io, captured) = Io::captured_reader(
+                Box::new(std::io::empty()),
+                dir.clone(),
+                std::collections::HashMap::new(),
+            );
+            let engines = Engines {
+                html: &CleanHtml,
+                url: None,
+            };
+            let code = run_detect(&argv, &mut io, &engines);
+            let err = String::from_utf8(captured.stderr.borrow().clone()).unwrap();
+            assert_eq!(code, 1, "argv={argv:?} stderr={err}");
+            assert_eq!(err, "Error: --rendered requires --fix\n", "argv={argv:?}");
+        }
     }
 }
 
