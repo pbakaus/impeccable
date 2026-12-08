@@ -6,7 +6,7 @@
 //! prints only what matches, each with where it lives.
 
 use crate::design_compact::ARCHIVE;
-use crate::design_map::{component_heading_name, component_item_name, is_relative_path, path_mentions, MAP_MARKER};
+use crate::design_map::{component_item_name, component_subheading, Subheading, is_relative_path, path_mentions, MAP_MARKER};
 use crate::design_parser::parse_design_md;
 use crate::jsp;
 use crate::util::safe_read;
@@ -241,8 +241,8 @@ fn norm_key(s: &str) -> String {
 /// Component bullets and table rows under `## Components` / `## Primitives` in DESIGN.md.
 fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
     let mut comp_level: Option<usize> = None;
-    // Under a component's own subheading (`### Buttons`), bullets are its properties, not components.
-    let mut in_component = false;
+    // Whether rows here list components (see `design_map`): not under a component's own or a topic subheading.
+    let mut lists_components = false;
     let mut fence = false;
     let lines: Vec<&str> = doc.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
@@ -258,18 +258,17 @@ fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
             let level = t.chars().take_while(|&c| c == '#').count();
             let heading = t[level..].trim().to_lowercase();
             let base = heading.split('(').next().unwrap_or(&heading).trim();
-            if base.contains("component") || base.contains("primitive") {
-                comp_level = Some(comp_level.map_or(level, |l| l.min(level)));
-                in_component = false;
+            if (base.contains("component") || base.contains("primitive")) && comp_level.is_none_or(|l| level <= l) {
+                comp_level = Some(level);
+                lists_components = true;
             } else if comp_level.is_some_and(|l| level <= l) {
                 comp_level = None;
-                in_component = false;
+                lists_components = false;
             } else if comp_level.is_some() {
+                let sub = component_subheading(t[level..].trim());
+                lists_components = sub == Subheading::List;
                 // A component named by its subheading: the map lists it, so lookup must find it by name too.
-                // A heading that only groups a list (`### Overview`) names no component; the rows under it stay components.
-                let named = component_heading_name(t[level..].trim());
-                in_component = named.is_some();
-                if let Some(name) = named {
+                if let Subheading::Component(name) = sub {
                     let detail = lines[idx + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).filter(|l| !l.starts_with('#'));
                     out.push(Entry {
                         name: format!("{name} (component)"),
@@ -280,7 +279,7 @@ fn component_entries(doc: &str, rel: &str, out: &mut Vec<Entry>) {
             }
             continue;
         }
-        if comp_level.is_some() && !in_component {
+        if comp_level.is_some() && lists_components {
             if let Some(name) = component_item_name(t) {
                 let detail = t
                     .trim_start_matches(['-', '*', '|'])
@@ -570,6 +569,10 @@ mod tests {
         assert!(out.contains("AlertDialog (component): Destructive confirm modal. (DESIGN.md:9)"), "{out}");
         let out = lookup(design, "DESIGN.md", &dir, &["shape".into()]);
         assert!(!out.contains("Shape (component)"), "{out}");
+        // A topic subheading (impeccable-lead's review) names no component, and neither do its bullets.
+        let topics = "---\nname: Demo\n---\n\n# Demo\n\n## Components\n\n### States\n\n- **Hover**: darker\n";
+        assert!(!lookup(topics, "DESIGN.md", &dir, &["hover".into()]).contains("(component)"));
+        assert!(!lookup(topics, "DESIGN.md", &dir, &["states".into()]).contains("States (component)"));
         // A grouping subheading (Greptile on #1933) keeps the table under it as components.
         let grouped = "---\nname: Demo\n---\n\n# Demo\n\n## Components\n\n### Overview\n\n| Component | Use |\n|---|---|\n| AlertDialog | Destructive confirm |\n";
         let out = lookup(grouped, "DESIGN.md", &dir, &["alert-dialog".into()]);
