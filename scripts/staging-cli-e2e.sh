@@ -39,16 +39,11 @@ export IMPECCABLE_HOME="$H/home" IMPECCABLE_ACCOUNT_URL="$ISSUER" IMPECCABLE_TEL
 export IMPECCABLE_NO_UPDATE_CHECK=1 IMPECCABLE_QUESTION_DISABLED=1
 # The file credential store on every OS, so the sibling section can copy a sign-in.
 export IMPECCABLE_CREDENTIAL_STORE=file
-# Design health is off by design whenever CI is set (GitHub Actions sets CI=true), so
+# Uploads are off by design whenever CI is set (GitHub Actions sets CI=true), so
 # the scans below run as a person's terminal would: no CI, no opt-out variables.
 unset CI IMPECCABLE_BIN IMPECCABLE_PRO DO_NOT_TRACK IMPECCABLE_NO_TELEMETRY
 
 failed=0
-# The Home URL the CLI names for staging's issuer; another issuer skips that check.
-case "$ISSUER" in
-  https://api.impeccable-staging.style) HOME_URL=https://app.impeccable-staging.style/app ;;
-  *) HOME_URL="" ;;
-esac
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1${2:+: $2}"; failed=1; }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
@@ -61,8 +56,6 @@ info "engine $("$BIN" --version 2>/dev/null | head -1)"
 meta=$(curl -sf "$ISSUER/.well-known/oauth-authorization-server") || { fail "preflight: OAuth metadata at $ISSUER"; finish 2; }
 scopes=" $(printf '%s' "$meta" | jq -r '.scopes_supported|join(" ")') "
 case "$scopes" in *" rules:read "*) pass "preflight: staging offers rules:read" ;; *) fail "preflight: staging offers rules:read"; finish 2 ;; esac
-health=0
-case "$scopes" in *" health:write "*) pass "preflight: staging offers health:write"; health=1 ;; *) info "staging does not offer health:write; design health skipped" ;; esac
 critiques=0
 case "$scopes" in *" critiques:write "*) pass "preflight: staging offers critiques:write"; critiques=1 ;; *) info "staging does not offer critiques:write; critique saves skipped" ;; esac
 
@@ -89,7 +82,7 @@ check "context: names no account on a fresh install" '[ -z "$(acct)" ]'
 # and the uploads below may go.
 acct_dir="$IMPECCABLE_HOME/account/$(printf '%s' "$ISSUER" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -c1-16)"
 mkdir -p "$acct_dir" && chmod 700 "$IMPECCABLE_HOME" "$IMPECCABLE_HOME/account" "$acct_dir"
-(umask 077; printf '{"on":["scan","health","design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
+(umask 077; printf '{"on":["design","critiques","screenshots","prototypes","setup"]}' > "$acct_dir/uploads.json")
 (cd "$R2" && exec "$BIN" login --no-browser) > "$H/login.out" 2> "$H/login.err" &
 login_pid=$!
 url=""
@@ -107,34 +100,8 @@ wait "$login_pid"; rc=$?; login_pid=""
 check "login: the CLI finished signing in" '[ $rc = 0 ]'
 check "context: names no account once signed in" '[ -z "$(acct)" ]'
 check "whoami: says the install is signed in" '(cd "$R2" && exec "$BIN" whoami --json) < /dev/null 2>/dev/null | grep -q '"'"'"signed_in":true'"'"''
-if [ $health = 1 ] && [ -z "$HOME_URL" ]; then
-  info "setup: the Home link check runs against staging's issuer only"
-elif [ $health = 1 ]; then
-  check "setup: the sign-in's first scan names Foundations" 'grep -q "^See it in Foundations:" "$H/login.err" && grep -qF "$HOME_URL/-/foundations" "$H/login.err" && grep -q "^Added this repository to your account: " "$H/login.err"'
-  check "setup: a repository with no remote goes up under its folder's name" 'grep -q "Sent its name, finding counts and foundations checks" "$H/login.err"'
-  grep -q "^Added this repository" "$H/login.err" || info "setup: login said: $(grep -v '^https://' "$H/login.err" | tr '\n' ' ' | cut -c1-300)"
-fi
-
-# 1b. The same repository, pushed (REN-2047): login's scan added it under its local key. Once
-#     it has an origin, its next scan names that key as `was`, and the service's answer
-#     settles it, so the saved local id is gone afterwards. The remote is new on every run,
-#     so the service has nothing under the pushed key yet and moves the stream; its label
-#     is printed for a check of Foundations from the app.
-sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d" " -f1; }
-local_id="$IMPECCABLE_HOME/health/repos/$(printf '%s' "$(cd "$R2" && pwd -P)" | sha)"
-if [ $health = 1 ] && [ -f "$local_id" ]; then
-  carry="carry-$(date -u +%Y%m%d%H%M%S)-$$"
-  git -C "$R2" remote add origin "https://github.com/impeccable-e2e/$carry"
-  # The open engine under test, not staging's Pro build (a Pro scan runs in that build,
-  # which carries `was` only once it is built from an engine that has it).
-  (cd "$R2" && IMPECCABLE_PRO=off "$BIN" detect .) > "$H/carry.out" 2> "$H/carry.err"; rc=$?
-  check "carry: the pushed repository's scan runs" '[ $rc = 0 ] || [ $rc = 2 ]'
-  check "carry: the service answered the scan naming its local key (saved id settled)" '[ ! -e "$local_id" ]'
-  info "carry: repository label $carry"
-  while IFS= read -r line; do info "carry stderr: $line"; done < <(grep -E "^(Saved|Not saved|Design health|Foundations|This scan|Impeccable|Couldn|Next to fix)" "$H/carry.err" | cut -c1-200)
-elif [ $health = 1 ]; then
-  fail "carry: login's scan left a local id for the repository with no remote"
-fi
+# Design health and Foundations uploads left the CLI (REN-3177): a sign-in scans and sends nothing.
+check "login: the sign-in scans and uploads no repository" '! grep -qE "^(Added this repository|See it in Foundations|Saved this scan)|Sent its name, finding counts" "$H/login.err"'
 
 # 2. whoami.
 "$BIN" whoami > "$H/whoami.out" 2>&1; rc=$?
@@ -142,7 +109,7 @@ check "whoami: exits 0" '[ $rc = 0 ]'
 check "whoami: signed in to staging" 'grep -q "^Signed in to " "$H/whoami.out"'
 info "whoami: $(grep -v '^Signed in to ' "$H/whoami.out" | tr '\n' ' ' | cut -c1-200)"
 
-# 3. A full detect of a git repo: Pro dispatch, then the design-health upload.
+# 3. A full detect of a git repo: Pro dispatch, and no scan upload (REN-3177).
 R="$H/repo"; mkdir -p "$R"
 cat > "$R/index.html" <<'HTML'
 <!doctype html><html><head><title>e2e</title><style>
@@ -170,17 +137,16 @@ else
   info "dispatch (not required): $([ -n "$installed" ] && echo 'a Pro build is installed' || echo 'no Pro build installed'). $(grep -m1 'Pro rules' "$H/detect.err" | cut -c1-120)"
 fi
 # The scan's notices (no secrets: product lines only), so a failure shows its cause.
-while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Design health|Pro rules|Next to fix)" "$H/detect.err" | cut -c1-200)
-if [ $health = 1 ]; then
-  # The notice is once per sign-in: step 1b's scan may have shown it first.
-  check "health: the one-time notice was shown" 'cat "$H/detect.err" "$H/carry.err" 2>/dev/null | grep -q "^Saved this scan.s counts to "'
-  # This scan's own save, whichever scan showed the notice: its JSON names where it went.
-  (cd "$R" && "$BIN" detect --json .) > "$H/saved.json" 2> "$H/saved.err"
-  check "health: this scan saved its counts" 'grep -q "\"savedTo\"" "$H/saved.json" && ! grep -qi "not saved" "$H/saved.err"'
-  "$BIN" health status > "$H/health.out" 2>&1
-  info "health status: $(head -1 "$H/health.out" | cut -c1-200)"
-  check "health: status says on" 'grep -q "^Design health: on" "$H/health.out"'
-fi
+while IFS= read -r line; do info "detect stderr: $line"; done < <(grep -E "^(Pro rules)" "$H/detect.err" | cut -c1-200)
+# Design health and Foundations uploads left the CLI (REN-3177): a signed-in scan saves no counts,
+# names no next step, and `health` is no longer a command.
+check "health: a signed-in scan saves no counts" '! grep -qE "^(Saved this scan|Next to fix|Design health)" "$H/detect.err"'
+(cd "$R" && "$BIN" detect --json .) > "$H/saved.json" 2> "$H/saved.err"
+check "health: detect --json carries no upload fields" 'jq -e . "$H/saved.json" >/dev/null && ! grep -qE "\"(savedTo|healthNext|nextToFix)\"" "$H/saved.json"'
+"$BIN" health status > "$H/health.out" 2>&1; rc=$?
+check "health: the health command is gone" '[ $rc = 1 ] && grep -q "^Unknown command: \"health\"" "$H/health.out"'
+"$BIN" foundations > "$H/foundations.out" 2>&1; rc=$?
+check "foundations: the foundations command is gone" '[ $rc = 1 ] && grep -q "^Unknown command: \"foundations\"" "$H/foundations.out"'
 
 # 4. --json output stays free of notices.
 (cd "$R" && "$BIN" detect --json .) > "$H/json.out" 2> "$H/json.err"

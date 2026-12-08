@@ -296,7 +296,7 @@ fn sends_project_header_from_working_folder_and_omits_without_repo() {
 
     // Warm git and read the canonical repo key for comparison.
     let expected = (0..5)
-        .find_map(|_| impeccable_account::health::repo_key(&repo.display().to_string(), &env))
+        .find_map(|_| impeccable_account::repo::repo_key(&repo.display().to_string(), &env))
         .map(|(k, _)| k)
         .expect("repo_key");
     assert_eq!(expected.len(), 64);

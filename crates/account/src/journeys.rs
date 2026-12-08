@@ -625,8 +625,8 @@ impl Door {
 
 /// The GitHub repository this checkout's `origin` names, as `owner/name`.
 fn checkout_repo(io: &Io) -> Option<String> {
-    let remote = crate::health::git(&io.cwd.to_string_lossy(), &["remote", "get-url", "origin"])?;
-    let slug = crate::health::normalize_remote(&remote)?
+    let remote = crate::repo::git(&io.cwd.to_string_lossy(), &["remote", "get-url", "origin"])?;
+    let slug = crate::repo::normalize_remote(&remote)?
         .strip_prefix("https://github.com/")?
         .to_string();
     repo_shape(&slug).then_some(slug)

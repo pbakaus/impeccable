@@ -18,7 +18,6 @@ mod critique_frames;
 mod shot;
 mod shot_views;
 mod font_render;
-mod foundations;
 mod router;
 pub use router::{is_scan, run, InstalledPack};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

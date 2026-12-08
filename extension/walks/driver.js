@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -67,7 +67,7 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; void heldMayChange(); } }
+export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -77,20 +77,87 @@ const persons = (at) => driver.by === 'takeover' || (driver.by === 'sign-in' && 
 const holding = (tab, at) => !tab.free && !tab.writesOpen && !persons(at);
 /** Whether the walk's writes are held right now, for the network rules beside this hold (net-hold.js). */
 export const writesHeld = (at = Date.now()) => Boolean(walk) && holding(walk, at);
+/**
+ * Whether writes are held beyond the walked tab (a tab it opened, a worker): as `writesHeld`, but not lifted by the
+ * moments after the person's own press or key at a sign-in, which is theirs in the tab, never a worker's or a popup's
+ * (cross-model read). Lifted by an open write window, a take-over, and a free walk alone.
+ */
+export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.writesOpen && driver.by !== 'takeover';
+/**
+ * The origin boundary (REN-3192): whether nothing the walk causes may write outside its own origins right now, from a
+ * frame, a popup or a worker, whatever the write hold says. Up while the walk drives, through any write window and any
+ * sign-in pause (a page can bring one on itself); down while the person drives (taken over), on a `free` walk (its
+ * server asks before a submit, and its page may write to any origin but ours), and for the person's own agent, trusted
+ * at the agent (REN-2053).
+ */
+export const boundaryHeld = () => Boolean(walk) && !walk.free && !walk.agent && driver.by !== 'takeover';
+/**
+ * At a sign-in pause, the origin of the tab's top document: what it sends itself is the person signing in, and a sign-in
+ * on another site posts to itself step after step (Google, Okta, Auth0). Its frames and workers stay held. Else `null`.
+ */
+export const signingInFrom = () => (walk && driver.by === 'sign-in' ? webOrigin(walk.url) : null);
+/** Every host a frame of the walked tab was loaded from, this walk: what its workers and popups start is held too. */
+export const frameHosts = () => [...(walk?.frameHosts ?? [])];
+/** An address's host by name, lower case, no trailing dot; `null` when it has none (about:blank, data:). */
+const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase().replace(/\.$/, '') || null; } catch { return null; } };
+/**
+ * A page loading in or beside the walked tab (a frame's, a popup's): its host joins what the network rules hold
+ * (net-hold.js ELSEWHERE_OUT and the hold), so a worker it starts never runs ahead of them. Resolves once they have it;
+ * rules Chrome won't take end the walk (net-hold.js).
+ */
+function frameLoads(tab, url) {
+  const host = hostOf(url);
+  if (!host) return Promise.resolve();
+  // A host already asked for gives back that ask, settled or not: a second frame from it, asked for while its rules are
+  // still going in, waits for them as the first does (Greptile on #1945).
+  const loading = (tab.frameLoading ??= new Map()).get(host);
+  if (loading) return loading;
+  (tab.frameHosts ??= new Set()).add(host);
+  restoring = heldMayChange();
+  tab.frameLoading.set(host, restoring);
+  return restoring;
+}
+/** Every frame already in the tab (an adopted tab's, or one the debugger came back to): their hosts, as above. */
+function noteFrames(tab, tree) {
+  const urls = [];
+  const each = (node) => { if (node !== tree) urls.push(node.frame.url); for (const child of node.childFrames ?? []) each(child); };
+  each(tree);
+  return Promise.all(urls.map((url) => frameLoads(tab, url)));
+}
 /** Tells whoever follows the hold that it may have changed: resolves once they have caught up. */
 const heldMayChange = () => Promise.all(hooks.held.map((hook) => Promise.resolve().then(hook).catch(() => undefined)));
+/** The guard's latest change, until Chrome has it: the network rules a hand-back or a write window calls for. */
+let restoring = Promise.resolve();
+/**
+ * Resolves once the walk is guarded as it stands: its network rules caught up with the last change of who drives or of
+ * the write hold, and a debugger that came back armed again, with the page checked against the walk's sites. Every op
+ * that acts waits on it (control.js `clear`), so none runs in between. A guard that can't be put back ends the walk.
+ */
+export async function guardReady() {
+  for (;;) {
+    await restoring;
+    const tab = walk;
+    if (!tab) return;
+    // Getting back on: nothing acts until the debugger is back, armed, and the page checked. Pushed off, between tries:
+    // refused, never let through (cross-model read); the walk's own op tries again once the tab is back.
+    if (tab.attaching) { await tab.attaching; continue; }
+    if (tab.lost) throw fail('Paused', 'the journey lost its tab for a moment; try again');
+    return;
+  }
+}
 /** Counts each close: a Yes given after one opens nothing (a late Yes to a deed the server already gave up on). */
 let writesShut = 0;
 export const writesNow = () => writesShut;
 function shutWrites() {
   writesShut += 1;
   if (walk) walk.writesOpen = false;
-  void heldMayChange();
+  restoring = heldMayChange();
 }
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
-  return heldMayChange();
+  restoring = heldMayChange();
+  return restoring;
 }
 
 /**
@@ -253,15 +320,91 @@ async function reloadSized() {
 /** Whether the walked tab is on a site the walk only looks at: another site the person let it go to. */
 export const lookOnly = () => Boolean(walk?.adopted && !stillHome(walk.url, walk.writable));
 
-/** A debugger command on a tab, as Chrome answers it. */
-export const send = (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params);
-const sendTo = (tabId) => (method, params) => send(tabId, method, params);
+/** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
+export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
+const sendTo = (tabId, sessionId) => (method, params) => send(tabId, method, params, sessionId);
 
 /** The tab's requests are no longer held, before the debugger leaves it: past `cmd`, which refuses once the walk is ending. */
 async function unhook(tab) {
   shutWrites();
   tab.writesOpen = false;
+  for (const sessionId of tab.frames ?? []) await send(tab.tabId, 'Fetch.disable', undefined, sessionId).catch(() => undefined);
   await send(tab.tabId, 'Fetch.disable').catch(() => undefined);
+}
+
+/**
+ * A frame in a process of its own, handed over waiting before it runs (guard.js `arm`, REN-3192): the guard goes on it,
+ * as on the walked page, then it runs. Its requests are judged as a frame's are (reads go anywhere, writes only to the
+ * walk's sites, and held as the walk's are), a sign-in page it goes to pauses the walk, and frames inside it come the
+ * same way. One the guard can't be put on is left waiting: it never runs.
+ */
+async function frameAttached({ sessionId, targetInfo, waitingForDebugger }) {
+  const tab = walk;
+  if (!tab || typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
+  const to = sendTo(tab.tabId, sessionId);
+  // Known from its first moment, before any await: frames it already holds, which its own auto-attach hands over as it
+  // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
+  (tab.frames ??= new Set()).add(sessionId);
+  (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url });
+  try {
+    await to('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await to('Page.enable');
+    await to('Network.enable');
+    // As on the walked page: what a service worker would answer for the frame passes its hold instead.
+    await to('Network.setBypassServiceWorker', { bypass: true });
+    await to('Target.setAutoAttach', FRAME_TARGETS);
+    // Its host is held before it runs (one already running, from now): what its workers start too (cross-model read).
+    await frameLoads(tab, targetInfo.url);
+    if (walk !== tab) return;
+    if (waitingForDebugger !== false) await to('Runtime.runIfWaitingForDebugger');
+  } catch {
+    // One waiting is left waiting: it never runs. One already running when handed over can't be left unguarded: the
+    // walk ends rather than drive beside it.
+    if (waitingForDebugger === false && walk === tab) void endWalk({ event: 'stopped', by: 'guard', reason: 'unguarded' }, 'unguarded');
+  }
+}
+
+/** Google's embedded sign-in buttons and One Tap: a frame that offers a sign-in, not one. */
+const signInButton = (url) => {
+  try { const at = new URL(url); return at.hostname === 'accounts.google.com' && at.pathname.startsWith('/gsi/'); } catch { return false; }
+};
+
+/** What a frame's own target says (`frameAttached`): only from one the guard is on. */
+function frameEvent(sessionId, method, params) {
+  const tab = walk;
+  if (!tab) return;
+  if (method === 'Target.attachedToTarget') { if (tab.frames?.has(sessionId)) void frameAttached(params); return; }
+  if (method === 'Target.detachedFromTarget') { tab.frames?.delete(params.sessionId); tab.frameTargets?.delete(params.sessionId); return; }
+  if (!tab.frames?.has(sessionId)) return;
+  // Told which frame it came from: a hook that cares only about the walked page leaves these be.
+  for (const hook of hooks.event) hook(method, params, sessionId);
+  switch (method) {
+    case 'Fetch.requestPaused': {
+      // A frame's own requests: never the top of the walked page (no main frame here), held as the walk's writes are,
+      // with what the page's own get beside that: a sign-in the person is doing, and on a `free` walk, writes from its
+      // own site's frames to where they post (as the page's, below in `onEvent`).
+      const url = params.request?.url;
+      const signIn = heldAtSignIn && isSignInPage(url) ? [webOrigin(url)] : [];
+      const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
+      const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
+      const holds = holding(tab, Date.now());
+      // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
+      const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
+      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent)));
+      break;
+    }
+    case 'Page.frameNavigated': {
+      // The frame's own top document (the target's frame: it has a parent, in the walked page) and where it is now:
+      // what a press inside it is judged by (driver.js `frameAt`). A sign-in page there pauses the walk, as on the
+      // page. Not a sign-in button: "Sign in with Google" and One Tap are frames on Google's sign-in host (/gsi/) on
+      // many pages that only offer it. A frame's 401 doesn't either: Chrome asks no password for another site's frame.
+      const own = tab.frameTargets?.get(sessionId);
+      const root = own && params.frame?.id === own.targetId;
+      if (root) own.url = params.frame.url;
+      if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
+      break;
+    }
+  }
 }
 
 /** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
@@ -1118,6 +1261,12 @@ function escaped(url) {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!walk || source.tabId !== walk.tabId) return;
+  // A frame's own target: answered as a frame's (`frameEvent`).
+  if (source.sessionId) { frameEvent(source.sessionId, method, params); return; }
+  if (method === 'Target.attachedToTarget') { void frameAttached(params); return; }
+  // A frame's target gone (it moved to another process, or away): forgotten whole, so a frame now elsewhere is never
+  // judged by where its old target was (cross-model read).
+  if (method === 'Target.detachedFromTarget') { walk.frames?.delete(params.sessionId); walk.frameTargets?.delete(params.sessionId); return; }
   // Paused, the network is not heard: it stays on only so the service-worker bypass holds (`watchNetwork`).
   if (hush && method.startsWith('Network.')) return;
   // The tab as it was when the event came: one that shows the tab off its site ends the walk mid-way through.
@@ -1134,6 +1283,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // page's), never the walk's own doing, and only then may it reach a sign-in page.
       const signIn = heldAtSignIn && isSignInPage(params.request?.url) ? [new URL(params.request.url).origin] : [];
       const top = params.resourceType === 'Document' && params.frameId === tab.mainFrame;
+      // A frame's page, before it loads: its host joins what the network rules hold (net-hold.js ELSEWHERE_OUT), so a
+      // shared worker it starts never runs ahead of them. Its request waits for that; one the rules can't take ends the walk.
+      const ready = params.resourceType === 'Document' && !top ? frameLoads(tab, params.request?.url) : Promise.resolve();
       // A consent page, while the person's own agent has the tab or is paused at a sign-in: refused as a site it may
       // not be on. The person may, once they take the tab over.
       const consent = tab.agent && top && driver.by !== 'takeover' && isConsentPage(params.request?.url);
@@ -1146,8 +1298,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
       // Another site, on a walk of the person's own tab: held until the person says whether it may go there.
       // A form sent to it is never asked about; a question that fails leaves the move refused.
-      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : Promise.resolve();
-      void asking.then(() => held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
+      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
+      // Not once the walk is ending: a frame's page whose host the rules couldn't take never loads (cross-model read).
+      void asking.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
         say({ event: 'blocked', what: 'navigation', url });
       }, holds, tab.agent).then((became) => {
@@ -1163,7 +1316,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         // A request that never went out never finishes either: it is not something the network is busy with.
         if (became === 'continued' || !params.networkId || !tab.inflight.delete(params.networkId)) return;
         if (tab.inflight.size === 0) tab.quietSince = Date.now();
-      }));
+      })));
       break;
     }
     case 'Runtime.bindingCalled':
@@ -1184,6 +1337,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       void refuseDownload(params.url).then((refused) => { if (!refused) note('download-kept'); });
       break;
     case 'Page.windowOpen': {
+      // A popup's page, as soon as the walk hears of it: what its workers start is held too (cross-model read). Chrome
+      // gives no way to hold a popup before it loads (guard.js threat note), so this narrows that moment, no more.
+      void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
       break;
@@ -1268,6 +1424,9 @@ async function lost(tab) {
   tab.lost = true;
   tab.lookout = null;
   tab.reader = null;
+  // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
+  tab.frames?.clear();
+  tab.frameTargets?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
   for (const script of tab.newDocument ?? []) script.identifier = null;
   tab.unsealed = new Set();
@@ -1295,9 +1454,10 @@ export async function regain(tab = walk) {
       return false;
     }
     if (walk !== tab) { await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined); return false; }
-    tab.lost = false;
     try {
+      // `lost` holds until the guard is back and the page checked (cross-model read): no op reads or acts in between.
       await rearm(tab);
+      if (walk === tab) tab.lost = false;
     } catch {
       // Chrome can let the debugger on and still refuse it the page while the other extension's frame is there
       // ("Cannot access a chrome-extension:// URL of different extension"): off again, and `lost` tries again.
@@ -1319,14 +1479,21 @@ async function rearm(tab) {
   await watchNetwork();
   await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
   const { frameTree } = await cmd('Page.getFrameTree');
+  // Where the tab went while the debugger was off is checked first: a page off the walk's sites ends it before any
+  // script of the walk's goes into it (cross-model read).
+  const at = frameTree.frame.url + (frameTree.frame.urlFragment ?? '');
+  escaped(at);
+  if (walk !== tab) return;
   tab.mainFrame = frameTree.frame.id;
   tab.loader = frameTree.frame.loaderId;
+  // Frames already there (they may have come while the debugger was off): their hosts are held from now (cross-model read).
+  noteFrames(tab, frameTree);
   if (tab.sized) await sizeTo(tab.sized);
   if (tab.metrics) await cmd('Emulation.setDeviceMetricsOverride', tab.metrics);
   // Not while a sign-in pause or a take-over has them off (`seal`): they go back on before the walk's next op.
   if (!tab.withdrawn) await scriptsOn(tab, tab.seals);
   for (const hook of hooks.opened) await hook(tab, true);
-  setUrl(frameTree.frame.url + (frameTree.frame.urlFragment ?? ''));
+  setUrl(at);
 }
 
 /**
@@ -1690,12 +1857,15 @@ async function adopt(name, allow, free, named, signInPage) {
     const { frameTree } = await cmd('Page.getFrameTree');
     walk.mainFrame = frameTree.frame.id;
     walk.loader = frameTree.frame.loaderId;
+    // Frames the person's tab already has: their hosts held from the start, before the rules go up (cross-model read).
+    noteFrames(walk, frameTree);
     // The person's history before the walk is theirs: going back never reaches it.
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
     await sizeTo(device);
-    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };
   } catch (err) {
@@ -2109,7 +2279,8 @@ export const ops = {
     else if (walk) walk.writesOpen = true;
     else throw fail('OutingClosed', 'no tab is open');
     // Open only once nothing else holds them either: the deed comes next.
-    await heldMayChange();
+    restoring = heldMayChange();
+    await restoring;
     return {};
   },
 

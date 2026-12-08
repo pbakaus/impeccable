@@ -37,7 +37,15 @@
 //   - saving or sending files: a download the tab starts is cancelled and its file removed; a file picker never
 //     opens; a native dialog is dismissed. The one file a walk ever gives a page is a plain square drawn in code
 //     (driver.js `upload`): the op says where, never which file.
-// And it fails closed: a walked tab seen anywhere it should not be loses the debugger at once, which ends the walk.
+// And it fails closed: a walked tab seen anywhere it should not be loses the debugger at once, which ends the walk;
+// network rules Chrome won't take end it too, with the last ones left up (net-hold.js); and no op acts until the guard
+// is back after a hand-back, a write window's change or a debugger that came back (driver.js `guardReady`).
+//
+// What it promises, in a word (Paul, Loop answer 01a2544b-953c-79b5-8984-0d5151588627): WRITES. While the walk drives,
+// nothing it causes writes anywhere but the exact origins it may write to, by any path: the page, a frame, a popup, a
+// worker. Reads are not held, by design: an off-site GET and a WebSocket go as they would without the walk. And it
+// covers the walk while it runs: once the walk ends (Stop, or done), the tab is the person's like any other, and its
+// page's own timers may still send what it holds to its own site (ruled 8 Dec, REN-3192).
 //
 // It knowingly does NOT defend
 //   - the walked site from the walk. The site is trusted to be walked as whoever is signed in to it: the persona
@@ -45,14 +53,20 @@
 //   - against a popup's first moments. Chrome gives an extension no way to hold a new tab before it loads (the
 //     debugger's auto-attach does not reach a popup; measured on Chrome 156). A popup is closed as soon as it has an
 //     address or starts to load, and a second after it exists at the latest, so the address it was opened on can be
-//     requested, with that site's cookies, and its page can begin to run before the tab is gone; while writes are
-//     closed, only to read (net-hold.js blocks a form posted into a new tab). The persona never sees or touches it. How much gets out in a person's Chrome is not measured: the test browser holds new tabs.
-//   - frames inside the page. An embedded frame may be on any origin, as on the open web; only the top-level
-//     document is held to the site. A frame Chrome runs in a process of its own (most frames on another site) is
-//     another debugger target, which the walk does not attach to: its reads are not held, nor its writes once writes
-//     are open (net-hold.js blocks them while closed, as it does a shared or service worker's). Nor is what a
-//     WebSocket sends.
-//   - a read that changes something: a GET is let through wherever it goes.
+//     requested, with that site's cookies, and its page can begin to run before the tab is gone: to read only, for its
+//     writes are blocked (net-hold.js: to the walk's own sites while writes are closed, to any other site whenever the
+//     walk drives, REN-3192). The persona never sees or touches it. How much gets out in a person's Chrome is not
+//     measured: the test browser holds new tabs.
+//   - frames inside the page reading where they like. An embedded frame may be on any origin, as on the open web; only
+//     the top-level document is held to the site. A frame Chrome runs in a process of its own (most frames on another
+//     site) is a debugger target of its own, which Chrome hands the walk waiting before it runs (`arm`, REN-3192): the
+//     same hold goes on it first, so its writes go only to the walk's own origins, held as the walk's are, and a sign-in
+//     page it goes to pauses the walk. Measured on Chrome for Testing 158: such a frame's POST, refused on its own
+//     session, never reached its server. Behind that, its writes, and those of any worker the walk's sites or a frame's
+//     site start, are blocked to anywhere but the walk's exact origins whenever the walk drives, write window and
+//     sign-in pause alike, and to those origins too while writes are closed (net-hold.js). At a sign-in pause, only what
+//     the tab's top document itself sends is let past, so a sign-in on another site can finish.
+//   - a read that changes something, or what a WebSocket sends: a GET goes wherever it goes (the promise is writes).
 //   - the instant a small download takes: the file can exist for a moment before it is removed.
 //   - our own outing page. It is the trust root: the extension asks the person nothing before it starts the walk that
 //     page hands over (handoff.js), so a script injected there could start one on the origins it names. To revisit
@@ -325,7 +339,14 @@ export async function arm(send) {
   // Every request, not only documents: a write to another origin is caught as it is asked.
   await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
   await send('Page.setInterceptFileChooserDialog', { enabled: true });
+  // A frame Chrome runs in a process of its own comes to the walk as a target of its own, waiting before it runs, so
+  // the guard is on it first (driver.js `frameAttached`, REN-3192). A Chrome that won't hand them over walks nothing:
+  // the walk doesn't start, as for any part of the guard it can't put on (cross-model read).
+  await send('Target.setAutoAttach', FRAME_TARGETS);
 }
+
+/** Frames in a process of their own, and nothing else, held at their start until the guard is on them. */
+export const FRAME_TARGETS = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe' }, { exclude: true }] };
 
 /**
  * Answers one held request, always: let through, or aborted. A request this cannot judge is aborted. `refused` hears

@@ -275,7 +275,7 @@ pub(crate) fn send(
 ) -> Result<(Result<Value, crate::http::ApiError>, u64), Stop> {
     // Two seconds, which also holds the repo's git questions; a test that lifts
     // their deadline on a loaded runner lifts this with it, as design.rs does (REN-2190).
-    let budget = crate::health::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
+    let budget = crate::repo::test_git_deadline().map_or(Duration::from_secs(2), |git| git.max(Duration::from_secs(2)));
     let left = || {
         budget
             .checked_sub(started.elapsed())
@@ -379,13 +379,12 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     let Some(mut body) = payload(snapshot, report) else {
         return not_saved("the report's scores were missing or invalid (IMPECCABLE_CRITIQUE_META); save it again with the metadata critique.md shows");
     };
-    let mut top = None;
     let mut was = None;
     if let Some(root) = root {
-        if let Some(repo) = crate::health::critique_repo_at(&root.to_string_lossy(), &io.env) {
+        if let Some(repo) = crate::repo::critique_repo_at(&root.to_string_lossy(), &io.env) {
             body["repoKey"] = repo.key.into();
-            crate::health::name_body(&mut body, repo.label.as_deref());
-            crate::health::Was::put(repo.was.as_ref(), &mut body);
+            crate::repo::name_body(&mut body, repo.label.as_deref());
+            crate::repo::Was::put(repo.was.as_ref(), &mut body);
             was = repo.was;
             // Where it ran, so a critique of a pull request's checkout files under it (REN-2377).
             if let Some(sha) = repo.head_sha {
@@ -397,7 +396,6 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
             if let Some(n) = pull_number(&snapshot.meta) {
                 body["pr"] = n.into();
             }
-            top = Some(repo.top);
         }
     }
     if serde_json::to_vec(&body).map_or(true, |bytes| bytes.len() > 80 * 1024) {
@@ -410,14 +408,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(stop) => return stopped(stop),
     };
     if answer.is_ok() {
-        crate::health::Was::settled(was.as_ref());
+        crate::repo::Was::settled(was.as_ref());
     }
     use crate::http::ApiError;
     match answer {
         Ok(v) if matches!(v["outcome"].as_str(), Some("recorded" | "repeat")) => {
-            if let Some(top) = &top {
-                crate::health::refresh_after_report(io, top);
-            }
             // Screenshots have their own switch; the job checks it again before it opens a browser.
             let screenshots = crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, root);
             if let Some(url) = snapshot.meta.get("url").and_then(Value::as_str).filter(|_| screenshots).filter(|u| {
