@@ -23,6 +23,18 @@ globalThis.ImpeccableIssueWords = (() => {
   const ghost = (x, y, ink) => `<rect x="${x}" y="${y}" width="28" height="28" rx="7" ${W} stroke="oklch(${ink}% 0 0)"/>`;
   const scene = (sun) => `<path d="M34.75 88l36-34 26 24 24-20 64.5 34"/><circle cx="146" cy="38" r="10" ${sun}/>`;
   const row = (y, inside) => `<rect x="44" y="${y}" width="132" height="15" rx="3" stroke="none" ${W}/>${inside}`;
+  // The only real colors, for the rules where the color is the issue.
+  const VIOLET = '#7c4dff';
+  const CYAN = '#22d3ee';
+  const CREAM = '#f6e7c6';
+  // A dark page, and words on it; a blur, for `filter="url(#soft)"`; a cup; slanted, bookish words; three small pages in a
+  // row, or cards.
+  const night = '<rect x="34" y="14" width="152" height="88" rx="10" fill="var(--ink)"/>';
+  const light = (x, y, size, words) => type(x, y, size, words).replace('fill="var(--ink)"', W);
+  const soft = (by) => `<filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${by}"/></filter>`;
+  const cup = (x, y, size, fill) => `<g transform="translate(${x} ${y}) scale(${size})"><path d="M15 3h2a3.5 3.5 0 0 1 0 7h-2.5"/><path d="M0 0h15v8a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6z" ${fill}/></g>`;
+  const serif = (x, y, size, words) => `<text x="${x}" y="${y}" stroke="none" fill="var(--ink)" font-family="Georgia, serif" font-style="italic" font-size="${size}">${words}</text>`;
+  const three = (draw) => [17, 83, 149].map(draw).join('');
   const blob = 'M58 66c-4-26 18-46 50-46s58 16 56 42-24 36-54 36-48-8-52-32z';
   const readMe = (ink, line) => `<rect x="34" y="20" width="152" height="76" rx="10" ${W}/><text x="50" y="66" stroke="none" fill="${ink}" font-family="Albert Sans" font-size="29" font-weight="600">Read me</text><path d="M50 80h86" stroke="${line}"/>`;
 
@@ -181,7 +193,7 @@ globalThis.ImpeccableIssueWords = (() => {
       gain: 'Keep related things close and leave more space between groups. People see how the page is laid out at a glance.',
       draw: [
         `<rect x="34" y="10" width="152" height="96" rx="10" ${G}/>${row(17, bars(24.5, [53, 62]))}${row(39.5, '<path d="M51 47h110"/>')}${row(61.5, bars(69, [53, 62]))}${row(84, '<path d="M51 91.5h110"/>')}`,
-        `<rect x="34" y="10" width="152" height="96" rx="10" ${G}/>${row(17, bars(24.5, [53, 62]))}${row(30, '<path d="M51 37h110"/>')}${row(71, bars(78.5, [53, 62]))}${row(84, '<path d="M51 91h110"/>')}`,
+        `<rect x="34" y="10" width="152" height="96" rx="10" ${G}/>${[17, 71].map((y) => `<rect x="44" y="${y}" width="132" height="28" rx="3" stroke="none" ${W}/>${bars(y + 9, [53, 62])}<path d="M51 ${y + 20}h110"/>`).join('')}`,
       ],
     },
     'oversized-h1': {
@@ -274,7 +286,7 @@ globalThis.ImpeccableIssueWords = (() => {
       gain: 'Use commas and periods for most of them. People can follow each sentence from start to finish.',
       draw: [
         `${page}${[[87, 28], [150, 28], [85, 51], [83, 74]].map(([x, y]) => `${mark(x, y, 19, 17, 3)}<path d="M${x + 3} ${y + 9}h13" stroke-width="2" stroke-linecap="butt"/>`).join('')}${type(50, 42, 15, 'Soup')}${type(108.5, 42, 15, 'bread')}${type(50, 65, 15, 'cake')}${type(106.5, 65, 15, 'all made')}${type(50, 88, 15, 'here')}${type(104.5, 88, 15, 'by hand')}`,
-        `${page}${mark(83, 28, 10, 20, 3)}${mark(80.5, 51, 10, 17, 3)}${mark(137.5, 74, 10, 17, 3)}${type(50, 42, 15, 'Soup,')}${type(97, 42, 15, 'bread and')}${type(50, 65, 15, 'cake.')}${type(95, 65, 15, 'All made')}${type(50, 88, 15, 'here by hand.')}`,
+        `${page}${[[87, 28, ','], [84.5, 51, '.'], [142, 74, '.']].map(([x, y, stop]) => `${mark(x, y, 14, 19, 4)}${type(x + 7, y + 14, 26, stop, 'text-anchor="middle"')}`).join('')}${type(50, 42, 15, 'Soup')}${type(105, 42, 15, 'bread and')}${type(50, 65, 15, 'cake')}${type(102.5, 65, 15, 'All made')}${type(50, 88, 15, 'here by hand')}`,
       ],
     },
     'theater-slop-phrase': {
@@ -297,7 +309,7 @@ globalThis.ImpeccableIssueWords = (() => {
       now: 'Things bounce or wobble into place, and visitors wait for them to settle.',
       gain: 'Let them slow down gently and stop. People can start reading sooner.',
       draw: [
-        `<path d="M18 92h184"/><path d="M34 22q22 8 30 56q20-76 48 0q16-48 34 0q10-24 24 0" stroke-dasharray="4 5"/>${ghost(20, 8, 76)}${ghost(74, 26, 66)}${ghost(115, 40, 54)}<rect x="158" y="64" width="28" height="28" rx="7" ${G}/>`,
+        `<path d="M18 92h184"/><path d="M30 34q26 4 32 58q28-88 56 0q29-44 58 0" stroke-width="2.5" stroke-dasharray="5 5"/><path d="M62 92h.01M118 92h.01" stroke-width="8"/>${ghost(16, 6, 70)}${ghost(76, 20, 60)}${ghost(133, 42, 50)}<rect x="162" y="64" width="28" height="28" rx="7" ${G}/>`,
         `<path d="M18 92h184"/>${ghost(20, 64, 76)}${ghost(82, 64, 66)}${ghost(124, 64, 54)}<rect x="158" y="64" width="28" height="28" rx="7" ${G}/><path d="M34 46h134m-8-7 8 7-8 7"/>`,
       ],
     },
@@ -333,22 +345,117 @@ globalThis.ImpeccableIssueWords = (() => {
         `${page}${scene(G)}`,
       ],
     },
-
-    // To be drawn.
-    'border-accent-on-rounded': { say: 'A thick accent border on a rounded card, where the border clashes with the rounded corners. Remove the border or the border-radius.' },
-    'ai-color-palette': { say: 'Purple and violet gradients, and cyan on dark, are on a great many sites. Choose a distinctive, intentional palette.' },
-    'cream-palette': { say: 'A warm cream or beige page background is the safe choice on a great many sites. Choose a background that comes from a deliberate palette.' },
-    'hard-offset-shadow': { say: 'A sharp, unblurred shadow set at least 4px to the side can be part of an intentional style. Check whether it fits the design you have in mind.' },
-    'dark-glow': { say: 'A colored glow around an element, or a colored blurred shadow on a dark background. Use neutral elevation shadows and subtle, purposeful lighting instead.' },
-    'radial-halo': { say: 'A colored radial gradient, strong at the center and fading out, used as a background glow on a dark page. Ground the surface with a solid or subtly shifted background instead.' },
-    'radial-spotlight-glow': { say: 'An accent-colored radial gradient behind a section, bright enough to read as a cloud over the copy. Let the surface stand on its own, or light it with a deliberate material accent.' },
-    'icon-tile-stack': { say: 'A small rounded-square icon container above a heading is the feature card most sites use. Try a side-by-side icon and heading, or let the icon sit in flow without its own container.' },
-    'italic-serif-display': { say: 'An oversized italic serif as the main headline is on a great many landing pages. Set it roman, or move to a non-serif display face. An editorial page may well want this.' },
-    'hero-eyebrow-chip': { say: 'A tiny uppercase label or pill right above an oversized headline. Drop it, work it into the headline, or run it as a navigation breadcrumb instead.' },
-    'numbered-section-labels': { say: 'Small numbers sit next to section headings, section after section. Let hierarchy, content and rhythm carry the sequence.' },
-    'marketing-buzzword': { say: 'Phrases like streamline, empower and world-class could be about any product. Pick a specific verb and noun that says what yours literally does.' },
-    'aphoristic-cadence': { say: 'Three or more sections end on the same kind of short, punchy contrast. Once is fine. Vary the others so each section sounds like you.' },
-    'gpt-thin-border-wide-shadow': { say: 'Every card in this row has both a hairline border and a wide, soft shadow. Across the row, commit to one: a defined edge or a soft elevation.' },
-    'codex-grid-background': { say: 'A grid of thin lines is drawn behind the page as decoration. Keep grids for a canvas, a map or a blueprint, and use product structure or a plain surface elsewhere.' },
+    'icon-tile-stack': {
+      now: 'Visitors see an icon in a little box above a heading, a layout they’ve met on plenty of other sites.',
+      gain: 'Drop the little box and put the icon beside the heading. People take in both together.',
+      draw: [
+        `${page}<rect x="48" y="23" width="32" height="32" rx="8" ${G}/>${cup(55.5, 32.5, 1, W)}${type(48, 74, 15, 'Hot coffee')}${lines(49, 84, 118, 1)}`,
+        `${page}${cup(49, 30, 1.6, G)}${type(88, 47, 15, 'Hot coffee')}${lines(50, 70, 118)}`,
+      ],
+    },
+    'hero-eyebrow-chip': {
+      now: 'Visitors meet a tiny label before your headline, and it’s easy to skip.',
+      gain: 'Put what it says in the headline, or leave it out. People get your main point first.',
+      draw: [
+        `${page}<rect x="48" y="27" width="66" height="18" rx="9" ${G}/>${type(56, 39, 8, 'EVERY DAY', 'letter-spacing=".7"')}${type(48, 72, 20, 'Fresh bread')}${lines(49, 86, 160, 1)}`,
+        `${page}${mark(43, 52, 100, 25)}${type(48, 46, 20, 'Fresh bread')}${type(48, 71, 20, 'every day')}${lines(49, 88, 160, 1)}`,
+      ],
+    },
+    'ai-color-palette': {
+      now: 'Visitors see purple fades or bright blue on black, colors they know from plenty of other sites.',
+      gain: 'Choose colors that come from you, like your product or your place. People remember whose site it is.',
+      draw: [
+        `<linearGradient id="fade"><stop stop-color="${VIOLET}"/><stop offset="1" stop-color="${CYAN}"/></linearGradient>${screen}<path d="M24.75 25.75h170.500V96a9.25 9.25 0 0 1-9.25 9.250H34A9.25 9.25 0 0 1 24.75 96z" stroke="none" fill="url(#fade)"/>${light(38, 58, 20, 'Fresh bread')}<rect x="38" y="72" width="54" height="19" rx="6" ${W}/><path d="M51 81.500h28"/>`,
+        `${screen}<path d="M24.75 25.75h170.500V96a9.25 9.25 0 0 1-9.25 9.250H34A9.25 9.25 0 0 1 24.75 96z" stroke="none" ${G}/>${type(38, 58, 20, 'Fresh bread')}<rect x="38" y="72" width="54" height="19" rx="6" ${W}/><path d="M51 81.500h28"/>`,
+      ],
+    },
+    'cream-palette': {
+      now: 'Cream looks calm, but visitors see it on many sites, so yours is harder to tell apart.',
+      gain: 'Try a background color that’s more your own. People recognize your site when they come back.',
+      draw: [
+        three((x) => `<rect x="${x}" y="22" width="54" height="72" rx="8" fill="${CREAM}"/>${bars(39, [x + 12, 26])}${lines(x + 10, 54, 34, 3)}`),
+        three((x, i) => `<rect x="${x}" y="22" width="54" height="72" rx="8" ${i === 1 ? G : `fill="${CREAM}"`}/>${bars(39, [x + 12, 26])}${lines(x + 10, 54, 34, 3)}`),
+      ],
+    },
+    'dark-glow': {
+      now: 'A colored glow pulls visitors’ eyes to the edges of a box or button.',
+      gain: 'Take the glow off, or use a soft gray shadow. People look at the words and know where to press.',
+      draw: [
+        `${soft(7)}${night}<rect x="66" y="42" width="88" height="32" rx="9" stroke="none" fill="${VIOLET}" filter="url(#soft)"/><rect x="62" y="38" width="96" height="40" rx="12" stroke="none" fill="${VIOLET}" filter="url(#soft)"/><rect x="70" y="43" width="80" height="30" rx="8" ${W}/>${type(110, 63, 14, 'Order', 'text-anchor="middle"')}`,
+        `${night}<rect x="70" y="43" width="80" height="30" rx="8" ${G}/>${type(110, 63, 14, 'Order', 'text-anchor="middle"')}`,
+      ],
+    },
+    'radial-halo': {
+      now: 'A big colored glow sits behind the page and competes with your words.',
+      gain: 'Use one solid color behind them. Your words stand out, and people can start reading right away.',
+      draw: [
+        `<radialGradient id="halo"><stop stop-color="${VIOLET}"/><stop offset=".35" stop-color="${VIOLET}" stop-opacity=".8"/><stop offset="1" stop-color="${VIOLET}" stop-opacity="0"/></radialGradient>${night}<ellipse cx="110" cy="58" rx="70" ry="43" stroke="none" fill="url(#halo)"/>${light(52, 55, 20, 'Open late')}<path d="M53 70h92M53 80h60" stroke="#fff"/>`,
+        `${night}${mark(47, 36, 102, 27)}${type(52, 56, 20, 'Open late')}<path d="M53 76h92M53 86h60" stroke="#fff"/>`,
+      ],
+    },
+    'radial-spotlight-glow': {
+      now: 'A soft cloud of color floats behind your words, and visitors have to look through it.',
+      gain: 'Keep the background plain. People’s eyes go straight to what you’re saying.',
+      draw: [
+        `<radialGradient id="haze"><stop stop-color="${VIOLET}" stop-opacity=".5"/><stop offset=".4" stop-color="${VIOLET}" stop-opacity=".32"/><stop offset="1" stop-color="${VIOLET}" stop-opacity="0"/></radialGradient><clipPath id="in"><path d="M24.75 25.750h170.500V96a9.25 9.25 0 0 1-9.25 9.250H34A9.25 9.25 0 0 1 24.75 96z"/></clipPath>${screen}<g clip-path="url(#in)"><ellipse cx="124" cy="46" rx="84" ry="54" stroke="none" fill="url(#haze)"/></g>${type(38, 58, 20, 'Fresh bread')}${lines(39, 74, 120)}`,
+        `${screen}${mark(33, 38, 120, 27)}${type(38, 58, 20, 'Fresh bread')}${lines(39, 78, 120)}`,
+      ],
+    },
+    'border-accent-on-rounded': {
+      now: 'A thick colored edge bends around the rounded corners and thins out, so the box looks uneven.',
+      gain: 'Give the box square corners, or leave the edge off. It looks neat, and people notice what’s inside.',
+      draw: [
+        `<rect x="38" y="22" width="144" height="72" rx="20" ${W}/><path d="M38 42a20 20 0 0 1 20-20h104a20 20 0 0 1 20 20a20 10 0 0 0-20-10H58a20 10 0 0 0-20 10z" ${G}/>${lines(58, 54, 104, 3)}`,
+        `<rect x="38" y="22" width="144" height="72" ${W}/><rect x="38" y="22" width="144" height="10" ${G}/>${lines(58, 54, 104, 3)}`,
+      ],
+    },
+    'gpt-thin-border-wide-shadow': {
+      now: 'Every card in the row has both a thin outline and a wide shadow, which makes the edges look blurry.',
+      gain: 'Pick one for the whole row. The cards look crisp, and people notice what’s in them.',
+      draw: [
+        `${soft(6)}${three((x) => `<rect x="${x}" y="36" width="54" height="62" rx="8" stroke="none" fill="oklch(45% 0 0)" opacity=".6" filter="url(#soft)"/>`)}${three((x) => `<rect x="${x}" y="24" width="54" height="62" rx="8" ${W} stroke="oklch(70% 0 0)" stroke-width="1"/><circle cx="${x + 18}" cy="42" r="7"/>${lines(x + 11, 62, 32)}`)}`,
+        three((x) => `<rect x="${x}" y="24" width="54" height="62" rx="8" ${W}/><circle cx="${x + 18}" cy="42" r="7" ${G}/>${lines(x + 11, 62, 32)}`),
+      ],
+    },
+    'codex-grid-background': {
+      now: 'Thin lines cross the page behind your words, and visitors have to read through them.',
+      gain: 'Keep the background plain, and save grids for maps and plans. People can read without the extra lines.',
+      draw: [
+        `${page}<path d="${[53, 72, 91, 110, 129, 148, 167].map((x) => `M${x} 14.750v86.5`).join('')}${[36, 58, 80].map((y) => `M34.75 ${y}h150.5`).join('')}" stroke="var(--gold)"/>${type(48, 54, 20, 'Fresh bread')}${lines(49, 70, 118)}`,
+        `${page}${mark(43, 34, 120, 27)}${type(48, 54, 20, 'Fresh bread')}${lines(49, 74, 118)}`,
+      ],
+    },
+    'hard-offset-shadow': {
+      now: 'A solid, sharp shadow makes the box stand out, sometimes more than the words in it.',
+      gain: 'Keep it if that bold look is yours. If not, a soft shadow lets people see your words first.',
+      draw: [
+        `<rect x="48" y="32" width="136" height="68" rx="8" ${G}/><rect x="36" y="20" width="136" height="68" rx="8" ${W}/>${type(50, 49, 17, 'Hot soup')}${lines(51, 64, 100)}`,
+        `${soft(5)}<rect x="46" y="32" width="128" height="64" rx="8" stroke="none" fill="oklch(45% 0 0)" opacity=".4" filter="url(#soft)"/><rect x="42" y="22" width="136" height="68" rx="8" ${W}/>${mark(51, 34, 82, 24)}${type(56, 51, 17, 'Hot soup')}${lines(57, 68, 100)}`,
+      ],
+    },
+    'italic-serif-display': {
+      now: 'Visitors see a big, slanted, bookish headline, much like the ones on many other sites.',
+      gain: 'Set it upright, or pick a font with a character of its own. People get a better sense of who you are.',
+      draw: [
+        `${page}${mark(43, 26, 92, 60)}${serif(48, 51, 27, 'Warm')}${serif(48, 78, 27, 'bread')}`,
+        `${page}${mark(43, 26, 92, 60)}${type(48, 51, 27, 'Warm')}${type(48, 78, 27, 'bread')}`,
+      ],
+    },
+    'numbered-section-labels': {
+      now: 'Small numbers sit beside your headings, and visitors may look for an order that isn’t there.',
+      gain: 'Let the headings stand alone, and keep numbers for real steps. People find what they need by name.',
+      draw: [
+        `${page}${['Bread', 'Soup', 'Cake'].map((words, i) => `${mark(46, 23 + i * 26, 22, 17, 4)}${type(50.5, 35.5 + i * 26, 11, `0${i + 1}`)}${type(77, 37 + i * 26, 16, words)}`).join('')}`,
+        `${page}${['Bread', 'Soup', 'Cake'].map((words, i) => `${mark(44, 21 + i * 26, words.length * 10 + 8, 21)}${type(49, 37 + i * 26, 16, words)}`).join('')}`,
+      ],
+    },
+    'shape-assembled-illustration': {
+      now: 'A big picture is put together from basic shapes, so visitors may think it’s a stand-in.',
+      gain: 'Use a photo or a proper drawing. People see what you really offer.',
+      draw: [
+        `${page}<rect x="54" y="84" width="102" height="7" ${W}/><circle cx="139" cy="61" r="13" ${W}/><rect x="72" y="44" width="62" height="40" ${G}/><circle cx="86" cy="33" r="5" ${W}/><circle cx="103" cy="26" r="6" ${W}/><circle cx="120" cy="33" r="5" ${W}/>`,
+        `${page}<path d="M132 54c18-5 23 8 13 16-5 4-11 5-19 5"/><path d="M71 48c0 25 10 39 31 39s31-14 31-39z" ${G}/><ellipse cx="102" cy="48" rx="31" ry="7" ${W}/><path d="M78 50c12 4 36 4 48 0"/><path d="M54 86c9 10 87 10 96 0"/><path d="M92 35c-6-6 5-8 0-14M111 35c-6-6 5-8 0-14"/>`,
+      ],
+    },
   };
 })();
