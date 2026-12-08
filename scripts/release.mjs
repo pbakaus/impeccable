@@ -2,7 +2,11 @@
 // Tags and publishes a GitHub release for one of the independently versioned
 // components: skill, cli, extension, engine.
 //
-// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--dry-run]
+// Usage: node scripts/release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--no-walks] [--dry-run]
+//
+// --no-walks (extension only): publish only dist/extension-no-walks.zip (never
+// dist/extension.zip or dist/extension-firefox.zip) and skip the walk-helper
+// check, for a store build shipped while walks are held back.
 //
 // --allow-prelaunch-copy: ship a changelog entry that names Pro, an account,
 // signing in or a subscription while the account server still says sign-in is
@@ -96,6 +100,7 @@ const TWEET_LIMIT = 280;
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const allowPrelaunchCopy = args.includes('--allow-prelaunch-copy');
+const noWalks = args.includes('--no-walks');
 // --channel beta|stable (also --channel=beta). Its value is not the component.
 let channel = 'stable';
 const channelAt = args.findIndex((a) => a === '--channel' || a.startsWith('--channel='));
@@ -106,7 +111,7 @@ if (channelAt !== -1) {
 const component = args.find((a) => !a.startsWith('--'));
 
 if (!component || !COMPONENTS[component]) {
-  console.error('usage: release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--dry-run]');
+  console.error('usage: release.mjs <skill|cli|extension|engine> [--channel beta] [--allow-prelaunch-copy] [--no-walks] [--dry-run]');
   process.exit(1);
 }
 if (channel !== 'stable' && channel !== 'beta') {
@@ -118,7 +123,20 @@ if (beta && component !== 'skill' && component !== 'cli') {
   console.error(`✗ --channel beta applies to the skill and the CLI; the ${component} release has no channel.`);
   process.exit(1);
 }
-const cfg = COMPONENTS[component];
+if (noWalks && component !== 'extension') {
+  console.error(`✗ --no-walks applies to the extension release only, not ${component}.`);
+  process.exit(1);
+}
+const cfg = {
+  ...COMPONENTS[component],
+  ...(noWalks
+    ? {
+        // Requires the walks-held build in scripts/build-extension.js (#1966).
+        artifacts: ['dist/extension-no-walks.zip'],
+        postReleaseHint: 'Upload `dist/extension-no-walks.zip` to the Chrome Web Store dashboard to publish.',
+      }
+    : {}),
+};
 
 if (component === 'engine') {
   await releaseEngine();
@@ -279,12 +297,26 @@ const status = run('git status --porcelain');
 if (status) fail(`Working tree is dirty. Commit or stash first:\n${status}`);
 ok('clean');
 
+if (noWalks) {
+  const buildScript = path.join(repoRoot, 'scripts/build-extension.js');
+  if (existsSync(buildScript) && !readFileSync(buildScript, 'utf8').includes('extension-no-walks.zip')) {
+    fail('scripts/build-extension.js does not produce dist/extension-no-walks.zip yet; merge the walks-held extension build before releasing with --no-walks.');
+  }
+}
+
 if (cfg.buildCmd) {
   step(`Rebuilding outputs (${cfg.buildCmd})`);
   if (dryRun) {
     console.log(`  [dry-run] ${cfg.buildCmd}`);
   } else {
+    if (noWalks) {
+      const noWalksZip = path.join(repoRoot, 'dist/extension-no-walks.zip');
+      if (existsSync(noWalksZip)) unlinkSync(noWalksZip);
+    }
     execSync(cfg.buildCmd, { cwd: repoRoot, stdio: 'inherit' });
+    if (noWalks && !existsSync(path.join(repoRoot, 'dist/extension-no-walks.zip'))) {
+      fail(`\`${cfg.buildCmd}\` did not produce dist/extension-no-walks.zip; refusing to release without a freshly built archive.`);
+    }
     const postBuild = run('git status --porcelain');
     if (postBuild) {
       fail(`Build produced uncommitted changes. Run \`${cfg.buildCmd}\`, commit the result, then re-run.\n${postBuild}`);
@@ -334,7 +366,8 @@ if (headerIdx === -1) {
 }
 
 // After the local checks: it reads another repository's main.
-if (component === 'extension') checkWalkHelpers();
+// Skipped for --no-walks: that zip omits walks and never ships page-helpers.js.
+if (component === 'extension' && !noWalks) checkWalkHelpers();
 // Notes are the entry's bullet list. Scoping to <ul class="cf-items">
 // skips the optional lead paragraph, before/after figure, and stat row
 // that the headline release (v3.5.0) carries, so release notes stay clean.
