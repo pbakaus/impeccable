@@ -258,6 +258,14 @@ describe('walk guard', () => {
     it(`refuses to walk ${url} with ${allow.length} allowed`, () => { assert.throws(() => admit(url, allow), { name: 'NotAllowed' }); });
   }
 
+  // Our own app's origins never join a walk's sites, though a hand-off lists them (cross-model read): nothing lets a write
+  // through to them. The person's own agent keeps the staging app it may use (REN-2053).
+  it('keeps our own app out of the sites a walk may be on, but the staging app for the person’s own agent', () => {
+    const own = ['https://app.impeccable.style', 'https://impeccable.reviews', 'https://app.impeccable-staging.style', 'http://api.localhost:8794'];
+    assert.deepEqual(admit('http://localhost:3000/', [...own, 'https://shop.example']).allowed, ['http://localhost:3000', 'https://shop.example']);
+    assert.deepEqual(admit('http://localhost:3000/', own, true).allowed, ['http://localhost:3000', 'https://app.impeccable-staging.style']);
+  });
+
   const allowed = ['http://localhost:3000'];
   for (const [label, paused, answer] of [
     ['the top document off the site', { resourceType: 'Document', frameId: 'main', request: { url: 'https://example.com/' } }, 'block'],
@@ -664,7 +672,14 @@ describe('walk worker', () => {
   const told = [];
   const page = { seen: {} };
   const answers = {
-    'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'about:blank' } } }),
+    // The walked page is on the walk's own site, as Chrome names a frame's origin (`frameAt` reads it, `rearm` the url).
+    'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: page.url?.() ?? 'about:blank', securityOrigin: page.origin?.() ?? 'http://localhost:3000' } } }),
+    // Chrome's hit test: the page itself, unless a test says otherwise (driver.js `frameAt`).
+    'DOM.getNodeForLocation': () => ({ backendNodeId: 1, frameId: 'main' }),
+    'DOM.describeNode': () => ({ node: { nodeName: 'BUTTON' } }),
+    // A free walk reads a click from the node Chrome hits (driver.js `clickedControl`): nothing to ask, unless a test says.
+    'DOM.resolveNode': () => ({ object: { objectId: 'hit' } }),
+    'Runtime.callFunctionOn': () => ({ result: { value: null } }),
     // Chrome commits a new document at the address, then loads it.
     'Page.navigate': ({ url }) => {
       const loaderId = `nav-${(navigations += 1)}`;
@@ -703,7 +718,7 @@ describe('walk worker', () => {
     await loaded;
     Object.assign(chrome.debugger, {
       async attach() {}, async detach() {},
-      async sendCommand(_target, method, params) { sent.push(method); args.push(params); return (answers[method] ?? (() => ({})))(params); },
+      async sendCommand(target, method, params) { sent.push(method); args.push(params); return (answers[method] ?? (() => ({})))(params, target); },
     });
     Object.assign(chrome.tabs, {
       async create() { return { id: 11, windowId: 1 }; }, async get() { return { id: 11, windowId: 1, width: 800, height: 600, active: true }; },
@@ -715,6 +730,7 @@ describe('walk worker', () => {
     globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([String(sent.length)]); } };
     const driver = await import('../extension/walks/driver.js');
     page.url = () => driver.walk?.url;
+    page.origin = () => driver.walk?.origin;
     const control = await import('../extension/walks/control.js');
     const { current, dispatch } = await import('../extension/walks/store.js');
     const { COPY } = await import('../extension/walks/panel/copy.js');
@@ -829,6 +845,112 @@ describe('walk worker', () => {
       assert.equal(keys(at), 2, 'anywhere else a key is pressed');
     } finally {
       answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // REN-3192: the persona's hand stays on the walk's own sites. Chrome's own hit test decides what is under the pointer
+  // (Greptile on #1948: a closed shadow root, a scaled frame), so nothing the page draws hides a frame on another site.
+  it('never reaches into a frame on another site, as Chrome hit-tests it and where the frame is now', async () => {
+    const { ops } = await walked();
+    const kept = { at: answers['DOM.getNodeForLocation'], node: answers['DOM.describeNode'], tree: answers['Page.getFrameTree'] };
+    const frameFire = (sessionId, method, params) => { for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId }, method, params); };
+    // The page, a frame of its own site drawn here, a frame on another site drawn here (in a scaled frame, say), and
+    // frames in a process of their own (one inside a closed shadow root), known by where their guarded target is now.
+    // Each frame in a process of its own answers on its own target: its tree (where it is now, its security origin), and
+    // what is under a point inside it (`inside`).
+    const own = { s1: ['oopif-1', 'https://tracker.example/w'], s2: ['oopif-2', 'http://localhost:3000/widget'], s5: ['oopif-5', 'https://evil.example/pay'], s6: ['oopif-6', 'http://localhost:3000/wrap', 'null'], s7: ['oopif-7', 'http://localhost:3000/wrap'] };
+    const inside = { s2: { nodeName: 'BUTTON' }, s6: { nodeName: 'BUTTON' }, s7: { nodeName: 'IFRAME', frameId: 'oopif-5' } };
+    answers['Page.getFrameTree'] = (_params, target) => {
+      const mine = own[target?.sessionId];
+      if (mine) return { frameTree: { frame: { id: mine[0], url: mine[1], securityOrigin: mine[2] ?? new URL(mine[1]).origin } } };
+      return { frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'own', url: 'http://localhost:3000/pay' } }, { frame: { id: 'away', url: 'https://ads.example/slot' } }] } };
+    };
+    for (const [sessionId, [targetId, url]] of Object.entries(own)) fire('Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId, url }, waitingForDebugger: true });
+    await settle(5);
+    const points = {
+      1: [{ frameId: 'main' }, { nodeName: 'BUTTON' }],
+      2: [{ frameId: 'own' }, { nodeName: 'INPUT' }],
+      3: [{ frameId: 'away' }, { nodeName: 'BUTTON' }],
+      4: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-1' }],
+      5: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-2', attributes: ['src', '/widget'] }],
+      6: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-unknown', attributes: ['src', '/widget'] }],
+      // An XHTML page names its frame in lower case (cross-model read).
+      7: [{ frameId: 'main' }, { nodeName: 'iframe', frameId: 'oopif-1' }],
+      // A frame on the walk's site, whose target Chrome will swap for one on another site.
+      8: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-3' }],
+      // A frame of the walk's own site at the same address, sandboxed: its origin is opaque (cross-model read).
+      9: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-6' }],
+      // A frame of the walk's own site in a process of its own, holding a frame on another site where the point is.
+      10: [{ frameId: 'main' }, { nodeName: 'IFRAME', frameId: 'oopif-7' }],
+    };
+    let x = 0;
+    let swap = null;
+    let scrolled = 0;
+    let upright = true;
+    const asked = [];
+    answers['DOM.getNodeForLocation'] = (params, target) => {
+      const mine = own[target?.sessionId];
+      if (mine) return { backendNodeId: 500, frameId: mine[0], inner: target.sessionId };
+      asked.push([params.x, params.y]); x = params.x; const id = swap ? swap() : x; return { backendNodeId: id, ...points[x][0] };
+    };
+    const metrics = answers['Page.getLayoutMetrics'];
+    answers['Page.getLayoutMetrics'] = () => ({ ...metrics(), cssVisualViewport: { pageX: 0, pageY: scrolled } });
+    answers['DOM.describeNode'] = (params, target) => ({ node: params.backendNodeId === 500 ? inside[target.sessionId] : points[x][1] });
+    // The frame's box, as drawn: its layout viewport's size (Page.getLayoutMetrics), upright, or turned.
+    const box = answers['DOM.getBoxModel'];
+    answers['DOM.getBoxModel'] = () => ({ model: { content: upright ? [10, 10, 110, 10, 110, 90, 10, 90] : [10, 10, 110, 20, 100, 100, 0, 90] } });
+    const input = (from) => args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').map((a) => a.type);
+    const click = async (point) => {
+      const from = sent.length;
+      const done = await ops.mouse({ action: 'click', x: point, y: 1 }).then(() => 'pressed', (err) => err.name);
+      return [done, input(from)];
+    };
+    const ALL = ['mouseMoved', 'mousePressed', 'mouseReleased'];
+    try {
+      for (const [point, outcome] of [[1, 'pressed'], [2, 'pressed'], [3, 'NotAllowed'], [4, 'NotAllowed'], [5, 'pressed'], [6, 'NotAllowed'], [9, 'NotAllowed'], [10, 'NotAllowed']]) {
+        // Refused, nothing at all reaches the frame: not even the move a hover handler would hear.
+        assert.deepEqual(await click(point), [outcome, outcome === 'pressed' ? ALL : []], `point ${point}`);
+      }
+      assert.deepEqual(await click(7), ['NotAllowed', []], 'a frame named in lower case, on another site');
+      // A frame on the walk's site drawn turned or scaled: where the point falls inside it can't be known, so it's refused.
+      upright = false;
+      assert.deepEqual(await click(5), ['NotAllowed', []], 'a frame drawn turned');
+      upright = true;
+      // A frame on the walk's site; Chrome then moves it to another process on another site, the same frame id with a new
+      // target: the old one is forgotten as it detaches, never judged by (cross-model read).
+      own.s3 = ['oopif-3', 'http://localhost:3000/pay'];
+      inside.s3 = { nodeName: 'BUTTON' };
+      fire('Target.attachedToTarget', { sessionId: 's3', targetInfo: { type: 'iframe', targetId: 'oopif-3', url: 'http://localhost:3000/pay' }, waitingForDebugger: true });
+      await settle(5);
+      assert.deepEqual(await click(8), ['pressed', ALL], 'on the walk’s site');
+      fire('Target.detachedFromTarget', { sessionId: 's3' });
+      own.s4 = ['oopif-3', 'https://evil.example/'];
+      inside.s4 = { nodeName: 'BUTTON' };
+      fire('Target.attachedToTarget', { sessionId: 's4', targetInfo: { type: 'iframe', targetId: 'oopif-3', url: 'https://evil.example/' }, waitingForDebugger: true });
+      await settle(5);
+      assert.deepEqual(await click(8), ['NotAllowed', []], 'the same frame, now on another site');
+      // Scrolled: Chrome hit-tests in the document, so the point goes there as the viewport sits (measured on Chrome 158).
+      scrolled = 1000;
+      asked.length = 0;
+      await click(1);
+      assert.deepEqual(asked[0], [1, 1001], 'the viewport point, at the page’s scroll');
+      scrolled = 0;
+      // A frame allowed where it was opened, moved since to another site: judged by where it is now, never its `src`.
+      own.s2 = ['oopif-2', 'https://evil.example/'];
+      frameFire('s2', 'Page.frameNavigated', { frame: { id: 'oopif-2', parentId: 'main', url: 'https://evil.example/' } });
+      assert.deepEqual(await click(5), ['NotAllowed', []], 'a frame that moved off the walk’s site');
+      // A wheel or a release over a frame on another site, likewise.
+      assert.deepEqual([await ops.mouse({ action: 'wheel', x: 3, y: 1, dy: 40 }).then(() => 'turned', (err) => err.name)], ['NotAllowed']);
+      // What the page moved under the pointer between the move and the press is not pressed.
+      let calls = 0;
+      swap = () => (calls += 1) === 1 ? 100 : 101;
+      assert.deepEqual(await click(1), ['NotAllowed', ['mouseMoved']], 'the press checked again, just before');
+      swap = null;
+      // A hit test Chrome won't answer is refused, never guessed.
+      answers['DOM.getNodeForLocation'] = () => { throw new Error('no node'); };
+      assert.deepEqual(await click(1), ['NotAllowed', []]);
+    } finally {
+      Object.assign(answers, { 'DOM.getNodeForLocation': kept.at, 'DOM.describeNode': kept.node, 'Page.getFrameTree': kept.tree, 'Page.getLayoutMetrics': metrics, 'DOM.getBoxModel': box });
     }
   });
 
@@ -2069,6 +2191,55 @@ describe('walk worker', () => {
     }
   });
 
+  // A frame already running when it is handed over (an adopted tab's, or one there as the debugger gets back on) has no
+  // hold until the guard is on it: the walk acts on nothing until then (cross-model read).
+  it('acts on nothing while a frame already running is still being guarded', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const { walk: now } = await import('../extension/walks/driver.js');
+    const real = chrome.debugger.sendCommand;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (target.sessionId === 'running' && method === 'Fetch.enable') await gate;
+      return real(target, method, params);
+    };
+    try {
+      fireOn(now.tabId, 'Target.attachedToTarget', { sessionId: 'running', targetInfo: { type: 'iframe', targetId: 'T-running', url: 'http://localhost:3000/embed' }, waitingForDebugger: false });
+      const from = sent.length;
+      const moved = ops.mouse({ action: 'move', x: 5, y: 5 }).then(() => 'moved', (err) => err.name);
+      await settle(30);
+      assert.equal(sent.slice(from).includes('Input.dispatchMouseEvent'), false, 'nothing until the frame is guarded');
+      release();
+      assert.equal(await moved, 'moved', 'then it goes on');
+    } finally {
+      chrome.debugger.sendCommand = real;
+      fireOn(now.tabId, 'Target.detachedFromTarget', { sessionId: 'running' });
+    }
+  });
+
+  // Getting back on: the top frame is known before anything is held, and whose tabs are whose stays as it was: a tab the
+  // walk's page opened is never taken for the person's because Chrome lists it now (cross-model read).
+  it('gets back on knowing its top frame first, and keeps whose tabs are whose', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const { walk: now } = await import('../extension/walks/driver.js');
+    const { query } = chrome.tabs;
+    try {
+      chrome.tabs.query = async () => [{ id: now.tabId }, { id: 77 }];
+      const from = sent.length;
+      for (const listener of listeners.replaced) listener(now.tabId, now.tabId);
+      for (let turn = 0; turn < 100 && (now.lost || now.attaching); turn++) await settle(5);
+      await ops.mouse({ action: 'move', x: 5, y: 5 });
+      const after = sent.slice(from);
+      assert.ok(after.indexOf('Page.getFrameTree') < after.indexOf('Fetch.enable'), 'the top frame read before the hold is on');
+      const popupPosts = chrome.declarativeNetRequest.rules.find((rule) => rule.condition.excludedTabIds?.includes(-1));
+      assert.equal(popupPosts.condition.excludedTabIds.includes(77), false, 'a tab Chrome lists now is not taken for the person’s');
+    } finally {
+      chrome.tabs.query = query;
+    }
+  });
+
   // While the debugger was off, the tab may have gone anywhere: an op that comes as it gets back on, or between tries
   // (cross-model read: no `attaching` then), waits until it is armed again and the page checked; a page elsewhere ends
   // the walk before any press, any script of the walk's goes into it, or any write window opens.
@@ -2116,6 +2287,45 @@ describe('walk worker', () => {
     assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'Paused');
     await command('no');
     await deed;
+  });
+
+  // Nor with a sign-in on the page, before the walk has paused for it (cross-model read): a password typed there would
+  // go out through the open window.
+  it('opens no write window while the page asks for a sign-in', async () => {
+    const { ops } = await walked();
+    const { walk: now } = await import('../extension/walks/driver.js');
+    page.seen = { password: true };
+    try {
+      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'Paused');
+      assert.equal(now.writesOpen === true, false, 'writes stay held');
+    } finally {
+      page.seen = {};
+    }
+    assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'opened', 'once the sign-in is gone');
+    await ops.writes({ open: false });
+  });
+
+  // A close that comes while an open reads the page for a sign-in wins: the open never undoes it (Greptile on #1948).
+  it('keeps writes closed when a close comes while an open reads the page for a sign-in', async () => {
+    const { ops } = await walked();
+    const { walk: now } = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let release = null;
+    answers['Runtime.evaluate'] = (params) => (release === false ? was(params) : new Promise((resolve) => { release = () => resolve(was(params)); }));
+    try {
+      const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      assert.ok(release, 'the open is reading the page');
+      const go = release;
+      release = false;
+      await ops.writes({ open: false });
+      go();
+      assert.equal(await opening, 'Paused');
+      assert.equal(now.writesOpen === true, false, 'writes stay closed');
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
   });
 
   // A tab the person opens during the walk is theirs, as is one their tabs open; one the walk's tab or its tabs open
@@ -2187,8 +2397,8 @@ describe('walk worker', () => {
     page.seen = {};
     const node = (tag, text, attrs = {}, parent = null, control = true) => {
       const n = {
-        tagName: tag.toUpperCase(), innerText: text, textContent: text, parentElement: parent,
-        getAttribute: (a) => attrs[a] ?? null,
+        nodeType: 1, tagName: tag.toUpperCase(), localName: tag.toLowerCase(), innerText: text, textContent: text, parentElement: parent,
+        getAttribute: (a) => attrs[a] ?? null, getRootNode: () => ({}),
         querySelector: (sel) => (sel === 'input[type="search"]' && attrs.searches ? {} : null),
         closest: (sel) => { for (let e = n; e; e = e.parentElement) if (sel === 'form' ? e.tagName === 'FORM' : e.control) return e; return null; },
         control: control && tag !== 'form',
@@ -2198,10 +2408,27 @@ describe('walk worker', () => {
     const post = node('form', '', { method: 'post' });
     const search = node('form', '', { role: 'search' });
     const filter = node('form', '', { method: 'get' });
-    const at = { 1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post) };
-    const dom = vm.createContext({ document: { elementFromPoint: (x) => at[x] ?? null, activeElement: null } });
+    // 7: a "Pay now" inside a closed shadow root, which Chrome's hit test reaches and the page's elementFromPoint doesn't;
+    // 9: a light-DOM custom element, harmless (cross-model read: no longer asked about for its name alone).
+    // Inside a shadow root: its first node's parent is null, its root's host the component (cross-model read).
+    const shadowed = (inner, host) => Object.assign(inner, { parentElement: null, getRootNode: () => ({ host }) });
+    const payButton = node('button', 'Pay now', {}, post);
+    const icon = node('my-icon', '', {}, payButton, false);
+    const deleteButton = node('button', 'Delete', { type: 'button' });
+    const field = node('x-field', '', {}, post, false);
+    const at = { 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
+      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false) };
+    const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
     answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
+    // A click is read from the node Chrome hits (`clickedControl`): a hit Chrome can't answer (8) is asked about.
+    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    answers['DOM.getNodeForLocation'] = ({ x }) => { if (x === 8) throw new Error('No node found'); return { backendNodeId: x, frameId: 'main' }; };
+    answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `n${backendNodeId}` } });
+    answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
+      dom.hit = at[Number(objectId.slice(1))];
+      return { result: { value: vm.runInContext(`(${functionDeclaration}).call(hit)`, dom) } };
+    };
     const reopen = async (free) => {
       await ops.close();
       rearm();
@@ -2237,6 +2464,18 @@ describe('walk worker', () => {
       assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Space' })).asked, ['send', true], 'Space on a delete in a shadow root');
       dom.document.activeElement = Object.assign(node('iframe', '', {}, null, false), { contentDocument: { activeElement: node('button', 'Pay now', {}, post) } });
       assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Enter' })).asked, ['send', true], 'Enter on a pay in a same-site frame');
+      // What it can't read is asked about plainly, never taken for harmless (cross-model floor read on #1948): a frame under
+      // the pointer, a custom element whose inside is closed, a page it couldn't look at, focus in another site's frame.
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 6, y: 1 })).asked, ['send', false], 'a press on a frame');
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 7, y: 1 })).asked, ['send', true], 'a "Pay now" inside a closed shadow root, by name');
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 8, y: 1 })).asked, ['send', false], 'a point Chrome couldn’t hit-test');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 9, y: 1 }), NOT_ASKED, 'a light-DOM custom element, harmless');
+      // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
+      dom.document.activeElement = Object.defineProperty(node('iframe', '', {}, null, false), 'contentDocument', { get() { throw new Error('cross-origin'); } });
+      assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Enter' })).asked, ['send', false], 'Enter into another site’s frame');
       dom.document.activeElement = Object.assign(node('div', 'Delete account', {}, null, false), { shadowRoot: { activeElement: node('button', 'Show more', { type: 'button' }) } });
       assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter' }), NOT_ASKED, 'a harmless button in a shadow root');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp' } }, 'yes'), { asked: ['send', false], told: [], done: true, pressed: true }, 'the server’s own ask, unannounced');
@@ -2247,6 +2486,7 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), NOT_ASKED, 'an older server: held, never asked');
     } finally {
       answers['Runtime.evaluate'] = was;
+      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
       await reopen(undefined);
     }
   });
@@ -2258,6 +2498,7 @@ describe('walk worker', () => {
     const badgeIn = async () => { fire('Runtime.executionContextCreated', { context: { id: 77, name: 'impeccable-walk-badge', auxData: { frameId: 'main' } } }); await settle(5); };
     const seenSince = (at) => args.slice(at).flatMap((p, i) => {
       if (sent[at + i] === 'Input.dispatchMouseEvent') return [p.type];
+      if (sent[at + i] === 'Runtime.callFunctionOn' && p.functionDeclaration?.includes('submitsAt')) return ['submitsAt'];
       if (sent[at + i] !== 'Runtime.evaluate') return [];
       if (p.contextId === 77) return /veil\((true|false)\)/.test(p.expression) ? [p.expression.includes('veil(true)') ? 'hide' : 'show'] : [];
       if (p.expression.includes('submitsAt')) return ['submitsAt'];
@@ -2374,6 +2615,58 @@ describe('walk worker', () => {
     await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' });
     assert.equal(since(before, 'Page.captureScreenshot'), 0);
     page.seen = {};
+  });
+
+  // Focus behind a closed shadow root, or in a frame on another site now, can't be seen from the page: read through
+  // Chrome's own DOM, a key goes there only to leave (cross-model floor read on #1948).
+  it('types nothing where focus is hidden: behind a closed shadow root, or in a frame on another site', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const kept = { evaluate: answers['Runtime.evaluate'], node: answers['DOM.describeNode'], tree: answers['Page.getFrameTree'] };
+    let focused = null;
+    answers['Runtime.evaluate'] = (params) => (params.returnByValue === false ? { result: { objectId: 'focus-1' } } : kept.evaluate(params));
+    answers['DOM.describeNode'] = (params) => (params.objectId ? { node: focused } : kept.node(params));
+    answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/', securityOrigin: 'http://localhost:3000' }, childFrames: [{ frame: { id: 'pay', url: 'https://pay.example/card' } }, { frame: { id: 'own', url: 'http://localhost:3000/form' } }] } });
+    const keys = async (text) => {
+      const from = sent.length;
+      const done = await ops.keyboard({ action: 'type', text }).then(() => 'typed', (err) => err.name);
+      return [done, sent.slice(from).some((m) => m.startsWith('Input.'))];
+    };
+    try {
+      for (const [label, node, outcome] of [
+        ['a closed shadow root', { nodeName: 'CARD-FIELD', shadowRoots: [{ shadowRootType: 'closed' }] }, ['NotAllowed', false]],
+        ['a frame on another site', { nodeName: 'IFRAME', frameId: 'pay' }, ['NotAllowed', false]],
+        ['an open shadow root', { nodeName: 'SEARCH-BOX', shadowRoots: [{ shadowRootType: 'open' }] }, ['typed', true]],
+        ['a frame on the walk’s own site', { nodeName: 'IFRAME', frameId: 'own' }, ['typed', true]],
+      ]) {
+        focused = node;
+        assert.deepEqual(await keys('milk'), outcome, label);
+      }
+      focused = { nodeName: 'CARD-FIELD', shadowRoots: [{ shadowRootType: 'closed' }] };
+      assert.equal(await ops.keyboard({ action: 'press', key: 'Tab' }).then(() => 'moved', (err) => err.name), 'moved', 'Tab only leaves it');
+      // Behind a same-origin frame: the page script follows focus into it, to a closed shadow root there (cross-model read).
+      const host = { localName: 'div', closed: true };
+      // The frame itself is the walk's own (`own`, on its site): stopping there would let the keys through.
+      const page = vm.createContext({ document: { activeElement: { localName: 'iframe', frameId: 'own', contentDocument: { activeElement: host } } } });
+      const objects = new Map();
+      answers['Runtime.evaluate'] = (params) => {
+        if (params.returnByValue !== false) return kept.evaluate(params);
+        const el = vm.runInContext(params.expression, page);
+        objects.set('o1', el);
+        return { result: { objectId: 'o1' } };
+      };
+      answers['DOM.describeNode'] = (params) => {
+        if (!params.objectId) return kept.node(params);
+        const el = objects.get(params.objectId);
+        return { node: { nodeName: String(el?.localName ?? '').toUpperCase(), frameId: el?.frameId, shadowRoots: el?.closed ? [{ shadowRootType: 'closed' }] : [] } };
+      };
+      assert.deepEqual(await keys('4242'), ['NotAllowed', false], 'a closed shadow root inside a same-origin frame');
+      // Through a same-origin <object>'s document too, to a frame on another site inside it (cross-model read).
+      page.document.activeElement = { localName: 'object', frameId: 'own', contentDocument: { activeElement: { localName: 'iframe', frameId: 'pay' } } };
+      assert.deepEqual(await keys('4242'), ['NotAllowed', false], 'a frame on another site inside a same-origin object');
+    } finally {
+      Object.assign(answers, { 'Runtime.evaluate': kept.evaluate, 'DOM.describeNode': kept.node, 'Page.getFrameTree': kept.tree });
+    }
   });
 
   for (const focus of ['password', 'card', 'code', 'frame']) {
@@ -2743,9 +3036,12 @@ describe('walk worker', () => {
     page.seen = {};
     // What the other end had heard when the move was let through.
     let heardAtContinue = null;
+    let ruledAtContinue = null;
     const { sendCommand } = chrome.debugger;
     chrome.debugger.sendCommand = async (target, method, params) => {
       if (method === 'Fetch.continueRequest') heardAtContinue ??= goTold(0).map((m) => `${m.event}:${m.said ?? ''}`).slice(-2);
+      // And the network rules hold what the new site starts before its page loads (cross-model read).
+      if (method === 'Fetch.continueRequest') ruledAtContinue ??= chrome.declarativeNetRequest.rules.some((rule) => rule.condition.initiatorDomains?.includes('news.example.org'));
       return sendCommand(target, method, params);
     };
     try {
@@ -2765,6 +3061,7 @@ describe('walk worker', () => {
       chrome.debugger.sendCommand = sendCommand;
     }
     assert.deepEqual(heardAtContinue, ['asking:', 'answered:yes'], 'told the question and its answer before the move went on');
+    assert.equal(ruledAtContinue, true, 'the new site held by the network rules before the move went on');
     await ops.mouse(click);
     for (const [url, done] of [
       ['https://news.example.org/b', 'Fetch.continueRequest'],
@@ -3101,6 +3398,63 @@ describe('walk worker', () => {
       assert.deepEqual([current().state, current().failure?.reason], ['failed', 'unguarded']);
     } finally {
       chrome.debugger.sendCommand = real;
+    }
+  });
+
+  // The network rules spare, in the walked tab, what the walk's own host sends: a name, so its other ports and
+  // subdomains too. Those frames are left to the Fetch hold, which judges exact origins in the page's process and in a
+  // frame's own: the rules' exemption never lets one write anywhere the hold wouldn't.
+  it('holds a frame on a host the network rules spare by its exact origin, in the page’s process or its own', async (t) => {
+    // A clock of its own, past any press an earlier test's clock left: no press is the person's here.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 3_600_000 });
+    const { command, current, ops, rearm, dispatch } = await walked();
+    // A walk of its own, and a fresh one left for the tests after: a sign-in the walk already let go of isn't paused at again.
+    const fresh = async () => {
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+      await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true }).catch(() => undefined);
+    };
+    await fresh();
+    // On whichever tab the walk has now, this late in the suite.
+    const { walk: now } = await import('../extension/walks/driver.js');
+    const tab = now.tabId;
+    fireOn(tab, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'spared', url: 'http://localhost:3000/' } });
+    await settle(5);
+    const onSession = [];
+    const real = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = async (target, method, params) => { onSession.push([target.sessionId ?? null, method]); return real(target, method, params); };
+    const frameFire = (sessionId, method, params) => { for (const listener of listeners['debugger-event']) listener({ tabId: tab, sessionId }, method, params); };
+    const answer = async (sessionId, url) => {
+      const from = onSession.length;
+      const params = { requestId: `x-${from}`, resourceType: 'XHR', frameId: 'child', request: { method: 'POST', url } };
+      if (sessionId) frameFire(sessionId, 'Fetch.requestPaused', params);
+      else fireOn(tab, 'Fetch.requestPaused', params);
+      await settle(5);
+      return onSession.slice(from).filter(([sid, m]) => sid === sessionId && m.startsWith('Fetch.')).map(([, m]) => m);
+    };
+    try {
+      for (const [moment, exempt, sib] of [['walking', 'FRAMES', 'sib'], ['paused at a sign-in', 'FRAMES_OUT', 'sib2']]) {
+        if (moment === 'paused at a sign-in') {
+          page.seen = { password: true };
+          await command('pause');
+          await command('resume');
+          assert.deepEqual([current().state, current().held], ['paused', 'sign-in']);
+        }
+        fireOn(tab, 'Target.attachedToTarget', { sessionId: sib, targetInfo: { type: 'iframe', targetId: `T-${sib}`, url: 'http://app.localhost:3000/widget' }, waitingForDebugger: true });
+        await settle(5);
+        const rules = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.tabIds?.includes(tab) && rule.condition.excludedInitiatorDomains);
+        assert.ok(rules.some((rule) => rule.condition.excludedInitiatorDomains.includes('localhost')), `${moment}: ${exempt} spares what localhost sends`);
+        // localhost:4000 in the page's process, app.localhost:3000 in its own: both under the spared name.
+        for (const [sessionId, origin] of [[null, 'http://localhost:4000'], [sib, 'http://app.localhost:3000']]) {
+          assert.deepEqual(await answer(sessionId, `${origin}/collect`), ['Fetch.failRequest'], `${moment}: ${origin} writing to itself is refused`);
+          assert.deepEqual(await answer(sessionId, 'http://localhost:3000/api/x'), ['Fetch.fulfillRequest'], `${moment}: ${origin} writing to the walk’s site is held`);
+        }
+      }
+    } finally {
+      chrome.debugger.sendCommand = real;
+      page.seen = {};
+      await fresh();
     }
   });
 });

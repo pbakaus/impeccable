@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -171,8 +171,18 @@ for (const [name, run] of Object.entries(ops)) {
       // something, the debugger is off, or the guard is still coming back.
       if (req?.open === true && current().ask) throw fail('Paused', 'the person is answering a question');
       if (req?.open === true) {
+        // A close that comes while this waits wins: the open never undoes it (Greptile on #1948).
+        const shut = writesNow();
         await guardReady();
+        if (stopped) throw fail('Stopped', 'the person stopped this journey');
         if (!walk || walk.lost || current().state !== 'walking') throw fail('Paused', 'the journey is paused');
+        // Looked at again after the wait, and never with a sign-in on the page, or one that can't be read (cross-model
+        // read): a password goes nowhere through an open write window.
+        if (current().ask) throw fail('Paused', 'the person is answering a question');
+        if ((await signInNow()) !== false) throw fail('Paused', 'the page asks for a sign-in');
+        if (!walk || walk.lost || current().state !== 'walking' || current().ask) throw fail('Paused', 'the journey is paused');
+        // Last, right before it opens: nothing waits between this and the open.
+        if (writesNow() !== shut) throw fail('Paused', 'the writes were closed meanwhile');
       }
       return acting(req);
     }
@@ -188,7 +198,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: `Submit "${control}"` }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : `Submit "${control}"` }, false];
           continue;
         }
         if (!agreed) {
