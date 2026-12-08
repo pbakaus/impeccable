@@ -353,6 +353,7 @@ test('the popup is the detector alone, with no account', async () => {
 // The walk side panel (walks/panel/panel.js), run as a module against a stub DOM and a stubbed Chrome.
 const where = (h) => h.app.querySelector('span.where')?.children[0]?.textContent ?? '';
 const { STUBS } = await import('../extension/walks/panel/stub.js');
+await import('../extension/shared/findings-report.js'); // panel.html loads it first
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
 async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
@@ -411,7 +412,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return typeof focusCheck === 'function' ? focusCheck() : focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       // Focus check's or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
@@ -436,7 +437,8 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
   // address if it is another, then { status: 'complete' }. A move of the #fragment is sent the same way.
-  const change = async (said) => { at = said.url ?? at; load = said.status ?? load; for (const listener of updated) listener(front, said); for (let n = 0; n < 5; n += 1) await tick(); };
+  // `ago`: how long since, by default as long as a check waits for a page that changed its own address to draw.
+  const change = async (said, ago = 700) => { at = said.url ?? at; load = said.status ?? load; const { now } = Date; if (said.url) Date.now = () => now() - ago; for (const listener of updated) listener(front, said); Date.now = now; for (let n = 0; n < 5; n += 1) await tick(); };
   const navigate = (next) => change({ status: 'loading', url: next });
   const loaded = () => change({ status: 'complete' });
   const reload = async () => { await change({ status: 'loading' }); await loaded(); };
@@ -910,7 +912,7 @@ for (const [label, status, offers] of [
       await h.navigate('https://impeccable.reviews/app/-/account?tab=plan');
       assert.equal(asked(h), shown + 1, 'back from another tab, or the tab gone elsewhere: asked again, once in 2 s');
       await wait(2000);
-      await h.navigate('https://impeccable.reviews/app/-/account');
+      await h.change({ status: 'loading', url: 'https://impeccable.reviews/app/-/account' }, 0);
       assert.equal(asked(h), shown + 2);
       await h.press('get-pro');
       await h.press('another-account');
@@ -1378,6 +1380,55 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
 });
 
+test('a page that changes its own address is checked once it has had time to draw, not as the page before', async (t) => {
+  const signed = { view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }] };
+  const tools = [['check', { ok: true, rows: [], missed: [], url: 'https://tidy.example/' }, ['out-align'], { view: STUBS['signed-out'], status: OUT }],
+    ['align', { ok: true, measurement: { findings: [] } }, ['scan', 'lens-alignment'], signed], ['views', { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] }, ['scan', 'lens-views'], signed]];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  for (const [action, good, presses, options] of tools) {
+    const h = await sidePanel({ ...options, [action]: good });
+    for (const act of presses) await h.press(act);
+    const asks = () => h.sent.filter((m) => m.action === action).length;
+    assert.deepEqual([action, asks()], [action, 1]);
+    const go = async (url) => { await h.change({ status: 'loading', url }, 0); await h.change({ status: 'complete' }, 0); };
+    const pass = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+    await go('https://tidy.example/two');
+    await pass(500);
+    await go('https://tidy.example/three');
+    await pass(600);
+    assert.deepEqual([action, asks(), h.app.querySelectorAll('[data-state="checking"]').length + h.app.querySelectorAll('[data-state="drawing"]').length], [action, 1, 1], 'still at work');
+    await pass(200);
+    assert.deepEqual([action, asks()], [action, 2]);
+    await pass(2000);
+    assert.deepEqual([action, asks()], [action, 2], 'once');
+  }
+});
+
+for (const found of [true, false]) {
+  test(`a check that failed ${found ? 'on one tab' : 'with no tab to be found'} is tried on the next one that comes to the front`, async () => {
+    const rows = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
+    const tools = { focus: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
+    for (const [tool, [answers, action, good]] of Object.entries(tools)) {
+      let works = false;
+      const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, [answers]: () => (works ? good : { ok: false, why: 'origin' }) });
+      const { query } = globalThis.chrome.tabs;
+      if (!found) globalThis.chrome.tabs.query = async () => [];
+      const send = globalThis.chrome.runtime.sendMessage; // the panel's own stand-in always opens Heat map
+      if (tool === 'heat') globalThis.chrome.runtime.sendMessage = async (message) => (message.action === 'heat-open' && !works ? (h.sent.push(message), { ok: false }) : send(message));
+      await h.press(`out-${tool}`);
+      for (let n = 0; n < 5; n += 1) await tick();
+      const again = `${tool === 'align' ? 'check' : tool}-again`;
+      const failed = () => h.app.querySelectorAll('[data-state="failed"]').length > 0;
+      assert.deepEqual([tool, failed(), h.acts().includes(again)], [tool, true, true]);
+      works = true;
+      globalThis.chrome.tabs.query = query;
+      await h.switchTo(2, 'https://other.example/');
+      for (let n = 0; n < 5; n += 1) await tick();
+      assert.deepEqual([tool, failed(), h.sent.filter((m) => m.action === action).at(-1)?.tabId], [tool, false, 2]);
+    }
+  });
+}
+
 // Align check's own page, with the cards as a stand-in that keeps what it was given (the real ones: extension-checks.test.mjs).
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
 async function alignCheck(t, check, { removed, ...cards } = {}) {
@@ -1495,6 +1546,17 @@ test('a page moving its own #fragment draws nothing again: the home, or the View
   await h.navigate('https://tidy.example/pricing#faq');
   await h.loaded();
   assert.ok(drawn()[0] === views[0] && drawn()[1] === 1, 'the views stay as they were');
+});
+
+test('an app’s own route in the #fragment is another page: the Views lens draws it', async () => {
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], url: 'https://tidy.example/#/products', views: { ok: true, views: [{ kind: 'notan', dataUrl: 'data:,' }] } });
+  await h.press('scan');
+  await h.press('lens-views');
+  const drawn = () => h.sent.filter((m) => m.action === 'views').length;
+  const before = drawn();
+  await h.navigate('https://tidy.example/#/checkout');
+  await h.loaded();
+  assert.ok(drawn() > before);
 });
 
 // Catches the page before a reload outliving it: its thumbnails stale, and hovering showing nothing.
@@ -2275,6 +2337,19 @@ test('Slop check scans a reloaded page again, and keeps its results as the #frag
   h.to({ status: 'complete' });
   await h.wait(0);
   assert.equal(h.scans(), 2);
+});
+
+test('an app’s own route in the #fragment is another page: Slop check scans it', async (t) => {
+  const h = await slopCheck(t);
+  h.finish();
+  for (const [route, scans] of [['#/products', 2], ['#/checkout', 3], ['#!help', 4]]) {
+    h.to({ status: 'loading', url: `https://example.test/page${route}` });
+    h.to({ status: 'complete' });
+    await h.wait(800);
+    assert.deepEqual([route, h.scans()], [route, scans]);
+    h.say('scan-started');
+    h.say('findings-updated', { findings: FOUND, url: `https://example.test/page${route}`, scanComplete: true });
+  }
 });
 
 test('a scan that failed in Slop check is tried again only when asked', async (t) => {

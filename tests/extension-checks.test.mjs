@@ -344,6 +344,37 @@ async function outlined(found) {
 }
 const nested = (page) => { const card = page.add('div', { id: 'card' }); return [[card, ['nested-cards', 'a']], [page.add('p', { id: 'note', in: card }), ['low-contrast', '2:1'], ['tiny-text', '9px']]]; };
 
+test('a scan’s outlines show on a page where another copy of the extension had put its own away, and a copy cut off by an update takes its own along', async () => {
+  const page = smallPage();
+  const told = [];
+  /** A copy of the extension in the page: its own globals, its own worker, the same document. */
+  const copy = (id) => {
+    const one = { outlines: 0, chrome: { runtime: { id, onMessage: { addListener(callback) { one.hear = callback; } }, async sendMessage(message) { if (message.action === 'overlays-toggled') told.push([id, message.visible]); return message.action === 'antipatterns' ? { antipatterns: [] } : { done: true }; } } } };
+    one.window = { addEventListener() {}, __impeccableSnapshot: { capture: () => ({ json: '{}', elements: [null], stats: {} }), visualIO: () => ({}) },
+      __impeccableCreateOverlay: () => { one.outlines = 1; return { overlays: [], clearOverlays() {}, unspotlight() {}, remove() { one.outlines = 0; page.body.classList.remove('impeccable-hidden'); } }; } };
+    page.context.one = one;
+    page.run(`(({ chrome, window }) => {${read('content/content-script.js')}\n})(one)`);
+    one.say = async (message) => { one.hear(message, {}, () => {}); await page.wait(50); };
+    return one;
+  };
+  const hidden = () => page.body.classList.contains('impeccable-hidden');
+  const before = copy('ours');
+  await before.say({ action: 'scan', scanId: 'one' });
+  await before.say({ action: 'set-overlays', visible: false });
+  assert.deepEqual([hidden(), before.outlines], [true, 1]);
+  const other = copy('another');
+  await other.say({ action: 'scan', scanId: 'two' });
+  assert.deepEqual([hidden(), before.outlines], [false, 1], 'a copy that still has its worker keeps its outlines');
+  await before.say({ action: 'scan', scanId: 'three' });
+  assert.deepEqual([hidden(), told.at(-1)], [true, ['ours', false]], 'put away by the person, they stay so, and the panel is told');
+  delete before.chrome.runtime.id; // the extension was updated
+  const after = copy('ours');
+  assert.deepEqual([hidden(), before.outlines, other.outlines], [false, 0, 1]);
+  page.body.classList.add('impeccable-hidden'); // left by a version that didn't
+  await after.say({ action: 'scan', scanId: 'four' });
+  assert.deepEqual([hidden(), told.at(-1)], [false, ['ours', true]]);
+});
+
 test('with Slop check’s cards open, the innermost finding pointed at on the page is told once, by the name its label shows', async () => {
   const h = await outlined(nested);
   assert.deepEqual([h.point(h.el(1)), h.shown().map(([, , hovers]) => hovers)], [[], [true, true]], 'nothing changes without the cards');
@@ -509,7 +540,7 @@ async function slopBox(found, stored = {}) {
   const clean = page.add('p', { class: 'scan-clean', text: 'Nothing found on this page.', in: root });
   page.document.getElementById = (id) => page.document.querySelector(`#${id}`);
   const tab = { id: 7, url: 'https://tidy.example/prices', status: 'complete', windowId: 1 };
-  const area = { async get(key) { return typeof key === 'string' ? { [key]: stored[key] } : { ...key }; }, async set(values) { Object.assign(stored, plain(values)); } };
+  const area = { async get(key) { return typeof key === 'string' ? { [key]: stored[key] } : Object.fromEntries(Object.entries(key).map(([name, none]) => [name, stored[name] ?? none])); }, async set(values) { Object.assign(stored, plain(values)); } };
   Object.assign(page.context, { URL, URLSearchParams, navigator: { clipboard: { async writeText(text) { copied.push(text); } } }, fetch: async () => { throw new Error('none'); },
     chrome: { storage: { local: area, sync: area }, tabs: { query: async () => [tab], onUpdated: { addListener() {} } },
       runtime: { getURL: (file) => file, onMessage: { addListener(callback) { hear = callback; } }, sendMessage(message, reply) { sent.push(message); if (message.action === 'get-state') reply({ findings: found, url: tab.url, scanComplete: true }); } } } });
@@ -545,6 +576,32 @@ test('a finding removed in Slop check, the whole page’s too, leaves the count,
   assert.deepEqual(back.sees()[3], '3 removedPut back', 'remembered the next time');
   await back.press(back.page.document.querySelector('.fl-removed').lastChild);
   assert.deepEqual([back.sees(), back.without()], [['found', '3', ['page:skipped-heading', 'low-contrast', 'tiny-text'], null, NONE], []]);
+});
+
+test('what is removed on one of an app’s own routes stays on the others, and a section of the page is the same page', async () => {
+  const { removed } = (await slopBox([])).page.context.ImpeccableIssueCards;
+  const miss = { id: 'side title' };
+  for (const check of ['slop', 'align']) {
+    await removed.set(check, 'https://tidy.example/#/products', [miss]);
+    await removed.set(check, 'https://tidy.example/prices', [miss]);
+    assert.deepEqual(['#/products', '#/checkout', '#!products', '', 'prices#faq'].map((at) => [at, removed.has(check, `https://tidy.example/${at}`, miss)]),
+      [['#/products', true], ['#/checkout', false], ['#!products', false], ['', false], ['prices#faq', true]]);
+  }
+});
+
+test('a rule turned off on a card takes its outlines off the page at once, with nothing left to hide, until Undo', async () => {
+  const h = await slopBox([said('skipped-heading', 'body', 'h2 then h4', { isPageLevel: true }), said('low-contrast', 'p.note', '2:1')]);
+  const outlines = h.page.document.getElementById('btn-toggle');
+  const card = () => h.list.querySelector('[data-card="low-contrast"]');
+  const turnOff = async () => { await h.press(card().querySelector('[data-a=menu]')); await h.press(card().querySelector('[data-a=off]')); };
+  assert.deepEqual([h.without(), outlines.hidden], [[], false]);
+  await turnOff();
+  assert.deepEqual([h.without(), outlines.hidden, h.sees().slice(0, 2)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '1']]);
+  await h.press(card().querySelector('[data-a=undo]'));
+  assert.deepEqual([h.without(), outlines.hidden], [[], false]);
+  // The only finding: its card still stands, with Undo.
+  const only = await slopBox([said('low-contrast', 'p.note', '2:1')], { disabledRules: ['low-contrast'] });
+  assert.deepEqual([only.without(), only.page.document.getElementById('btn-toggle').hidden, only.sees().slice(0, 3)], [[['p.note', 'low-contrast', '2:1']], true, ['found', '0', ['low-contrast']]]);
 });
 
 test('a removed finding comes back once it is more than 1px from what it was, or says something else', async () => {

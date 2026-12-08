@@ -350,7 +350,7 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
       __impeccableCreateOverlay: () => overlay,
       addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance,
     setTimeout() {},
     chrome: { runtime: {
@@ -557,7 +557,7 @@ function restartHarness({ rejectImage = false, replacementWaits = false } = {}) 
       },
       __impeccableCreateOverlay: () => overlay, addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance, setTimeout() {},
     chrome: { runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
@@ -661,7 +661,7 @@ function lazyCandidatesHarness() {
       constructor(callback) { this.callback = callback; observers.push(this); }
       observe() {} unobserve() {} disconnect() {}
     },
-    document: { body: {}, documentElement: {}, addEventListener() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
     window: {
       addEventListener: (name, fn) => { events[name] = fn; },
       __impeccableCreateOverlay: () => overlay,
@@ -920,7 +920,7 @@ describe('extension instruments', () => {
         },
         __impeccableCreateOverlay: () => ({}),
       },
-      document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {} },
+      Event, document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {}, dispatchEvent() {} },
       location: { href: 'https://example.test/docs?q=1#top' },
       performance, setTimeout() {},
       chrome: { runtime: {

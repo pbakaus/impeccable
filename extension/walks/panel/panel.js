@@ -368,16 +368,33 @@ const alignOnly = () => screen() === 'signed-out';
 const stillLoading = () => pageLoading && screen() === 'signed-out';
 let checked = null;
 let checkTurn = 0;
+/**
+ * A page that changes its own address says it has loaded at once, before it has drawn: a check waits until this long after
+ * the address moved (`movedAt`), as Slop check does (popup/popup.js). `working` shows it as at work meanwhile.
+ */
+const SETTLE_MS = 700;
+let movedAt = 0;
+async function settle(working) {
+  const left = () => movedAt + SETTLE_MS - Date.now();
+  if (left() <= 0) return;
+  working();
+  render();
+  while (left() > 0) await new Promise((done) => { setTimeout(done, left()); });
+}
+/** Another tab is in front than a check's own, or, for one that found none, than the one the panel had then (`seen`). */
+const elsewhere = ({ tab, seen }) => here !== undefined && (tab ?? seen) !== here;
 
 async function runCheck() {
   if (unread()) return;
   const turn = ++checkTurn;
-  const loads = pageLoads;
   alignCards?.letGo(true);
   if (checked?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: checked.tab })).catch(() => undefined);
+  await settle(() => { checked = { tab: null, state: 'checking' }; });
+  if (turn !== checkTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== checkTurn) return;
-  if (tab?.id == null) { checked = { tab: null, state: 'failed' }; render(); return; }
+  if (tab?.id == null) { checked = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
   // `seen` and `page`: the panel's own idea of the tab and page in front, so a move is noticed by what the panel hears
   // (Chrome's front tab can be ahead of it at the press).
   checked = { tab: tab.id, seen: here, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
@@ -404,7 +421,7 @@ function leaveCheck() {
 
 function checkBox() {
   // Opened, or another tab or page in front: a check of its own, never the old page's list.
-  const moved = checked && checked.tab !== null && checked.state !== 'checking' && (checked.seen !== here || pageOf(hereUrl) !== checked.page);
+  const moved = checked && checked.state !== 'checking' && (checked.seen !== here || pageOf(hereUrl) !== checked.page);
   if (moved || !checked) { checked = { ...(checked ?? {}), state: 'checking', rows: null }; queueMicrotask(() => void runCheck()); }
   const { state } = checked;
   const only = alignOnly();
@@ -549,12 +566,14 @@ let alignTurn = 0;
 async function checkAlign() {
   if (unread()) return;
   const turn = ++alignTurn;
-  const loads = pageLoads;
   // A new check starts from a clean page: the last one's marks go, so a check that fails never leaves old fixes shown.
   if (aligned?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: aligned.tab })).catch(() => undefined);
+  await settle(() => { aligned = { tab: null, state: 'checking' }; });
+  if (turn !== alignTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== alignTurn) return;
-  if (tab?.id == null) { aligned = { tab: null, state: 'failed' }; render(); return; }
+  if (tab?.id == null) { aligned = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
   // `page`: the panel's own idea of the page (`hereUrl`, which follows navigations), so another page is noticed.
   aligned = { tab: tab.id, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
   render();
@@ -587,14 +606,13 @@ function blurMiss(tab = aligned?.tab) {
   if (tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-blur', tabId: tab })).catch(() => undefined);
 }
 
-/** A page, apart from its fragment: a jump within it keeps the check, another page does not. */
-const pageOf = (url) => String(url ?? '').split('#')[0];
+/** A jump within a page keeps its check; another page does not, nor an app's own route (shared/findings-report.js). */
+const { pageOf } = globalThis.ImpeccableReport;
 
 function alignBox() {
   // Another tab came to the front, or this one went to another page: a check of its own (checkAlign clears the
   // last one's marks first), never the old page's fixes.
-  const moved = aligned && aligned.tab !== null && aligned.state !== 'checking'
-    && ((here !== undefined && aligned.tab !== here) || pageOf(hereUrl) !== aligned.page);
+  const moved = aligned && aligned.state !== 'checking' && (elsewhere(aligned) || pageOf(hereUrl) !== aligned.page);
   if (moved) { aligned = { ...aligned, state: 'checking', measurement: null }; queueMicrotask(() => void checkAlign()); }
   const state = aligned?.state ?? 'checking';
   const findings = aligned?.measurement?.findings ?? [];
@@ -633,12 +651,14 @@ let viewOver = null;
 async function drawViews() {
   if (unread()) return;
   const turn = ++viewsTurn;
-  const loads = pageLoads;
   viewOver = null;
   if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-clear', tabId: viewed.tab })).catch(() => undefined);
+  await settle(() => { viewed = { tab: null, state: 'drawing' }; });
+  if (turn !== viewsTurn) return;
+  const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== viewsTurn) return;
-  if (tab?.id == null) { viewed = { tab: null, state: 'failed' }; render(); return; }
+  if (tab?.id == null) { viewed = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
   viewed = { tab: tab.id, page: pageOf(hereUrl), state: 'drawing' };
   render();
   const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'views', tabId: tab.id })).catch(() => null);
@@ -685,8 +705,7 @@ const offPage = () => { viewOver = null; if (viewed?.tab != null) void Promise.r
 
 function viewsBox() {
   // Another tab or another page: its own views, never the old page's.
-  const moved = viewed && viewed.tab !== null && viewed.state !== 'drawing'
-    && ((here !== undefined && viewed.tab !== here) || pageOf(hereUrl) !== viewed.page);
+  const moved = viewed && viewed.state !== 'drawing' && (elsewhere(viewed) || pageOf(hereUrl) !== viewed.page);
   if (moved) { viewed = { ...viewed, state: 'drawing', views: null }; queueMicrotask(() => void drawViews()); }
   const state = viewed?.state ?? 'drawing';
   return el('div', { class: 'views', 'data-state': state },
@@ -716,7 +735,8 @@ let peek = null;
 /** Draws Focus check's screen as it now is. */
 let drawFocus = null;
 let focusCopied = null;
-const pathOf = (url) => pageOf(url).split('?')[0];
+/** As content/select.js has it. */
+const pathOf = (url) => pageOf(url).replace(/\?[^#]*/, '');
 
 async function openFocus() {
   if (unread()) return;
@@ -724,7 +744,7 @@ async function openFocus() {
   const loads = pageLoads;
   const was = focus;
   was?.port?.disconnect();
-  focus = { tab: null, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null, picks: {}, copied: null };
+  focus = { tab: null, seen: here, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null, picks: {}, copied: null };
   drawFocus?.();
   if (was?.state === 'failed') render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
@@ -783,7 +803,7 @@ async function copyPick() {
   const look = focusGoal();
   const pick = focus?.picks[look];
   if (!pick) return;
-  const said = await navigator.clipboard.writeText(COPY.focus.forAgent(hereUrl.split('#')[0], look, pick)).then(() => 'copied', () => 'uncopied');
+  const said = await navigator.clipboard.writeText(COPY.focus.forAgent(pageOf(hereUrl), look, pick)).then(() => 'copied', () => 'uncopied');
   if (focus?.picks[look] !== pick) return;
   focus.copied = said;
   drawFocus?.();
@@ -836,12 +856,12 @@ function pickBox(next, box, rest, name, onCopy, onClear) {
 }
 
 function focusBox() {
+  // Another tab came to the front: the look goes there, or is tried there if it failed.
+  if (focus && elsewhere(focus)) queueMicrotask(() => { if (focus && elsewhere(focus)) void openFocus(); });
   if (focus?.state === 'failed') {
     return el('div', { class: 'views', 'data-state': 'failed' }, el('h2', { class: 'scan-hd views-hd', role: 'status', text: COPY.views.failed }),
       el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('focus-again', COPY.home.retry, 'quiet', () => { void openFocus(); })));
   }
-  // Another tab came to the front: the look goes there.
-  if (focus?.tab != null && here !== undefined && focus.tab !== here) queueMicrotask(() => { if (focus?.tab != null && focus.tab !== here) void openFocus(); });
   const words = COPY.focus;
   const kinds = ['squint', 'notan'];
   // Every wording is there, in one place, and one is seen: the room is the longest's, so nothing moves between them.
@@ -913,7 +933,7 @@ async function openHeat() {
   const turn = ++heatTurn;
   const loads = pageLoads;
   const was = heat;
-  heat = { tab: null, state: 'drawing', on: was?.on ?? true, port: null, stale: false, over: null, pick: null, copied: null };
+  heat = { tab: null, seen: here, state: 'drawing', on: was?.on ?? true, port: null, stale: false, over: null, pick: null, copied: null };
   was?.port?.disconnect();
   render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
@@ -983,7 +1003,7 @@ function unheat() {
 async function copyHeat() {
   const pick = heat?.pick;
   if (!pick) return;
-  const said = await navigator.clipboard.writeText(COPY.heat.forAgent(hereUrl.split('#')[0], pick)).then(() => 'copied', () => 'uncopied');
+  const said = await navigator.clipboard.writeText(COPY.heat.forAgent(pageOf(hereUrl), pick)).then(() => 'copied', () => 'uncopied');
   if (heat?.pick?.selector !== pick.selector) return;
   heat.copied = said;
   drawHeat?.();
@@ -1003,7 +1023,7 @@ function heatBox() {
   const words = COPY.heat;
   drawHeat = null;
   // Another tab came to the front: it goes there.
-  if (heat?.tab != null && here !== undefined && heat.tab !== here) queueMicrotask(() => { if (heat?.tab != null && heat.tab !== here) void openHeat(); });
+  if (heat && elsewhere(heat)) queueMicrotask(() => { if (heat && elsewhere(heat)) void openHeat(); });
   if (heat?.state === 'failed') {
     const gone = el('div', { class: 'hm-none', 'data-state': 'failed', role: 'status' }, el('h2', { text: words.failed }), el('p', { text: words.failedHow }), button('heat-again', words.again, 'sec', () => { void openHeat(); }));
     gone.insertAdjacentHTML?.('afterbegin', HEAT_NONE);
@@ -2445,7 +2465,7 @@ async function start() {
       settling = setTimeout(() => { if (siteOf(hereUrl) !== asked && screen() === 'home' && pre.personas !== undefined && account?.signedIn === true && account.pro !== false) void loadPersonas(); }, 500);
     };
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
-    chrome.tabs.onActivated.addListener(() => { if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
+    chrome.tabs.onActivated.addListener(() => { movedAt = 0; if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
     // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
     // Chrome sends it with a status, as it does a load: `loading` and the address, then `complete`.
@@ -2468,6 +2488,7 @@ async function start() {
       }
       if (within) hereUrl = change.url;
       if (within || !change.url) return;
+      movedAt = Date.now();
       if (screen() === 'not-pro') relook();
       const site = hostOf(hereUrl) !== hostOf(change.url);
       hereUrl = change.url;
