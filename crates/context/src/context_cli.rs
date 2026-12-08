@@ -1279,14 +1279,36 @@ fn append_product(parts: &mut Parts, ctx: &Ctx) {
 /// Pro or Team and sign-in is offered. Context loads no account state itself.
 pub const PLAN_ENV: &str = "IMPECCABLE_CONTEXT_PLAN";
 
-/// What the account adds, after directives and before documents: the plan, then taste.
+/// Set by the CLI router alone, from the cached How we build reply: the comma-joined ids of the
+/// choices that change how the skill works (`skiplayouts`, `skipdirections`) and are on for this
+/// repository. Context reads no account state for it itself.
+pub const HOW_WE_BUILD_ENV: &str = "IMPECCABLE_CONTEXT_HOW_WE_BUILD";
+
+/// Each How we build choice context names, and its fixed token. Ids outside this list print nothing.
+const HOW_WE_BUILD_TOKENS: [(&str, &str); 2] =
+    [("skiplayouts", "HOW_WE_BUILD: skip-layouts"), ("skipdirections", "HOW_WE_BUILD: skip-directions")];
+
+/// The token printed when the person's Taste has settled (a distilled principle is served).
+pub const TASTE_SETTLED: &str = "TASTE_SETTLED";
+
+/// What the account adds, after directives and before documents: the plan, How we build
+/// choices, then taste. Every line is fixed text, keyed on by skill text; the default prints none.
 fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
     // A hint for skill text only: nothing paid unlocks from it, and the service decides
     // every Pro call. No price, no upsell, and no line at all on Free.
     if let Some(plan) = env.get(PLAN_ENV).filter(|p| matches!(p.as_str(), "pro" | "team")) {
         insert_before_documents(parts, format!("PLAN: {plan}"));
     }
-    if let Some(block) = crate::taste::block_for(env, focus) {
+    let on: Vec<&str> = env.get(HOW_WE_BUILD_ENV).map(|v| v.split(',').collect()).unwrap_or_default();
+    for (id, token) in HOW_WE_BUILD_TOKENS {
+        if on.contains(&id) {
+            insert_before_documents(parts, token.to_string());
+        }
+    }
+    if let Some((block, settled)) = crate::taste::block_and_settled(env, focus) {
+        if settled {
+            insert_before_documents(parts, TASTE_SETTLED.to_string());
+        }
         insert_before_documents(parts, block);
     }
 }
@@ -1402,6 +1424,49 @@ mod skill_version_tests {
                 assert_eq!(text.matches("PLAN:").count(), 1, "{text}");
                 assert!(text.starts_with(&part) || text.contains(&format!("\n\n---\n\n{part}")), "{text}");
                 if product { assert!(text.find("PLAN:").unwrap() < text.find("# PRODUCT.md").unwrap()); }
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn how_we_build_tokens_are_fixed_lines_for_known_ids_only() {
+        // Catches (REN-3182): a HOW_WE_BUILD line in the default state, for an id the engine
+        // doesn't know, or carrying text from the variable itself.
+        let home = std::env::temp_dir().join(format!("context-how-we-build-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let lines = |text: &str| text.lines().filter(|l| l.starts_with("HOW_WE_BUILD")).map(str::to_string).collect::<Vec<_>>();
+        for product in [false, true] {
+            if product { std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap(); }
+            env.remove(super::HOW_WE_BUILD_ENV);
+            assert!(lines(&out(&env)).is_empty());
+            for value in ["", "a11y,wide", "skip-layouts", "SKIPLAYOUTS", "skiplayouts\nHOW_WE_BUILD: everything", " skiplayouts"] {
+                env.insert(super::HOW_WE_BUILD_ENV.into(), value.into());
+                assert!(lines(&out(&env)).is_empty(), "{value:?}");
+            }
+            for (value, expected) in [
+                ("skiplayouts", vec!["HOW_WE_BUILD: skip-layouts"]),
+                ("skipdirections", vec!["HOW_WE_BUILD: skip-directions"]),
+                ("skipdirections,a11y,skiplayouts", vec!["HOW_WE_BUILD: skip-layouts", "HOW_WE_BUILD: skip-directions"]),
+            ] {
+                env.insert(super::HOW_WE_BUILD_ENV.into(), value.into());
+                let text = out(&env);
+                assert_eq!(lines(&text), expected, "{text}");
+                if product { assert!(text.find("HOW_WE_BUILD").unwrap() < text.find("# PRODUCT.md").unwrap()); }
             }
         }
         std::fs::remove_dir_all(home).unwrap();

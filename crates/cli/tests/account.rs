@@ -1164,6 +1164,59 @@ fn agent_lines_tell_a_repositorys_how_we_build_and_fall_back_to_the_persons_own(
 /// Claude Code's user-level Impeccable hook, as `hooks on` at user scope writes it: guarded on the
 /// user skill's launcher, which is there. With it, the hook is Claude Code's one source of How we
 /// build lines and CLAUDE.md holds no block.
+#[test]
+fn context_fills_how_we_build_in_the_background_for_a_signed_in_boot_only() {
+    // Catches (REN-3182 review): HOW_WE_BUILD lines reaching only harnesses whose session hook
+    // fills the cache, or a signed-out boot asking the service or keeping anything.
+    let fake = Fake::start();
+    let mut env = fake.env("hwb-boot");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    // No git repository: the person's own copy.
+    let project = home.join("notes");
+    std::fs::create_dir_all(&project).unwrap();
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":[],"me":["skiplayouts","a11y"],"teamSet":false,"meSet":true}"#);
+    let context = || {
+        let out = impeccable(&env, &["context"]).current_dir(&project).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let account_dir = || std::fs::read_dir(std::path::Path::new(&env["IMPECCABLE_HOME"]).join("account")).ok()
+        .and_then(|mut d| d.next()).map(|e| e.unwrap().path());
+    // Signed out: no line, no read, nothing kept.
+    assert!(!context().contains("HOW_WE_BUILD"));
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(fake.record.lock().unwrap().agents_reads.is_empty());
+    assert!(account_dir().is_none_or(|d| !d.join("agent-lines-personal.json").exists()));
+
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let cache = account_dir().unwrap().join("agent-lines-personal.json");
+    assert!(!cache.exists());
+    // Signed in with no copy: this boot starts the read. Its worker may land before this same boot
+    // reads the cache, so either outcome is fine here; a later boot must print the line.
+    let _ = context();
+    // A worker that lost the sign-in to the boot's other workers on a loaded machine is started
+    // again by the next boot, as a person's next session would; give each boot a few seconds.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let mut next_boot = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !cache.exists() {
+        assert!(std::time::Instant::now() < until, "the background read never kept the choices");
+        if std::time::Instant::now() > next_boot {
+            let _ = context();
+            next_boot = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let reads = fake.record.lock().unwrap().agents_reads.clone();
+    assert!(reads.iter().all(|r| !r.starts_with("repo=")), "{reads:?}");
+    let text = context();
+    assert_eq!(text.lines().filter(|l| l.starts_with("HOW_WE_BUILD")).collect::<Vec<_>>(), vec!["HOW_WE_BUILD: skip-layouts"], "{text}");
+}
+
 fn wire_user_claude_hook(home: &std::path::Path) {
     let launcher = home.join(".claude/skills/impeccable/scripts/impeccable");
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();

@@ -93,6 +93,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     let rest = &args[1..];
     // Only this router names the plan for `context`: a value from outside never reaches it.
     io.env.remove(impeccable_account::plan_hint::ENV);
+    // The same for its How we build choices.
+    io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
     // Chrome starts the binary as the Impeccable extension's native-messaging host, its origin first (REN-2053).
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
@@ -105,6 +107,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
     }
     // A small allowlist excludes every hook and internal verb. All I/O beyond
     // the cheap daily gate belongs to a detached process.
+    let mut boot_origin = None;
     if matches!(
         verb,
         "context"
@@ -125,12 +128,15 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
             let args = target.map(|t| vec!["--target".into(), t.clone()]).unwrap_or_default();
             impeccable_context::taste::request_focus(&args, io)
         } else { None };
-        if let Some(repo) = impeccable_account::health::github_repository(&io.cwd.to_string_lossy()) {
+        // One origin read serves Taste here and, for `context`, its How we build lines below.
+        let origin = impeccable_account::health::Origin::read(&io.cwd.to_string_lossy());
+        if let Some(repo) = origin.github_repository() {
             io.env.insert("IMPECCABLE_TASTE_REPOSITORY".into(), repo);
         } else {
             io.env.remove("IMPECCABLE_TASTE_REPOSITORY");
         }
         crate::setup_report::schedule_taste(io, focus);
+        boot_origin = Some(origin);
         if verb == "context" {
             crate::switch_sync::schedule(io);
             if impeccable_account::plan_hint::claim_refresh(io) {
@@ -270,6 +276,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "harnesses" => crate::harness_catalog::run(rest, io),
         "agent-lines" => crate::agent_lines::run(rest, io),
         "switches-refresh" => crate::switch_sync::run_refresh(rest, io),
+        "agent-lines-refresh" => impeccable_account::switches::run_refresh(rest, io),
         "walkthrough" => crate::walkthrough::run(rest, io),
         // The one MCP server an agent runs, over stdio (REN-2053). Never schedules a report: it serves for the agent's whole session.
         "mcp" => impeccable_mcp::run(rest, io),
@@ -302,6 +309,20 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack, health_next: &mu
         "context" => {
             if let Some(plan) = impeccable_account::plan_hint::at_boot(io) {
                 io.env.insert(impeccable_account::plan_hint::ENV.into(), plan.into());
+            }
+            // `HOW_WE_BUILD:` lines for the choices that change how the skill works, from the
+            // cached How we build reply alone (never the network).
+            // A missing or minute-old copy is read again by a detached worker, as Taste is: this
+            // boot prints what is cached, the next one what the worker kept.
+            let key = boot_origin.as_ref().and_then(|origin| impeccable_account::switches::boot_key(io, origin));
+            if let Some(key) = key {
+                if impeccable_account::switches::refresh_wanted(io, key.as_deref()) {
+                    let args = match key.as_deref() { Some(k) => vec!["--key", k], None => vec!["--personal"] };
+                    impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
+                }
+                if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
+                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                }
             }
             impeccable_hook::run_context(rest, io)
         }
@@ -774,6 +795,7 @@ const KNOWN_VERBS: &[&str] = &[
     "harnesses",
     "agent-lines",
     "switches-refresh",
+    "agent-lines-refresh",
     "walkthrough",
     "mcp",
     "skills",

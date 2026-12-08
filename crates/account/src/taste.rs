@@ -59,6 +59,8 @@ fn cache(body: &Value, issuer: &str, etag: Option<String>) -> Option<Value> {
         "repositoryRules": repository_rules, "say": say, "rev": rev,
         // Ready with the person's own taste paused: only the repository's rules apply.
         "paused": state == "ready" && body["paused"] == true,
+        // A distilled principle is in the served slice: context prints TASTE_SETTLED.
+        "settled": state == "ready" && body["settled"] == true,
     }))
 }
 
@@ -120,8 +122,9 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     let snapshot = taste::read(&path);
     let previous = snapshot.clone().filter(|v| v["issuer"] == account.issuer && v["repository"].as_str() == repository.as_deref());
     // Upgrade pre-foreground caches with a full response so say and rev exist.
-    // A cache written before `paused` existed fetches one full reply, so a pause isn't hidden behind 304s.
-    let etag = previous.as_ref().filter(|v| v["say"].is_string() && v["rev"].is_string() && v["paused"].is_boolean())
+    // A cache written before `paused` existed fetches one full reply, so a pause isn't hidden behind 304s;
+    // the same for `settled`, so a settled Taste isn't hidden behind them either.
+    let etag = previous.as_ref().filter(|v| v["say"].is_string() && v["rev"].is_string() && v["paused"].is_boolean() && v["settled"].is_boolean())
         .and_then(|v| v["etag"].as_str());
     let mut url = url::Url::parse(&format!("{}/cli/v1/taste?limit=12", account.issuer)).unwrap();
     if let Some(repository) = &repository { url.query_pairs_mut().append_pair("repository", repository); }
@@ -178,6 +181,20 @@ mod tests {
         let mut paused = body.clone();
         paused["paused"] = json!(true);
         assert_ne!(cache(&body, "https://i.invalid", None).unwrap()["rev"], cache(&paused, "https://i.invalid", None).unwrap()["rev"]);
+    }
+
+    #[test]
+    fn settled_is_kept_only_for_a_ready_taste_that_says_so() {
+        // Catches (REN-3182): the service's `settled` dropped on the way into the cache context reads.
+        let ready = json!({"version":1, "state":"ready", "rules":[], "say":"", "settled":true});
+        assert_eq!(cache(&ready, "https://i.invalid", None).unwrap()["settled"], true);
+        for body in [
+            json!({"version":1, "state":"ready", "rules":[], "say":""}),
+            json!({"version":1, "state":"ready", "rules":[], "say":"", "settled":"true"}),
+            json!({"version":1, "state":"empty", "rules":[], "say":"", "settled":true}),
+        ] {
+            assert_eq!(cache(&body, "https://i.invalid", None).unwrap()["settled"], false, "{body}");
+        }
     }
 
     #[test]

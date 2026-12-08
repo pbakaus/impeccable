@@ -626,6 +626,28 @@ mod tests {
     }
 
     #[test]
+    fn skill_choices_never_reach_a_rule_file() {
+        // Catches (REN-3182): `skiplayouts` / `skipdirections` from How we build written into
+        // AGENTS.md or CLAUDE.md. They are for `context` alone, never catalog switches.
+        let skips = ["skiplayouts", "skipdirections"];
+        for id in skips {
+            assert!(!CATALOG.iter().any(|(i, _, _)| *i == id), "{id}");
+        }
+        assert_eq!(with_switches("", &skips).unwrap(), "");
+        assert_eq!(with_switches("# Notes\n", &skips).unwrap(), "# Notes\n");
+        assert_eq!(with_switches("", &["skiplayouts", "a11y", "skipdirections"]).unwrap(), with_switches("", &["a11y"]).unwrap());
+        let dir = std::env::temp_dir().join(format!("agent-block-skips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        for id in skips {
+            assert!(set(&file, id, true).is_err(), "{id}");
+        }
+        assert!(!file.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_switch_on_stays_under_the_token_budget() {
         // REN-2056: the whole block stays under about 400 tokens (~4 bytes each).
         let all: Vec<&str> = CATALOG.iter().map(|(id, _, _)| *id).collect();
