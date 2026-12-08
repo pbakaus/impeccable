@@ -757,32 +757,35 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                         }
                     }
                 }
-                if upgrade_failures.is_empty() {
-                    connected += 1;
-                    out.push_str(&format!("{label}: connected.\n"));
-                    for root in &upgraded {
-                        out.push_str(&format!("  Upgraded Loop hooks in {}.\n", tilde(&home, root)));
-                    }
-                    if let Some(step) = update_step(d, installed_loop.as_ref()) { out.push_str(&format!("  {step}\n")); }
-                    if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
-                    if !manual.is_empty() {
-                        if d.follow_up.is_some() { out.push_str(&format!("  {}\n", manual.join("; "))); }
-                        else { out.push_str(&format!("  Then in {label}: {}.\n", manual.join("; "))); }
-                    }
-                    rows.push(json!({
-                        "agent": harness, "label": label, "result": "connected",
-                        "signIn": sign_in, "then": manual,
-                    }));
-                } else {
+                connected += 1;
+                out.push_str(&format!("{label}: connected.\n"));
+                for root in &upgraded {
+                    out.push_str(&format!("  Upgraded Loop hooks in {}.\n", tilde(&home, root)));
+                }
+                let upgrade_error = (!upgrade_failures.is_empty()).then(|| {
                     failed += 1;
                     let summary = upgrade_failures
                         .iter()
                         .map(|(r, e)| format!("{}: {e}", tilde(&home, r)))
                         .collect::<Vec<_>>()
                         .join("; ");
-                    out.push_str(&format!("{label}: not connected: couldn't upgrade Loop hooks in {summary}\n"));
-                    rows.push(json!({ "agent": harness, "label": label, "result": "failed", "error": summary }));
+                    out.push_str(&format!("  Couldn't upgrade Loop hooks in {summary}\n"));
+                    format!("couldn't upgrade Loop hooks in {summary}")
+                });
+                if let Some(step) = update_step(d, installed_loop.as_ref()) { out.push_str(&format!("  {step}\n")); }
+                if let Some(step) = &sign_in { out.push_str(&format!("  Sign in: {step}\n")); }
+                if !manual.is_empty() {
+                    if d.follow_up.is_some() { out.push_str(&format!("  {}\n", manual.join("; "))); }
+                    else { out.push_str(&format!("  Then in {label}: {}.\n", manual.join("; "))); }
                 }
+                let mut row = json!({
+                    "agent": harness, "label": label, "result": "connected",
+                    "signIn": sign_in, "then": manual,
+                });
+                if let Some(err) = upgrade_error {
+                    row["error"] = json!(err);
+                }
+                rows.push(row);
             }
             Err(e) => {
                 failed += 1;
@@ -1240,7 +1243,7 @@ fn connect_one(io: &Io, agent: &Agent, helper: &Path, support: &Path) -> Result<
     if let Some(step) = agent.description.follow_up { manual.push(step.into()); }
     if let Some(step) = manual_mcp(agent) { manual.push(step); }
     // Older hand-written forms of these hooks would run each one twice beside connect's.
-    if let Err(e) = drop_legacy_hooks(agent, helper, &spec) {
+    if let Err(e) = drop_legacy_hooks(agent, helper, &spec, true) {
         return Err(rollback(format!("couldn't take out its older Loop hooks: {e}")));
     }
     // 4. The "ask through Loop" line, in the agent's one source of How we build lines: its rule
@@ -1854,20 +1857,28 @@ fn journal_spec(agent: &Agent) -> Spec {
     }
 }
 
-/// Takes the hand-written forms of Loop's hooks out of the agent's hook file once connect's own
-/// are in: the helper run directly with quoted arguments (`'<helper>' 'claude' 'register'`),
-/// or the older `needs-you-hook.mjs` script, for this agent and one of connect's kinds. Nothing
-/// else is touched: another agent's hooks, other kinds and every other command stay.
-fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec) -> Result<()> {
+/// Takes the hand-written forms of Loop's hooks out of the agent's hook file: the helper
+/// run directly with quoted arguments (`'<helper>' 'claude' 'register'`), or the older
+/// `needs-you-hook.mjs` script, for this agent and one of connect's kinds. When
+/// `keep_written` is true (called after `apply`), commands in `spec.hooks` are kept; when
+/// false (called before a fresh `apply`), matching `spec.hooks` commands are stripped too so
+/// they are not absorbed into the journal baseline and left behind on disconnect. Returns
+/// the rewritten bytes when the file changed. Nothing else is touched: another agent's
+/// hooks, other kinds and every other command stay.
+fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec, keep_written: bool) -> Result<Option<Vec<u8>>> {
     let file = match agent.harness {
         "claude" => agent.root.join("settings.json"),
         "codex" | "cursor" => agent.root.join("hooks.json"),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    let Ok(bytes) = fs::read(&file) else { return Ok(()) };
-    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Ok(()) };
+    let Ok(bytes) = fs::read(&file) else { return Ok(None) };
+    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Ok(None) };
     let kinds: Vec<&str> = agent.description.hooks.iter().map(|h| h.kind).collect();
-    let written: Vec<&str> = spec.hooks.iter().map(|h| h.command.as_str()).collect();
+    let written: Vec<&str> = if keep_written {
+        spec.hooks.iter().map(|h| h.command.as_str()).collect()
+    } else {
+        Vec::new()
+    };
     let legacy = |c: &str| !written.contains(&c) && legacy_hook(c, helper, agent.harness, &kinds);
     let mut removed = 0;
     for entries in doc.get_mut("hooks").and_then(Value::as_object_mut).into_iter().flat_map(|e| e.values_mut()).filter_map(Value::as_array_mut) {
@@ -1888,11 +1899,12 @@ fn drop_legacy_hooks(agent: &Agent, helper: &Path, spec: &Spec) -> Result<()> {
         map.retain(|_, v| !v.as_array().is_some_and(Vec::is_empty));
     }
     if removed == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let mut out = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     out.push(b'\n');
-    write_through(&file, &out)
+    write_through(&file, &out)?;
+    Ok(Some(out))
 }
 
 /// Whether `command` is a hand-written form of one of connect's hooks for `harness`: the helper
@@ -2039,54 +2051,55 @@ fn upgrade_claude_hooks(
         Ok(s) => s["installed"] == true,
         Err((_, msg)) => return Err(format!("couldn't read its hooks: {msg}")),
     };
-    // Strip hand-written Loop hooks before creating a fresh journal so they are neither
-    // captured in the journal's baseline nor resurrected on undo/reconnect.
-    if !was_installed {
-        if let Err(e) = drop_legacy_hooks(&extra, helper, &spec) {
-            return Err(format!("couldn't take out its older Loop hooks: {e}"));
+    // Strip pre-existing Loop hooks (including commands matching `spec.hooks`) before
+    // creating a fresh journal so none are absorbed into the journal's baseline and left
+    // behind on disconnect.
+    let stripped = if !was_installed {
+        match drop_legacy_hooks(&extra, helper, &spec, false) {
+            Ok(written) => written,
+            Err(e) => return Err(format!("couldn't take out its older Loop hooks: {e}")),
         }
-    }
+    } else {
+        None
+    };
     if let Err((_, msg)) = run_spec("apply", &spec) {
-        let mut err = match recover_spec(&spec) {
+        let err = match recover_spec(&spec) {
             Ok(r) if r["state"] == "conflict" => format!(
                 "{msg}; its half-applied hooks couldn't be rolled back because a file changed, see impeccable agents recover"
             ),
-            Ok(_) => msg,
+            Ok(_) => {
+                let mut err = msg;
+                restore_if_unchanged(&settings, before.as_deref(), stripped.as_deref(), &mut err);
+                err
+            }
             Err((_, m)) => format!("{msg}; rolling back its hooks also failed: {m}"),
         };
-        if !was_installed {
-            if let Some(orig) = &before {
-                if let Err(e) = write_through(&settings, orig) {
-                    err = format!("{err}; restoring its settings also failed: {e}");
-                }
-            }
-        }
         return Err(err);
     }
+    let rollback_after_apply = |why: String| -> String {
+        if was_installed {
+            return why;
+        }
+        finish_secondary_rollback(
+            why,
+            run_spec("undo", &spec),
+            &settings,
+            before.as_deref(),
+            stripped.as_deref(),
+        )
+    };
     let status = match run_spec("status", &spec) {
         Ok(s) => s,
-        Err((_, m)) => {
-            if !was_installed {
-                let _ = run_spec("undo", &spec);
-                if let Some(orig) = &before {
-                    let _ = write_through(&settings, orig);
-                }
-            }
-            return Err(m);
-        }
+        Err((_, m)) => return Err(rollback_after_apply(m)),
     };
     let resources = status["resources"].as_array().cloned().unwrap_or_default();
     if status["installed"] != true || resources.iter().any(|r| r["state"] == "conflict") {
-        if !was_installed {
-            let _ = run_spec("undo", &spec);
-            if let Some(orig) = &before {
-                let _ = write_through(&settings, orig);
-            }
-        }
-        return Err("its hooks aren't in place after installing; run impeccable loop connect again".into());
+        return Err(rollback_after_apply(
+            "its hooks aren't in place after installing; run impeccable loop connect again".into(),
+        ));
     }
     if was_installed {
-        if let Err(e) = drop_legacy_hooks(&extra, helper, &spec) {
+        if let Err(e) = drop_legacy_hooks(&extra, helper, &spec, true) {
             return Err(format!("couldn't take out its older Loop hooks: {e}"));
         }
     }
@@ -2097,6 +2110,43 @@ fn upgrade_claude_hooks(
         _ => before != after,
     };
     Ok(changed)
+}
+
+fn restore_if_unchanged(
+    settings: &Path,
+    before: Option<&[u8]>,
+    expected: Option<&[u8]>,
+    err: &mut String,
+) {
+    if let (Some(orig), Some(expected)) = (before, expected) {
+        if fs::read(settings).ok().as_deref() == Some(expected) {
+            if let Err(e) = write_through(settings, orig) {
+                *err = format!("{err}; restoring its settings also failed: {e}");
+            }
+        }
+    }
+}
+
+fn finish_secondary_rollback(
+    why: String,
+    undo: std::result::Result<Value, (String, String)>,
+    settings: &Path,
+    before: Option<&[u8]>,
+    expected: Option<&[u8]>,
+) -> String {
+    let mut err = why;
+    match undo {
+        Ok(r) if r["conflicts"].as_array().is_some_and(|c| !c.is_empty()) => {
+            err = format!(
+                "{err}; its hooks couldn't be rolled back because a file changed, leaving your edits in place"
+            );
+        }
+        Ok(_) => restore_if_unchanged(settings, before, expected, &mut err),
+        Err((_, m)) => {
+            err = format!("{err}; undoing its hooks also failed: {m}");
+        }
+    }
+    err
 }
 
 /// Add another upgraded Claude config folder to `claude-install.json`'s `accounts`
@@ -2906,6 +2956,65 @@ mod account_tests {
         assert_eq!(run("0.1.30"), "cached-0.1.31", "a newer verified engine wins");
         fs::remove_file(&connected).unwrap();
         assert_eq!(run("0.1.32"), "cached-0.1.31", "the cache when the connecting engine is gone");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secondary_rollback_preserves_settings_on_conflict_or_undo_error() {
+        let root = std::env::temp_dir().join(format!("connect-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let settings = root.join("settings.json");
+        let before = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"old"}]}]}}"#;
+        let stripped = br#"{"hooks":{}}"#;
+        let concurrent_edit = br#"{"hooks":{},"userSetting":true}"#;
+
+        // 1. Undo reports conflicts -> never overwrite concurrent edits.
+        fs::write(&settings, concurrent_edit).unwrap();
+        let msg = finish_secondary_rollback(
+            "bad".into(),
+            Ok(json!({ "conflicts": ["settings.json"] })),
+            &settings,
+            Some(before),
+            Some(stripped),
+        );
+        assert!(msg.contains("leaving your edits in place"), "{msg}");
+        assert_eq!(fs::read(&settings).unwrap(), concurrent_edit);
+
+        // 2. Undo returns Err -> never overwrite settings.
+        let msg = finish_secondary_rollback(
+            "bad".into(),
+            Err(("err".into(), "locked".into())),
+            &settings,
+            Some(before),
+            Some(stripped),
+        );
+        assert!(msg.contains("undoing its hooks also failed: locked"), "{msg}");
+        assert_eq!(fs::read(&settings).unwrap(), concurrent_edit);
+
+        // 3. Undo succeeds without conflicts, but settings changed concurrently -> never overwrite.
+        let msg = finish_secondary_rollback(
+            "bad".into(),
+            Ok(json!({ "conflicts": [] })),
+            &settings,
+            Some(before),
+            Some(stripped),
+        );
+        assert_eq!(msg, "bad");
+        assert_eq!(fs::read(&settings).unwrap(), concurrent_edit);
+
+        // 4. Undo succeeds without conflicts and file still matches stripped -> restore original.
+        fs::write(&settings, stripped).unwrap();
+        let msg = finish_secondary_rollback(
+            "bad".into(),
+            Ok(json!({ "conflicts": [] })),
+            &settings,
+            Some(before),
+            Some(stripped),
+        );
+        assert_eq!(msg, "bad");
+        assert_eq!(fs::read(&settings).unwrap(), before);
+
         let _ = fs::remove_dir_all(&root);
     }
 }

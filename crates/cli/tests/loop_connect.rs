@@ -2552,3 +2552,80 @@ fn connect_with_custom_claude_config_dir_also_upgrades_default_claude_folder() {
         serde_json::from_str(&fs::read_to_string(b.support().join("claude-install.json")).unwrap()).unwrap();
     assert_eq!(rec["configDir"], custom.display().to_string());
 }
+
+#[test]
+fn secondary_claude_folder_with_current_spec_hooks_disconnects_cleanly() {
+    let b = Box::new("claude-secondary-current-hooks");
+    b.install_loop_version("0.2.6");
+    // Grab the exact guarded settings.json connect writes for 0.2.6, then start fresh.
+    assert!(b.run(&["loop", "connect", "--agent", "claude"]).status.success());
+    let exact_current = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    assert!(exact_current.contains("loop-hook"), "{exact_current}");
+    assert!(b.run(&["loop", "disconnect"]).status.success());
+
+    // Place those exact current commands in an unjournaled secondary folder alongside a user hook.
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&exact_current).unwrap();
+    doc["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"hooks": [{"type": "command", "command": "echo keep-me"}]}));
+    fs::write(sibling.join("settings.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let conn = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(conn.status.success(), "{}", text(&conn));
+
+    // Disconnect must remove every Loop hook from the secondary folder, not leave spec-matching ones behind.
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let after = fs::read_to_string(sibling.join("settings.json")).unwrap();
+    assert!(!after.contains("loop-hook"), "hooks survived disconnect: {after}");
+    assert!(after.contains("echo keep-me"), "user hook lost: {after}");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let b = Box::new("claude-secondary-upgrade-fail");
+    b.install_loop_version("0.2.6");
+    let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&sibling).unwrap();
+    let hand_written = serde_json::json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": format!("'{}' 'claude' 'lifecycle'", helper.display())}]}]
+    }});
+    let settings = sibling.join("settings.json");
+    fs::write(&settings, serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    // Readable so discovery sees Loop hooks, unwritable so the secondary upgrade fails.
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let out = b.run(&["loop", "connect", "--agent", "claude"]);
+    let txt = text(&out);
+    let json_out = b.run(&["loop", "connect", "--agent", "claude", "--json"]);
+    let status_out = b.run(&["loop", "status", "--json"]);
+
+    // Restore permissions before asserting so cleanup always succeeds.
+    let _ = fs::set_permissions(&sibling, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(&settings, fs::Permissions::from_mode(0o600));
+
+    assert!(!out.status.success(), "expected non-zero on partial upgrade failure: {txt}");
+    assert!(txt.contains("Claude Code: connected."), "primary should be reported connected: {txt}");
+    assert!(!txt.contains("Claude Code: not connected"), "primary should not be reported not connected: {txt}");
+    assert!(txt.contains("Couldn't upgrade Loop hooks in"), "{txt}");
+
+    assert!(!json_out.status.success(), "{}", text(&json_out));
+    let v: serde_json::Value = serde_json::from_slice(&json_out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&json_out)));
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["agents"][0]["agent"], "claude", "{v}");
+    assert_eq!(v["agents"][0]["result"], "connected", "{v}");
+    assert!(v["agents"][0]["error"].as_str().is_some_and(|e| e.contains(".claude-b")), "{v}");
+
+    let status: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    let claude = status["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "claude").unwrap();
+    assert_eq!(claude["connected"], true, "{claude}");
+}
