@@ -148,7 +148,9 @@ globalThis.ImpeccableIssueCards = (() => {
     c.name = null;
     const head = items.length > 1 ? el('p', { class: 'whr' }, el('b', {}, places(c))) : null;
     if (c.page) {
-      const said = items.length > 1 || c.say ? el('ul', { class: 'said' }, ...items.map((item) => el('li', {}, globalThis.ImpeccableFindingsList.pageRow(item)))) : null;
+      const rows = items.map((item) => globalThis.ImpeccableFindingsList.pageRow(item));
+      // One alone, under drawings, only when it names its headings (`fl-say`).
+      const said = items.length > 1 || c.say || rows[0].querySelector('.fl-say') ? el('ul', { class: 'said' }, ...rows.map((row) => el('li', {}, row))) : null;
       c.where.replaceChildren(...[head, said].filter(Boolean));
     } else if (head) {
       c.name = el('span');
