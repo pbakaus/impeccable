@@ -527,7 +527,7 @@ describe('walk worker', () => {
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
     sidePanel: { async open() {}, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); } },
     // The walked tab's frames: the top document alone, unless a test gives it more.
-    webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
+    webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
     scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
     // Chrome's session rules (net-hold.js), with the two a walk left before this worker restarted.
@@ -1874,10 +1874,10 @@ describe('walk worker', () => {
       assert.equal(allows.length > 0, boundary.length > 0, 'the walk’s own origins let through whenever the boundary is up');
       for (const rule of allows) assert.deepEqual([rule.priority, rule.condition.urlFilter], [2, `|${SITE}/`], 'its exact origin: no subdomain, port or scheme beside it');
       if (boundary.length) {
-        const [framesOut, elsewhereOut, popupPosts] = [boundary.find((r) => r.condition.tabIds), boundary.find((r) => r.condition.initiatorDomains), boundary.find((r) => r.condition.resourceTypes.length === 1)];
+        const [framesOut, elsewhereOut, popupPosts] = [boundary.find((r) => r.condition.tabIds), boundary.find((r) => r.condition.initiatorDomains), boundary.find((r) => r.condition.excludedTabIds?.includes(-1))];
         assert.deepEqual([framesOut.condition.tabIds, framesOut.condition.excludedInitiatorDomains, framesOut.condition.resourceTypes.includes('main_frame')], [[11], undefined, false], 'in the walked tab, every write but its top document’s, whoever sends it');
         assert.deepEqual([elsewhereOut.condition.excludedTabIds.sort(), elsewhereOut.condition.initiatorDomains], [[11, 4].sort(), ['localhost']], 'what the walk’s site starts anywhere else, workers too');
-        assert.deepEqual([popupPosts.condition.excludedTabIds.sort(), popupPosts.condition.resourceTypes, popupPosts.condition.initiatorDomains], [[11, 4].sort(), ['main_frame'], undefined], 'a form posted into a new tab, whoever posted it');
+        assert.deepEqual([[...popupPosts.condition.excludedTabIds].sort((a, b) => a - b), popupPosts.condition.resourceTypes.includes('main_frame'), popupPosts.condition.initiatorDomains], [[-1, 4, 11], true, undefined], 'any write in a new tab, a form posted into it too, whoever started it');
       }
       // While writes are held, a tab neither the walk's nor the person's writes nowhere, its own site's WRITABLE allow
       // notwithstanding (cross-model read): POPUP_HOLD, above the allow.
@@ -2116,6 +2116,37 @@ describe('walk worker', () => {
     assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'Paused');
     await command('no');
     await deed;
+  });
+
+  // A tab the person opens during the walk is theirs, as is one their tabs open; one the walk's tab or its tabs open
+  // stays held, and so does one nothing opened until its first page came by the person's hand (cross-model floor read on
+  // #1955: a popup Chrome gave no opener, or a site's service worker's window, comes as a link).
+  it('lets the person’s own new tabs write, and keeps holding tabs the walk or a page opened', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const { query } = chrome.tabs;
+    chrome.tabs.query = async () => [{ id: 4 }, { id: 11 }];
+    const fireAll = (name, ...rest) => { for (const listener of listeners[name] ?? []) listener(...rest); };
+    try {
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      await settle(5);
+      for (const tab of [{ id: 30, openerTabId: 11 }, { id: 31, openerTabId: 30 }, { id: 20 }, { id: 21, openerTabId: 4 }, { id: 22 }, { id: 23 }]) fireAll('created', tab);
+      fireAll('committed', { tabId: 20, frameId: 0, transitionType: 'typed' });
+      fireAll('committed', { tabId: 22, frameId: 0, transitionType: 'link' });
+      fireAll('committed', { tabId: 23, frameId: 1, transitionType: 'auto_bookmark' });
+      await settle(5);
+      const posts = chrome.declarativeNetRequest.rules.find((rule) => rule.priority === 1 && rule.condition.excludedTabIds?.includes(-1))?.condition;
+      assert.deepEqual([...posts.excludedTabIds].sort((a, b) => a - b), [-1, 4, 11, 20, 21], 'held: 30 and 31 (the walk’s), 22 (came as a link), 23 (no page of its own yet)');
+      assert.ok(posts.resourceTypes.includes('xmlhttprequest') && posts.resourceTypes.includes('main_frame'), 'a popup’s page writes after it loads too');
+    } finally {
+      chrome.tabs.query = query;
+      await ops.close();
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+    }
   });
 
   // A journey's server that asks before a submit opens its walk `free`: no write is held and the page may write

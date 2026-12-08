@@ -33,10 +33,10 @@
 //   - ELSEWHERE_OUT: anywhere but the walked tab and the person's tabs (a popup, a worker: Chrome's tab -1), every
 //     write the walk's sites start, or any site a frame in the walked tab was loaded from (a frame's shared worker).
 //     A frame's host is added before its page loads (driver.js `frameHosts`), so none of its workers runs ahead of it.
-//   - POPUP_POSTS: anywhere but the walked tab and the person's tabs, a form posted as a tab's top document, whoever
-//     started it: a frame on another site can post into a new tab too, and a rule can't tell which tab opened which.
-//     Trade-off: while the walk drives, a tab the person opens can't post a form to another site either (their tabs
-//     open before the walk are left alone).
+//   - POPUP_POSTS: in any tab but the walked tab and the person's, every write, whoever started it: a frame on another
+//     site can open a tab or post a form into one, and that tab's page goes on to write. Not tab -1 (every site's
+//     workers, browser-wide): ELSEWHERE_OUT holds the walk's. A tab the person opens while the walk runs joins theirs
+//     (`personOpened`).
 //   - WRITABLE: what lets a write through those three, priority 2 above them: one rule for each exact origin the walk
 //     may write to, by address (`|http://localhost:3000/`), so not its subdomains, other ports, or another scheme
 //     (measured on Chrome for Testing 158). The write hold's rules stand above it (3), the staging app's above all (4).
@@ -82,8 +82,44 @@ const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_H
 /** Every kind but a tab's top document, which the Fetch hold answers in the walked tab. */
 const NOT_TOP = { resourceTypes: EVERY_KIND.resourceTypes.filter((kind) => kind !== 'main_frame') };
 
-/** The tabs that were open when the walk began, besides its own: the person's, left alone. None when Chrome would not list them. */
+/**
+ * The person's tabs, left alone: those open when the walk began, besides its own (none when Chrome would not list them),
+ * and those they open while it runs (`personOpened`).
+ */
 let theirs = [];
+
+/**
+ * How a tab's first page came that only the person brings about: typed in the address bar, a bookmark or a shortcut, a
+ * start page, the omnibox's own suggestion (Chrome's transition types). A page opens tabs as `link` or `form_submit`,
+ * and so does a site's service worker (`clients.openWindow`).
+ */
+const BY_HAND = new Set(['typed', 'auto_bookmark', 'generated', 'keyword', 'keyword_generated', 'start_page', 'auto_toplevel']);
+/** New tabs, from their creation until it's known whose they are: id to whether nothing opened them. */
+const pending = new Map();
+
+/**
+ * A tab the person opened while the walk runs joins theirs (cross-model floor read on #1955: a tab with no opener is not
+ * proof). One their own tab opened, at once. One nothing opened, once its first page came by their hand (`BY_HAND`),
+ * as a popup with no opener, or a service worker's window, never does. Chrome names the opener of every tab a page
+ * opens, a noopener popup and a form a frame on another site posts into a new tab included (Chrome for Testing 158).
+ * Every new tab is held until it's let go, so one seen late is held, never let through.
+ */
+function personOpened(tab) {
+  if (!walk || !Number.isInteger(tab.id) || tab.id === walk.tabId) return;
+  if (Number.isInteger(tab.openerTabId)) { if (theirs.includes(tab.openerTabId)) theirsToo(tab.id); return; }
+  pending.set(tab.id, true);
+}
+function theirsToo(tabId) {
+  pending.delete(tabId);
+  if (!walk || theirs.includes(tabId)) return;
+  theirs = [...theirs, tabId];
+  sync().catch(() => undefined);
+}
+chrome.tabs?.onCreated?.addListener(personOpened);
+chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId, transitionType }) => {
+  if (frameId !== 0 || !pending.has(tabId)) return;
+  if (BY_HAND.has(transitionType)) theirsToo(tabId); else pending.delete(tabId);
+});
 
 /** Exact web origins (scheme, host, port as Chrome writes them), for an address filter: no path, no trailing dot. */
 const exactOrigins = (origins) => [...new Set(origins.map((origin) => {
@@ -108,7 +144,7 @@ function wanted() {
   const boundary = boundaryHeld() ? [
     { id: FRAMES_OUT, priority: 1, action: block, condition: { tabIds: [walk.tabId], ...(signingIn ? { excludedInitiatorDomains: hostsOf([signingIn]) } : {}), requestMethods: WRITES, ...NOT_TOP } },
     { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
-    { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], requestMethods: WRITES, resourceTypes: ['main_frame'] } },
+    { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
     ...exactOrigins(walk.writable).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
   ] : [];
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
@@ -187,6 +223,8 @@ hooks.opened.push(async (tab) => {
   const open = (await list().catch(() => null)) ?? (await list().catch(() => null));
   if (!open) { console.warn('walk network rules: the person’s tabs could not be listed', 'tabs'); note('tab-query'); }
   theirs = (open ?? []).map((one) => one.id).filter((id) => Number.isInteger(id) && id !== tab.tabId);
+  // New tabs a last walk was still placing aren't this walk's to place.
+  pending.clear();
   await sync();
 });
 hooks.closed.push(() => sync());
