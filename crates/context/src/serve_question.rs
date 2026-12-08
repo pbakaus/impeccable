@@ -2486,6 +2486,16 @@ mod tests {
         assert!(page.contains("--review-media-paper"));
     }
 
+    // Catches (walked): a long card title (white-space: nowrap) widening .card's implicit grid column past its 1fr track,
+    // stretching that card's .pic taller/wider than its neighbors and pushing .larger into the adjacent column.
+    #[test]
+    fn question_page_constrains_card_subgrid_column_against_long_titles() {
+        let page = drawn(json!({ "options": [{ "id": "a", "label": "International Airport Sign System & Counter Board" }] }));
+        assert!(page.contains(".card { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid;"));
+        assert!(page.contains(".head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0;"));
+        assert!(page.contains(".larger { flex: none; margin-right: -10px; }"));
+    }
+
     // REN-3035: the page is for someone choosing a look, not reading the
     // agent's working. A round written for the older page (kicker, lineage,
     // palette, risk, raises, verdicts, registers, the build-path switch) draws
