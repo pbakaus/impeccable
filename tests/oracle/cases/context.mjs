@@ -299,6 +299,25 @@ const cases = [
       })), 0o600);
     },
   })),
+  // REN-3182: TASTE_APPLY only when the person turned on skip-directions and their Taste is settled;
+  // with either missing (the other cases here), no TASTE_APPLY and the skill goes wide.
+  {
+    id: 'context-taste-apply', verb: 'context', workspace: 'ctx-empty',
+    env: env({ IMPECCABLE_HOME: '<WS>/.oracle-hwb', IMPECCABLE_ACCOUNT_URL: PLAN_ISSUER, IMPECCABLE_NO_SWITCH_SYNC: '1', IMPECCABLE_NO_TASTE: null }),
+    setup: (ws) => {
+      const dir = `.oracle-hwb/account/${crypto.createHash('sha256').update(PLAN_ISSUER).digest('hex').slice(0, 16)}`;
+      fs.chmodSync(write(ws, `${dir}/agent-lines-personal.json`, JSON.stringify({
+        issuer: PLAN_ISSUER, fetchedAt: Math.floor(Date.now() / 1000),
+        remote: { rev: 5, team: [], me: ['skipdirections'], teamSet: false, meSet: true },
+      })), 0o600);
+      write(ws, '.oracle-hwb/taste.json', JSON.stringify({
+        version: 1, fetchedAt: Math.floor(Date.now() / 1000), etag: '"taste-3"',
+        issuer: PLAN_ISSUER, state: 'ready', settled: true, repository: null,
+        apply: 'Build in this settled look; skip the directions chooser.',
+        rules: [{ id: 'square', direction: 'prefer', text: 'Keep corners square: 0 to 2px radius on buttons, cards, inputs and images.' }],
+      }));
+    },
+  },
   // A value from outside the binary names no choice: only the router sets the variable.
   {
     id: 'context-how-we-build-planted', verb: 'context', workspace: 'ctx-empty',

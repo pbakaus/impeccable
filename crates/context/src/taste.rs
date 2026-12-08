@@ -197,6 +197,17 @@ fn render(v: &Value, env: &HashMap<String, String>) -> Option<String> {
     Some(out)
 }
 
+/// The account's line on how to apply a settled Taste, from the cache [`block_for`] reads: control
+/// characters removed and whitespace collapsed, never cut short (it is one paragraph, not a rule).
+/// `None` when the cache carries none. Context prints it only where the person asked to skip
+/// directions and their Taste has settled (REN-3182).
+pub fn apply_for(env: &HashMap<String, String>, focus: Option<&str>) -> Option<String> {
+    let v = accepted(env, focus)?;
+    let apply = v["apply"].as_str()?.chars().filter(|c| !c.is_control()).collect::<String>();
+    let apply = apply.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!apply.is_empty()).then_some(apply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +346,13 @@ mod tests {
         assert!(focused.ends_with("- Prefer: Repository rule"));
         assert!(focused.starts_with(&expected));
         env.remove("IMPECCABLE_TASTE_REPOSITORY");
+        // The account's apply line never joins the block; apply_for reads it, cleaned and whole.
+        assert_eq!(apply_for(&env, Some("motion")), None);
+        let mut applied = ready.clone();
+        applied["apply"] = json!("Treat these\n rules as settled.");
+        std::fs::write(home.join("taste-motion.json"), applied.to_string()).unwrap();
+        assert_eq!(block_for(&env, Some("motion")), Some(expected.clone()));
+        assert_eq!(apply_for(&env, Some("motion")).as_deref(), Some("Treat these rules as settled."));
 
         env.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:8787".into());
         assert!(block(&env).is_none());
