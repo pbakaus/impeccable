@@ -23,14 +23,14 @@
     "reference/critique.md": 22000,
     "reference/delight.md": 4000,
     "reference/distill.md": 6000,
-    "reference/doctor.md": 6000,
+    "reference/doctor.md": 4100,
     "reference/document.md": 14000,
     "reference/extract.md": 3500,
-    "reference/foundations.md": 8000,
+    "reference/foundations.md": 6900,
     "reference/generate.md": 8500,
     "reference/harden.md": 11500,
-    "reference/hooks.md": 18250,
-    "reference/init.md": 12750,
+    "reference/hooks.md": 10500,
+    "reference/init.md": 9500,
     "reference/ios.md": 5000,
     "reference/layout.md": 5500,
     "reference/live-setup.md": 6250,
@@ -91,7 +91,7 @@
         "SKILL.src.md",
         "reference/init.md"
       ],
-      "max": 20250
+      "max": 16750
     }
   },
   "cli": {
