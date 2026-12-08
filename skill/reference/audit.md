@@ -1,8 +1,10 @@
-Run systematic **technical** quality checks and write a comprehensive report. Don't fix issues; document them for other commands to address.
+Run systematic **technical** quality checks and generate a comprehensive report. Don't fix issues; document them for other commands to address.
 
-A code-level audit, not a design critique: check what's measurable and verifiable in the implementation.
+This is a code-level audit, not a design critique. Check what's measurable and verifiable in the implementation.
 
-**Web only.** Native platforms (`ios` / `android` / `adaptive`) route to [audit.native.md](audit.native.md). One element (a Live pick, or the user names one): read [element-scope.md](element-scope.md) and follow it.
+**Web only.** Native platforms (`ios` / `android` / `adaptive`) route to [audit.native.md](audit.native.md) instead; if the project is native, switch to it now.
+
+One element (a Live pick, or the user names one): read [element-scope.md](element-scope.md) and follow it.
 
 ## Diagnostic Scan
 
