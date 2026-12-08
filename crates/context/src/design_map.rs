@@ -25,7 +25,7 @@ const SCALE_LINE_BUDGET: usize = 200;
 /// Budget for the compact inline component list (`Components (N): Button, Dialog, ...`).
 const COMPONENTS_LINE_BUDGET: usize = 360;
 /// The longest any one line of the map may be.
-const LINE_MAX: usize = 400;
+const LINE_MAX: usize = 280;
 const MAX_MAP_PATHS: usize = 8;
 
 /// The map of `design`, whose file is `path`; mentioned files are checked under `root`.
