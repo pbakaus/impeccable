@@ -258,15 +258,29 @@ pub fn page(path: &str) -> String {
 /// This engine as a command the agent can paste: the running binary itself, so a skill-only install with no
 /// `impeccable` on its PATH gets one that works, at the same version.
 fn own_command() -> String {
-    std::env::current_exe().ok().map(|p| quoted(&p.to_string_lossy())).unwrap_or_else(|| "impeccable".into())
+    std::env::current_exe().ok().map(|p| command_for(&p.to_string_lossy(), cfg!(windows))).unwrap_or_else(|| "impeccable".into())
+}
+
+/// The engine's path as a command. On Windows its backslashes become forward slashes, which every shell there runs,
+/// so an ordinary path needs no quotes; one with a space is PowerShell's call form (`& '...'`), since a quoted path
+/// alone is a string there, not a command.
+fn command_for(path: &str, windows: bool) -> String {
+    let path = if windows { path.replace('\\', "/") } else { path.to_string() };
+    let word = quoted_for(&path, windows);
+    if windows && word.starts_with('\'') { format!("& {word}") } else { word }
 }
 
 /// `s` as one shell word: left as it is when plain, else quoted (a path with a space stays one argument).
 fn quoted(s: &str) -> String {
+    quoted_for(s, cfg!(windows))
+}
+
+fn quoted_for(s: &str, windows: bool) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@=".contains(c)) {
         s.to_string()
-    } else if cfg!(windows) {
-        format!("\"{s}\"")
+    } else if windows {
+        // PowerShell's literal quotes: an apostrophe inside is doubled.
+        format!("'{}'", s.replace('\'', "''"))
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
@@ -447,11 +461,12 @@ mod tests {
         // Catches: a fallback that names `impeccable` (not on a skill-only install's PATH), or splits a payload path
         // with a space into two arguments.
         let said = page("design rounds/payload.json");
-        let exe = std::env::current_exe().unwrap().to_string_lossy().to_string();
-        assert!(said.contains(&exe), "{said}");
-        let quoted_path = if cfg!(windows) { "\"design rounds/payload.json\"" } else { "'design rounds/payload.json'" };
-        assert!(said.ends_with(&format!("--payload {quoted_path}")), "{said}");
+        assert!(said.contains(&own_command()) && said.ends_with("--payload 'design rounds/payload.json'"), "{said}");
         assert!(page("r/payload.json").ends_with("--payload r/payload.json"));
+        // On Windows: forward slashes and no quotes for an ordinary path, PowerShell's call form for one with a space.
+        assert_eq!(command_for(r"C:\Users\ada\.impeccable\bin\impeccable.exe", true), "C:/Users/ada/.impeccable/bin/impeccable.exe");
+        assert_eq!(command_for(r"C:\Users\Ada Lovelace\impeccable.exe", true), "& 'C:/Users/Ada Lovelace/impeccable.exe'");
+        assert_eq!(command_for("/Users/ada/my bin/impeccable", false), "'/Users/ada/my bin/impeccable'");
     }
 
     #[test]
