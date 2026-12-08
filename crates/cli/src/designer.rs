@@ -1605,11 +1605,15 @@ mod imp {
             assert_eq!(next_item(&shared)["txId"], json!("c3"));
             handle_from_loop(&shared, 1, json!({ "t": "cancel", "txId": "c3" }));
             assert!(findings(&shared, &json!({ "txId": "c3", "findings": [] })).get("error").is_some(), "a cancelled ask took findings");
-            handle_from_loop(&shared, 1, json!({ "t": "audit", "txId": "c1", "origin": origin, "element": element, "source": source }));
+            // The window the pick was made in reaches the agent with the element (REN-3257).
+            let mut sized = element.clone();
+            sized["viewport"] = json!({ "w": 1440, "h": 900 });
+            handle_from_loop(&shared, 1, json!({ "t": "audit", "txId": "c1", "origin": origin, "element": sized, "source": source }));
             handle_from_loop(&shared, 1, json!({ "t": "remove", "txId": "r1", "origin": origin, "element": element, "source": source }));
 
             let audit = next_item(&shared);
             assert_eq!((audit["t"].clone(), audit["txId"].clone(), audit["element"]["source"].clone()), (json!("audit"), json!("c1"), source.clone()), "{audit}");
+            assert_eq!(audit["element"]["viewport"], json!({ "w": 1440, "h": 900 }), "{audit}");
             let _removal = next_item(&shared);
             // A critique isn't a source change, and a removal has no findings.
             assert!(applied(&shared, &json!({ "txId": "c1" })).get("error").is_some());
