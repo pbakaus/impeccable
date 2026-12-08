@@ -198,7 +198,7 @@ let granted = [];
 /**
  * `strict`: a journey the person's own agent started with no press (REN-3189). It goes only to the sites the person
  * always allows that it was taken on for (`granted`, its start first), never to this machine's other ports, writes only
- * there whatever the server says, and is never filmed, so its pill and Stop stay in view.
+ * there (a deed the server approved opens them, as on any journey), and is never filmed, so its pill and Stop stay in view.
  */
 let strict = false;
 export function grant(origins, { agentJourney = false } = {}) {
@@ -2589,5 +2589,3 @@ const screenshotOnce = ops.screenshot;
 // No op names where it acts: the walked tab, and nowhere else (guard.js).
 for (const [name, run] of Object.entries(ops)) ops[name] = (req = {}) => { onlyThisTab(req); return run(req); };
 
-/** Whether the walk under way is a journey the person's agent started with no press (REN-3189): its writes open only on the person's Yes. */
-export const strictWalk = () => walk?.strict === true;

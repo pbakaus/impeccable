@@ -2530,8 +2530,14 @@ describe('walk worker', () => {
       // Codex's third read: the refused film leaves the pill and its Stop in view (badge.js keeps no film veil).
       const badge = await import('../extension/walks/badge.js');
       assert.equal(badge.filmVeiled(), false, 'the pill shows again');
-      // REN-3189: the server opens no writes on it; only the person's Yes in the pill does.
-      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'NotAllowed');
+      // REN-3192: a deed the server approved opens its writes, as on any journey; the origin boundary stays up meanwhile.
+      assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'opened');
+      // And what that means for a write: one to its site goes, one to another origin is still refused, and the origin
+      // boundary's rules stay up (Greptile on this PR).
+      assert.deepEqual(await answeredAs('POST', `${SITE}/api/basket`), ['Fetch.continueRequest'], 'a write to its site goes');
+      assert.deepEqual(await answeredAs('POST', 'https://pay.example/charge'), ['Fetch.failRequest'], 'a write to another origin is refused');
+      assert.ok(chrome.declarativeNetRequest.rules.some((rule) => rule.priority === 1), 'the origin boundary stays up');
+      await ops.writes({ open: false });
     } finally {
       driver.grant([]);
       await reopen(`${SITE}/`);
