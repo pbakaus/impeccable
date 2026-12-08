@@ -2603,12 +2603,12 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `clientInfo.name` is exactly `claude-code` or `codex-mcp-client` (`LOOP_CLIENTS`; a missing name fails closed),
     and answers any other client's call to one with the tool error
     `Loop doesn't support <harness> yet.` without reaching the service.
-  - A supported agent on a Loop too old to wake it (Codex below 0.1.4) gets `Update Loop to use it with <label>:
-    impeccable loop update` after `connected.` and in status (`update` in `--json`).
-  - Cursor on a Loop too old to wake it (below 0.2.6) is connected not at all: no MCP entry, record, Loop line or
-    hooks. Connect prints `Cursor: not connected. Update Loop to use it with Cursor: impeccable loop update` (a JSON
-    row with `result: "update"`), which with `--agent cursor` is its error (exit 1); among every agent the others
-    still connect.
+  - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
+    connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
+    can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop
+    update` (a JSON row with `result: "update"`), which with `--agent` is its error (exit 1); among every agent the
+    others still connect, and when none could, those lines are the failure. Status says the same update line
+    (`update` in `--json`).
   - `loop disconnect` still undoes any earlier connection, and the descriptions of the harnesses not offered stay
     for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the

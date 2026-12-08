@@ -1402,7 +1402,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     refresh();
     assert!(read().contains("Before UI work: taste.get") && !read().contains(loop_line), "Gemini CLI alone has no Loop: {}", read());
 
-    // Loop 0.2.3 and an agy, then connect Antigravity.
+    // Loop 0.2.6 (the first that wakes Antigravity) and an agy, then connect Antigravity.
     let app = home.join("Applications/Impeccable Loop.app/Contents");
     std::fs::create_dir_all(app.join("MacOS")).unwrap();
     let executable = |p: &std::path::Path, body: &str| {
@@ -1411,7 +1411,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
-    std::fs::write(app.join("Info.plist"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.3</string></dict></plist>\n").unwrap();
+    std::fs::write(app.join("Info.plist"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.6</string></dict></plist>\n").unwrap();
     let agy = home.join("agy");
     executable(&agy, "#!/bin/sh\nexit 99\n");
     let mut with_agy = env.clone();
