@@ -1274,7 +1274,28 @@ fn js_json_error(text: &str, e: &serde_json::Error) -> String {
     format!("Unexpected token in JSON ({})", e)
 }
 
+fn usage() -> &'static str {
+    concat!(
+        "Usage: impeccable serve-question --start --payload <file> [--key <key>] [--open]\n",
+        "           [--timeout <sec>] [--idle-grace <sec>]\n",
+        "       impeccable serve-question --wait --key <key> [--poll <sec>]\n",
+        "       impeccable serve-question --update --key <key> --payload <file>\n",
+        "       impeccable serve-question --stop --key <key>\n",
+        "       impeccable serve-question --schema\n",
+        "\n",
+        "Serve a decision round as a page in the browser and collect the user's answer.\n",
+        "--start serves it in the background and prints the page URL and a key; --wait\n",
+        "collects the answer; --schema prints the payload shape. Without a mode it serves\n",
+        "in the foreground, reading the payload from --payload or stdin.",
+    )
+}
+
 pub fn run(argv: &[String], io: &mut Io) -> i32 {
+    // Help serves nothing and reads no payload from stdin (#1887).
+    if argv.iter().any(|a| a == "--help" || a == "-h") {
+        io.out(&format!("{}\n", usage()));
+        return 0;
+    }
     let a = Args { argv };
     let env = io.env.clone();
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -2447,6 +2468,30 @@ mod tests {
                 (id.to_string(), card.to_string())
             })
             .collect()
+    }
+
+    /// Catches help serving a round: reading the payload from stdin, writing
+    /// round state, or opening a browser (#1887).
+    #[test]
+    fn help_prints_usage_and_serves_nothing() {
+        let root = std::env::temp_dir().join(format!("impeccable-question-help-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("p.json"), r#"{"options":[{"id":"a","label":"A"}]}"#).unwrap();
+        let env = Env::from([("IMPECCABLE_QUESTION_FORCE".into(), "1".into()), ("HOME".into(), root.to_string_lossy().into_owned())]);
+        let run_with = |args: &[&str]| {
+            let (mut io, cap) = Io::captured("", root.clone(), env.clone());
+            let code = run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            (code, out)
+        };
+        for args in [&["--help"][..], &["-h"][..], &["--start", "--payload", "p.json", "--help"][..], &["--payload", "p.json", "--no-open", "-h"][..]] {
+            let (code, out) = run_with(args);
+            assert_eq!(code, 0, "{args:?}: {out}");
+            assert!(out.starts_with("Usage: impeccable serve-question "), "{args:?}: {out}");
+            assert!(!root.join(".impeccable").exists(), "{args:?} wrote state");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -952,6 +952,8 @@ const cases = [
   { id: 'palette-env-seed', verb: 'palette', args: [], env: env({ IMPECCABLE_PALETTE_SEED: 'env-seed-key' }) },
   { id: 'palette-from-overrides-env', verb: 'palette', args: ['--from', 'oracle-fixture-key'], env: env({ IMPECCABLE_PALETTE_SEED: 'env-seed-key' }) },
   { id: 'palette-id-overrides-from', verb: 'palette', args: ['--from', 'oracle-fixture-key', '--id', 'no-such-seed'], env: env() },
+  // Help draws no seed (#1887).
+  { id: 'palette-help', verb: 'palette', args: ['--help'], env: env() },
 
   // ======================================================================
   // embed-prompt
@@ -1049,6 +1051,9 @@ const cases = [
   { id: 'seed-platform-invalid', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'surface', '--from', 'k1', '--platform', 'tv'], env: seedEnv() },
   { id: 'seed-candidate-count-invalid', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'direction', '--from', 'k1', '--candidate-count', '9'], env: seedEnv() },
   { id: 'seed-no-product-gate', verb: 'concept-seed', workspace: 'ctx-visual-only', args: ['--scope', 'direction', '--from', 'k1'], env: seedEnv() },
+  // Help rolls nothing (#1887): no key, no roll record, no seed ledger or salt.
+  { id: 'seed-help', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'direction', '--help'], env: seedEnv(), files: ['.impeccable/**', '.oracle-home/.impeccable/**'] },
+  { id: 'seed-help-short', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['-h'], env: seedEnv(), files: ['.impeccable/**', '.oracle-home/.impeccable/**'] },
   {
     id: 'seed-surface-settled-world', verb: 'concept-seed', workspace: 'ctx-empty',
     setup: (ws) => {
@@ -1138,6 +1143,8 @@ const cases = [
   // serve-question (no browser, no listening server)
   // ======================================================================
   { id: 'question-schema', verb: 'serve-question', workspace: 'ctx-empty', args: ['--schema'], env: env() },
+  // Help serves nothing and reads no payload (#1887).
+  { id: 'question-help', verb: 'serve-question', workspace: 'ctx-empty', setup: (ws) => write(ws, 'payload.json', JSON.stringify(QUESTION_PAYLOAD)), args: ['--start', '--payload', 'payload.json', '--help'], env: env(), files: ['.impeccable/**'] },
   { id: 'question-disabled', verb: 'serve-question', workspace: 'ctx-empty', args: ['--schema'], env: env({ IMPECCABLE_QUESTION_DISABLED: '1' }) },
   { id: 'question-headless-ci', verb: 'serve-question', workspace: 'ctx-empty', setup: (ws) => write(ws, 'payload.json', JSON.stringify(QUESTION_PAYLOAD)), args: ['--payload', 'payload.json'], env: env({ CI: '1' }) },
   { id: 'question-headless-ci-start', verb: 'serve-question', workspace: 'ctx-empty', setup: (ws) => write(ws, 'payload.json', JSON.stringify(QUESTION_PAYLOAD)), args: ['--start', '--payload', 'payload.json'], env: env({ CI: '1' }) },

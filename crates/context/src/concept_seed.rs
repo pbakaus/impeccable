@@ -724,7 +724,27 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
 }
 
 
+fn usage() -> &'static str {
+    concat!(
+        "Usage: impeccable concept-seed [--scope surface|direction] [--mode persuade|operate|read|experience]\n",
+        "           [--grain product|flow|view|region] [--platform web|ios|android] [--candidate-count 5..7]\n",
+        "           [--from <key|seed reference>] [--reroll <n> [--register safer|bolder]] [--replace-world]\n",
+        "       impeccable concept-seed --chosen <id> --kind <kind> --from <key> --scope <scope>\n",
+        "       impeccable concept-seed --check-seed <seed reference|none>\n",
+        "\n",
+        "Roll the concept seed for a new-work round: the dealt indices and challengers the\n",
+        "round builds on. Without --from each roll draws a new key; pass --from with the key\n",
+        "or seed reference a roll printed to repeat it. --chosen and --kind record the card\n",
+        "the user picked; --check-seed says whether this machine rolled a seed reference.",
+    )
+}
+
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    // Help rolls nothing: no key drawn, no record or ledger written, no request (#1887).
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        io.out(&format!("{}\n", usage()));
+        return 0;
+    }
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
     let idx = |name: &str| args.iter().position(|a| a == name);
@@ -909,6 +929,25 @@ mod tests {
         let code = run(&argv, &mut io);
         let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
         (code, out.replace('\\', "/"))
+    }
+
+    /// Catches help running a roll: a fresh key drawn, the roll record and seed
+    /// ledger written, and a deal the next real roll would not repeat (#1887).
+    #[test]
+    fn help_prints_usage_and_rolls_nothing() {
+        let (proj, skill) = fixture("help", &[]);
+        for args in [
+            &["--help"][..],
+            &["-h"][..],
+            &["--scope", "direction", "--mode", "persuade", "--help"][..],
+            &["--chosen", "x", "--kind", "pick", "--from", "k1", "-h"][..],
+            &["--check-seed", "none", "--help"][..],
+        ] {
+            let (code, out) = seed(&proj, &skill, true, args);
+            assert_eq!(code, 0, "{args:?}: {out}");
+            assert!(out.starts_with("Usage: impeccable concept-seed "), "{args:?}: {out}");
+            assert!(!proj.join(".impeccable").exists(), "{args:?} wrote state");
+        }
     }
 
     #[test]
