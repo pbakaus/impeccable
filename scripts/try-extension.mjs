@@ -29,8 +29,9 @@ const FORM = 'https://httpbin.org/forms/post';
 const HEADLESS = process.env.IMPECCABLE_TRY_HEADLESS === '1';
 const CHECK = process.env.IMPECCABLE_TRY_CHECK === '1';
 const commit = process.argv.slice(2).find((arg) => arg !== '-');
-if (!commit || !/^[0-9a-f]{7,40}$/.test(commit)) {
-  console.error('Give the commit to try: … | node - <commit>');
+// The full 40 characters: GitHub fetches a commit by its whole id, never a short one.
+if (!commit || !/^[0-9a-f]{40}$/.test(commit)) {
+  console.error('Give the full commit to try (all 40 characters): … | node - <commit>');
   process.exit(1);
 }
 
