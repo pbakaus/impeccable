@@ -956,7 +956,7 @@ struct Service {
     unopened: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
     /// This session's claim on its inbox, once started: its instance goes with every call while held.
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
-    /// This folder's `Impeccable-Project` key (`health::repo_key`), cached once resolved.
+    /// This folder's `Impeccable-Project` key (`repo::repo_key`), cached once resolved.
     project: std::sync::OnceLock<String>,
 }
 
@@ -973,7 +973,7 @@ impl Service {
             return Some(key.as_str());
         }
         let cwd = self.cwd.as_deref()?;
-        let (key, _) = impeccable_account::health::repo_key(&cwd.display().to_string(), &self.env)?;
+        let (key, _) = impeccable_account::repo::repo_key(&cwd.display().to_string(), &self.env)?;
         let _ = self.project.set(key);
         self.project.get().map(String::as_str)
     }

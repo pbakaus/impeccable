@@ -1248,7 +1248,7 @@ fn session_start_reads_cached_team_lines_from_the_events_working_copy() {
     wire_user_claude_hook(&root);
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
-    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let key = impeccable_account::repo::repo_key(&project.to_string_lossy(), &env).unwrap().0;
     let entry = serde_json::json!({
         "issuer":account.issuer,"fetchedAt":impeccable_account::session::now(),
         "remote":{"rev":7,"team":["a11y","untrusted service text"],"me":["taste"],"teamSet":true}
@@ -1353,7 +1353,7 @@ fn help_lists_only_free_commands_and_pro_explains_itself_when_asked() {
         ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
     ]);
     let run = |args: &[&str]| String::from_utf8(impeccable(&env, args).output().unwrap().stdout).unwrap();
-    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  health ", "  journeys "];
+    let pro = ["  login ", "  taste ", "  walkthrough ", "  loop ", "  world ", "  journeys "];
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
     // The cache 4.13.4 and earlier trust is not this CLI's: theirs saying open never opens it (Greptile on #1923).
@@ -1658,7 +1658,7 @@ fn codex_session_start_prints_how_we_build_once_and_never_beside_its_block() {
     std::fs::write(codex.join("hooks.json"), hooks.to_string()).unwrap();
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
     impeccable_account::store::private_dir(&account.dir()).unwrap();
-    let key = impeccable_account::health::repo_key(&project.to_string_lossy(), &env).unwrap().0;
+    let key = impeccable_account::repo::repo_key(&project.to_string_lossy(), &env).unwrap().0;
     let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
         "remote": {"rev": 7, "team": ["a11y"], "me": [], "teamSet": true}});
     impeccable_account::store::write_private(&account.dir().join(format!("agent-lines-{key}.json")), entry.to_string().as_bytes()).unwrap();

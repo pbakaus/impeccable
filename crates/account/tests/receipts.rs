@@ -1,5 +1,5 @@
 mod support;
-use impeccable_account::{config::Account, critiques::{after_save, Report}, health, login, receipt};
+use impeccable_account::{config::Account, critiques::{after_save, Report}, foundations_sync, login, receipt};
 use impeccable_common::Io;
 use impeccable_context::critique_storage::SavedReport;
 use serde_json::json;
@@ -12,7 +12,6 @@ fn every_page_receipt_names_its_destination() {
     for (page, label, suffix) in [
         ("foundations", Some("owner/site name"), "foundations?repo=owner%2Fsite+name"),
         ("foundations", None, "foundations"),
-        ("design-health", None, "design-health"),
         ("design", None, "design"),
         ("critiques", None, "critiques"),
     ] {
@@ -53,7 +52,7 @@ fn reports_keep_the_server_link_and_fail_without_promising_retry() {
 #[test]
 fn foundations_failure_is_one_honest_line_and_opt_out_is_once() {
     let fake = Fake::start();
-    { let mut k = fake.knobs.lock().unwrap(); k.health = true; k.foundations = true; }
+    fake.knobs.lock().unwrap().foundations = true;
     let mut env = fake.env("receipt-foundations");
     login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     support::consent(&env);
@@ -61,15 +60,15 @@ fn foundations_failure_is_one_honest_line_and_opt_out_is_once() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
     fake.route("POST", "/cli/v1/foundations", 500, vec![], "{}");
-    let scan = health::Scan { foundations: Default::default(), root: root.to_string_lossy().into(), files_scanned: 1, hits: vec![], ruleset: vec!["side-tab".into()], engine_version: "0.1.27".into(), started: SystemTime::now() };
+    let items = Default::default();
     let (mut io, cap) = Io::captured("", root.clone(), env.clone());
-    health::after_scan(&mut io, &scan, false);
+    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
     let said = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
     assert_eq!(said.lines().filter(|l| l.contains("not saved to Impeccable") || l.starts_with("Not saved")).collect::<Vec<_>>(), ["Foundations not saved to Impeccable: Impeccable had a problem. Run it again to save it."]);
     env.insert("DO_NOT_TRACK".into(), "1".into());
-    let (mut io, cap) = Io::captured("", root, env);
-    health::after_scan(&mut io, &scan, false);
-    health::after_scan(&mut io, &scan, false);
+    let (mut io, cap) = Io::captured("", root.clone(), env);
+    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
+    foundations_sync::after_scan(&mut io, &root, &items, SystemTime::now(), false);
     assert_eq!(String::from_utf8_lossy(&cap.stderr.borrow()), "Not saved to Impeccable: DO_NOT_TRACK is set. Unset DO_NOT_TRACK to enable saving.\n");
 }
 
@@ -85,7 +84,7 @@ fn a_scan_names_the_pages_the_service_says_it_landed_on() {
         assert_eq!(receipt::landed(&answer, built.clone()), built, "{answer}");
     }
     let fake = Fake::start();
-    { let mut k = fake.knobs.lock().unwrap(); k.health = true; k.foundations = true; }
+    fake.knobs.lock().unwrap().foundations = true;
     let env = fake.env("receipt-landed");
     login(&env, &mut |u| browser(u), Duration::from_secs(10)).unwrap();
     support::consent(&env);
@@ -93,14 +92,10 @@ fn a_scan_names_the_pages_the_service_says_it_landed_on() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
     fake.route("POST", "/cli/v1/foundations", 200, vec![], r#"{"outcome":"recorded","inPlace":0,"failing":0,"url":"https://h/app/-/foundations?repo=repo"}"#);
-    fake.route("POST", "/cli/v1/health/scans", 200, vec![], r#"{"outcome":"recorded","url":"https://h/app/-/design-health?repo=repo"}"#);
-    let scan = health::Scan { foundations: Default::default(), root: root.to_string_lossy().into(), files_scanned: 1, hits: vec![], ruleset: vec!["side-tab".into()], engine_version: "0.1.29".into(), started: SystemTime::now() };
-    let (mut io, cap) = Io::captured("", root, env);
-    health::after_scan(&mut io, &scan, false);
+    let (mut io, cap) = Io::captured("", root.clone(), env);
+    foundations_sync::after_scan(&mut io, &root, &Default::default(), SystemTime::now(), false);
     let said = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-    for page in ["foundations", "design-health"] {
-        assert!(said.contains(&format!("Saved to Impeccable: https://h/app/-/{page}?repo=repo\n")), "{said}");
-    }
+    assert!(said.contains("Saved to Impeccable: https://h/app/-/foundations?repo=repo\n"), "{said}");
 }
 
 #[test]
@@ -109,9 +104,9 @@ fn json_receipts_lead_with_foundations_whatever_its_address() {
     let (_, urls) = receipt::capture(|| {
         receipt::saved(&mut io, Some("https://h/projects/repo/design".into()), true);
         receipt::saved_first(&mut io, Some("https://h/projects/repo/foundations".into()), true);
-        receipt::saved(&mut io, Some("https://h/projects/repo/health".into()), true);
+        receipt::saved(&mut io, Some("https://h/projects/repo/critiques".into()), true);
     });
-    assert_eq!(urls, ["https://h/projects/repo/foundations", "https://h/projects/repo/design", "https://h/projects/repo/health"]);
+    assert_eq!(urls, ["https://h/projects/repo/foundations", "https://h/projects/repo/design", "https://h/projects/repo/critiques"]);
 }
 
 #[test]

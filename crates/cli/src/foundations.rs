@@ -1,7 +1,7 @@
 //! Foundations: the roadmap every project needs. A full `detect` and
 //! `impeccable foundations` settle what they can from the project's files,
 //! the detector and the deployed site those files name (`site`), and a signed-in CLI with foundations consent
-//! uploads the states (`impeccable_account::health`). An item with no
+//! uploads the states (`impeccable_account::foundations_sync`). An item with no
 //! evidence either way is left out, never sent as a pass.
 
 mod local;
@@ -341,18 +341,9 @@ pub(crate) fn run(
     } else {
         print_roadmap(io, &items, next, &local, &registry);
     }
-    // Upload exactly as a full `detect` does: only a real full scan, and
-    // only of a git work tree's top (health checks both).
-    if let Some(full) = full {
-        if impeccable_account::health::wanted(io) {
-            let scan = crate::router::health_scan(full, items, started);
-            impeccable_account::health::after_scan(io, &scan, json || quiet);
-        } else if !json && !quiet && impeccable_account::health::ready(io) {
-            match impeccable_account::critiques::opt_out_nudge(io, &io.cwd) {
-                Some(line) => io.err(&line),
-                None => impeccable_account::uploads::skipped(io, impeccable_account::uploads::Kind::Health, false),
-            }
-        }
+    // Upload as a full `detect` does: only a real full scan, and only of a git work tree's top.
+    if full.is_some() && impeccable_account::foundations_sync::wanted(io) {
+        impeccable_account::foundations_sync::after_scan(io, &root, &items, started, json || quiet);
     }
     0
 }

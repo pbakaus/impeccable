@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 /// One kind of upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Scan,
-    Health,
     Design,
+    Foundations,
     Critiques,
     Screenshots,
     Prototypes,
@@ -24,14 +23,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] =
-        [Kind::Scan, Kind::Health, Kind::Design, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
+    pub const ALL: [Kind; 6] =
+        [Kind::Design, Kind::Foundations, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
 
     pub fn id(self) -> &'static str {
         match self {
-            Kind::Scan => "scan",
-            Kind::Health => "health",
             Kind::Design => "design",
+            Kind::Foundations => "foundations",
             Kind::Critiques => "critiques",
             Kind::Screenshots => "screenshots",
             Kind::Prototypes => "prototypes",
@@ -43,13 +41,12 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// What goes and when, as the requests build it (health.rs, design.rs, critiques.rs, critique_frames.rs,
+    /// What goes and when, as the requests build it (design_sync.rs, foundations_sync.rs, critiques.rs, critique_frames.rs,
     /// prototypes.rs, setup.rs). A change to a request's fields changes this text in the same commit.
     pub fn sends(self) -> &'static str {
         match self {
-            Kind::Scan => "When you sign in, one scan of the repository you're in: its name (from its git remote), a key for it, finding counts per rule, a fingerprint of each finding (a hash of its rule, file path and snippet), and the foundations checks.",
-            Kind::Health => "After each full scan (impeccable detect, and the scan after a saved critique): the repository's name and key, finding counts per rule, a fingerprint of each finding, and the foundations checks.",
             Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
+            Kind::Foundations => "After each full scan of a repository (impeccable detect or impeccable foundations): the repository's name and key and the state of each foundations check, never code or file names.",
             Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
             Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
             Kind::Prototypes => "Each prototype you accept: its target path, how many variants it had, when, and the repository's key.",
@@ -311,7 +308,7 @@ mod tests {
         let account = Account::from_env(&env).unwrap();
         seed(&account, &Kind::ALL);
         let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(after_login(&io).starts_with("Sent to Impeccable from this machine: scan, "));
+        assert!(after_login(&io).starts_with("Sent to Impeccable from this machine: design, "));
         let jobs: Vec<_> = Kind::ALL.into_iter().map(|k| {
             let (env, dir) = (env.clone(), dir.clone());
             std::thread::spawn(move || {
@@ -353,7 +350,7 @@ mod tests {
         let account = Account::from_env(&env).unwrap();
         save(&account, &Kind::ALL).unwrap();
         let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(allowed(&io, Kind::Scan, None));
+        assert!(allowed(&io, Kind::Design, None));
         env.insert("DO_NOT_TRACK".to_string(), "1".to_string());
         let (io, _) = Io::captured("", dir.clone(), env.clone());
         assert!(Kind::ALL.iter().all(|k| !allowed(&io, *k, None)));
@@ -364,13 +361,13 @@ mod tests {
     fn switches_belong_to_one_account_service_and_a_sign_out_clears_them() {
         let (dir, env) = home();
         let staging = Account::from_env(&env).unwrap();
-        save(&staging, &[Kind::Health]).unwrap();
+        save(&staging, &[Kind::Design]).unwrap();
         let mut prod_env = env.clone();
         prod_env.remove("IMPECCABLE_ACCOUNT_URL");
         let production = Account::from_env(&prod_env).unwrap();
         assert!(on(&production).is_empty());
         let (io, _) = Io::captured("", dir.clone(), prod_env);
-        assert!(!allowed(&io, Kind::Health, None));
+        assert!(!allowed(&io, Kind::Design, None));
         clear(&staging);
         assert!(on(&staging).is_empty());
     }

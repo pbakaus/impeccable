@@ -125,7 +125,7 @@ resolution; those frozen vectors are not regenerated.
 |---|---|
 | `--json` | JSON output to **stdout** |
 | `--quiet` | text mode prints only summary line(s) to stderr |
-| `--changed` | Rust engine only. The targets are the UI files git reports as changed under cwd (see **Changed files** below), scanned exactly as if each had been passed as a file argument, `--json` and every other output flag included. Stdin is never read under `--changed`. With a positional target or `--cdp` (checked after `--help` and `--list-rules`) → `stderr> Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n`, `exit 1`; with `--list-rules` → the `--list-rules` scan error, `exit 1`. Outside a git work tree (or when git cannot run) → `stderr> Error: --changed reads the changed files from git, and this directory is not inside a git work tree. Pass the files or directories to scan instead.\n`, `exit 1` (an operational failure, so automation never reads it as findings), nothing scanned. No changed UI files → a clean scan: `--json` prints `[]`, text mode prints `stderr> No changed UI files to scan.\n` (nothing under `--quiet` / `--github`), `exit 0`. A `--changed` run never counts as a whole-directory scan for design health. |
+| `--changed` | Rust engine only. The targets are the UI files git reports as changed under cwd (see **Changed files** below), scanned exactly as if each had been passed as a file argument, `--json` and every other output flag included. Stdin is never read under `--changed`. With a positional target or `--cdp` (checked after `--help` and `--list-rules`) → `stderr> Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n`, `exit 1`; with `--list-rules` → the `--list-rules` scan error, `exit 1`. Outside a git work tree (or when git cannot run) → `stderr> Error: --changed reads the changed files from git, and this directory is not inside a git work tree. Pass the files or directories to scan instead.\n`, `exit 1` (an operational failure, so automation never reads it as findings), nothing scanned. No changed UI files → a clean scan: `--json` prints `[]`, text mode prints `stderr> No changed UI files to scan.\n` (nothing under `--quiet` / `--github`), `exit 0`. A `--changed` run never counts as a whole-directory scan for the uploads a full scan feeds. |
 | `--github` | GitHub Actions workflow commands to **stdout**, one per finding (`::warning` / `::notice` / `::error file=…,line=…,title=…::[id] snippet%0Adescription`). Paths are relative to `GITHUB_WORKSPACE` when set, else cwd. `line` is omitted when the finding has no line (`0` / NaN). Like `--json` it skips the text-mode notes (purple, scan and regex-only notes), the directory framework note and its port probe, and the >50-files prompt; an attached (`--cdp`) scan's capture notes go to stderr, as under `--json`. Combined with `--json` → `stderr> Error: --github cannot be used with --json\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --github annotates scan findings and cannot be used with --list-rules\n`, `exit 1`. Combined with `--sarif` is rejected on the `--sarif` row. Evaluated after `--help` (so `--github --help` prints usage). Exit codes are unchanged |
 | `--sarif` | One SARIF 2.1.0 log to **stdout** (`$schema`, `version`, one `runs[0]`). `tool.driver` is `{name: "impeccable", version: <engine version>, informationUri: "https://impeccable.style", rules}`. `rules` lists every rule that produced a result, in `--list-rules` catalog order (the same `--scope` / `--no-advisory` filter), each `{id, name, shortDescription: {text: name}, help: {text: description}, properties: {category}}`. One `results` entry per finding, in scan order: `ruleId` is the antipattern id, `ruleIndex` indexes that rule, `level` is `error` / `warning` / `note` (`advisory` → `note`, the same split as `--github`'s `::error` / `::warning` / `::notice`), `message.text` is the snippet and the description separated by a newline (either alone when the other is empty). `physicalLocation.artifactLocation.uri` is the finding path relative to `GITHUB_WORKSPACE` when that is a prefix, else cwd (the same path as `--github`); characters that are not legal in a URI path are percent-encoded. URL targets are copied as-is and omit `uriBaseId`. A path that is still absolute (outside both bases) becomes a `file://` URI and omits `uriBaseId`. Other paths set `uriBaseId` to `%SRCROOT%`. `region.startLine` is omitted when the line is `0`, non-finite, or below 1. `partialFingerprints.primaryLocationLineHash` is not computed; `github/codeql-action/upload-sarif` fills it. `runs[0].invocations` is one entry whose `executionSuccessful` is `false` when any target could not be scanned (exit 1), with one `toolExecutionNotifications` entry (`level: error`) saying the results are partial; otherwise `true` with no notifications. A clean scan still writes the log with `results: []` (and `rules: []`) so code scanning can close alerts. Like `--json` it skips the text-mode notes, the directory framework note and its port probe, and the >50-files prompt; an attached scan's capture notes go to stderr. Combined with `--json` → `stderr> Error: --sarif cannot be used with --json\n`, `exit 1`. Combined with `--github` → `stderr> Error: --sarif cannot be used with --github\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --sarif writes a SARIF log of scan findings and cannot be used with --list-rules\n`, `exit 1` (`--github` is reported first when both are set). Combined with `--before` or `--kept` it is rejected by the wiring check (see **Wiring check**). Evaluated after `--help` (so `--sarif --help` prints usage). Exit codes are unchanged |
 | `--quiet` | text mode prints only summary line(s) to stderr; under `--list-rules` it instead prints one rule id per line to **stdout** |
@@ -138,7 +138,7 @@ resolution; those frozen vectors are not regenerated.
 | `--gpt`, `--gemini` | deprecated, ignored; `stderr> Note: --gpt and --gemini are deprecated and ignored. Generated-UI tells now run by default.\n` |
 | `--no-config` | `configEnabled=false`: detectionConfig = `{ignoreRules:[],ignoreFiles:[],ignoreValues:[]}`; also disables design system and inline ignores |
 | `--no-inline-ignores` | `inlineIgnoresEnabled = configEnabled && !flag` |
-| `--report-unused-ignores` | After a file scan, each inline directive rule that waived no finding is a primary finding (`unused-ignore`, severity `warning`, name `Unused inline ignore`, `category` null). It is not a catalog rule: `--list-rules` does not show it, and `ignoreRules` does not drop it. `line` is the comment's 1-based line; `snippet` is `impeccable-<variant> <rule>` (`impeccable-disable *` for `*` or a bare `impeccable-disable`). One finding per unused rule in a multi-rule comment. A `*` directive is unused only when it waived nothing at all. Only a rule that could fire on this run is judged: an id no loaded rule answers to (a typo, or a word from a reason written without a `:` or `--` separator) is never reported, neither is a built-in rule the file's engine does not run (the regex engine for CSS, JSX, TSX and the like has no `low-contrast`, `tiny-text` or other element rule, and runs its page analyzers only on a full page), and neither are `design-system-*` ids when the scan loaded no design system (`--no-design-system`, `detector.designSystem.enabled: false`, or no DESIGN.md) or when DESIGN.md declares nothing for that check (`design-system-font` needs fonts, `-color` colors, `-radius` radii, `-font-size` a fixed size), since those waivers would only be stale for this run. A finding counts as a use when `isInlineIgnored` would waive it. Advisories count, and so does a finding that `--scope` or `ignoreRules` later drops. Engines run with inline ignores off; the CLI applies `applyInlineIgnores` itself, so waived findings stay out exactly as without the flag. `--json`, `--github` (`::warning`, title `Unused inline ignore`) and `--quiet` carry them on their existing streams; exit 2 when any remain. The text and `--quiet` summary counts them apart from anti-patterns: `N unused inline ignores found.` when they are all there is, `M anti-patterns and N unused inline ignores found.` alongside other findings, and the usual `M anti-patterns found.` when there are none. `--scope` does not drop them. The full scan design health uploads leaves them out, so its findings and ruleset are the same as without the flag. Combined with `--no-inline-ignores` or `--no-config`, checked after `--help` and `--list-rules` → `stderr> Error: --report-unused-ignores needs inline ignores enabled\n`, `exit 1`. URL and `--cdp` scans accept the flag and report nothing (no source text). Without the flag, output and exit codes are unchanged |
+| `--report-unused-ignores` | After a file scan, each inline directive rule that waived no finding is a primary finding (`unused-ignore`, severity `warning`, name `Unused inline ignore`, `category` null). It is not a catalog rule: `--list-rules` does not show it, and `ignoreRules` does not drop it. `line` is the comment's 1-based line; `snippet` is `impeccable-<variant> <rule>` (`impeccable-disable *` for `*` or a bare `impeccable-disable`). One finding per unused rule in a multi-rule comment. A `*` directive is unused only when it waived nothing at all. Only a rule that could fire on this run is judged: an id no loaded rule answers to (a typo, or a word from a reason written without a `:` or `--` separator) is never reported, neither is a built-in rule the file's engine does not run (the regex engine for CSS, JSX, TSX and the like has no `low-contrast`, `tiny-text` or other element rule, and runs its page analyzers only on a full page), and neither are `design-system-*` ids when the scan loaded no design system (`--no-design-system`, `detector.designSystem.enabled: false`, or no DESIGN.md) or when DESIGN.md declares nothing for that check (`design-system-font` needs fonts, `-color` colors, `-radius` radii, `-font-size` a fixed size), since those waivers would only be stale for this run. A finding counts as a use when `isInlineIgnored` would waive it. Advisories count, and so does a finding that `--scope` or `ignoreRules` later drops. Engines run with inline ignores off; the CLI applies `applyInlineIgnores` itself, so waived findings stay out exactly as without the flag. `--json`, `--github` (`::warning`, title `Unused inline ignore`) and `--quiet` carry them on their existing streams; exit 2 when any remain. The text and `--quiet` summary counts them apart from anti-patterns: `N unused inline ignores found.` when they are all there is, `M anti-patterns and N unused inline ignores found.` alongside other findings, and the usual `M anti-patterns found.` when there are none. `--scope` does not drop them. The full scan the foundations checks read leaves them out, so its findings and ruleset are the same as without the flag. Combined with `--no-inline-ignores` or `--no-config`, checked after `--help` and `--list-rules` → `stderr> Error: --report-unused-ignores needs inline ignores enabled\n`, `exit 1`. URL and `--cdp` scans accept the flag and report nothing (no source text). Without the flag, output and exit codes are unchanged |
 | `--no-design-system` | `designSystemEnabled = configEnabled && !flag && detectionConfig.designSystem?.enabled !== false` |
 | `--scope <v>` / `--scope=<v>` | comma-split, trimmed, filtered; repeated occurrences accumulate; the flag+value are spliced out of `args`. Value missing or starting with `--` → `stderr> Error: --scope requires a value. Valid scopes: ${[...RULE_SCOPES].join(', ')}\n`, `exit 1`. Unknown → `stderr> Error: unknown --scope value(s): ${unknown.join(', ')}. Valid scopes: ...\n`, `exit 1`. `RULE_SCOPES` = union of rules' `scopes` = `type`, `layout` (in insertion order: `type` first from `overused-font`, then `layout` from `nested-cards`). |
 | `--viewport <WxH>` / `--viewport=WxH` | regex `/^(\d{2,5})x(\d{2,5})$/i`; failure → `stderr> Error: --viewport requires a WxH value, e.g. --viewport 390x844\n`, `exit 1`. Sets `baseScanOptions.viewport = {width,height}` (browser scans only). Spliced out. |
@@ -2512,7 +2512,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
 
 - `impeccable status [--json]` reads the account service's one setup read,
   `GET /cli/v1/setup`, with the CLI bearer. When the working directory is in
-  a git repository, its project key (the same SHA-256 the health and critique
+  a git repository, its project key (the same SHA-256 the DESIGN.md and critique
   uploads use) goes along in the `Impeccable-Project` header, never in the
   URL. Text output: `Signed in to <account>.`, then `This project: <name>.`
   (with the repository URL when the service has matched one) for the project
@@ -3011,7 +3011,7 @@ Exact output strings:
 - `Setup status is off, but deleting what this machine reported couldn't be confirmed. Run impeccable setup forget again.`
 
 `impeccable setup [status|on|off|forget]` controls setup reports independently
-of design health. `status` (the default), `on`, and `off` exit 0 after reading
+of every other upload. `status` (the default), `on`, and `off` exit 0 after reading
 or saving the local choice; a failed save exits 1. `forget` turns sync off
 first, then posts `{}` to `/cli/v1/setup/forget`. It exits 0 only after the
 service confirms deletion, otherwise 1 with sync still off.
@@ -3046,23 +3046,24 @@ nothing.
 
 ## Foundations sync (REN-1581)
 
-After the same full git-repo `detect` that supplies design health, the CLI sends
-`POST /cli/v1/foundations` when its token grants `foundations:write`. Sign-in
-requests that scope only when OAuth metadata lists it in `scopes_supported`.
-Existing sign-ins without the scope send nothing to this route, and their
-scans don't compute foundations at all.
+After a full `detect` of a git work tree's top (or `impeccable foundations` of
+one), the CLI sends `POST /cli/v1/foundations` when the `foundations` upload kind
+is on (`impeccable uploads on foundations`, off until the person turns it on) and
+its token grants `foundations:write`. Sign-in requests that scope only when OAuth
+metadata lists it in `scopes_supported`. Existing sign-ins without the scope send
+nothing to this route, get one notice to sign in again once the service offers
+it, and their scans don't compute foundations at all.
 
-The v1 body contains only `version`, `scanId`, `repoKey`, `scannedAt`,
-`productType` and `items`, plus an optional `label`: the repo's name by design
-health's label recipe, sent only when the remote supplies a usable one. Scan
-identity, time, repo key and label match design health.
+The v1 body contains only `version`, `scanId` (a fresh UUID), `repoKey`,
+`scannedAt` (when the scan started), `productType` and `items`, plus an optional
+`label`: the repo's name (`crates/account/src/repo.rs`), sent only when known.
 
 **A repository that gains an origin (REN-2047).** A repository with no
 `origin` is keyed by SHA-256 of a random id saved under
 `$IMPECCABLE_HOME/health/repos/<sha256 of its canonical top>`; with one, by its
 normalized remote. When the remote resolves and that saved id is still there,
-every upload that carries `repoKey` (the design health scan, foundations,
-DESIGN.md, critiques and prototypes) also sends optional `was`: the 64-hex
+every upload that carries `repoKey` (foundations, DESIGN.md, critiques and
+prototypes) also sends optional `was`: the 64-hex
 lowercase key the saved id gave it, so the service can move the person's own
 stream to the new key. A pushed repository only reads the saved id, never
 creates one. The first upload carrying `was` that gets a 2xx removes the saved
@@ -3139,14 +3140,14 @@ Project-file evidence for the affected items (comments do not count):
 A detector `failing` wins over a project-file `checked`. The edit hook never
 runs any of this.
 
-This follows `health off`, CI and telemetry opt-outs, including both the working
-directory and scanned root. Hooks and partial scans never upload. The request
-has a two-second deadline and no retries. Every successful upload names its
-Foundations page; failures print one `Not saved to Impeccable:` line with a next
-step. A failure leaves the health request, detect output and exit code intact.
-Design health notices are also suppressed for `--json` (including `-json`),
-`--quiet` and `--github`. The saved sync choice is rechecked between requests,
-so `health off` during a foundations upload prevents the health upload.
+This follows `uploads off foundations`, CI and telemetry opt-outs, including both
+the working directory and scanned root. Hooks and partial scans never upload. The
+request has a two-second deadline and no retries. Every successful upload names
+its Foundations page; failures print one `Foundations not saved to Impeccable:`
+line with a next step. A failure leaves detect's output and exit code intact.
+Its lines are suppressed for `--json` (including `-json`), `--quiet` and
+`--github`. The switch is rechecked after the token is read, so `uploads off
+foundations` during a scan stops the request.
 
 ## `foundations [path] [--json] [--recheck]`
 
@@ -3168,16 +3169,17 @@ line counts. A folder with no files prints `Nothing to check yet: ...`.
 The deployed site's answers are kept for a day in `foundations-site.json`
 under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. After printing, a
-signed-in CLI uploads the scan exactly as a full `detect` does (design health
-and foundations sync, same opt-outs, `--json` keeps notices off stderr).
+signed-in CLI sends its foundations states exactly as a full `detect` does
+(Foundations sync above, same switch and opt-outs, `--json` keeps notices off
+stderr). It never sends DESIGN.md.
 
 ## `install` names no plan and asks no sign-in
 
-After the skills are installed, `impeccable install` ends with its own `Done!` line and, on a terminal, the one usage-data question. It names no account, plan or Pro feature and offers no sign-in, at a terminal or not, whatever the account service says (REN-3177: Impeccable is free and whole, and Pro is explained only when asked, by `impeccable pro`). `impeccable login` runs the follow-ups a sign-in earns: the setup report, the MCP server for each coding agent, the first scan, and Loop's offer.
+After the skills are installed, `impeccable install` ends with its own `Done!` line and, on a terminal, the one usage-data question. It names no account, plan or Pro feature and offers no sign-in, at a terminal or not, whatever the account service says (REN-3177: Impeccable is free and whole, and Pro is explained only when asked, by `impeccable pro`). `impeccable login` runs the follow-ups a sign-in earns: the setup report, the MCP server for each coding agent, and Loop's offer. It scans nothing.
 
 ## `impeccable pro`
 
-While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `health`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
+While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
 
 ## Whether sign-in is offered at all
 
@@ -3248,7 +3250,7 @@ documents, in this order:
 The router reads them from files alone, never the network: the cached
 `GET /cli/v1/agents` reply the session hook and `agent-lines` keep in
 `<account dir>/agent-lines-<repository key>.json` (`agent-lines-personal.json`
-outside a repository). The key is the health uploads' repository key, worked
+outside a repository). The key is the uploads' repository key, worked
 out with no git process and no write of its own: from the one bounded origin
 read the boot already makes for Taste when there is a remote; without one, from
 the repository's local id if an earlier upload kept it (the top found by its
@@ -3303,96 +3305,54 @@ in your terminal:` and the command; `whoami` prints ``Not signed in. Run
 `<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
 taste and journeys sign-in lines end the same way.
 
-## `login`: the first scan of a repository
-
-After a successful sign-in, and after its own success line, the CLI adds the
-repository it was run in to the account, once per repository and issuer, with
-no second command. It does this only when health sync is on, CI is unset, and
-the saved grant holds `health:write` or foundations consent; otherwise it
-prints nothing more. A telemetry opt-out does not stop it: signing in is the
-consent for this one scan and its sync, and the success line says what was
-sent. Later scans honor the opt-out as before. The repository is the git work
-tree containing the working directory (`git rev-parse --show-toplevel`), so a
-subdirectory counts as its repository.
-
-Exact stderr lines:
-
-- `Not in a repository, so nothing was scanned. Run impeccable detect in one to add it to your account.`
-- `Git didn't answer in time, so nothing was scanned. Run impeccable detect here to add this repository to your account.` when `git rev-parse` gets no answer within 2 seconds.
-- `Scanning this repository for your account (Ctrl-C skips it)...`, after a blank line
-- `Added this repository to your account: {n findings} in {files} files.`, then `Sent its name, finding counts and foundations checks, never your code or file names.`, then `See it in Foundations:` and `{home}/-/foundations` alone on the next line for the production and staging accounts (`https://app.impeccable.style/app`, `https://app.impeccable-staging.style/app`), or `Find it under Foundations in your Impeccable account.` for any other.
-- `Scanned this repository ({n findings}), but couldn't add it to your account just now. Run impeccable detect here to try again.`
-- `Couldn't scan this repository. Run impeccable detect here to add it to your account.`
-
-The scan runs in the foreground: the local detector's full scan of the work
-tree root (no model calls), with its output discarded, then the foundations
-sync (which founds a Pro or Team city) and the design health upload, with
-their notices kept off stderr. DESIGN.md contents are not part of it; the
-next full `detect` syncs them and shows their notice. The repository counts as
-added when either upload lands. The mark is `firstScans` in
-`$IMPECCABLE_HOME/health.json`, keyed by a hash of issuer and repository key;
-any full `detect` whose upload lands sets it too, and `health forget` clears
-it. A failed scan or upload is not marked, so the next sign-in tries again,
-and leaves the exit code of `login` at 0. Ctrl-C during the scan ends the
-process (exit 130) with the sign-in already saved.
-
-## `health design on|off`
+## DESIGN.md sync
 
 Exact output strings:
 
-- `Usage: impeccable health design on|off`
-- `DESIGN.md sync: on. Your DESIGN.md uploads to your Impeccable account whenever it changes. To stop: impeccable health design off`
-- `DESIGN.md sync: off.`
-- `DESIGN.md sync: couldn't save the setting: {e}.`
-- `DESIGN.md sync: couldn't save the setting: another impeccable command is using it; try again.`
-- `Design health: couldn't save the setting: another impeccable command is using it; try again.`
-- `Saved your DESIGN.md to your account, and again whenever it changes.` then `To stop: impeccable health design off`
+- `Saved your DESIGN.md to your account, and again whenever it changes.` then `To stop: impeccable uploads off design`
 
-`impeccable health design on` opts into uploading DESIGN.md file contents;
-`impeccable health design off` stops those uploads. The setting is `design`
-in `$IMPECCABLE_HOME/health.json`. The single default,
-`DESIGN_SYNC_DEFAULT_ON`, is `true`. An explicit off wins, including for existing
-sign-ins once their grant holds the scope. Both commands exit 0 after saving,
-or 1 if the setting cannot be saved. Other arguments print
-`Usage: impeccable health design on|off` and exit 1.
+There is no `impeccable health` verb any more (design health was removed, Paul,
+Loop card 01a253ec): `health` answers like any unknown verb, `Unknown command:
+"health"` on stderr, exit 1. DESIGN.md sync's only switch is the `design` upload
+kind: `impeccable uploads on design` (at the person's own terminal) and
+`impeccable uploads off design`. Like every kind it starts off (REN-2530).
 
-After the same full git-root `detect` that triggers design health, this
-sync requires health sync on, a signed-in account with `design:write`, CI
-unset, and no telemetry opt-out in either the invocation or scanned root.
+After a full `detect` of a git work tree's top, this sync requires the `design`
+kind on, a signed-in account with `design:write`, CI unset, and no telemetry
+opt-out in either the invocation or scanned root (an opt-out prints the daily
+`Not saved to Impeccable: ...` line outside `--json`, `--quiet` and `--github`).
 Sign-in requests `design:write` only when `scopes_supported` advertises it.
-Hooks, partial scans, and non-repos never upload. The first successful upload
-per sign-in prints N1 to stderr. `--json` (including `-json`), `--quiet` and
-`--github` suppress it without marking it shown. A login-keyed marker in the
-account store prevents repeats; a new sign-in hears it again. If saving the
-marker fails, the notice still prints and the upload is kept. Uploads and
-notices never change detect's exit code. One request
-has a two-second elapsed-time budget, no retries; busy upload or lifecycle
-locks skip it. Credential and file/git preparation run in bounded read workers
-that cannot upload. HTTP connect/read timeouts are capped at the remaining
-budget. DNS resolution remains synchronous and unbounded in ureq.
-A failed POST prints `Not saved to Impeccable:` with a reason and a step to try again.
+Hooks, partial scans, non-repos and `impeccable foundations` never upload it.
+The first successful upload per sign-in prints the notice above to stderr.
+`--json` (including `-json`), `--quiet` and `--github` suppress it without
+marking it shown. A login-keyed marker in the account store prevents repeats;
+a new sign-in hears it again. If saving the marker fails, the notice still
+prints and the upload is kept. Uploads and notices never change detect's exit
+code. One request has a two-second elapsed-time budget, no retries; busy upload
+or lifecycle locks skip it. Credential and file/git preparation run in bounded
+read workers that cannot upload. HTTP connect/read timeouts are capped at the
+remaining budget. DNS resolution remains synchronous and unbounded in ureq.
+A failed POST prints `DESIGN.md not saved to Impeccable:` with a reason and a step to try again.
 
 The upload takes a consistent, generation-matched state/credential snapshot
 under the lifecycle lock without waiting or prompting. An expired token can be
-renewed by the hidden `health-design-refresh` verb: a detached renewal-only
+renewed by the hidden `design-refresh` verb: a detached renewal-only
 process receives no file content, finishes any rotation under the ordinary
 lifecycle lock and timeout, and persists credentials even after detect stops
 waiting. If renewal cannot finish within the upload budget, that upload skips.
 The hidden verb accepts no arguments and emits no output.
 
-`health design off`, `health off`, and `health forget` share the uploader's
-advisory `$IMPECCABLE_HOME/design.lock`, waiting at most three seconds for it.
-The uploader holds admission continuously from its final settings/generation
-check through the POST and digest save, and checks the design setting again
-before saving. Once disabling returns success, no earlier upload can start a
-POST or save success. A busy disabling command fails rather than claiming off.
-If the bounded lock wait expires, the existing setting-save error uses the
-cause `another impeccable command is using it; try again`.
+`impeccable uploads off design` takes the uploader's advisory
+`$IMPECCABLE_HOME/design.lock`, waiting at most three seconds for it. The
+uploader holds admission continuously from its final switch check through the
+POST and digest save. Once `off` returns success, no earlier upload can start a
+POST or save success. A busy `off` fails (`impeccable uploads: another
+impeccable command is using it; try again`, exit 1) rather than claiming off.
 
 `POST /cli/v1/design` sends only `{version:1, uploadId, repoKey, changedAt,
-text, sidecar, label?, was?}`. Repo keying (and `was`) matches design health. Optional `label`
-uses the same repo-name recipe as design health, derived from the normalized
-origin remote, with no folder-name fallback. It is omitted when unavailable;
+text, sidecar, label?, was?}`. Repo keying (and `was`) is `crates/account/src/repo.rs`'s, shared by
+every upload. Optional `label` is the repository's name from the normalized
+origin remote, or its folder's name when it has no remote at all. It is omitted when unavailable;
 backslashes are refused. `changedAt` is the observation time, so a previously
 unsynced old file fits the server's clock window. DESIGN.md must be nonblank
 UTF-8, contain no NUL, and fit 64 KiB;
@@ -3411,10 +3371,8 @@ cloud-backed files, refuses name-surrogate reparse tags, and skips offline/recal
 Only the hash of successfully uploaded text and selected metadata is saved
 under `$IMPECCABLE_HOME/health/repos/`, keyed by service, sign-in and repo.
 Unchanged content is skipped; failed uploads remain eligible on the next
-scan. A new sign-in can upload the same repo again. Forget advances a local
-`designGeneration` before contacting the service. Both off commands advance it
-as well, so a late or previously prepared upload
-cannot suppress a later upload after sync is turned back on.
+scan. A new sign-in can upload the same repo again. Turning the switch off and
+on again does not resend an unchanged DESIGN.md.
 Generated provider output is not involved.
 ### Critique history sync
 
@@ -3457,13 +3415,6 @@ persist token rotation after the parent exits and can never upload a report.
 Connection and read timeouts are capped at the remaining request budget.
 ureq's synchronous DNS lookup remains unbounded.
 Native projects follow the same report-save path.
-
-After a successful critique or audit upload, a signed-in person with health
-uploads enabled gets a detached whole-repository `detect . --quiet` refresh
-of Design health and Foundations, when the report's project is inside git.
-The CLI records the attempt before spawning and starts at most one per
-repository top in 24 hours, including failed attempts. The refresh and its
-failures are silent and do not change the save command's output or exit code.
 
 Sign-in requests `critiques:write` only when advertised in
 `scopes_supported`. Payload v1 maps saved `target`, `total_score`,
@@ -3520,15 +3471,15 @@ frame. Errors are best effort; 429 stops the job, 404 on attach ends it,
 and the deadline stops further requests. Saving, receipt lines and JSON
 output do not wait for or change with frames.
 
-Optional `repoKey` uses design health's remote normalization and local repo ID,
+Optional `repoKey` uses the shared remote normalization and local repo ID (`crates/account/src/repo.rs`),
 including from subdirectories. With that key, a valid remote repository name
-is sent as optional `label`, using design health's label recipe; a repo with
+is sent as optional `label`, by the same recipe as every upload; a repo with
 no remote sends its folder's name. Invalid names omit `label`. No label is sent
 without a repo key. A repo with no remote also sends optional `place`: its parent
 folder's name only (never a path), cleaned like `label` and at most 60
 characters, so two clones with one name can be told apart (REN-2313). It is
 left out when the parent is the home folder, whose name is usually the
-person's login. Design health, foundations and design uploads send `place` by
+person's login. Foundations and design uploads send `place` by
 the same rule.
 
 After a variant accept that succeeds (`live-accept --variant N`, directly or
@@ -3655,10 +3606,9 @@ Context reads just the cache, bounded to 64 KiB. An unreadable, malformed,
 oversized, unsupported-version, wrong-issuer, non-ready or empty cache prints nothing, and
 neither does one whose last successful revalidation is more than 24 hours
 old. Rules are validated and sanitized again on read.
-Older sign-ins missing taste:read receive the shared fresh-sign-in notice
-from foreground detect health reporting when metadata advertises the scope.
-Like foundations, this check has a two-second bound, honors quiet, and shares
-the at-most-once marker per issuer and login. Context makes no metadata call.
+Context makes no metadata call. (Older sign-ins missing taste:read used to hear
+the shared fresh-sign-in notice from design health's upload; with design health
+gone, `login` itself asks again when the service offers a scope the sign-in lacks.)
 
 Taste applies on native platforms too. After directives and before documents,
 a usable cache adds exactly this block, with one Prefer or Avoid line per rule:
@@ -3708,7 +3658,7 @@ and every 30 s). macOS and Linux; on Windows the list is empty for now.
   `session` (the harness's session name from its `--name`/`-n` argument: the words
   up to the next option, since `ps` splits a quoted name), `from`
   (the session's own name, once a Needs-you call gives one), `cwd`, `repo`
-  (`{key, label}`: the health upload's repository key) and `since` (Unix seconds).
+  (`{key, label}`: the uploads' repository key) and `since` (Unix seconds).
 - **Dead records:** a record whose `pid` is gone, or now has another start time, is a
   crashed session. The reader removes it, so a killed session is gone at the next read.
   When `ps` itself fails, nothing is removed and the list is empty.
@@ -3903,7 +3853,7 @@ Until Pro is on sale, the CLI names Pro only to an account that has it. An accou
 Every successful upload prints `Saved to Impeccable: <url>`. The link is the
 http(s) `url` the service's answer names when it names one (REN-2343), else a
 page built here: foundations use `/-/foundations?repo=<encoded uploaded label>`
-(without a label, `/-/foundations`), health counts use `/-/design-health`,
+(without a label, `/-/foundations`),
 DESIGN.md uses `/-/design`, and critiques, audits and prototypes use
 `/-/critiques`, relative to the account's known app home. Custom services without
 a known app home cannot supply a derived page link.

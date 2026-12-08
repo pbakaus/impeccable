@@ -137,7 +137,8 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
 /// Uploading saved critique reports (`crate::critiques`).
 pub const CRITIQUES_SCOPE: &str = "critiques:write";
 
-/// Uploading design health results (`crate::health`).
+/// Design health results, which the CLI no longer uploads. Sign-in still asks for it where the
+/// service lists it, so a grant keeps its shape; nothing uses it.
 pub const HEALTH_SCOPE: &str = "health:write";
 pub const DESIGN_SCOPE: &str = "design:write";
 

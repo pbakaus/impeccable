@@ -57,12 +57,6 @@ fn denied_path(account: &Account, login: u64) -> std::path::PathBuf {
     account.dir().join(format!("health-denied-{login}"))
 }
 
-/// The service refused this sign-in's health upload (403). Sign-ins from
-/// before 4.9 stored no scopes, so for health only a refusal is evidence.
-pub(crate) fn note_health_denied(account: &Account, login: u64) {
-    let _ = store::write_private(&denied_path(account, login), b"403");
-}
-
 fn holds(account: &Account, state: &State, scope: &str) -> bool {
     match scope {
         oauth::HEALTH_SCOPE => store::read_private(&denied_path(account, state.login))

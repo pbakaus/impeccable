@@ -101,7 +101,6 @@ Impeccable Pro and Team add more on top, with their own commands:
   loop <command>                   Install Loop, the Mac app where your agents' questions reach you, and connect your agents (install, connect, status, update, disconnect)
   taste                            Read your taste for the kind of work (--focus web|slides|motion)
   world <id> [--print]             Seed this project's DESIGN.md from a world in the Impeccable catalog
-  health on|off|forget|status      Save each full scan's counts to your account, or stop and delete them
   journeys <saved-journey-or-goal> One of your app's personas takes a journey through it and reports what they hit
   walkthrough <recording>          Turn a screen recording into a Loop walkthrough (MP4, poster, chapters)
 
