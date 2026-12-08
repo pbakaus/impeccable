@@ -2,6 +2,7 @@
 
 Text for the Developer Dashboard, version 1.5.0, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
+The release pull request sets the manifest to 1.5.0.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
 
@@ -234,10 +235,10 @@ People check whatever site they are building or looking at, so the extension can
 Code: `host_permissions` and `content_scripts` in `manifest.json`, cut to production hosts and localhost by
 `storeManifest` in `scripts/lib/extension-manifests.js`.
 
-### Remote code: Yes, I am using remote code (742 of 1,000)
+### Remote code: Yes, I am using remote code (751 of 1,000)
 
 ```text
-All of the extension's own code and its WebAssembly are in the package. Nothing from the network runs in the extension's own pages or worker. Two Impeccable Pro features use code from our server. 1) Journeys: our server tells the extension what to do in the journey's tab through the Debugger API. It normally names a script that is in the package. An older version of our server can send a short script instead, which runs only in that tab, through the Debugger API. 2) Live: our server sends new HTML and CSS for the part of the page the person picked. The extension removes scripts, links and any new files to load, then shows it as a preview on the person's own local app. The designs are made on request, so they can't be in the package.
+All of the extension's own code and its WebAssembly are in the package. Nothing from the network runs in the extension's own pages or worker. Two Impeccable Pro features use code from our server. 1) Journeys: our server tells the extension what to do in the journey's tab through the Debugger API. It normally names a script that is in the package. An older version of our server can send a short script instead, which runs only in that tab, through the Debugger API. 2) Live: our server sends new HTML and CSS for the part of the page the person picked. The extension removes scripts and new files to load and turns links off, then shows it as a preview on the person's own local app. The designs are made on request, so they can't be in the package.
 ```
 
 Why Yes: the dashboard counts any JS, Wasm or CSS that is not in the package. `serverExpression` in `walks/driver.js` runs a server's script when that server named no helpers, and `account/live/render.js` shows CSS from our server. Chrome [allows remote logic through the Debugger API](https://developer.chrome.com/docs/webstore/program-policies/mv3-requirements).
