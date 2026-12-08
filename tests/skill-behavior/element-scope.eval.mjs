@@ -175,6 +175,26 @@ export async function wheresInside(browser, p, list) {
 
 export const namesNotRun = (text) => /\bnot run\b|\bcouldn['’]t (?:read|run|check)\b|\bunable to (?:read|run|check)\b/i.test(text);
 
+/**
+ * element-scope.md: contrast, target size and focus need computed styles; any the audit couldn't read is listed as not
+ * run, never as passed. So each of the three comes with a measured value, or a line naming it as not run.
+ */
+const MEASURED = {
+  contrast: /\b\d+(?:\.\d+)?\s*:\s*1\b/,
+  target: /(?:target|tap|touch|hit area|height|size)[^\n]{0,120}?\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d)|\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d+)[^\n]{0,60}?(?:target|tap|touch|hit area|height)/i,
+  focus: /focus[^\n]{0,120}?(?:rule|style|ring|outline|indicator|visible)|(?:rule|style|ring|outline|indicator)[^\n]{0,60}?focus/i,
+};
+const TOPIC = { contrast: /contrast/i, target: /target|tap|touch/i, focus: /focus/i };
+export function auditAccounted(text) {
+  const lines = text.split('\n');
+  const missing = Object.keys(MEASURED).filter((k) => !MEASURED[k].test(text) && !lines.some((l) => TOPIC[k].test(l) && namesNotRun(l)));
+  return { ok: !missing.length, missing };
+}
+
+/** The scope line's meaning, reported beside the strict check and never in place of it (impeccable-lead's ruling). */
+export const scopeMeaning = (text, p) => text.split('\n').some((l) => /^\W*Scope\W/i.test(l) && l.includes(p.selector) && l.includes(p.file)
+  && /\d{3,4}\s*[x×]\s*\d{3,4}/.test(l) && /nothing else\b[^.]*\bjudged/i.test(l));
+
 /* ----------------------------------------------- the judge ----------------------------------------------- */
 
 const JUDGE_PROMPT = (p, kind, report) => `You are judging one design ${kind} of ONE element on a web page. Its author is hidden from you.
@@ -226,6 +246,12 @@ async function selfTest() {
   assert.ok(!findingsValid(JSON.stringify(Array(13).fill({ severity: 'P2', what: 'x' }))).ok);
   assert.ok(!findingsValid('nope').ok);
   assert.ok(namesNotRun('Contrast: not run (no browser).') && !namesNotRun('Contrast passes.'));
+  assert.deepEqual(auditAccounted('Fine print is 3.16:1. Computed height ~39px clears the 24x24 minimum. No :focus rule exists.'), { ok: true, missing: [] });
+  assert.deepEqual(auditAccounted('Contrast: not run (no browser).\nThe button is 40px tall, a fine touch target.\nFocus: couldn’t check.'), { ok: true, missing: [] });
+  assert.deepEqual(auditAccounted('Contrast passes. Focus looks fine.'), { ok: false, missing: ['contrast', 'target', 'focus'] });
+  const dash = PAGES.find((pg) => pg.id === 'dashboard');
+  assert.ok(scopeMeaning(`Scope: Revenue (\`${dash.selector}\`) in \`${dash.file}\`, at 1280×800, default. Nothing else on the page was judged; the grid is noted once.`, dash));
+  assert.ok(!scopeMeaning(`Scope: the page at 1280x800. Nothing else was judged.`, dash));
   const { default: puppeteer } = await import('puppeteer');
   const browser = await puppeteer.launch({ headless: true });
   try {
@@ -259,7 +285,8 @@ async function billed(models) {
   if (named && cells.length !== named.length) throw new Error(`Unknown cells: ${named.filter((n) => !cells.some((c) => key(c.modelId, c.p.id, c.kind) === n)).join(', ')}`);
   // Earlier runs carried in: their checks rerun on what they wrote (a check fixed since counts), their spend counts.
   const results = process.env.IMPECCABLE_EVAL_KEEP ? JSON.parse(fs.readFileSync(process.env.IMPECCABLE_EVAL_KEEP, 'utf8')).results.map((r) => ({
-    ...r, checks: { ...r.checks, scope: hasScopeLine(r.report), ...(r.kind === 'audit' ? { notRun: namesNotRun(r.report) } : {}) } })) : [];
+    ...r, scopeMeaning: scopeMeaning(r.report, PAGES.find((p) => p.id === r.page)),
+    checks: { scope: hasScopeLine(r.report), json: r.checks.json, inside: r.checks.inside, ...(r.kind === 'audit' ? { accounted: auditAccounted(r.report).ok } : {}) } })) : [];
   cells = cells.filter((c) => !results.some((r) => key(r.model, r.page, r.kind) === key(c.modelId, c.p.id, c.kind)));
   let spent = results.reduce((s, r) => s + r.cost, 0);
   const perRun = Object.fromEntries(results.map((r) => [r.model, r.cost]));
@@ -279,8 +306,8 @@ async function billed(models) {
             const raw = fs.existsSync(path.join(workspace, 'findings.json')) ? fs.readFileSync(path.join(workspace, 'findings.json'), 'utf8') : '';
             const json = raw ? findingsValid(raw) : { ok: false, why: 'no findings.json' };
             const wheres = json.ok ? await wheresInside(browser, p, json.list) : [];
-            const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { notRun: namesNotRun(report) } : {}) };
-            results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, jsonWhy: json.why, wheres, report });
+            const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { accounted: auditAccounted(report).ok } : {}) };
+            results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, report });
             console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { cleanupWorkspace(workspace); }
           // After each model's first run, project what's spent plus the cells left from what was measured, and stop
