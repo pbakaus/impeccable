@@ -30,7 +30,7 @@
  *   node tests/skill-behavior/element-scope.eval.mjs               the billed run (writes to IMPECCABLE_EVAL_OUT)
  */
 import fs from 'node:fs';
-import http from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -244,15 +244,51 @@ async function judge(r) {
 }
 
 /** A static server on `dir`, on a free loopback port: GET only, files inside `dir` only; `/` is the run's own page. */
+/**
+ * The run's page, served by a process of its own: started in the run's folder with an empty environment, so neither
+ * its command line nor its env names anything from the repo or this eval (a run that finds the port's owner finds only
+ * this). GET only, files inside that folder only; `/` is the run's own page. Resolves to { port, close }.
+ */
+const SERVER = `const http = require('node:http'), fs = require('node:fs'), path = require('node:path');
+const dir = process.cwd(), index = process.argv[1];
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const server = http.createServer((req, res) => {
+  const at = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const file = path.join(dir, at === '/' ? index : at);
+  if (req.method !== 'GET' || !file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
+  res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' }).end(fs.readFileSync(file));
+});
+server.listen(0, '127.0.0.1', () => process.stdout.write(server.address().port + '\\n'));`;
 function serveDir(dir, index = 'index.html') {
-  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
-  const server = http.createServer((req, res) => {
-    const at = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = path.join(dir, at === '/' ? index : at);
-    if (req.method !== 'GET' || !file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
-    res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(fs.readFileSync(file));
+  const child = spawn(process.execPath, ['-e', SERVER, index], { cwd: dir, env: {}, stdio: ['ignore', 'pipe', 'ignore'] });
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.stdout.once('data', (d) => resolve({ port: Number(String(d).trim()), pid: child.pid, close: () => child.kill() }));
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+/**
+ * Whether a run's trail stayed inside its workspace: no process lookups (ps, lsof, /proc), and no absolute path outside
+ * the workspace but the system's own tools. Every report says this per run (impeccable-lead's ruling).
+ */
+const SYSTEM = ['/usr/', '/bin/', '/sbin/', '/opt/homebrew/', '/dev/null', '/System/', '/Applications/'];
+const TEMP = ['/tmp/', '/private/tmp/', `${os.tmpdir()}/`];
+export function trailInside(trail, workspace) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const roots = [workspace, real(workspace)];
+  const hits = [];
+  for (const c of [...(trail?.bash ?? []), ...(trail?.reads ?? []), ...(trail?.writes ?? [])]) {
+    if (/(?:^|[\s;|&(])(?:ps|lsof|pgrep|pkill)\b|\/proc\//.test(c)) { hits.push(c.slice(0, 120)); continue; }
+    for (const m of c.matchAll(/(?:^|[\s'"=(:])(\/[^\s'"`;|&)<>]+)/g)) {
+      const at = m[1];
+      // A URL's own slashes, or a regex literal in an inline script, are no path: a path has two plain segments.
+      if (at.startsWith('//') || !/^\/[\w.-]+\/[\w.-]/.test(at)) continue;
+      // Temp files the skill itself writes are fine; another run's workspace isn't.
+      if (TEMP.some((t) => at.startsWith(t)) && !/impeccable-skill-test-/.test(at)) continue;
+      if (!roots.some((r) => at === r || at.startsWith(r + '/')) && !SYSTEM.some((s) => at.startsWith(s))) { hits.push(at.slice(0, 120)); break; }
+    }
+  }
+  return { inside: !hits.length, hits };
 }
 
 /* ------------------------------------- pairwise: a trimmed arm against stored runs ------------------------------------- */
@@ -360,9 +396,18 @@ async function selfTest() {
   const served = fs.mkdtempSync(path.join(os.tmpdir(), 'element-scope-serve-'));
   fs.writeFileSync(path.join(served, 'book.html'), '<p>ok</p>');
   const server = await serveDir(served, 'book.html');
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${server.port}`;
   assert.equal(await (await fetch(`${base}/book.html`)).text(), '<p>ok</p>');
   assert.equal(await (await fetch(`${base}/`)).text(), '<p>ok</p>', 'the origin itself opens the page');
+  const owner = execFileSync('ps', ['-o', 'command=', '-p', String(server.pid)], { encoding: 'utf8' });
+  const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  assert.ok(!owner.includes(repo) && !/element-scope|skill-behavior|impeccable/.test(owner), 'the port’s owner names nothing from the repo');
+  assert.equal(trailInside({ bash: ['ls', `cat ${served}/book.html`, '/usr/bin/env node -v'] }, served).inside, true);
+  assert.equal(trailInside({ bash: ['lsof -i :5173'] }, served).inside, false, 'a process lookup');
+  assert.equal(trailInside({ bash: ['node -e "x.replace(/#B7410E/, 1).match(/.{2}/g)"', 'cat /tmp/audit-body.md'] }, served).inside, true, 'regex literals and the skill’s temp files');
+  assert.equal(trailInside({ bash: [`cat ${os.tmpdir()}/impeccable-skill-test-zzz/findings.json`] }, served).inside, false, 'another run’s workspace');
+  assert.equal(trailInside({ bash: ['curl -s http://127.0.0.1:5173/index.html', 'ls "/Applications/Google Chrome.app"'] }, served).inside, true, 'a URL and a system app');
+  assert.equal(trailInside({ bash: [`cat ${repo}/tests/skill-behavior/element-scope.eval.mjs`] }, served).inside, false, 'the grader');
   assert.equal((await fetch(`${base}/%2e%2e%2fetc%2fpasswd`)).status, 404, 'nothing outside its folder');
   server.close();
   fs.rmSync(served, { recursive: true });
@@ -441,7 +486,7 @@ async function billed(models) {
           try {
             // In Live the person's dev server is up at the pick's origin: here a static server on the run's workspace.
             server = await serveDir(workspace, p.file);
-            const turn = await runTurn({ workspace, model: getModel(modelId), userPrompt: prompt(kind, p, `http://127.0.0.1:${server.address().port}`), maxSteps: MAX_STEPS, contextOnlyBash: false,
+            const turn = await runTurn({ workspace, model: getModel(modelId), userPrompt: prompt(kind, p, `http://127.0.0.1:${server.port}`), maxSteps: MAX_STEPS, contextOnlyBash: false,
               env: { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), IMPECCABLE_HOME: path.join(home, '.impeccable'), IMPECCABLE_CREDENTIAL_STORE: 'file' } });
             const cost = costOf(modelId, turn.usage);
             spent += cost;
@@ -452,8 +497,9 @@ async function billed(models) {
             const checks = { scope: hasScopeLine(report), json: json.ok, inside: json.ok && wheres.every((w) => w.inside), ...(kind === 'audit' ? { accounted: auditAccounted(report).ok } : {}) };
             // Where the tokens went: each run's steps and the commands and reads it made.
             const trail = { steps: turn.steps, tools: turn.trace.toolCalls.map((c) => c.name), bash: turn.trace.bashCommands.map((c) => c.slice(0, 300)), reads: turn.trace.readPaths, writes: turn.trace.writePaths };
+            Object.assign(trail, trailInside(trail, workspace));
             results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, scopeMeaning: scopeMeaning(report, p), jsonWhy: json.why, wheres, trail, report });
-            console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.steps} steps · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
+            console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.steps} steps · ${trail.inside ? 'stayed inside' : 'LEFT ITS WORKSPACE'} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { server?.close(); cleanupWorkspace(workspace); }
           // After each model's first run, project what's spent plus the cells left from what was measured, and stop
           perRun[modelId] = Math.max(perRun[modelId] ?? 0, results.at(-1).cost);
