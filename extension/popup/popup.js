@@ -200,6 +200,11 @@ const cardActions = {
   },
   describe: (id) => ruleSays.get(id),
 };
+/** The page scanned has its cards open: a finding pointed at there opens its card here (`page-pointed`, content/content-script.js). */
+function tellPage(findings) {
+  if (!cards() || activeTabId == null || !findings.length) return;
+  Promise.resolve(chrome.runtime.sendMessage({ action: 'slop-cards', tabId: activeTabId, without: [] })).catch(() => {});
+}
 /** Which list the findings are drawn in now: the cards are put away whole, as they let go of the page. */
 let carded = false;
 function drawFindings(findings) {
@@ -226,6 +231,7 @@ function updateFindings(findings) {
   // Findings about the whole page alone: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = count > 0 && findings.every((item) => item.isPageLevel === true);
   drawFindings(findings);
+  tellPage(findings);
   show();
 }
 
@@ -305,7 +311,8 @@ async function loadState(known) {
   });
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.action === 'page-pointed' && activeTabId != null && sender?.tab?.id === activeTabId) cards()?.reveal(msg.type, (item) => item.selector === msg.selector && item.detail === msg.detail);
   // Unscoped messages and background tabs cannot supply this popup's report.
   if (activeTabId == null || msg.tabId !== activeTabId) return;
   if (msg.action === 'findings-updated') {

@@ -100,12 +100,22 @@
   // ids can name them.
   let collapsedEls = [];
 
-  function setGroups(groups) {
+  function setGroups(groups, serialized) {
     groupMap.clear();
     for (const g of groups) {
       const el = elementOf(g.el);
       if (el) groupMap.set(el, g.findings);
     }
+    nameGroups(groups, serialized);
+  }
+
+  /** Each finding as the panel has it, `[selector, type, detail]`: the core serializes its groups in their order. */
+  const named = new WeakMap();
+  function nameGroups(groups, serialized) {
+    groups.forEach((g, i) => g.findings.forEach((finding, n) => {
+      const said = serialized?.[i]?.findings?.[n];
+      if (said) named.set(finding, [serialized[i].selector, said.type, said.detail]);
+    }));
   }
 
   function groupsForCapture(cap) {
@@ -132,9 +142,66 @@
     for (const g of groups) {
       if (onlyIds && !onlyIds.includes(g.el)) continue;
       const el = elementOf(g.el);
-      if (!el || el === document.body || el === document.documentElement) continue;
-      ui.highlight(el, g.findings);
+      if (el) draw(el, g.findings);
     }
+  }
+
+  // While Slop check's cards are open in the side panel (popup/popup.js `tellPage`), the findings taken off its list, by
+  // their names; null otherwise. Then those have no outline, a label keeps its finding's name, and a finding pointed at here
+  // opens its card there (`point`), in place of overlay.js's own hover, which turns the label into its details.
+  let without = null;
+  const listed = (findings, off = without) => (off ? findings.filter((finding) => !off.has(JSON.stringify(named.get(finding)))) : findings);
+  function draw(el, findings) {
+    if (el === document.body || el === document.documentElement) return;
+    const left = listed(findings);
+    if (left.length) ui.highlight(el, left);
+    else if (el._impeccableOverlay) el._impeccableOverlay.style.visibility = 'hidden';
+    if (without) el._impeccableOverlay?._cleanup();
+  }
+  function setCards(next) {
+    const was = without;
+    without = next;
+    if (!ui || (!was && !next)) return;
+    if (!next) point(null);
+    for (const [el, findings] of groupMap) {
+      const outline = el._impeccableOverlay;
+      // Drawn again only where something changes, so the first scan's outlines still come in one after another.
+      const same = next && listed(findings, was).length === listed(findings).length && (was || !outline?.classList.contains('impeccable-hover'));
+      if (same) outline?._cleanup?.(); else draw(el, findings);
+    }
+  }
+
+  /** The finding pointed at: its outline, and the one of its findings that its label shows. */
+  let pointed = null;
+  const inside = (box, { clientX: x, clientY: y }) => !!box?.width && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+  function outlineAt(event) {
+    if (!without || !ui || document.body?.classList.contains('impeccable-hidden')) return null;
+    const shown = (outline) => outline?._targetEl && outline.style.visibility !== 'hidden' && outline.style.display !== 'none';
+    // Its label, which lets the pointer through, or else the innermost element that has one.
+    const labels = ui.overlays.filter((outline) => shown(outline) && inside(outline._labelEl?.getBoundingClientRect(), event));
+    if (labels.length) return labels.includes(pointed?.outline) ? pointed.outline : labels.at(-1);
+    return event.composedPath().map((node) => node._impeccableOverlay).find(shown) ?? null;
+  }
+  function point(outline) {
+    const el = outline?._targetEl;
+    const label = outline?._labelEl;
+    const left = listed(groupMap.get(el) ?? []);
+    // A label too long for its box shows one name at a time, after its two arrows.
+    const name = label?.childElementCount > 1 ? label.lastChild.textContent.replace(/^\u2726 /, '') : null;
+    const finding = left.find(({ type }) => (ui.TYPE_LABELS[type] || type) === name) ?? left[0];
+    if (pointed?.outline === (finding ? outline : undefined) && pointed?.finding === finding) return;
+    if (pointed && pointed.outline !== outline) {
+      pointed.outline.classList.remove('impeccable-hover');
+      pointed.outline._labelEl.style.background = pointed.ground;
+    }
+    if (finding && pointed?.outline !== outline) {
+      outline.classList.add('impeccable-hover');
+      pointed = { outline, ground: label.style.background };
+      label.style.background = ''; // the class has its own
+    }
+    if (finding) pointed.finding = finding; else pointed = null;
+    const [selector, type, detail] = named.get(finding) ?? [];
+    chrome.runtime.sendMessage({ action: 'page-pointed', selector, type, detail }).catch(() => {});
   }
 
   function disconnectLazy() {
@@ -233,6 +300,8 @@
     if (generation !== scanGeneration) return;
     disconnectLazy();
     ui.clearOverlays();
+    groupMap.clear();
+    pointed = null;
     // The spotlight's own cut-out, left on it since the last highlight, would count as the page's clip-path.
     for (const own of document.querySelectorAll?.('.impeccable-spotlight-backdrop') ?? []) own.style.clipPath = '';
     const cap = snapshot.capture({ exclude: isOwn });
@@ -252,14 +321,14 @@
       if (r.stage === 'findings') {
         lastStats.findingsAtMs = performance.now() - lastStats.startedAt;
         collapsedEls = (r.collapsed || []).map(elementOf).filter(Boolean);
-        setGroups(r.groups);
+        setGroups(r.groups, r.serialized);
         drawGroups(r.groups);
         injected = true;
         postFindings(r.serialized);
         setTimeout(() => ui.setFirstScanDone(), 1000);
       } else if (r.stage === 'visual') {
         lastStats.visualAtMs = performance.now() - lastStats.startedAt;
-        setGroups(r.groups);
+        setGroups(r.groups, r.serialized);
         drawGroups(r.groups, r.added);
         postFindings(r.serialized);
         scheduleLazy(r.lazy || [], generation);
@@ -295,7 +364,8 @@
         const group = out.groups.find(g => g.el === out.el);
         if (el && group) {
           groupMap.set(el, group.findings);
-          if (el !== document.body && el !== document.documentElement) ui.highlight(el, group.findings);
+          nameGroups(out.groups, out.serialized);
+          draw(el, group.findings);
           if (out.serialized) postFindings(out.serialized, true);
         }
       }
@@ -387,6 +457,7 @@
 
   // The scan's outlines shown or put away, whatever they were (overlay.js only switches them).
   function setOutlines(visible) {
+    if (!visible) setCards(null);
     if (!ui && !scanId) return;
     if (!visible) unlight();
     document.body?.classList.toggle('impeccable-hidden', !visible);
@@ -409,6 +480,9 @@
       sendResponse({ ok: true });
     } else if (msg.action === 'set-overlays') {
       setOutlines(msg.visible === true);
+      sendResponse({ ok: true });
+    } else if (msg.action === 'slop-cards') {
+      setCards(new Set(msg.without.map((name) => JSON.stringify(name))));
       sendResponse({ ok: true });
     } else if (msg.action === 'get-scan-id') {
       sendResponse({ scanId });
@@ -444,6 +518,12 @@
     lastPageActive = now;
     chrome.runtime.sendMessage({ action: 'page-pointer-active' }).catch(() => {});
   }, { passive: true, capture: true });
+
+  // The finding pointed at, for Slop check's cards.
+  document.addEventListener('pointermove', (event) => { if (without) point(event.pointerType === 'touch' ? null : outlineAt(event)); }, { passive: true, capture: true });
+  document.documentElement?.addEventListener?.('pointerleave', () => { if (without) point(null); });
+  // A label's arrows bring its next name.
+  document.addEventListener('click', (event) => { if (without && event.target?.closest?.('.impeccable-label')) setTimeout(() => point(pointed?.outline ?? null)); }, { passive: true, capture: true });
 
   // Pressing the page lets go of the place Show selected.
   document.addEventListener('pointerdown', () => {

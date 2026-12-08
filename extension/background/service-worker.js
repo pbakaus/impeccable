@@ -68,7 +68,8 @@ function updateBadge(tabId) {
   if (state?.quietBadge) return;
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
-  const count = state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0;
+  // Without those taken off Slop check's list.
+  const count = (state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0) - (state?.removed || 0);
   const text = count > 0 ? String(count) : '';
   chrome.action.setBadgeText({ text, tabId }).catch(() => {});
   // The detector's own tag: kinpaku gold (--ks-kinpaku, oklch(84% 0.19 80.46))
@@ -223,7 +224,7 @@ async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = f
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
-  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null, quietBadge: quiet });
+  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null, quietBadge: quiet, removed: 0 });
   updateBadge(tabId);
   chrome.runtime.sendMessage({ action: 'scan-started', tabId }).catch(() => {});
   await cancelTabScans(tabId);
@@ -637,6 +638,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
   }
 
+  // Slop check's cards are open on the tab (popup/popup.js `tellPage`); `without`: the findings taken off its list.
+  else if (msg.action === 'slop-cards') {
+    if (fromExtensionPage(sender) && Number.isInteger(msg.tabId) && Array.isArray(msg.without)) {
+      getState(msg.tabId).removed = msg.without.length;
+      updateBadge(msg.tabId);
+      chrome.tabs.sendMessage(msg.tabId, { action: 'slop-cards', without: msg.without }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+  }
+
   else if (msg.action === 'toggle-overlays' && tabId) {
     chrome.tabs.sendMessage(tabId, { action: 'toggle-overlays' }).catch(() => {});
     sendResponse({ ok: true });
@@ -703,6 +714,7 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   state.scanId = null;
   // A pick's check the navigation cut short no longer holds the badge: it shows the new page as unscanned.
   state.quietBadge = false;
+  state.removed = 0;
   state.findings = [];
   state.url = '';
   state.scanComplete = false;
