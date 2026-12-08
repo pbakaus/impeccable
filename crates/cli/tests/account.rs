@@ -1472,14 +1472,16 @@ remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[
 esac
 exit 0
 "#);
-    for name in ["cursor-agent", "copilot", "opencode", "agy"] {
+    // Cursor is offered (REN-2916): its CLI approves the server connect adds (`cursor-agent mcp enable impeccable`).
+    executable(&bin.join("cursor-agent"), "#!/bin/sh\n[ \"$1 $2\" = \"mcp enable\" ] && exit 0\nexit 99\n");
+    for name in ["copilot", "opencode", "agy"] {
         executable(&bin.join(name), "#!/bin/sh\nexit 99\n");
     }
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
     let app = home.join("Applications/Impeccable Loop.app/Contents");
     std::fs::create_dir_all(app.join("MacOS")).unwrap();
     executable(&app.join("MacOS/loop-hook"), "#!/bin/sh\nexit 0\n");
-    std::fs::write(app.join("Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.4</string></dict></plist>\n").unwrap();
+    std::fs::write(app.join("Info.plist"), "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.2.6</string></dict></plist>\n").unwrap();
 
     // Signed in, with a page that has the Loop switch on.
     let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -1611,7 +1613,13 @@ exit 0
     if session.matches("Ask the person through Loop").count() != 1 { wrong.push(format!("Claude Code's session hook: {session:?}")); }
     table.push(format!("claude session hook | {}", session.trim()));
     // The proxy's client allow list is exactly the clients of the harnesses the catalog says Loop is offered in.
-    let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true).map(|h| client_of(h["id"].as_str().unwrap())).collect();
+    // Cursor has two clients: its app (`cursor-vscode`) and `cursor-agent`, which names itself `Cursor`.
+    let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true)
+        .flat_map(|h| match h["id"].as_str().unwrap() {
+            "cursor" => vec!["cursor-vscode".to_string(), "Cursor".to_string()],
+            id => vec![client_of(id)],
+        })
+        .collect();
     offered_clients.sort();
     let mut allowed: Vec<String> = impeccable_mcp::LOOP_CLIENTS.iter().map(|c| c.to_string()).collect();
     allowed.sort();
