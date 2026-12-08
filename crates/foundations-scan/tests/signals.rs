@@ -298,12 +298,28 @@ fn formatter_configured_detects_formatters_and_rejects_unformatted_repos() {
     let prettier = run_tree(&[("package.json", r#"{"name":"a"}"#), (".prettierrc", "{}\n")]);
     assert_eq!(prettier.get("formatter-configured"), Some(&State::Checked));
 
-    // `.editorconfig` alone is not a code formatter.
-    let editorconfig = run_tree(&[
+    // `.editorconfig` with explicit indent rules counts; bare `.editorconfig` without indent rules fails.
+    let editorconfig_indent = run_tree(&[
         ("src/index.ts", "export const x = 1;\n"),
         (".editorconfig", "[*]\nindent_style = space\nindent_size = 2\n"),
     ]);
-    assert_eq!(editorconfig.get("formatter-configured"), Some(&State::Failing));
+    assert_eq!(editorconfig_indent.get("formatter-configured"), Some(&State::Checked));
+
+    let editorconfig_bare = run_tree(&[
+        ("src/index.ts", "export const x = 1;\n"),
+        (".editorconfig", "root = true\n[*]\nend_of_line = lf\n"),
+    ]);
+    assert_eq!(editorconfig_bare.get("formatter-configured"), Some(&State::Failing));
+
+    // Standalone prettier plugin without prettier itself or a config fails.
+    let plugin_only = run_tree(&[
+        (
+            "package.json",
+            r#"{"devDependencies":{"prettier-plugin-tailwindcss":"0.6.0"}}"#,
+        ),
+        ("src/index.ts", "export const x = 1;\n"),
+    ]);
+    assert_eq!(plugin_only.get("formatter-configured"), Some(&State::Failing));
 
     let none = run_tree(&[
         ("package.json", r#"{"dependencies":{"react":"19.0.0"}}"#),
@@ -424,11 +440,22 @@ fn csp_header_detects_real_csp_and_ignores_commented_rails_and_next_image_sandbo
     let commented_rails = run_tree(&[
         ("Gemfile", "gem 'rails'\n"),
         (
+            "app/views/layouts/application.html.erb",
+            "<!doctype html><html><body><%= yield %></body></html>",
+        ),
+        (
             "config/initializers/content_security_policy.rb",
             "# Rails.application.configure do\n#   config.content_security_policy do |policy|\n#   end\n# end\n",
         ),
     ]);
     assert_eq!(commented_rails.get("csp-header"), Some(&State::Failing));
+
+    // API-only backends without a web UI are not applicable for browser CSP.
+    let api_only = run_tree(&[
+        ("Gemfile", "gem 'rails'\n"),
+        ("config/application.rb", "config.api_only = true\n"),
+    ]);
+    assert_eq!(api_only.get("csp-header"), None);
 
     let svg_only = run_tree(&[
         ("package.json", r#"{"dependencies":{"next":"15.0.0"}}"#),
@@ -1111,4 +1138,270 @@ fn subfolder_scan_inherits_repo_root_configs_from_top_source() {
             "subfolder scan should inherit {sig} from top_config"
         );
     }
+}
+
+#[test]
+fn ecosystem_coverage_for_changelog_linters_formatters_and_runtime_pins() {
+    // status-or-changelog: changesets, release-drafter, RELEASES.md, release-please workflow.
+    let changesets = run_tree(&[(".changeset/config.json", r#"{"baseBranch":"main"}"#)]);
+    assert_eq!(changesets.get("status-or-changelog"), Some(&State::Checked));
+
+    let release_drafter = run_tree(&[(".github/release-drafter.yml", "template: $CHANGES\n")]);
+    assert_eq!(release_drafter.get("status-or-changelog"), Some(&State::Checked));
+
+    let releases_md = run_tree(&[("RELEASES.md", "# Releases\n## v1.0.0\n")]);
+    assert_eq!(releases_md.get("status-or-changelog"), Some(&State::Checked));
+
+    let release_wf = run_tree(&[(
+        ".github/workflows/release.yml",
+        "on: [push]\njobs:\n  release:\n    steps:\n      - uses: googleapis/release-please-action@v4\n",
+    )]);
+    assert_eq!(release_wf.get("status-or-changelog"), Some(&State::Checked));
+
+    // linter-configured: stylelint, detekt, golangci-lint-action, composer phpstan.
+    let stylelint = run_tree(&[(".stylelintrc.json", "{}\n"), ("src/a.css", "a{}\n")]);
+    assert_eq!(stylelint.get("linter-configured"), Some(&State::Checked));
+
+    let kotlin_detekt = run_tree(&[(
+        "build.gradle.kts",
+        "plugins { id(\"io.gitlab.arturbosch.detekt\") }\nkotlin { jvmToolchain(21) }\n",
+    )]);
+    assert_eq!(kotlin_detekt.get("linter-configured"), Some(&State::Checked));
+    assert_eq!(kotlin_detekt.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let go_action = run_tree(&[
+        ("go.mod", "module example.com/app\n\ngo 1.23\n"),
+        (
+            ".github/workflows/ci.yml",
+            "on: [push]\njobs:\n  lint:\n    steps:\n      - uses: golangci/golangci-lint-action@v6\n",
+        ),
+    ]);
+    assert_eq!(go_action.get("linter-configured"), Some(&State::Checked));
+
+    let laravel = run_tree(&[(
+        "composer.json",
+        r#"{"require":{"php":"^8.3","laravel/framework":"^11.0"},"require-dev":{"laravel/pint":"^1.0","larastan/larastan":"^2.0"}}"#,
+    )]);
+    assert_eq!(laravel.get("linter-configured"), Some(&State::Checked));
+    assert_eq!(laravel.get("formatter-configured"), Some(&State::Checked));
+    assert_eq!(laravel.get("runtime-version-pinned"), Some(&State::Checked));
+
+    // runtime-version-pinned: Poetry pyproject, Swift Package.swift, Maven pom.xml.
+    let poetry = run_tree(&[(
+        "pyproject.toml",
+        "[tool.poetry.dependencies]\npython = \"^3.12\"\n",
+    )]);
+    assert_eq!(poetry.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let swift = run_tree(&[(
+        "Package.swift",
+        "// swift-tools-version:5.9\nimport PackageDescription\n",
+    )]);
+    assert_eq!(swift.get("runtime-version-pinned"), Some(&State::Checked));
+
+    let maven = run_tree(&[(
+        "pom.xml",
+        "<project><properties><java.version>21</java.version></properties></project>",
+    )]);
+    assert_eq!(maven.get("runtime-version-pinned"), Some(&State::Checked));
+}
+
+#[test]
+fn ecosystem_coverage_for_csp_sitemap_health_and_readme_runs() {
+    // csp-header: SvelteKit config, Django settings, Spring Security.
+    let svelte_csp = run_tree(&[
+        ("package.json", r#"{"dependencies":{"@sveltejs/kit":"2.0.0"}}"#),
+        ("svelte.config.js", "export default { kit: { csp: { mode: 'auto' } } };\n"),
+    ]);
+    assert_eq!(svelte_csp.get("csp-header"), Some(&State::Checked));
+
+    let django_csp = run_tree(&[
+        ("requirements.txt", "django==5.1\n"),
+        ("templates/base.html", "<html><body>hi</body></html>"),
+        ("app/settings.py", "CSP_DEFAULT_SRC = (\"'self'\",)\n"),
+    ]);
+    assert_eq!(django_csp.get("csp-header"), Some(&State::Checked));
+
+    // sitemap: SvelteKit +server route, Eleventy plugin, Django sitemaps, and auth-app exclusion.
+    let svelte_sitemap = run_tree(&[
+        ("package.json", r#"{"dependencies":{"@sveltejs/kit":"2.0.0"}}"#),
+        ("src/routes/sitemap.xml/+server.ts", "export function GET() { return new Response(''); }\n"),
+    ]);
+    assert_eq!(svelte_sitemap.get("sitemap"), Some(&State::Checked));
+
+    let eleventy_sitemap = run_tree(&[(
+        "package.json",
+        r#"{"devDependencies":{"@11ty/eleventy":"3.0.0","@quasibit/eleventy-plugin-sitemap":"2.0.0"}}"#,
+    )]);
+    assert_eq!(eleventy_sitemap.get("sitemap"), Some(&State::Checked));
+
+    let auth_saas = run_tree(&[
+        ("package.json", r#"{"dependencies":{"next":"15.0.0","next-auth":"5.0.0"}}"#),
+        ("app/page.tsx", "export default function P(){return <main/>;}"),
+    ]);
+    assert_eq!(auth_saas.get("sitemap"), None);
+
+    // health-endpoint: Laravel 11 bootstrap, Spring Boot Actuator, SvelteKit route.
+    let laravel_health = run_tree(&[
+        ("composer.json", r#"{"require":{"laravel/framework":"^11.0"}}"#),
+        ("bootstrap/app.php", "<?php\nApplication::configure()->withRouting(web: __DIR__.'/../routes/web.php', health: '/up');\n"),
+    ]);
+    assert_eq!(laravel_health.get("health-endpoint"), Some(&State::Checked));
+
+    let spring_health = run_tree(&[(
+        "pom.xml",
+        "<project><dependencies><dependency><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies></project>",
+    )]);
+    assert_eq!(spring_health.get("health-endpoint"), Some(&State::Checked));
+
+    // Rails 7.1+ default health route (`#show` sits after `#` which comment stripping would cut).
+    let rails_up = run_tree(&[
+        ("Gemfile", "gem 'rails'\n"),
+        (
+            "config/routes.rb",
+            "Rails.application.routes.draw do\n  get \"up\" => \"rails/health#show\", as: :rails_health_check\nend\n",
+        ),
+    ]);
+    assert_eq!(rails_up.get("health-endpoint"), Some(&State::Checked));
+
+    // readme-runs: compound shell commands, Gradle, Laravel, Swift, and delegated setup doc.
+    let compound = run_tree(&[
+        ("package.json", r#"{"scripts":{"dev":"vite"}}"#),
+        ("README.md", "# App\n```sh\ncd web && npm install && npm run dev\n```\n"),
+    ]);
+    assert_eq!(compound.get("readme-runs"), Some(&State::Checked));
+
+    // Scaffold-only README (`pnpm create ...` without local install/run) should fail.
+    let scaffold_only = run_tree(&[
+        ("package.json", r#"{"scripts":{"dev":"next dev"}}"#),
+        ("README.md", "# Starter\n```sh\npnpm create next-app my-app\n```\n"),
+    ]);
+    assert_eq!(scaffold_only.get("readme-runs"), Some(&State::Failing));
+
+    let gradle_app = run_tree(&[
+        ("build.gradle.kts", "plugins { kotlin(\"jvm\") }\n"),
+        ("README.md", "# Service\n```sh\n./gradlew bootRun\n```\n"),
+    ]);
+    assert_eq!(gradle_app.get("readme-runs"), Some(&State::Checked));
+
+    let laravel_app = run_tree(&[
+        ("composer.json", r#"{"require":{"laravel/framework":"^11.0"}}"#),
+        ("README.md", "# App\n```sh\ncomposer install\nphp artisan serve\n```\n"),
+    ]);
+    assert_eq!(laravel_app.get("readme-runs"), Some(&State::Checked));
+
+    let delegated = run_tree(&[
+        ("package.json", r#"{"name":"app"}"#),
+        ("README.md", "# App\nSee [CONTRIBUTING.md](CONTRIBUTING.md) for local setup.\n"),
+        ("CONTRIBUTING.md", "# Dev\nRun npm install && npm run dev.\n"),
+    ]);
+    assert_eq!(delegated.get("readme-runs"), None);
+}
+
+#[test]
+fn multi_ecosystem_fixes_for_html_lang_dark_mode_lockfile_migrations_and_frameworks() {
+    // html-lang: ERB/Blade arrows inside `<html ...>` and Nuxt `htmlAttrs.lang`.
+    let blade_lang = run_tree(&[
+        ("composer.json", r#"{"require":{"laravel/framework":"^11.0"}}"#),
+        (
+            "resources/views/layouts/app.blade.php",
+            "<!doctype html>\n<html class=\"h-full\" lang=\"{{ str_replace('_', '-', app()->getLocale()) }}\">\n<head></head></html>",
+        ),
+    ]);
+    assert_eq!(blade_lang.get("html-lang"), Some(&State::Checked));
+
+    let erb_lang = run_tree(&[
+        ("Gemfile", "gem 'rails'\n"),
+        (
+            "app/views/layouts/shared/_htmldoc.html.erb",
+            "<!doctype html>\n<html <%= tag.attributes(data: { theme: 'light' }) %> lang=\"en\">\n<head></head></html>",
+        ),
+    ]);
+    assert_eq!(erb_lang.get("html-lang"), Some(&State::Checked));
+
+    let nuxt_lang = run_tree(&[
+        ("package.json", r#"{"dependencies":{"nuxt":"3.14.0"}}"#),
+        ("nuxt.config.ts", "export default defineNuxtConfig({ app: { head: { htmlAttrs: { lang: 'en' } } } });\n"),
+    ]);
+    assert_eq!(nuxt_lang.get("html-lang"), Some(&State::Checked));
+
+    // A `lang=` attribute on a later child tag must not satisfy `<html ...>`.
+    let child_lang_only = run_tree(&[(
+        "index.html",
+        "<!doctype html>\n<html><body><code lang=\"en\">hi</code></body></html>",
+    )]);
+    assert_eq!(child_lang_only.get("html-lang"), Some(&State::Failing));
+
+    // Nested static helper pages under `public/<subdir>/index.html` and secondary dev layouts
+    // inside `layouts/` must not override a valid root layout's `lang`.
+    let nested_public_and_dev_layout = run_tree(&[
+        ("package.json", r#"{"dependencies":{"astro":"5.0.0"}}"#),
+        ("src/layouts/Layout.astro", "<!doctype html><html lang={lang}><body><slot /></body></html>"),
+        ("public/cms/index.html", "<!doctype html><html><body>CMS</body></html>"),
+    ]);
+    assert_eq!(nested_public_and_dev_layout.get("html-lang"), Some(&State::Checked));
+
+    // dark-mode-respected: unmounted next-themes or stock tailwind darkMode fails; mounted ThemeProvider passes.
+    let unmounted_dark = run_tree(&[
+        ("package.json", r#"{"dependencies":{"next":"15.0.0","next-themes":"0.4.0"}}"#),
+        ("tailwind.config.js", "module.exports = { darkMode: 'class', content: [] };\n"),
+        ("app/page.tsx", "export default function P(){return <main className=\"bg-white\">Hi</main>;}"),
+    ]);
+    assert_eq!(unmounted_dark.get("dark-mode-respected"), Some(&State::Failing));
+
+    let mounted_dark = run_tree(&[
+        ("package.json", r#"{"dependencies":{"next":"15.0.0","next-themes":"0.4.0"}}"#),
+        ("app/layout.tsx", "import { ThemeProvider } from 'next-themes';\nexport default function L({children}){return <ThemeProvider>{children}</ThemeProvider>;}"),
+    ]);
+    assert_eq!(mounted_dark.get("dark-mode-respected"), Some(&State::Checked));
+
+    // lockfile-committed: Maven/Gradle and Swift library packages do not false-fail.
+    let maven = run_tree(&[("pom.xml", "<project><modelVersion>4.0.0</modelVersion></project>")]);
+    assert_eq!(maven.get("lockfile-committed"), None);
+
+    let swift_lib = run_tree(&[
+        ("Package.swift", "// swift-tools-version:5.9\nimport PackageDescription\n"),
+        ("Sources/MyLib/Lib.swift", "public struct Lib {}\n"),
+    ]);
+    assert_eq!(swift_lib.get("lockfile-committed"), None);
+
+    // reversible-migrations: copied Rails gem/engine migrations (`*.engine.rb`) are excluded.
+    let rails_migrations = run_tree(&[
+        ("Gemfile", "gem 'rails'\n"),
+        ("db/migrate/20250101000001_create_users.rb", "class CreateUsers < ActiveRecord::Migration[7.1]\n  def change\n    create_table :users\n  end\nend\n"),
+        ("db/migrate/20250101000002_engine_setup.active_storage.rb", "class EngineSetup < ActiveRecord::Migration[7.1]\n  def up\n    execute 'SELECT 1'\n  end\nend\n"),
+    ]);
+    assert_eq!(rails_migrations.get("reversible-migrations"), Some(&State::Checked));
+
+    // error-page, not-found-page, rate-limiting, legal-pages, account-deletion, robots-txt across Laravel/Django/Eleventy/Go.
+    let laravel = run_tree(&[
+        ("composer.json", r#"{"require":{"laravel/framework":"^11.0","laravel/jetstream":"^5.0"}}"#),
+        ("resources/views/layouts/app.blade.php", "<html><body>hi</body></html>"),
+        ("resources/views/errors/500.blade.php", "<h1>500</h1>"),
+        ("routes/web.php", "<?php\nRoute::get('/privacy', fn() => view('p'));\nRoute::get('/terms', fn() => view('t'));\n"),
+        ("app/Providers/AppServiceProvider.php", "<?php\nRateLimiter::for('api', fn() => Limit::perMinute(60));\n"),
+        ("app/Http/Controllers/ProfileController.php", "<?php\npublic function destroy(Request $request) { $request->user()->delete(); }\n"),
+    ]);
+    assert_eq!(laravel.get("error-page"), Some(&State::Checked));
+    assert_eq!(laravel.get("rate-limiting"), Some(&State::Checked));
+    assert_eq!(laravel.get("auth-library"), Some(&State::Checked));
+    assert_eq!(laravel.get("legal-pages"), Some(&State::Checked));
+    assert_eq!(laravel.get("account-deletion"), Some(&State::Checked));
+
+    let django = run_tree(&[
+        ("requirements.txt", "django==5.1\n"),
+        ("templates/404.html", "<h1>Not found</h1>"),
+        ("app/settings.py", "REST_FRAMEWORK = {'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.AnonRateThrottle']}\n"),
+    ]);
+    assert_eq!(django.get("not-found-page"), Some(&State::Checked));
+    assert_eq!(django.get("rate-limiting"), Some(&State::Checked));
+
+    let eleventy = run_tree(&[
+        ("package.json", r#"{"devDependencies":{"@11ty/eleventy":"3.0.0"}}"#),
+        ("eleventy.config.mjs", "export default function() {}\n"),
+        ("src/index.njk", "<!doctype html><html lang=\"en\"><body>Hi</body></html>"),
+        ("src/404.njk", "<h1>404</h1>"),
+    ]);
+    assert_eq!(eleventy.get("error-page"), None);
+    assert_eq!(eleventy.get("not-found-page"), Some(&State::Checked));
 }

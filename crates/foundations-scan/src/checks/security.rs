@@ -1,6 +1,6 @@
 use crate::checks::{
     any_fact, github_workflows, has_accounts, has_http_surface, has_web_app, is_browser_extension,
-    ops, CHECK_READ_CAP,
+    CHECK_READ_CAP,
 };
 use crate::{ext, is_env_file, is_minified, is_test_path, name, Project, State};
 
@@ -35,6 +35,8 @@ pub(crate) fn lockfile_committed(p: &Project<'_>, top: Option<&Project<'_>>) -> 
         "pubspec.lock",
         "mix.lock",
         "Package.resolved",
+        "gradle.lockfile",
+        "deno.lock",
     ];
     let has_lock = |locks: &[&str]| {
         let in_proj = |proj: &Project<'_>| {
@@ -45,7 +47,8 @@ pub(crate) fn lockfile_committed(p: &Project<'_>, top: Option<&Project<'_>>) -> 
         in_proj(p) || top.is_some_and(in_proj)
     };
 
-    // Pure Rust or Python libraries intentionally omit lockfiles by ecosystem convention.
+    // Pure Rust, Python, Swift, PHP, or Ruby libraries intentionally omit lockfiles by ecosystem convention,
+    // and Maven/Gradle builds do not require lockfiles by default.
     let only_rust_lib = p.has("Cargo.toml")
         && !p.has("package.json")
         && !p.has("src/main.rs")
@@ -61,7 +64,26 @@ pub(crate) fn lockfile_committed(p: &Project<'_>, top: Option<&Project<'_>>) -> 
         && !p.has("Cargo.toml")
         && !p.has("pyproject.toml")
         && p.fact("go.mod").is_some_and(|f| !f.go_mod_has_require);
-    if (only_rust_lib || only_py_lib || only_zero_dep_go) && !has_lock(ALL_LOCKS) {
+    let only_jvm_or_swift_lib = (p.has("pom.xml")
+        || p.has("build.gradle")
+        || p.has("build.gradle.kts")
+        || (p.has("Package.swift") && !p.any(|f| name(f) == "main.swift")))
+        && !p.has("package.json")
+        && !p.has("Gemfile")
+        && !p.has("Cargo.toml")
+        && !p.has("go.mod")
+        && !p.has("composer.json")
+        && !p.has("pubspec.yaml");
+    let only_ruby_gem = p.any(|f| ext(f) == "gemspec")
+        && !p.has("config/routes.rb")
+        && !p.has("package.json");
+    if (only_rust_lib
+        || only_py_lib
+        || only_zero_dep_go
+        || only_jvm_or_swift_lib
+        || only_ruby_gem)
+        && !has_lock(ALL_LOCKS)
+    {
         return None;
     }
 
@@ -251,42 +273,96 @@ pub(crate) fn csp_header(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
         return None;
     }
-    let applicable = has_web_app(p) || is_browser_extension(p) || ops::has_backend_server(p);
-    let candidates: Vec<&String> = p
-        .files
-        .iter()
-        .filter(|f| {
-            if is_test_path(f) || is_minified(f) {
-                return false;
-            }
-            let n = name(f).to_ascii_lowercase();
-            let e = ext(f);
-            n == "_headers"
-                || n == "vercel.json"
-                || n == "netlify.toml"
-                || n == "manifest.json"
-                || n == "manifest.ts"
-                || n == "manifest.js"
-                || n.starts_with("next.config.")
-                || n.starts_with("nuxt.config.")
-                || n.starts_with("svelte.config.")
-                || n.starts_with("middleware.")
-                || n.starts_with("entry.server.")
-                || n.contains("security")
-                || n.contains("helmet")
-                || n.contains("csp")
-                || n.contains("bootstrap")
-                || n == "main.ts"
-                || n == "server.ts"
-                || n == "server.js"
-                || n == "app.ts"
-                || n == "app.js"
-                || n == "index.html"
-                || f.ends_with("config/initializers/content_security_policy.rb")
-                || matches!(e, "html" | "htm")
-        })
-        .collect();
-    if !candidates.is_empty() && any_fact(p, candidates, CHECK_READ_CAP, |f| f.has_csp_header)? {
+    let csp_dep = p.any_dep("nuxt-security")
+        || p.other_dep("pyproject.toml", "django-csp")
+        || p.other_dep("requirements.txt", "django-csp")
+        || p.other_dep("pyproject.toml", "flask-talisman")
+        || p.other_dep("requirements.txt", "flask-talisman")
+        || p.other_dep("Gemfile", "secure_headers")
+        || p.other_dep("composer.json", "spatie/laravel-csp");
+    if csp_dep {
+        return Some(State::Checked);
+    }
+    let applicable = has_web_app(p) || is_browser_extension(p);
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
+    for f in &p.files {
+        if is_test_path(f) || is_minified(f) {
+            continue;
+        }
+        let l = f.to_ascii_lowercase();
+        let n = name(&l);
+        let e = ext(&l);
+        let is_priority = matches!(
+            n,
+            "_headers"
+                | "vercel.json"
+                | "netlify.toml"
+                | "firebase.json"
+                | "amplify.yml"
+                | "render.yaml"
+                | "staticwebapp.config.json"
+                | "serve.json"
+                | "nginx.conf"
+                | "caddyfile"
+                | "manifest.json"
+                | "manifest.ts"
+                | "manifest.js"
+                | "main.ts"
+                | "main.js"
+                | "main.py"
+                | "main.go"
+                | "server.ts"
+                | "server.js"
+                | "server.go"
+                | "router.go"
+                | "middleware.go"
+                | "middleware.py"
+                | "settings.py"
+                | "app.ts"
+                | "app.js"
+                | "app.py"
+                | "application.rb"
+                | "production.rb"
+                | "csp.php"
+                | "index.html"
+                | "app.html"
+                | "baseof.html"
+                | "application.html.erb"
+                | "app.blade.php"
+        ) || n.starts_with("next.config.")
+            || n.starts_with("nuxt.config.")
+            || n.starts_with("svelte.config.")
+            || n.starts_with("astro.config.")
+            || n.starts_with("remix.config.")
+            || n.starts_with("vite.config.")
+            || n.starts_with("wxt.config.")
+            || n.starts_with("middleware.")
+            || n.starts_with("proxy.")
+            || n.starts_with("headers.")
+            || n.starts_with("hooks.server.")
+            || n.starts_with("entry.server.")
+            || n.starts_with("manifest.")
+            || n.starts_with("layout.")
+            || n.starts_with("root.")
+            || n.starts_with("_document.")
+            || n.contains("security")
+            || n.contains("helmet")
+            || n.contains("csp")
+            || n.contains("content-security-policy")
+            || n.contains("content_security_policy")
+            || n.contains("bootstrap")
+            || (matches!(e, "java" | "kt")
+                && (n.contains("config") || n.contains("filter") || n.contains("header") || n.contains("application")))
+            || (n == "package.json" && is_browser_extension(p));
+        if is_priority {
+            priority.push(f);
+        } else if matches!(e, "html" | "htm" | "njk" | "liquid" | "hbs" | "erb") {
+            rest.push(f);
+        }
+    }
+    priority.extend(rest);
+    if !priority.is_empty() && any_fact(p, priority, CHECK_READ_CAP, |f| f.has_csp_header)? {
         return Some(State::Checked);
     }
     applicable.then_some(State::Failing)
@@ -332,6 +408,9 @@ pub(crate) fn has_vetted_auth_dep(p: &Project<'_>) -> bool {
         "@aws-amplify/auth",
         "@stytch/nextjs",
         "@stytch/vanilla-js",
+        "nuxt-auth-utils",
+        "@sidebase/nuxt-auth",
+        "@nuxtjs/supabase",
     ];
     JS_AUTH.iter().any(|d| p.any_dep(d))
         || p.dep_prefix("@auth/")
@@ -339,12 +418,14 @@ pub(crate) fn has_vetted_auth_dep(p: &Project<'_>) -> bool {
         || p.dep_prefix("passport-")
         || p.other_dep("pyproject.toml", "authlib")
         || p.other_dep("pyproject.toml", "django-allauth")
+        || p.other_dep("pyproject.toml", "django")
         || p.other_dep("pyproject.toml", "fastapi-users")
         || p.other_dep("pyproject.toml", "flask-login")
         || p.other_dep("pyproject.toml", "flask-security")
         || (p.other_dep("pyproject.toml", "fastapi") && p.other_dep("pyproject.toml", "pyjwt"))
         || p.other_dep("requirements.txt", "authlib")
         || p.other_dep("requirements.txt", "django-allauth")
+        || p.other_dep("requirements.txt", "django")
         || p.other_dep("requirements.txt", "flask-login")
         || p.other_dep("Gemfile", "devise")
         || p.other_dep("Gemfile", "doorkeeper")
@@ -365,6 +446,24 @@ pub(crate) fn has_vetted_auth_dep(p: &Project<'_>) -> bool {
         || p.other_dep("composer.json", "laravel/passport")
         || p.other_dep("composer.json", "laravel/breeze")
         || p.other_dep("composer.json", "laravel/fortify")
+        || p.other_dep("composer.json", "laravel/jetstream")
+        || p.other_dep("composer.json", "laravel/socialite")
+        || p.other_dep("composer.json", "laravel/ui")
+        || p.other_dep("composer.json", "tymon/jwt-auth")
+        || p.other_dep("mix.exs", "pow")
+        || p.other_dep("mix.exs", "guardian")
+        || p.other_dep("mix.exs", "ueberauth")
+        || ["pom.xml", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|m| {
+                [
+                    "spring-boot-starter-security",
+                    "spring-security-oauth2",
+                    "ktor-server-auth",
+                ]
+                .iter()
+                .any(|d| p.other_dep(m, d))
+            })
 }
 
 /// Uses a vetted authentication library or managed auth SDK rather than hand-rolled auth.
@@ -412,6 +511,7 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
     ];
     let has_dep = JS_RL.iter().any(|d| p.any_dep(d))
         || p.other_dep("Gemfile", "rack-attack")
+        || p.other_dep("Gemfile", "rack-throttle")
         || p.other_dep("pyproject.toml", "slowapi")
         || p.other_dep("pyproject.toml", "django-ratelimit")
         || p.other_dep("pyproject.toml", "flask-limiter")
@@ -419,7 +519,19 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
         || p.other_dep("requirements.txt", "django-ratelimit")
         || p.other_dep("requirements.txt", "flask-limiter")
         || p.other_dep("Cargo.toml", "tower_governor")
-        || p.other_dep("Cargo.toml", "governor");
+        || p.other_dep("Cargo.toml", "governor")
+        || p.other_dep("Cargo.toml", "actix-governor")
+        || p.other_dep("go.mod", "golang.org/x/time/rate")
+        || p.other_dep("go.mod", "github.com/didip/tollbooth")
+        || p.other_dep("go.mod", "github.com/go-chi/httprate")
+        || p.other_dep("go.mod", "github.com/ulule/limiter")
+        || ["pom.xml", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|m| {
+                ["bucket4j", "resilience4j-ratelimiter"]
+                    .iter()
+                    .any(|d| p.other_dep(m, d))
+            });
     if has_dep {
         return Some(State::Checked);
     }
@@ -430,7 +542,7 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
         let e = ext(f);
         if !matches!(
             e,
-            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go" | "py" | "rb" | "rs" | "php"
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go" | "py" | "rb" | "rs" | "php" | "java" | "kt"
         ) {
             return false;
         }
@@ -444,8 +556,34 @@ pub(crate) fn rate_limiting(p: &Project<'_>) -> Option<State> {
             || lower.contains("login_throttle")
     });
     if has_module {
-        Some(State::Checked)
-    } else if has_http_surface(p) {
+        return Some(State::Checked);
+    }
+    // Check built-in framework rate limiting (Laravel RateLimiter/throttle, Django DRF throttle, Rails 8 rate_limit).
+    let fw_candidates: Vec<&String> = p
+        .files
+        .iter()
+        .filter(|f| {
+            if is_test_path(f) || is_minified(f) {
+                return false;
+            }
+            let l = f.to_ascii_lowercase();
+            let n = name(&l);
+            matches!(
+                n,
+                "settings.py"
+                    | "application_controller.rb"
+                    | "routeserviceprovider.php"
+                    | "appserviceprovider.php"
+                    | "kernel.php"
+                    | "api.php"
+                    | "web.php"
+            ) || l == "bootstrap/app.php"
+        })
+        .collect();
+    if any_fact(p, fw_candidates, 20, |f| f.has_rate_limit_config)? {
+        return Some(State::Checked);
+    }
+    if has_http_surface(p) {
         Some(State::Failing)
     } else {
         None

@@ -53,10 +53,20 @@ pub(crate) fn billing_provider(p: &Project<'_>) -> Option<State> {
             return false;
         }
         let lower = f.to_ascii_lowercase();
+        let n = crate::name(&lower);
+        let is_code = matches!(
+            ext(&lower),
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "rb" | "py" | "php" | "go" | "java" | "kt"
+        );
         lower.contains("/shopify/")
             || lower.starts_with("lib/shopify")
-            || lower.contains("stripe-checkout")
-            || lower.contains("stripe_checkout")
+            || (is_code
+                && (n.contains("stripe")
+                    || n.contains("paddle")
+                    || n.contains("braintree")
+                    || n.contains("paypal")
+                    || n.contains("adyen")
+                    || n.contains("lemonsqueezy")))
     });
     if has_provider_module {
         Some(State::Checked)

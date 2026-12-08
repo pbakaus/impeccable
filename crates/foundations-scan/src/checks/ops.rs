@@ -36,7 +36,8 @@ pub(crate) fn account_deletion(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
         return None;
     }
-    let mut candidates: Vec<&String> = Vec::new();
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
     for f in &p.files {
         if is_test_path(f) || is_minified(f) {
             continue;
@@ -53,13 +54,18 @@ pub(crate) fn account_deletion(p: &Project<'_>) -> Option<State> {
         }
         if matches!(
             ext(&lower),
-            "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php" | "erb" | "html" | "vue" | "svelte" | "dart"
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php" | "erb" | "html" | "vue" | "svelte" | "dart" | "java" | "kt"
         ) && is_account_area_path(&lower)
         {
-            candidates.push(f);
+            if lower.contains("setting") || lower.contains("profile") || lower.contains("account") {
+                priority.push(f);
+            } else {
+                rest.push(f);
+            }
         }
     }
-    if !candidates.is_empty() && any_fact(p, candidates, CHECK_READ_CAP, |f| f.has_account_deletion)? {
+    priority.extend(rest);
+    if !priority.is_empty() && any_fact(p, priority, CHECK_READ_CAP, |f| f.has_account_deletion)? {
         return Some(State::Checked);
     }
     has_accounts(p).then_some(State::Failing)
@@ -217,15 +223,42 @@ fn is_api_service(p: &Project<'_>) -> bool {
     !has_ssr_views || rails_api_only
 }
 
-/// Exposes a health or readiness endpoint (/health, /healthz, /up, etc.).
+/// Exposes a health or readiness endpoint (/health, /healthz, /ready, /up, etc.).
 pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
     if p.notes_only() {
         return None;
     }
-    if p.any_dep("@nestjs/terminus") || p.any_dep("@medusajs/framework") {
+    let dep_found = [
+        "@nestjs/terminus",
+        "@medusajs/framework",
+        "@godaddy/terminus",
+        "express-healthcheck",
+        "fastify-healthcheck",
+        "lightship",
+    ]
+    .iter()
+    .any(|d| p.any_dep(d))
+        || p.other_dep("pyproject.toml", "django-health-check")
+        || p.other_dep("requirements.txt", "django-health-check")
+        || p.other_dep("Gemfile", "health_check")
+        || p.other_dep("Gemfile", "okcomputer")
+        || p.other_dep("composer.json", "spatie/laravel-health")
+        || ["pom.xml", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|m| {
+                [
+                    "spring-boot-starter-actuator",
+                    "quarkus-smallrye-health",
+                    "micronaut-management",
+                ]
+                .iter()
+                .any(|d| p.other_dep(m, d))
+            });
+    if dep_found {
         return Some(State::Checked);
     }
-    let mut candidates: Vec<&String> = Vec::new();
+    let mut priority: Vec<&String> = Vec::new();
+    let mut rest: Vec<&String> = Vec::new();
     for f in &p.files {
         if is_test_path(f) || is_minified(f) {
             continue;
@@ -233,42 +266,90 @@ pub(crate) fn health_endpoint(p: &Project<'_>) -> Option<State> {
         let l = f.to_ascii_lowercase();
         let n = name(&l);
         let e = ext(&l);
-        if matches!(e, "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "rs" | "php")
-            && (n.starts_with("health.")
-                || n.starts_with("healthz.")
-                || n.starts_with("health-check.")
-                || n.starts_with("health_check.")
-                || n.starts_with("healthcheck")
-                || l.contains("/health/route.")
-                || l.contains("/healthz/route.")
-                || l.contains("/health/ready/route.")
-                || l.contains("/health/health.controller."))
+        if matches!(
+            e,
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "rs" | "php" | "java" | "kt" | "swift"
+        ) && (n.starts_with("health.")
+            || n.starts_with("healthz.")
+            || n.starts_with("health-check.")
+            || n.starts_with("health_check.")
+            || n.starts_with("healthcheck")
+            || n.starts_with("health_controller.")
+            || n.starts_with("health_check_controller.")
+            || n == "healthcontroller.java"
+            || n == "healthcontroller.kt"
+            || n == "healthcheckcontroller.java"
+            || n == "healthcheckcontroller.kt"
+            || n.starts_with("ready.")
+            || n.starts_with("readyz.")
+            || n.starts_with("livez.")
+            || l.contains("/health/route.")
+            || l.contains("/healthz/route.")
+            || l.contains("/health/ready/route.")
+            || l.contains("/ready/route.")
+            || l.contains("/live/route.")
+            || l.contains("/up/route.")
+            || l.contains("/health/+server.")
+            || l.contains("/healthz/+server.")
+            || l.contains("/ready/+server.")
+            || l.contains("/health/health.controller.")
+            || (l.contains("routes/") && n.contains("healthcheck")))
         {
             return Some(State::Checked);
         }
-        if matches!(e, "ts" | "js" | "mjs" | "go" | "py" | "rb" | "rs" | "php")
-            && (matches!(
-                n,
-                "routes.rb"
-                    | "server.go"
-                    | "main.go"
-                    | "main.py"
-                    | "app.py"
-                    | "utils.py"
-                    | "server.ts"
-                    | "server.js"
-                    | "app.ts"
-                    | "app.js"
-                    | "index.ts"
-                    | "index.js"
-            ) || l.contains("routes/")
+        if matches!(
+            e,
+            "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "rs" | "php" | "java" | "kt" | "swift"
+        ) {
+            if n.contains("health")
+                || n.contains("ready")
+                || n.contains("live")
+                || n.contains("ping")
+                || matches!(
+                    n,
+                    "routes.rb"
+                        | "urls.py"
+                        | "views.py"
+                        | "api.py"
+                        | "endpoints.py"
+                        | "server.go"
+                        | "main.go"
+                        | "router.go"
+                        | "routes.go"
+                        | "handlers.go"
+                        | "handler.go"
+                        | "main.py"
+                        | "app.py"
+                        | "utils.py"
+                        | "server.ts"
+                        | "server.js"
+                        | "app.ts"
+                        | "app.js"
+                        | "main.ts"
+                        | "main.rs"
+                        | "lib.rs"
+                        | "routes.swift"
+                        | "configure.swift"
+                        | "web.php"
+                        | "api.php"
+                )
+                || l == "bootstrap/app.php"
+                || l.contains("routes/")
                 || l.contains("router")
-                || l.contains("health"))
-        {
-            candidates.push(f);
+            {
+                priority.push(f);
+            } else if n.ends_with(".controller.ts")
+                || n.ends_with("controller.java")
+                || n.ends_with("controller.kt")
+                || n.ends_with("_controller.rb")
+                || matches!(n, "index.ts" | "index.js" | "mod.rs")
+            {
+                rest.push(f);
+            }
         }
     }
-    if any_fact(p, candidates, CHECK_READ_CAP, |f| f.has_health_endpoint)? {
+    priority.extend(rest);
+    if any_fact(p, priority, CHECK_READ_CAP, |f| f.has_health_endpoint)? {
         return Some(State::Checked);
     }
     has_backend_server(p).then_some(State::Failing)
@@ -296,12 +377,27 @@ pub(crate) fn structured_logging(p: &Project<'_>) -> Option<State> {
         || p.other_dep("Gemfile", "semantic_logger")
         || p.other_dep("pyproject.toml", "structlog")
         || p.other_dep("pyproject.toml", "loguru")
+        || p.other_dep("pyproject.toml", "python-json-logger")
         || p.other_dep("requirements.txt", "structlog")
         || p.other_dep("requirements.txt", "loguru")
+        || p.other_dep("requirements.txt", "python-json-logger")
         || p.other_dep("go.mod", "go.uber.org/zap")
         || p.other_dep("go.mod", "github.com/rs/zerolog")
         || p.other_dep("go.mod", "github.com/sirupsen/logrus")
-        || p.other_dep("Cargo.toml", "tracing");
+        || p.other_dep("Cargo.toml", "tracing")
+        || p.other_dep("composer.json", "monolog/monolog")
+        || p.other_dep("Package.swift", "swift-log")
+        || ["pom.xml", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|m| {
+                [
+                    "logstash-logback-encoder",
+                    "logback-classic",
+                    "kotlin-logging",
+                ]
+                .iter()
+                .any(|d| p.other_dep(m, d))
+            });
     if has_dep {
         return Some(State::Checked);
     }

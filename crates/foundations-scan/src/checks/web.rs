@@ -20,16 +20,17 @@ pub(crate) fn has_web_ui(p: &Project<'_>) -> bool {
     })
 }
 
-/// Web UI adapts to dark mode via prefers-color-scheme, Tailwind `dark:`, dark theme tokens, or theme provider.
+/// Web UI adapts to dark mode via prefers-color-scheme, Tailwind `dark:`, dark theme tokens, or mounted theme switcher.
 pub(crate) fn dark_mode_respected(p: &Project<'_>) -> Option<State> {
     if p.notes_only() || !has_web_app(p) {
         return None;
     }
-    if p.any_dep("next-themes") {
+    if p.any_dep("@nuxtjs/color-mode") {
         return Some(State::Checked);
     }
     let mut css_first: Vec<&String> = Vec::new();
-    let mut ui_rest: Vec<&String> = Vec::new();
+    let mut ui_templates: Vec<&String> = Vec::new();
+    let mut scripts_rest: Vec<&String> = Vec::new();
     for f in &p.files {
         let e = ext(f);
         if is_test_path(f) || is_minified(f) {
@@ -42,13 +43,14 @@ pub(crate) fn dark_mode_respected(p: &Project<'_>) -> Option<State> {
                 return Some(State::Checked);
             }
             css_first.push(f);
-        } else if name(f).starts_with("tailwind.config.") {
-            css_first.push(f);
-        } else if STYLE_EXTS.contains(&e) || TEMPLATE_EXTS.contains(&e) {
-            ui_rest.push(f);
+        } else if UI_EXTS.contains(&e) || TEMPLATE_EXTS.contains(&e) {
+            ui_templates.push(f);
+        } else if STYLE_EXTS.contains(&e) {
+            scripts_rest.push(f);
         }
     }
-    css_first.extend(ui_rest);
+    css_first.extend(ui_templates);
+    css_first.extend(scripts_rest);
     if css_first.is_empty() {
         return None;
     }
@@ -113,16 +115,34 @@ fn html_entry_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {
                 return false;
             }
             let lower = f.to_ascii_lowercase();
-            // Skip email templates and static error stubs
+            // Skip email templates, static error stubs, and docs/example pages
             if lower.contains("/emails/")
                 || lower.contains("/mailers/")
+                || lower.contains("/mailer/")
                 || lower.contains("/email/")
+                || lower.contains("/emails/")
+                || lower.contains("/mail/")
                 || lower.contains("mailer.html")
+                || lower.contains("print.html")
+                || lower.contains("pdf.html")
+                || lower.contains("preview.html")
+                || lower.contains("embed.html")
+                || lower.contains("iframe.html")
+                || lower.contains("storybook")
                 || lower.contains("404.html")
                 || lower.contains("500.html")
                 || lower.contains("422.html")
                 || lower.contains("offline.html")
+                || lower.starts_with("docs/")
+                || lower.contains("/docs/")
             {
+                return false;
+            }
+            let nested_in_public = lower
+                .strip_prefix("public/")
+                .or_else(|| lower.split_once("/public/").map(|(_, rest)| rest))
+                .is_some_and(|rest| rest.contains('/'));
+            if nested_in_public {
                 return false;
             }
             let n = name(&lower);
@@ -132,6 +152,20 @@ fn html_entry_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {
                     | "app.html"
                     | "baseof.html"
                     | "base.html"
+                    | "default.html"
+                    | "base.njk"
+                    | "default.njk"
+                    | "base.liquid"
+                    | "default.liquid"
+                    | "layout.njk"
+                    | "layout.liquid"
+                    | "layout.hbs"
+                    | "base.twig"
+                    | "base.html.twig"
+                    | "app.blade.php"
+                    | "layout.blade.php"
+                    | "guest.blade.php"
+                    | "master.blade.php"
                     | "layout.tsx"
                     | "layout.jsx"
                     | "layout.astro"
@@ -142,8 +176,13 @@ fn html_entry_files<'p>(p: &'p Project<'_>) -> Vec<&'p String> {
                     | "root.tsx"
                     | "root.jsx"
                     | "application.html.erb"
-            ) || (lower.contains("layout")
-                && matches!(ext(&lower), "astro" | "html" | "erb" | "tsx" | "jsx"))
+                    | "_htmldoc.html.erb"
+            ) || n.starts_with("nuxt.config.")
+                || (n.contains("layout")
+                    && matches!(
+                        ext(&lower),
+                        "astro" | "html" | "erb" | "tsx" | "jsx" | "php" | "njk" | "liquid" | "twig" | "j2" | "jinja2"
+                    ))
         })
         .collect()
 }
@@ -268,7 +307,12 @@ pub(crate) fn skip_link(p: &Project<'_>) -> Option<State> {
                     | "root.jsx"
                     | "baseof.html"
                     | "base.html"
+                    | "base.njk"
+                    | "base.liquid"
+                    | "default.njk"
+                    | "app.blade.php"
                     | "application.html.erb"
+                    | "+layout.svelte"
                     | "_app.tsx"
                     | "_app.jsx"
                     | "_app.js"
@@ -309,7 +353,7 @@ pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
         let e = ext(&lower);
         let is_next_app_error = matches!(
             n,
-            "error.tsx" | "error.jsx" | "global-error.tsx" | "global-error.jsx"
+            "error.tsx" | "error.jsx" | "error.js" | "global-error.tsx" | "global-error.jsx" | "global-error.js"
         ) && (lower.starts_with("app/")
             || lower.starts_with("src/app/")
             || lower.contains("/app/"));
@@ -328,6 +372,9 @@ pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
                     | "500.astro"
                     | "500.svelte"
                     | "500.html.erb"
+                    | "500.blade.php"
+                    | "500.html.j2"
+                    | "500.jinja"
             )
             || (matches!(e, "tsx" | "jsx" | "ts" | "js" | "vue" | "svelte")
                 && (n.contains("errorboundary")
@@ -360,23 +407,33 @@ pub(crate) fn error_page(p: &Project<'_>) -> Option<State> {
         return Some(State::Checked);
     }
     // Pure static site generators have no server/client runtime crash surface unless opting in.
-    let is_static_generator = p.files.iter().any(|f| {
-        let l = f.to_ascii_lowercase();
-        let n = name(&l);
-        n.starts_with("astro.config.")
-            || matches!(
-                n,
-                "theme.toml"
-                    | "hugo.toml"
-                    | "hugo.yaml"
-                    | "hugo.json"
-                    | "_config.yml"
-                    | ".eleventy.js"
-                    | "eleventy.config.js"
-            )
-            || l.contains("layouts/_default/baseof.html")
-            || l.contains("layouts/_partials/head.html")
-    });
+    let is_static_generator = p.any_dep("@docusaurus/core")
+        || p.any_dep("vitepress")
+        || p.any_dep("vuepress")
+        || p.any_dep("@11ty/eleventy")
+        || p.files.iter().any(|f| {
+            let l = f.to_ascii_lowercase();
+            let n = name(&l);
+            n.starts_with("astro.config.")
+                || n.starts_with("gatsby-config.")
+                || matches!(
+                    n,
+                    "theme.toml"
+                        | "hugo.toml"
+                        | "hugo.yaml"
+                        | "hugo.json"
+                        | "_config.yml"
+                        | ".eleventy.js"
+                        | "eleventy.config.js"
+                        | "eleventy.config.mjs"
+                        | "eleventy.config.cjs"
+                        | "mkdocs.yml"
+                        | "mkdocs.yaml"
+                )
+                || l.contains("layouts/_default/baseof.html")
+                || l.contains("layouts/_partials/head.html")
+                || l.starts_with("config/_default/")
+        });
     if is_static_generator {
         return None;
     }
@@ -392,6 +449,8 @@ pub(crate) fn font_loading(p: &Project<'_>) -> Option<State> {
     if p.dep_prefix("@fontsource/")
         || p.dep_prefix("@fontsource-variable/")
         || p.any_dep("geist")
+        || p.any_dep("@nuxt/fonts")
+        || p.any_dep("@nuxtjs/google-fonts")
     {
         return Some(State::Checked);
     }
@@ -406,6 +465,7 @@ pub(crate) fn font_loading(p: &Project<'_>) -> Option<State> {
         let e = ext(&lower);
         if n.contains("font")
             || n.starts_with("astro.config.")
+            || n.starts_with("nuxt.config.")
             || matches!(
                 n,
                 "layout.tsx"
@@ -422,6 +482,9 @@ pub(crate) fn font_loading(p: &Project<'_>) -> Option<State> {
                     | "index.html"
                     | "app.html"
                     | "head.html"
+                    | "base.njk"
+                    | "base.liquid"
+                    | "app.blade.php"
                     | "_head.html.erb"
                     | "application.html.erb"
                     | "main.js"

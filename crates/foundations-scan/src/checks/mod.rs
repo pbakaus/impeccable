@@ -217,6 +217,28 @@ pub(crate) fn is_public_web_site(p: &Project<'_>) -> bool {
     has_web_app(p) && !is_browser_extension(p) && !is_mobile_app(p)
 }
 
+/// True when the repository uses a static-site, documentation, or content publishing framework.
+pub(crate) fn is_static_or_content_site(p: &Project<'_>) -> bool {
+    if p.hugo() || p.jekyll() || p.has("mkdocs.yml") || p.has("mkdocs.yaml") {
+        return true;
+    }
+    [
+        "astro",
+        "gatsby",
+        "nextra",
+        "nextra-theme-docs",
+        "nextra-theme-blog",
+        "@docusaurus/core",
+        "vitepress",
+        "vuepress",
+        "@11ty/eleventy",
+        "contentlayer",
+        "contentlayer2",
+    ]
+    .iter()
+    .any(|d| p.any_dep(d))
+}
+
 /// Deployable web, server, or mobile application (excludes libraries, CLIs, and browser extensions).
 pub(crate) fn is_deployable_app(p: &Project<'_>) -> bool {
     !is_library_only(p)

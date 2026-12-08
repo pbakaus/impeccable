@@ -75,6 +75,10 @@ const HIDDEN_KEPT: &[&str] = &[
     ".gitlab",
     ".storybook",
     ".renovaterc",
+    ".changeset",
+    ".devcontainer",
+    ".fvm",
+    ".config",
 ];
 
 /// Where the scan's files come from.
@@ -253,13 +257,17 @@ pub struct FileFacts {
     ci_unknown: bool,
     ci_linter: bool,
     ci_formatter: bool,
+    ci_release_notes: bool,
     ci_uses_external: bool,
     ci_uses_unpinned: bool,
     ci_least_privilege: bool,
     ci_preview_deploy: bool,
+    editorconfig_has_indent: bool,
+    has_sitemap_config: bool,
     gitignore_ignores_env: bool,
     client_exposed_secret: bool,
     has_csp_header: bool,
+    has_rate_limit_config: bool,
     has_dark_mode: bool,
     has_html_tag: bool,
     has_html_lang: bool,
@@ -431,18 +439,37 @@ impl FileFacts {
                 }
                 if let Some(scripts) = value.get("scripts").and_then(Value::as_object) {
                     facts.scripts.extend(scripts.keys().cloned());
+                    static PKG_SCRIPT_LINT: OnceLock<Regex> = OnceLock::new();
+                    static PKG_SCRIPT_FMT: OnceLock<Regex> = OnceLock::new();
+                    let script_lint = re(
+                        &PKG_SCRIPT_LINT,
+                        r"\b(?:eslint|nuxt\s+lint|oxlint|biome\s+(?:lint|check)|stylelint|xo|standard)\b",
+                    );
+                    let script_fmt = re(
+                        &PKG_SCRIPT_FMT,
+                        r"\b(?:prettier|biome\s+(?:format|check)|oxfmt|dprint\s+(?:fmt|check)|rustfmt|cargo\s+fmt|gofmt|gofumpt|dart\s+format|ruff\s+format|black\b|pint\b|php-cs-fixer|mix\s+format|deno\s+fmt|swiftformat|ktlint)\b",
+                    );
+                    for cmd in scripts.values().filter_map(Value::as_str) {
+                        if script_lint.is_match(cmd) {
+                            facts.manifest_linter = true;
+                        }
+                        if script_fmt.is_match(cmd) {
+                            facts.manifest_formatter = true;
+                        }
+                    }
                 }
                 facts.package_has_bin = value.get("bin").is_some();
                 facts.package_library = ["main", "exports", "module", "bin"]
                     .iter()
                     .any(|k| value.get(*k).is_some());
                 facts.package_renovate = value.get("renovate").is_some();
-                facts.manifest_linter = value.get("eslintConfig").is_some()
+                facts.manifest_linter |= value.get("eslintConfig").is_some()
                     || value.get("xo").is_some()
-                    || value.get("biome").is_some();
-                let root_dev_fmt = path == "package.json"
-                    && value
-                        .get("devDependencies")
+                    || value.get("biome").is_some()
+                    || value.get("stylelint").is_some();
+                let pkg_fmt_dep = ["dependencies", "devDependencies"].iter().any(|section| {
+                    value
+                        .get(*section)
                         .and_then(Value::as_object)
                         .is_some_and(|d| {
                             [
@@ -451,17 +478,23 @@ impl FileFacts {
                                 "oxfmt",
                                 "dprint",
                                 "@antfu/eslint-config",
+                                "eslint-plugin-prettier",
                             ]
                             .iter()
                             .any(|k| d.contains_key(*k))
-                        });
-                facts.manifest_formatter = value.get("prettier").is_some()
+                        })
+                });
+                facts.manifest_formatter |= value.get("prettier").is_some()
                     || value.get("biome").is_some()
-                    || root_dev_fmt;
+                    || pkg_fmt_dep;
                 facts.manifest_runtime_pin = value
                     .get("engines")
                     .and_then(Value::as_object)
                     .is_some_and(|m| !m.is_empty())
+                    || value
+                        .get("devEngines")
+                        .and_then(Value::as_object)
+                        .is_some_and(|m| !m.is_empty())
                     || value
                         .get("packageManager")
                         .and_then(Value::as_str)
@@ -493,13 +526,111 @@ impl FileFacts {
                     || text.contains("[tool.pylint");
                 facts.manifest_formatter = text.contains("[tool.black")
                     || text.contains("[tool.ruff")
-                    || text.contains("\"black")
-                    || text.contains("'black");
-                facts.manifest_runtime_pin = text.contains("requires-python");
+                    || text.contains("[tool.yapf");
+                static POETRY_PY: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_runtime_pin = text.contains("requires-python")
+                    || (text.contains("[tool.poetry")
+                        && re(&POETRY_PY, r#"(?m)^\s*python\s*=\s*["']"#).is_match(text));
             } else if n == "Cargo.toml" {
                 facts.manifest_linter = text.contains("[lints.clippy]")
                     || text.contains("[workspace.lints.clippy]");
                 facts.manifest_runtime_pin = text.contains("rust-version");
+            }
+        }
+        if n == ".editorconfig" && path.matches('/').count() <= 1 {
+            let mut has_style = false;
+            let mut has_size = false;
+            for line in text.lines() {
+                let l = line.trim().to_ascii_lowercase();
+                if l.is_empty() || l.starts_with('#') || l.starts_with(';') {
+                    continue;
+                }
+                if l.starts_with("indent_style") && l.contains('=') {
+                    has_style = true;
+                } else if l.starts_with("indent_size") && l.contains('=') {
+                    has_size = true;
+                }
+            }
+            facts.editorconfig_has_indent = has_style && has_size;
+        }
+        if path.matches('/').count() <= 2 && !is_test_path(path) {
+            let nl = n.to_ascii_lowercase();
+            if matches!(n, "setup.cfg" | "tox.ini") {
+                facts.manifest_linter |= text.contains("[flake8]")
+                    || text.contains("[pylint")
+                    || text.contains("[ruff");
+                facts.manifest_runtime_pin |= text.contains("python_requires");
+            } else if n == "setup.py" {
+                facts.manifest_runtime_pin |= text.contains("python_requires");
+            } else if n == "Pipfile" {
+                facts.manifest_runtime_pin |= text.contains("python_version");
+            } else if ext(path) == "gemspec" {
+                facts.manifest_runtime_pin |= text.contains("required_ruby_version");
+            } else if n == "Package.swift" {
+                facts.manifest_runtime_pin |= text.contains("swift-tools-version");
+            } else if matches!(n, "build.gradle" | "build.gradle.kts") {
+                facts.manifest_runtime_pin |= text.contains("jvmToolchain")
+                    || text.contains("JavaLanguageVersion.of")
+                    || text.contains("sourceCompatibility")
+                    || text.contains("targetCompatibility")
+                    || text.contains("jvmTarget");
+                facts.manifest_linter |= text.contains("detekt")
+                    || text.contains("ktlint")
+                    || text.contains("checkstyle")
+                    || text.contains("spotbugs");
+                facts.manifest_formatter |= text.contains("spotless")
+                    || text.contains("ktlint")
+                    || text.contains("ktfmt");
+            } else if n == "pom.xml" {
+                facts.manifest_runtime_pin |= text.contains("<java.version>")
+                    || text.contains("<maven.compiler.source>")
+                    || text.contains("<maven.compiler.release>")
+                    || text.contains("<maven.compiler.target>")
+                    || text.contains("<jdk.version>");
+                facts.manifest_linter |= text.contains("checkstyle")
+                    || text.contains("spotbugs")
+                    || text.contains("maven-pmd-plugin")
+                    || text.contains("detekt");
+                facts.manifest_formatter |= text.contains("spotless")
+                    || text.contains("ktlint")
+                    || text.contains("fmt-maven-plugin");
+            } else if matches!(n, "hugo.toml" | "hugo.yaml" | "config.toml") {
+                let low = text.to_ascii_lowercase();
+                facts.manifest_runtime_pin |= low.contains("hugoversion");
+            } else if matches!(n, "deno.json" | "deno.jsonc") {
+                facts.manifest_linter |= text.contains("\"lint\"");
+                facts.manifest_formatter |= text.contains("\"fmt\"");
+            } else if matches!(
+                n,
+                ".pre-commit-config.yaml"
+                    | "lefthook.yml"
+                    | ".lefthook.yml"
+                    | "lefthook.yaml"
+                    | "Makefile"
+                    | "justfile"
+                    | "Justfile"
+                    | "Taskfile.yml"
+                    | "composer.json"
+            ) || nl.starts_with(".lintstagedrc")
+                || nl.starts_with("lint-staged.config.")
+            {
+                static TOOL_LINT: OnceLock<Regex> = OnceLock::new();
+                static TOOL_FMT: OnceLock<Regex> = OnceLock::new();
+                facts.manifest_linter |= re(
+                    &TOOL_LINT,
+                    r"\b(?:eslint|oxlint|biome\s+(?:check|lint)|stylelint|ruff\s+check|flake8|pylint|rubocop|standardrb|golangci-lint|go\s+vet|cargo\s+clippy|phpstan|larastan|psalm|phpcs|flutter\s+analyze|dart\s+analyze|mix\s+credo|swiftlint|ktlint|detekt|deno\s+lint)\b",
+                )
+                .is_match(&evidence);
+                facts.manifest_formatter |= re(
+                    &TOOL_FMT,
+                    r"\b(?:prettier|biome\s+(?:format|check)|oxfmt|dprint\s+(?:fmt|check)|rustfmt|cargo\s+fmt|gofmt|gofumpt|goimports|go\s+fmt|ruff\s+format|black\b|dart\s+format|php-cs-fixer|pint\b|mix\s+format|deno\s+fmt|swiftformat|swift-format|ktlint|spotless|clang-format|rubocop|standardrb)\b",
+                )
+                .is_match(&evidence);
+            }
+            if matches!(n, "_config.yml" | "_config.yaml") {
+                facts.has_sitemap_config = evidence.contains("jekyll-sitemap");
+            } else if matches!(n, "urls.py" | "settings.py") {
+                facts.has_sitemap_config = evidence.contains("django.contrib.sitemaps");
             }
         }
         if (n.starts_with("tsconfig") || path.to_ascii_lowercase().contains("tsconfig"))
@@ -552,13 +683,58 @@ impl FileFacts {
         {
             static HTML_TAG: OnceLock<Regex> = OnceLock::new();
             static HTML_LANG: OnceLock<Regex> = OnceLock::new();
-            if re(&HTML_TAG, r"(?i)<html(?:\s|>|/)").is_match(&evidence) {
+            if n.starts_with("nuxt.config.") {
+                if evidence.contains("htmlAttrs") && evidence.contains("lang") {
+                    facts.has_html_tag = true;
+                    facts.has_html_lang = true;
+                }
+            } else if let Some(m) = re(&HTML_TAG, r"(?i)<html(?:\s|>|/)").find(&evidence) {
                 facts.has_html_tag = true;
+                // Find the closing `>` of the `<html ...>` opening tag while skipping
+                // quoted strings, `{...}` expressions, and template arrows (`%>`, `->`, `=>`).
+                let bytes = evidence.as_bytes();
+                let start = m.start();
+                let limit = bytes.len().min(start + 512);
+                let mut i = start + 5;
+                let mut brace_depth = 0u32;
+                let mut quote: Option<u8> = None;
+                let mut end = limit;
+                while i < limit {
+                    let b = bytes[i];
+                    if let Some(q) = quote {
+                        if b == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if b == q {
+                            quote = None;
+                        }
+                    } else {
+                        match b {
+                            b'"' | b'\'' | b'`' => quote = Some(b),
+                            b'{' => brace_depth += 1,
+                            b'}' => brace_depth = brace_depth.saturating_sub(1),
+                            b'>' if brace_depth == 0 => {
+                                let prev = if i > start { bytes[i - 1] } else { 0 };
+                                if !matches!(prev, b'%' | b'-' | b'=') {
+                                    end = i + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+                while end < bytes.len() && !evidence.is_char_boundary(end) {
+                    end += 1;
+                }
+                let tag_slice = &evidence[start..end];
                 facts.has_html_lang = re(
                     &HTML_LANG,
-                    r"(?is)<html\b[^>]*(\blang\s*=|\{\.\.\.|htmlattributes|data-htmlattr)",
+                    r"(?i)(?:\blang\s*=|\{\.\.\.|htmlattributes|data-htmlattr|htmlattrs|tag\.attributes)",
                 )
-                .is_match(&evidence);
+                .is_match(tag_slice);
             }
             static VIEWPORT_META: OnceLock<Regex> = OnceLock::new();
             static VIEWPORT_ZOOM_BAN: OnceLock<Regex> = OnceLock::new();
@@ -618,8 +794,13 @@ impl FileFacts {
             let has_meta_obj = evidence.contains("metadata")
                 || evidence.contains("generateMetadata")
                 || evidence.contains("useSeoMeta")
+                || evidence.contains("useHead")
+                || evidence.contains("getSeoMeta")
+                || evidence.contains("export const meta")
+                || evidence.contains("export function meta")
                 || evidence.contains("seoProps")
-                || evidence.contains("SEOProps");
+                || evidence.contains("SEOProps")
+                || (n.starts_with("nuxt.config.") && evidence.contains("head:"));
             facts.has_page_title = re(
                 &PAGE_TITLE_TAG,
                 r"(?i)<title(?-u:\b)|<SEO(?-u:\b)[^>]{0,200}(?-u:\b)title\s*=",
@@ -665,7 +846,7 @@ impl FileFacts {
             && !is_minified(path)
             && matches!(
                 ext(path),
-                "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "php" | "erb" | "html" | "vue" | "svelte" | "dart"
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "go" | "py" | "rb" | "rs" | "php" | "erb" | "html" | "vue" | "svelte" | "dart" | "java" | "kt" | "swift"
             )
         {
             static ACCT_DEL: OnceLock<Regex> = OnceLock::new();
@@ -673,14 +854,14 @@ impl FileFacts {
             if checks::is_account_area_path(&lp) {
                 facts.has_account_deletion = re(
                     &ACCT_DEL,
-                    r#"(?i)(?:(?-u:\b)deleteAccount(?:Mutation)?(?-u:\b)|(?-u:\b)deleteOwnUser(?-u:\b)|(?-u:\b)delete_user_me(?-u:\b)|(?-u:\b)delete_account(?-u:\b)|@Delete\(\s*['"]me['"]\s*\)|\.delete\(\s*['"]/(?:users/)?me['"]|deleteUser\s*:\s*\{[^}]{0,120}enabled\s*:\s*true|Delete account|Delete Account)"#,
+                    r#"(?i-u)(?:\bdeleteAccount(?:Mutation)?\b|\bdeleteOwn(?:User|Account)\b|\bdeleteMyAccount\b|\bdelete_user_me\b|\bdelete_account\b|@Delete\(\s*['"]me['"]\s*\)|\.delete\(\s*['"]/(?:users/)?me['"]|deleteUser\s*:\s*\{(?u:[^}]){0,120}enabled\s*:\s*true|current_user\.destroy|request\.user\.delete\(\)|->user\(\)->delete\(\)|Auth::user\(\)->delete\(\)|Delete account|Delete my account|Close account)"#,
                 )
                 .is_match(&evidence);
             }
             static HEALTH_EP: OnceLock<Regex> = OnceLock::new();
             facts.has_health_endpoint = re(
                 &HEALTH_EP,
-                r#"(?i)(?:["'`]/(?:api/(?:v\d+/)?(?:utils/)?)?health(?:z|-?check)?/?["'`]|rails/health#show|@Get\(\s*["']/?health(?:z|-?check)?["']\s*\))"#,
+                r#"(?i-u)(?:["'`]/(?:api/(?:v\d+/)?(?:utils/)?|actuator/)?(?:_?_?health(?:z|[-_]?check)?|readyz?|readiness|livez?|liveness|ping|up)/?["'`]|["']rails/health(?:#show)?|\bget\s+["']/?up["']\s*=>|\bhealth\s*:\s*['"]/up['"]|@(?:Controller|Get|GetMapping|RequestMapping)\(\s*["']/?(?:health(?:z|[-_]?check)?|readyz?|livez?|up)["']\s*\)|\bpath\(\s*["']/?(?:health(?:z|[-_]?check)?|readyz?|livez?|up)/?["']|\bapp\.get\(\s*["'](?:health(?:z|[-_]?check)?|readyz?|livez?|up)["'])"#,
             )
             .is_match(&evidence);
             facts.has_structured_logging = evidence.contains("\"log/slog\"")
@@ -717,30 +898,49 @@ impl FileFacts {
             static DARK_TW: OnceLock<Regex> = OnceLock::new();
             let dark_ui = re(
                 &DARK_TW,
-                r#"(?:[\s"'`])dark:(?:bg|text|border|from|to|via|ring|fill|stroke|prose|divide|placeholder|hover|focus)-[a-z0-9]|\bmatchMedia\(\s*['"]\(prefers-color-scheme:\s*dark\)['"]\s*\)|\bdarkMode\s*:\s*(?:\[\s*)?["'](?:class|media|selector)["']|\b(?:theme|colorScheme|colorMode)\s*===?\s*["']dark["']|\btheme\s*===?\s*["']light["']\s*\?\s*["']dark["']"#,
+                r#"(?:[\s"'`])dark:(?:bg|text|border|from|to|via|ring|fill|stroke|prose|divide|placeholder|hover|focus)-[a-z0-9]|(?-u:\b)matchMedia\(\s*['"]\(prefers-color-scheme:\s*dark\)['"]\s*\)|<ThemeProvider(?-u:\b)|(?-u:\b)useTheme\s*\(|(?-u:\b)useColorMode\s*\(|classList\.(?:add|toggle)\(\s*['"]dark['"]|(?-u:\b)(?:theme|colorScheme|colorMode)\s*===?\s*["']dark["']|(?-u:\b)theme\s*===?\s*["']light["']\s*\?\s*["']dark["']"#,
             )
             .is_match(&evidence);
             facts.has_dark_mode = dark_css || dark_ui;
         }
         if !is_test_path(path)
             && !is_minified(path)
+            && matches!(ext(path), "php" | "py" | "rb")
+        {
+            facts.has_rate_limit_config = evidence.contains("RateLimiter::for")
+                || evidence.contains("throttle:")
+                || evidence.contains("DEFAULT_THROTTLE_CLASSES")
+                || evidence.contains("AnonRateThrottle")
+                || evidence.contains("UserRateThrottle")
+                || evidence.contains("rate_limit to:");
+        }
+        if !is_test_path(path)
+            && !is_minified(path)
             && (matches!(
                 ext(path),
-                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rb" | "py" | "go" | "php" | "html" | "htm" | "json" | "toml" | "yml" | "yaml"
-            ) || n == "_headers")
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rb" | "py" | "go" | "php" | "java" | "kt" | "html" | "htm" | "njk" | "liquid" | "hbs" | "erb" | "svelte" | "vue" | "astro" | "json" | "toml" | "yml" | "yaml" | "conf"
+            ) || matches!(n.to_ascii_lowercase().as_str(), "_headers" | "caddyfile"))
         {
             static CSP_HDR: OnceLock<Regex> = OnceLock::new();
             let has_header = re(
                 &CSP_HDR,
-                r#"(?i)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{)"#,
+                r#"(?i-u)(?:["'`]content-security-policy(?:-report-only)?["'`]|http-equiv\s*=\s*["']content-security-policy["']|\bcreateContentSecurityPolicy\b|\bcontent_security_policy\s+do\b|\bhelmet\.contentSecurityPolicy\s*\(|\bcontentSecurityPolicy\s*:\s*\{|\bcontentSecurityPolicy\s*\(|\bCSP_DEFAULT_SRC\b|\bCONTENT_SECURITY_POLICY\s*=|\bTalisman\s*\(|\bsecureHeaders\s*\(|SecureHeaders::Configuration)"#,
             )
             .is_match(&evidence);
             let helmet_call = evidence.contains("helmet(")
                 && !evidence.contains("contentSecurityPolicy: false")
                 && !evidence.contains("contentSecurityPolicy:false");
+            static FRAMEWORK_CSP: OnceLock<Regex> = OnceLock::new();
+            let nl = n.to_ascii_lowercase();
+            let framework_csp = (nl.starts_with("svelte.config.")
+                || nl.starts_with("astro.config."))
+                && re(&FRAMEWORK_CSP, r"\bcsp\s*:\s*(?:\{|true\b)").is_match(&evidence);
             // MV3 browser extensions enforce a strict default CSP automatically unless
             // the manifest explicitly weakens it with unsafe-eval or unsafe-inline.
-            let is_ext_manifest_file = matches!(n, "manifest.json" | "manifest.ts" | "manifest.js");
+            let is_ext_manifest_file = nl == "manifest.json"
+                || nl == "manifest.ts"
+                || nl == "manifest.js"
+                || (nl.starts_with("manifest.") && ext(path) == "json");
             facts.is_webext_manifest = is_ext_manifest_file && evidence.contains("manifest_version");
             let is_mv3_manifest = is_ext_manifest_file
                 && (evidence.contains("\"manifest_version\": 3")
@@ -752,9 +952,10 @@ impl FileFacts {
                 || (is_ext_manifest_file
                     && evidence.contains("content_security_policy")
                     && !evidence.contains("unsafe-eval"));
-            let headers_file = n == "_headers"
+            let proxy_or_headers_file = matches!(nl.as_str(), "_headers" | "nginx.conf" | "caddyfile")
                 && evidence.to_ascii_lowercase().contains("content-security-policy");
-            facts.has_csp_header = has_header || helmet_call || ext_manifest_csp || headers_file;
+            facts.has_csp_header =
+                has_header || helmet_call || framework_csp || ext_manifest_csp || proxy_or_headers_file;
         }
         if n == ".gitignore" {
             for raw_line in text.lines() {
@@ -837,6 +1038,8 @@ impl FileFacts {
         if matches!(
             n,
             "requirements.txt"
+                | "requirements-dev.txt"
+                | "dev-requirements.txt"
                 | "pyproject.toml"
                 | "Pipfile"
                 | "Gemfile"
@@ -844,6 +1047,11 @@ impl FileFacts {
                 | "Cargo.toml"
                 | "composer.json"
                 | "pubspec.yaml"
+                | "mix.exs"
+                | "Package.swift"
+                | "pom.xml"
+                | "build.gradle"
+                | "build.gradle.kts"
         ) {
             for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_/@.".contains(c))) {
                 if !word.is_empty() {
@@ -957,14 +1165,17 @@ impl FileFacts {
         static API_ONLY: OnceLock<Regex> = OnceLock::new();
         facts.rails_api_only =
             re(&API_ONLY, r"\bconfig\.api_only\s*=\s*true\b").is_match(&evidence);
-        if path == "config/routes.rb" {
+        if matches!(path, "config/routes.rb" | "routes/web.php") || name(path) == "urls.py" {
             static R_PRIV: OnceLock<Regex> = OnceLock::new();
             static R_TERMS: OnceLock<Regex> = OnceLock::new();
-            facts.routes_privacy =
-                re(&R_PRIV, r#"(?i)\bget\s+["']/?privacy(?:[-_]policy)?["']"#).is_match(&evidence);
+            facts.routes_privacy = re(
+                &R_PRIV,
+                r#"(?i)(?:\bget\s+["']/?|Route::(?:get|view)\(\s*["']/?|\bpath\(\s*["']/?)privacy(?:[-_]policy)?/?["']"#,
+            )
+            .is_match(&evidence);
             facts.routes_terms = re(
                 &R_TERMS,
-                r#"(?i)\bget\s+["']/?(?:terms(?:[-_]of[-_](?:service|use))?|tos)["']"#,
+                r#"(?i)(?:\bget\s+["']/?|Route::(?:get|view)\(\s*["']/?|\bpath\(\s*["']/?)(?:terms(?:[-_]of[-_](?:service|use))?|tos)/?["']"#,
             )
             .is_match(&evidence);
         }
@@ -1081,15 +1292,23 @@ impl FileFacts {
             static CI_LINT: OnceLock<Regex> = OnceLock::new();
             facts.ci_linter = re(
                 &CI_LINT,
-                r"\b(cargo\s+clippy|golangci-lint|ruff\s+check|flake8|pylint|rubocop|eslint|oxlint|biome\s+(check|lint)|stylelint)\b",
+                r"\b(?:cargo\s+clippy|golangci-lint|go\s+vet|staticcheck|ruff\s+check|flake8|pylint|rubocop|standardrb|brakeman|eslint|next\s+lint|nuxt\s+lint|oxlint|biome\s+(?:check|lint)|stylelint|phpstan|larastan|psalm|phpcs|swiftlint|ktlint|detekt|flutter\s+analyze|dart\s+analyze|mix\s+credo|deno\s+lint|(?:npm|pnpm|yarn|bun)\s+(?:(?:-r|--filter\s+\S+)\s+)?(?:run\s+)?lint|(?:turbo|nx)\s+(?:run\s+)?lint|(?:make|just)\s+lint)\b",
             )
-            .is_match(&commands);
+            .is_match(&commands)
+                || ci.contains("golangci-lint-action")
+                || ci.contains("ruff-action")
+                || ci.contains("clippy-action")
+                || ci.contains("super-linter");
             static CI_FMT: OnceLock<Regex> = OnceLock::new();
             facts.ci_formatter = re(
                 &CI_FMT,
-                r"\b(cargo\s+fmt|rustfmt|gofmt|gofumpt|prettier|biome\s+(format|check)|oxfmt|ruff\s+format|black\b|dart\s+format)\b",
+                r"\b(?:cargo\s+fmt|rustfmt|gofmt|gofumpt|goimports|go\s+fmt|prettier|biome\s+(?:format|check)|oxfmt|dprint\s+(?:check|fmt)|ruff\s+format|black\b|dart\s+format|mix\s+format|deno\s+fmt|pint\b|php-cs-fixer|ktlint|spotless|swiftformat|swift-format|clang-format|rubocop|standardrb|(?:npm|pnpm|yarn|bun)\s+(?:(?:-r|--filter\s+\S+)\s+)?(?:run\s+)?(?:format|fmt)|(?:make|just)\s+(?:format|fmt))\b",
             )
             .is_match(&commands);
+            facts.ci_release_notes = ci.contains("release-please")
+                || ci.contains("release-drafter")
+                || ci.contains("changesets/action")
+                || ci.contains("semantic-release");
             if path.starts_with(".github/workflows/") {
                 let (ext_uses, unpinned) = check_workflow_action_pins(text);
                 facts.ci_uses_external = ext_uses;
@@ -1494,6 +1713,30 @@ pub const TOP_CONFIG: &[&str] = &[
     "prettier.config.mjs",
     "rustfmt.toml",
     ".rustfmt.toml",
+    ".editorconfig",
+    ".pre-commit-config.yaml",
+    "deno.json",
+    "deno.jsonc",
+    "Makefile",
+    "justfile",
+    "dprint.json",
+    "pint.json",
+    ".formatter.exs",
+    ".clang-format",
+    ".swiftformat",
+    ".stylelintrc.json",
+    "runtime.txt",
+    "global.json",
+    "flake.nix",
+    "devbox.json",
+    "Package.swift",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    ".swiftlint.yml",
+    "phpstan.neon",
+    "psalm.xml",
+    "analysis_options.yaml",
 ];
 
 /// The bounded walk every source lists through: depth first in name order,
@@ -2124,10 +2367,13 @@ impl<'a> Project<'a> {
             "build.gradle.kts",
             "mix.exs",
             "pubspec.yaml",
+            "Package.swift",
             "package.json",
         ];
         let other_manifests = [
             "requirements.txt",
+            "requirements-dev.txt",
+            "dev-requirements.txt",
             "pyproject.toml",
             "Pipfile",
             "Gemfile",
@@ -2135,6 +2381,11 @@ impl<'a> Project<'a> {
             "Cargo.toml",
             "composer.json",
             "pubspec.yaml",
+            "mix.exs",
+            "Package.swift",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
         ];
         let mut pkgs = Vec::new();
         let mut others = Vec::new();
@@ -2259,6 +2510,7 @@ impl<'a> Project<'a> {
             "@angular/core",
             "@builder.io/qwik",
             "ember-source",
+            "@11ty/eleventy",
         ];
         const CONFIGS: &[&str] = &[
             "next.config.",
@@ -2270,6 +2522,8 @@ impl<'a> Project<'a> {
             "react-router.config.",
             "vue.config.",
             "angular.json",
+            ".eleventy.js",
+            "eleventy.config.",
         ];
         // A Vite config alone may build a library; its HTML entry decides.
         if APP_FRAMEWORKS.iter().any(|d| self.dep(d))
@@ -2457,15 +2711,15 @@ impl<'a> Project<'a> {
         if self.notes_only() {
             return None;
         }
-        Some(self.readme_runs_state())
+        self.readme_runs_state()
     }
 
-    fn readme_runs_state(&self) -> State {
+    fn readme_runs_state(&self) -> Option<State> {
         let Some(readme) = self.readme() else {
-            return State::Failing;
+            return Some(State::Failing);
         };
         let Some(raw_readme) = self.read(readme) else {
-            return State::Failing;
+            return Some(State::Failing);
         };
         let text = readme_commands(&evidence_text(readme, &raw_readme));
         static INSTALL: OnceLock<Regex> = OnceLock::new();
@@ -2474,16 +2728,16 @@ impl<'a> Project<'a> {
         static SCRIPT: OnceLock<Regex> = OnceLock::new();
         let install = re(
             &INSTALL,
-            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci|create)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+sync\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+(mod\s+download|install)\b|\bcargo\s+install\b|\bbrew\s+install\b|\bdeno\s+install\b|\bmake\s+(install|setup|deps)\b|\bbin/setup\b",
+            r"(?m)\b(npm|pnpm|yarn|bun)\s+(install|i|ci)\b|^\s*\$?\s*(yarn|pnpm|bun)\s*$|\bpip3?\s+install\b|\bpipx\s+install\b|\bpoetry\s+install\b|\bpdm\s+install\b|\brye\s+sync\b|\bpipenv\s+install\b|\buv\s+(sync|pip\s+install|tool\s+install)\b|\bbundle(\s+install)?\s*$|\bbundle\s+install\b|\bgem\s+install\b|\bcomposer\s+install\b|\bmix\s+deps\.get\b|\bgo\s+(mod\s+download|install|build)\b|\bcargo\s+(install|build)\b|\bbrew\s+install\b|\bdeno\s+install\b|\b(?:flutter|dart)\s+pub\s+get\b|\bpod\s+install\b|\bdotnet\s+restore\b|\bswift\s+package\s+resolve\b|\b(?:winget|scoop|choco)\s+install\b|\bnix\s+(?:profile\s+install|develop|shell)\b|\bmise\s+install\b|\bmake\s+(install|setup|deps|init)\b|\bjust\s+(install|setup|deps|init)\b|\bbin/setup\b|\bdocker\s+(?:build|pull)\b",
         );
         let run = re(
             &RUN,
-            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)(?:[:\w-]*)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\brails\s+s(erver)?\b|\bbin/dev\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bmake\s+(run|dev|start|serve)\b|\bdeno\s+(task|run)\b|\bhugo\s+server\b|\bjekyll\s+serve\b|\bartisan\s+serve\b|\bmix\s+phx\.server\b|\bnpx\s+[\w@/.-]+",
+            r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)(?:[:\w-]*)\b|\b(npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|\bcargo\s+run\b|\bgo\s+run\b|\bpython3?\s+(-m\s+\S+|\S+\.py)|\b(?:poetry|uv|pdm|pipenv)\s+run\b|\bflask\s+run\b|\bfastapi\s+(?:dev|run)\b|\buvicorn\b|\bgunicorn\b|\bmanage\.py\s+runserver\b|\b(?:bin/)?rails\s+s(erver)?\b|\bbundle\s+exec\s+(?:rails|rackup|jekyll|rake|puma|foreman|rspec)\b|\bbin/dev\b|\b(?:docker|podman)[\s-]compose(?:\s+\S+)*\s+up\b|\b(?:docker|podman)\s+run\b|\b(?:make|just)\s+(run|dev|start|serve|up|build)\b|\bdeno\s+(task|run)\b|\bhugo\s+(?:server|serve)\b|\bjekyll\s+serve\b|\b(?:php\s+)?artisan\s+serve\b|\b(?:\./vendor/bin/)?sail\s+up\b|\bmix\s+(?:phx\.server|run)\b|\b(?:flutter|dart)\s+run\b|\bexpo\s+start\b|\bswift\s+(?:run|build)\b|\bxcodebuild\b|\b(?:\./)?gradlew?\s+(?:run|bootRun|build|quarkusDev)\b|\b(?:\./)?mvnw?\s+(?:spring-boot:run|quarkus:dev|exec:java|package|install)\b|\bjava\s+-jar\b|\bdotnet\s+run\b|\b(?:npx|pnpx|bunx)\s+[\w@/.-]+|\b(?:vite|next|nuxt|astro|remix|wrangler|supabase)\s+(?:dev|start|serve|preview)\b|\b(?:node|tsx)\s+\S+",
         );
-        // Tools that fetch their own dependencies on first run.
+        // Tools that fetch or build their own dependencies on first run.
         let no_install = re(
             &NO_INSTALL,
-            r"\bcargo\s+run\b|\bgo\s+run\b|\bdocker[\s-]compose(?:\s+\S+)*\s+up\b|\bdocker\s+run\b|\bdeno\s+(task|run)\b|\bnpx\s+[\w@/.-]+",
+            r"\bcargo\s+(?:run|build)\b|\bgo\s+(?:run|build)\b|\b(?:docker|podman)[\s-]compose(?:\s+\S+)*\s+up\b|\b(?:docker|podman)\s+run\b|\b(?:\./vendor/bin/)?sail\s+up\b|\bdeno\s+(task|run)\b|\b(?:npx|pnpx|bunx)\s+[\w@/.-]+|\buv\s+run\b|\bhugo\s+(?:server|serve)\b|\bswift\s+(?:run|build)\b|\b(?:\./)?gradlew?\b|\b(?:\./)?mvnw?\b|\bjava\s+-jar\b|\bdotnet\s+run\b|\b(?:flutter|dart)\s+run\b|\b(?:make|just)\b|\bnix\s+run\b",
         );
         let has_known_script_run = self.has_package_json
             && re(&SCRIPT, r"\b(?:pnpm|yarn|bun)\s+([\w:.-]+)")
@@ -2492,38 +2746,88 @@ impl<'a> Project<'a> {
         let has_install = install.is_match(&text);
         let has_run = run.is_match(&text) || has_known_script_run;
         // Libraries pass with install + usage/import snippets (no server/CLI run command).
-        let is_library = self
-            .files
-            .iter()
-            .filter(|f| f.matches('/').count() <= 2 && name(f) == "package.json")
-            .any(|f| self.fact(f).is_some_and(|ft| ft.package_library))
+        let is_library = crate::checks::is_library_only(self)
+            || self
+                .files
+                .iter()
+                .filter(|f| f.matches('/').count() <= 2 && name(f) == "package.json")
+                .any(|f| self.fact(f).is_some_and(|ft| ft.package_library))
             || (self.has("Cargo.toml") && self.has("src/lib.rs") && !self.has("src/main.rs"))
             || (self.has("go.mod") && !self.files.iter().any(|f| name(f) == "main.go"))
-            || (self.has("pyproject.toml") && !crate::checks::ops::has_backend_server(self));
+            || (self.has("pyproject.toml") && !crate::checks::ops::has_backend_server(self))
+            || (self.has("Package.swift")
+                && !self.files.iter().any(|f| name(f) == "main.swift"))
+            || self.files.iter().any(|f| ext(f) == "gemspec")
+            || ((self.has("pom.xml") || self.has("build.gradle") || self.has("build.gradle.kts"))
+                && !crate::checks::ops::has_backend_server(self))
+            || (self.has("composer.json") && !crate::checks::ops::has_backend_server(self))
+            || (self.has("pubspec.yaml") && !self.has("lib/main.dart"));
         static LIB_INSTALL: OnceLock<Regex> = OnceLock::new();
         let lib_installed = has_install
             || re(
                 &LIB_INSTALL,
-                r"(?m)\b(?:npm|pnpm|yarn|bun)\s+add\b|\bgo\s+get\b|\bcargo\s+add\b|\[dependencies\]",
+                r#"(?m)\b(?:npm|pnpm|yarn|bun)\s+add\b|\bgo\s+get\b|\bcargo\s+add\b|\[dependencies\]|\b(?:pip3?|uv|poetry|pdm)\s+(?:install|add)\b|\bgem\s+install\b|\bbundle\s+add\b|\bcomposer\s+require\b|\b(?:flutter|dart)\s+pub\s+add\b|\bdotnet\s+add\b|\bswift\s+package\b|implementation\(|<dependency>|pod\s+['"]"#,
             )
             .is_match(&raw_readme);
-        // CLI packages installed via brew/go/cargo install show install + usage blocks in the README.
+        // CLI packages installed via package managers or curl|sh show install + usage blocks.
         static CLI_INSTALL: OnceLock<Regex> = OnceLock::new();
-        let cli_installed = re(&CLI_INSTALL, r"\b(brew|go|cargo)\s+install\b").is_match(&text);
+        let cli_installed = re(
+            &CLI_INSTALL,
+            r"\b(?:brew|go|cargo|pipx|winget|scoop|choco)\s+install\b|\buv\s+tool\s+install\b|\b(?:npm|bun)\s+(?:install|i)\s+-g\b|\bpnpm\s+add\s+-g\b|\bnix\s+(?:profile\s+install|run)\b|curl\b[^\n]*\|\s*(?:ba)?sh\b|\bdocker\s+run\b",
+        )
+        .is_match(&text);
+        let ext_build = crate::checks::is_browser_extension(self)
+            && has_install
+            && re(
+                &SCRIPT,
+                r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|dev)\b",
+            )
+            .is_match(&text);
         let raw_code_blocks = raw_readme.matches("```").count() / 2;
         if !(has_run && (has_install || no_install.is_match(&text)))
             && !(cli_installed && raw_code_blocks >= 2)
             && !(is_library && lib_installed && raw_code_blocks >= 2)
+            && !ext_build
         {
-            return State::Failing;
+            // If the README explicitly delegates setup/dev docs to an existing local doc file,
+            // don't emit a false failure from the root README alone.
+            static SETUP_LINK: OnceLock<Regex> = OnceLock::new();
+            let links_local_doc = re(
+                &SETUP_LINK,
+                r"(?i)\b(?:CONTRIBUTING|DEVELOPMENT|SETUP|INSTALL|GETTING[-_]STARTED|LOCAL[-_]DEV)\.md\b",
+            )
+            .is_match(&raw_readme);
+            let has_local_setup_doc = self.files.iter().any(|f| {
+                f.matches('/').count() <= 1
+                    && matches!(
+                        name(f).to_ascii_lowercase().as_str(),
+                        "contributing.md"
+                            | "development.md"
+                            | "setup.md"
+                            | "install.md"
+                            | "getting-started.md"
+                            | "local-dev.md"
+                    )
+            });
+            if links_local_doc && has_local_setup_doc {
+                return None;
+            }
+            return Some(State::Failing);
         }
-        // When the README names npm/pnpm/yarn/bun scripts, at least one named script must exist.
+        // When the README names npm/pnpm/yarn/bun scripts (and doesn't already run via a non-JS tool),
+        // at least one named script must exist.
+        static NON_JS_RUN: OnceLock<Regex> = OnceLock::new();
+        let has_non_js_run = re(
+            &NON_JS_RUN,
+            r"\b(?:cargo\s+run|go\s+run|python3?\s|flask\s+run|fastapi\s|uvicorn|gunicorn|manage\.py\s+runserver|(?:bin/)?rails\s+s|bundle\s+exec|bin/dev|(?:docker|podman)[\s-]compose|(?:docker|podman)\s+run|hugo\s+(?:server|serve)|jekyll\s+serve|artisan\s+serve|sail\s+up|mix\s+(?:phx\.server|run)|(?:flutter|dart)\s+run|swift\s+(?:run|build)|gradlew?|mvnw?|java\s+-jar|dotnet\s+run|deno\s+(?:task|run)|make\s|just\s)\b",
+        )
+        .is_match(&text);
         static NAMED_SCRIPT: OnceLock<Regex> = OnceLock::new();
         let script = re(
             &NAMED_SCRIPT,
             r"\b(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)|\bnpm\s+(start|test)(?:$|[\s`'&|;])|\b(?:pnpm|yarn|bun)\s+(dev|start|build|preview|serve|lint)(?:$|[\s`'&|;])",
         );
-        if self.has_package_json {
+        if self.has_package_json && !has_non_js_run {
             let mut named_count = 0usize;
             let mut valid_count = 0usize;
             for c in script.captures_iter(&text) {
@@ -2542,10 +2846,10 @@ impl<'a> Project<'a> {
                 }
             }
             if named_count > 0 && valid_count == 0 && !has_known_script_run {
-                return State::Failing;
+                return Some(State::Failing);
             }
         }
-        State::Checked
+        Some(State::Checked)
     }
 
     fn reversible_migrations(&self) -> Option<State> {
@@ -2562,6 +2866,10 @@ impl<'a> Project<'a> {
             let n = name(f);
             match ext(f) {
                 "rb" if f.contains("db/migrate/") => {
+                    // Exclude third-party copied Rails gem/engine migrations (`<ts>_<name>.<engine>.rb`).
+                    if n.matches('.').count() >= 2 {
+                        continue;
+                    }
                     let Some(facts) = self.fact(f) else { continue };
                     if !facts.migration_seen {
                         continue;
@@ -2817,14 +3125,40 @@ impl<'a> Project<'a> {
         } else if self.hugo() || self.any(|f| f.starts_with("layouts/")) {
             self.any(|f| {
                 f == "layouts/404.html"
+                    || f == "content/404.md"
                     || (f.starts_with("themes/") && f.ends_with("/layouts/404.html"))
             })
-        } else if self.jekyll() {
-            ["404.html", "404.md"].iter().any(|f| self.has(f))
+        } else if self.jekyll() || self.any_dep("@11ty/eleventy") {
+            self.any(|f| {
+                let l = f.to_ascii_lowercase();
+                matches!(
+                    l.as_str(),
+                    "404.html"
+                        | "404.md"
+                        | "404.njk"
+                        | "404.liquid"
+                        | "src/404.html"
+                        | "src/404.md"
+                        | "src/404.njk"
+                        | "content/404.md"
+                        | "content/404.njk"
+                )
+            })
         } else if self.other_dep("composer.json", "laravel/framework") {
             self.any(|f| f.starts_with("resources/views/errors/404."))
         } else if self.other_dep("Gemfile", "rails") {
-            self.has("public/404.html") || self.any(|f| f.starts_with("app/views/errors/not_found"))
+            self.has("public/404.html")
+                || self.any(|f| {
+                    f.starts_with("app/views/errors/not_found")
+                        || f.starts_with("app/views/errors/404.")
+                })
+        } else if self.other_dep("pyproject.toml", "django")
+            || self.other_dep("requirements.txt", "django")
+        {
+            self.any(|f| {
+                let l = f.to_ascii_lowercase();
+                l == "templates/404.html" || l.ends_with("/templates/404.html")
+            })
         } else if self.has("index.html") || self.has("public/index.html") {
             // A static 404, or the client router's catch-all route.
             ["404.html", "public/404.html", "static/404.html"]
@@ -2912,15 +3246,37 @@ impl<'a> Project<'a> {
                 && !is_test_path(f)
                 && f.split('/').any(|seg| {
                     let seg = seg.to_ascii_lowercase();
-                    let stem = seg.split('.').next().unwrap_or("");
-                    names.contains(&stem.trim_start_matches('(').trim_end_matches(')'))
+                    let raw = seg
+                        .split('.')
+                        .next()
+                        .unwrap_or("")
+                        .trim_start_matches('(')
+                        .trim_end_matches(')');
+                    let normalized = raw
+                        .strip_suffix("page")
+                        .or_else(|| raw.strip_suffix("view"))
+                        .or_else(|| raw.strip_suffix("screen"))
+                        .or_else(|| raw.strip_suffix("component"))
+                        .unwrap_or(raw)
+                        .trim_end_matches(['-', '_']);
+                    names.contains(&raw) || names.contains(&normalized)
                 })
         };
-        let routes_facts = self
-            .has("config/routes.rb")
-            .then(|| self.fact("config/routes.rb"))
-            .flatten();
-        let privacy = routes_facts.as_ref().is_some_and(|f| f.routes_privacy)
+        let route_files: Vec<&String> = self
+            .files
+            .iter()
+            .filter(|f| {
+                matches!(f.as_str(), "config/routes.rb" | "routes/web.php")
+                    || (name(f) == "urls.py" && f.matches('/').count() <= 2)
+            })
+            .collect();
+        let route_privacy = route_files
+            .iter()
+            .any(|f| self.fact(f).is_some_and(|ft| ft.routes_privacy));
+        let route_terms = route_files
+            .iter()
+            .any(|f| self.fact(f).is_some_and(|ft| ft.routes_terms));
+        let privacy = route_privacy
             || self.any(|f| {
                 named(
                     f,
@@ -2933,7 +3289,7 @@ impl<'a> Project<'a> {
                     ],
                 )
             });
-        let terms = routes_facts.as_ref().is_some_and(|f| f.routes_terms)
+        let terms = route_terms
             || self.any(|f| {
                 named(
                     f,
@@ -2998,9 +3354,31 @@ impl<'a> Project<'a> {
             ("composer.json", "sentry/sentry-laravel"),
             ("composer.json", "sentry/sentry"),
             ("composer.json", "bugsnag/bugsnag-laravel"),
+            ("composer.json", "spatie/laravel-flare"),
+            ("composer.json", "facade/flare-client-php"),
+            ("composer.json", "honeybadger-io/honeybadger-laravel"),
+            ("composer.json", "rollbar/rollbar-laravel"),
             ("pubspec.yaml", "sentry_flutter"),
             ("pubspec.yaml", "firebase_crashlytics"),
             ("pubspec.yaml", "bugsnag_flutter"),
+            ("Package.swift", "sentry-cocoa"),
+            ("Package.swift", "firebase-ios-sdk"),
+            ("Package.swift", "bugsnag-cocoa"),
+            ("mix.exs", "sentry"),
+            ("mix.exs", "honeybadger"),
+            ("mix.exs", "appsignal"),
+            ("mix.exs", "rollbax"),
+            ("pom.xml", "sentry-spring-boot"),
+            ("pom.xml", "sentry-spring-boot-starter"),
+            ("pom.xml", "io.sentry"),
+            ("pom.xml", "bugsnag"),
+            ("pom.xml", "rollbar-java"),
+            ("build.gradle", "sentry-spring-boot"),
+            ("build.gradle", "sentry-android"),
+            ("build.gradle", "io.sentry"),
+            ("build.gradle.kts", "sentry-spring-boot"),
+            ("build.gradle.kts", "sentry-android"),
+            ("build.gradle.kts", "io.sentry"),
         ];
         let found = js.iter().any(|d| self.any_dep(d))
             || js_prefixes.iter().any(|p| self.dep_prefix(p))
@@ -3901,21 +4279,31 @@ fn ci_commands(text: &str) -> String {
 fn readme_commands(text: &str) -> String {
     static INLINE: OnceLock<Regex> = OnceLock::new();
     static COMMAND: OnceLock<Regex> = OnceLock::new();
+    static ENV_PREFIX: OnceLock<Regex> = OnceLock::new();
     let command = re(
         &COMMAND,
-        r"^\s*(?:\$\s*)?(?:npx|npm|pnpm|yarn|bun|pip3?|poetry|uv|bundle|composer|mix|go|deno|make|bin/setup|bin/dev|cargo|python3?|flask|uvicorn|rails|docker|hugo|jekyll|artisan|brew|stripe)\b",
+        r"^\s*(?:[\$>]\s*)?(?:npx|pnpx|bunx|npm|pnpm|yarn|bun|pip3?|pipx|poetry|pdm|rye|pipenv|uv|bundle|gem|rake|composer|php|mix|elixir|go|deno|make|just|bin/setup|bin/dev|bin/rails|\./vendor/bin/sail|sail|cargo|python3?|pytest|flask|fastapi|uvicorn|gunicorn|rails|docker|podman|hugo|jekyll|artisan|brew|stripe|swift|xcodebuild|pod|flutter|dart|expo|\./gradlew|gradlew|gradle|\./mvnw|mvnw|mvn|java|dotnet|node|tsx|vite|next|nuxt|astro|remix|wrangler|supabase|nix|mise|winget|scoop|choco|curl|bash|sh)\b",
     );
-    let project_command = |line: &str| {
-        let words: Vec<_> = line
-            .trim()
-            .trim_start_matches('$')
-            .split_whitespace()
-            .collect();
-        command.is_match(line)
-            && !(words.first() == Some(&"npx")
-                && words.get(1).is_some_and(|w| {
-                    w.starts_with("create-") || w.contains("/create-") || *w == "degit"
-                }))
+    let env_prefix = re(&ENV_PREFIX, r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+");
+    let push_segments = |raw: &str, out: &mut String| {
+        for seg in raw.split("&&").flat_map(|s| s.split(';')) {
+            let trimmed = seg.trim().trim_start_matches('$').trim_start_matches('>').trim();
+            let stripped = env_prefix.replace(trimmed, "");
+            let candidate = stripped.trim();
+            if candidate.is_empty() {
+                continue;
+            }
+            let words: Vec<_> = candidate.split_whitespace().collect();
+            if command.is_match(candidate)
+                && !(words.first() == Some(&"npx")
+                    && words.get(1).is_some_and(|w| {
+                        w.starts_with("create-") || w.contains("/create-") || *w == "degit"
+                    }))
+            {
+                out.push_str(candidate);
+                out.push('\n');
+            }
+        }
     };
     let mut fence = None;
     let mut out = String::new();
@@ -3937,20 +4325,13 @@ fn readme_commands(text: &str) -> String {
             continue;
         }
         if fence.is_some() {
-            if project_command(line) {
-                out.push_str(line);
-                out.push('\n');
-            }
-        } else if (line.starts_with("    ") || line.starts_with('\t')) && project_command(line) {
+            push_segments(line, &mut out);
+        } else if line.starts_with("    ") || line.starts_with('\t') {
             // An indented code block, Markdown's or reStructuredText's.
-            out.push_str(line);
-            out.push('\n');
+            push_segments(line, &mut out);
         } else {
             for c in re(&INLINE, r"`([^`\n]+)`").captures_iter(line) {
-                if project_command(&c[1]) {
-                    out.push_str(&c[1]);
-                    out.push('\n');
-                }
+                push_segments(&c[1], &mut out);
             }
         }
     }
