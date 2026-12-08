@@ -1670,13 +1670,34 @@ printf '%s\n' "$*" >> "$HOME/cursor-calls"
     b
 }
 
+// Catches (Paul, 4 Dec: "Pull Loop from them until they can be woken"; impeccable-lead and Greptile on #1952): a
+// Cursor on a Loop too old to wake it given an MCP entry, Loop's record and line, so its agent posts cards whose
+// answers never reach it. Nothing is written; connect says to update Loop and fails.
+#[test]
+fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
+    let b = cursor_box("cursor-old-loop");
+    b.install_loop_version("0.2.5");
+    let root = b.home().join(".cursor");
+    fs::create_dir_all(&root).unwrap();
+    let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Cursor: not connected. Update Loop to use it with Cursor: impeccable loop update"), "{}", text(&out));
+    for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
+        assert!(!root.join(file).exists(), "{file} was written");
+    }
+    assert!(!b.support().join("cursor-install.json").exists());
+    // Among every agent it's said, and the others still connect.
+    let all = b.run(&["loop", "connect", "--no-taste"]);
+    assert!(all.status.success(), "{}", text(&all));
+    assert!(text(&all).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&all));
+    assert!(!root.join("mcp.json").exists());
+}
+
 #[test]
 fn cursor_connect_roundtrip_merges_and_gates_hooks() {
-    // 0.2.6 is the first Loop whose wake for Cursor has been walked (REN-2916); 0.2.5 gets no hooks.
-    for (name, version, wake) in [
-        ("cursor-new", "0.2.6", true),
-        ("cursor-old", "0.2.5", false),
-    ] {
+    // 0.2.6 is the first Loop whose wake for Cursor has been walked (REN-2916); on 0.2.5 nothing is written
+    // (cursor_on_a_loop_too_old_to_wake_it_connects_nothing).
+    for (name, version, wake) in [("cursor-new", "0.2.6", true)] {
         let b = cursor_box(name);
         b.install_loop_version(version);
         let root = b.home().join(".cursor");
@@ -1799,7 +1820,7 @@ fn cursor_preserves_preexisting_server_and_rules_and_removes_created_configs() {
         } else {
             "cursor-empty"
         });
-        b.install_loop_version("0.2.0");
+        b.install_loop_version("0.2.6");
         let root = b.home().join(".cursor");
         fs::create_dir_all(root.join("rules")).unwrap();
         let rules = if preexisting { "" } else { "---\nalwaysApply: true\n---\n\nMy own rule.\n" };
@@ -2090,7 +2111,7 @@ fn disconnect_puts_back_the_entry_a_journal_owned_server_replaced() {
     // Catches (#1676 review): an earlier entry replaced by the local server stayed replaced
     // after disconnect once anything else in the file had changed.
     let b = cursor_box("cursor-restore");
-    b.install_loop_version("0.2.0");
+    b.install_loop_version("0.2.6");
     let root = b.home().join(".cursor");
     fs::create_dir_all(&root).unwrap();
     let earlier = serde_json::json!({"url": "https://api.impeccable.style/mcp"});

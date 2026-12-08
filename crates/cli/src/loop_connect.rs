@@ -527,6 +527,10 @@ fn wakes_since(d: &AgentDescription) -> Option<semver::Version> {
         .max()
 }
 
+/// Agents whose connect writes nothing (no MCP entry, record or Loop line) on a Loop too old to wake them, only the
+/// update step. Codex follows in its own change (impeccable-lead).
+const NOTHING_UNTIL_WOKEN: &[&str] = &["cursor"];
+
 /// The step for an installed Loop too old to wake `d`'s sessions, if it is (an unknown version is never nagged).
 fn update_step(d: &AgentDescription, loop_version: Option<&semver::Version>) -> Option<String> {
     let need = wakes_since(d)?;
@@ -726,6 +730,19 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
             rows.push(json!({ "agent": harness, "label": label, "result": "not_found" }));
             continue;
         };
+        // A Loop too old to wake this agent connects nothing there: its agent would post cards whose answers never
+        // reach it (Paul, 4 Dec, "Pull Loop from them until they can be woken"; impeccable-lead on #1952).
+        if NOTHING_UNTIL_WOKEN.contains(&harness) {
+            if let Some(step) = update_step(d, installed_loop.as_ref()) {
+                // Said, not a failure, as for an agent Loop isn't offered for; alone (`--agent`) it is the answer.
+                if only.is_some() {
+                    return Err(format!("{label}: not connected. {step}"));
+                }
+                out.push_str(&format!("{label}: not connected. {step}\n"));
+                rows.push(json!({ "agent": harness, "label": label, "result": "update", "update": step }));
+                continue;
+            }
+        }
         let file = rule_file(harness, &agent.root);
         let noted = d.writes_rule(&agent.root) && note_missing_rule_file(&support, &file);
         let result = connect_one(io, &agent, &helper, &support);
