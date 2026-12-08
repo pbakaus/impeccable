@@ -692,6 +692,64 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(700);
   });
 
+  it('offers a pick’s removal on Delete, never from a field, and sends it only on Loop’s confirm (REN-3145)', async () => {
+    await w.say({ type: 'own', ownerGen: 9, rev: w.lastState().rev });
+    await tick(50);
+    const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 9, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    const keeps = () => w.toLoop.filter((m) => m.type === 'keep').length;
+    await cmd('mode', { mode: 'pick' });
+    await tick(50);
+    const box = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 10);
+    await page.mouse.click(box.x + 10, box.y + 10);
+    await tick(50);
+    const picked = w.lastState().selGen;
+    const before = keeps();
+    const now = () => [w.lastState().mode, w.lastState().pick?.name, w.lastState().selGen];
+    // Delete offers the removal: remove mode, the same pick, and nothing sent.
+    await page.keyboard.press('Delete');
+    await tick(50);
+    assert.deepEqual([...now(), keeps()], ['remove', 'Hero', picked, before]);
+    // Esc takes the offer back to the pick.
+    await page.keyboard.press('Escape');
+    await tick(50);
+    assert.deepEqual(now(), ['pick', 'Hero', picked]);
+    // A key typed in one of the page's fields is the field's.
+    await page.focus('#pw');
+    await page.keyboard.press('Backspace');
+    await tick(50);
+    assert.deepEqual(now(), ['pick', 'Hero', picked]);
+    await page.evaluate(() => document.activeElement.blur());
+    // So is one in a web component's own shadow root, open or closed.
+    await page.evaluate(() => {
+      for (const [tag, mode] of [['x-open-field', 'open'], ['x-sealed-field', 'closed']]) {
+        customElements.define(tag, class extends HTMLElement { constructor() { super(); this.attachShadow({ mode, delegatesFocus: true }).innerHTML = '<input>'; } });
+        document.body.append(document.createElement(tag));
+      }
+    });
+    for (const tag of ['x-open-field', 'x-sealed-field']) {
+      await page.evaluate((t) => document.querySelector(t).focus(), tag);
+      await page.keyboard.press('Backspace');
+      await tick(50);
+      assert.deepEqual(now(), ['pick', 'Hero', picked], tag);
+    }
+    await page.evaluate(() => { document.activeElement.blur(); document.querySelectorAll('x-open-field, x-sealed-field').forEach((el) => el.remove()); });
+    await page.keyboard.press('Backspace');
+    await tick(50);
+    assert.deepEqual(now(), ['remove', 'Hero', picked]);
+    // Loop's Remove key is the confirm: the removal goes to the designer, and once sent the page is back to picking.
+    await cmd('remove');
+    await tick(50);
+    const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
+    assert.deepEqual([keeps(), keep.op], [before + 1, 'remove']);
+    await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'sent' });
+    await tick(50);
+    assert.deepEqual([w.lastState().mode, w.lastState().pick, await page.evaluate(() => getComputedStyle(document.querySelector('#hero')).display)], ['pick', undefined, 'none']);
+    await page.evaluate(() => document.querySelector('#hero').style.removeProperty('display'));
+    w.clock.pass(LEASE_MS + 100);
+    await tick(700);
+  });
+
   it('draws with Instant when Loop’s line says so, from words spoken while pointing, and sends its kept version for the designer to write', async () => {
     // Instant's engine: answers a snap with nothing, and a draw with two versions, the second a while after the first.
     await page.evaluate(() => {
