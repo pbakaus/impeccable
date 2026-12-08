@@ -46,6 +46,8 @@ pub const MIN_GRID_DELTA: f64 = 2.0;
 pub const MIN_SOLO_DELTA: f64 = 3.5;
 /// The largest offset still read as a near-miss for an unsupported pair.
 pub const MAX_DELTA: f64 = 4.0;
+/// Nothing under a pixel is reported: at 1x it can't be seen (REN-3225).
+pub const MIN_REPORT_DELTA: f64 = 1.0;
 /// The largest offset reported against an established cluster (`support >= 2`
 /// in column/row comparisons or `>= 3` unnested peers in left/right shared grid).
 pub const MAX_CLUSTER_DELTA: f64 = 16.0;
@@ -1253,6 +1255,11 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
                     || (b.kind == Kind::Media && b.how == "glyph ink" && a.is_text())
                     || (is_compact_swatch(a) && b.is_text())
                     || (is_compact_swatch(b) && a.is_text()));
+            // A painted, padded box whose own first content already meets the
+            // other side is lined up by that content (REN-3225, class a).
+            if content_meets(atoms, a, edge, y.v) || content_meets(atoms, b, edge, x.v) {
+                continue;
+            }
             if !optical_bearing && !icon_label_centrey && sup_a >= 1 && sup_b >= 1 {
                 counts.patterns_skipped += 1;
                 continue;
@@ -1340,11 +1347,50 @@ fn analyze_with_rows(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn
     chart_and_row_right_pass(atoms, &groups, container_name, &mut found);
     column_top_pass(atoms, rows, container_name, &mut found);
     marker_heading_pass(atoms, container_name, &mut found);
+    found.retain(|m| m.delta().abs() >= MIN_REPORT_DELTA);
     found.sort_by(|p, q| {
         let (a, b) = (&atoms[p.mover].rect, &atoms[q.mover].rect);
         a.t.total_cmp(&b.t).then(a.l.total_cmp(&b.l)).then(p.edge.cmp(&q.edge))
     });
     (found, counts)
+}
+
+/// The element a box hangs from in the DOM: the last of its ancestors.
+fn parent_of(a: &Atom) -> Option<ElId> {
+    a.ancestors.last().copied()
+}
+
+/// Set inline after its parent's own text on the same line (a tag after a
+/// name of varying width): where it starts is that text's width.
+fn follows_parent_text(atoms: &[Atom], a: &Atom) -> bool {
+    let Some(p) = parent_of(a) else { return false };
+    atoms.iter().any(|o| {
+        o.is_text() && o.el == p && o.rect.r <= a.rect.l + 1.0 && o.rect.b.min(a.rect.b) - o.rect.t.max(a.rect.t) > 0.0
+    })
+}
+
+/// Text inside its own painted pill or badge: the pill's border is the edge
+/// a reader lines up, not the text in its padding.
+fn text_in_own_pill(atoms: &[Atom], a: &Atom) -> bool {
+    a.is_text() && atoms.iter().any(|o| o.kind == Kind::Surface && o.el == a.el && o.rect.l < a.rect.l - 1.0)
+}
+
+/// A painted box whose own first content (the first text or picture inside
+/// it, in document order) already sits on `at` along `edge`: the box's edge
+/// is its padding, and what a reader lines up is the content (a header band
+/// over a section's text, a filled card over a heading). REN-3225: 8 of 21
+/// false findings on the bench were this.
+fn content_meets(atoms: &[Atom], surface: &Atom, edge: Edge, at: f64) -> bool {
+    if surface.kind != Kind::Surface || !matches!(edge, Edge::Left | Edge::Right | Edge::Top) {
+        return false;
+    }
+    let first = atoms
+        .iter()
+        .filter(|o| (o.is_text() || o.kind == Kind::Media) && (o.el == surface.el || o.ancestors.contains(&surface.el)))
+        .min_by_key(|o| o.order);
+    first.is_some_and(|o| {
+        readings(o, edge).0.iter().any(|r| (r.v - at).abs() < edge.min_delta().max(1.0))
+    })
 }
 
 fn is_micro_surface(a: &Atom) -> bool {
@@ -1405,6 +1451,11 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
         if aligned_right_with_neighbour(atoms, i) {
             continue;
         }
+        // REN-3225, unrelated neighbours: a pill's text and an inline tag
+        // after a name are placed by something other than the grid line.
+        if text_in_own_pill(atoms, a) || follows_parent_text(atoms, a) {
+            continue;
+        }
         let (rs, _) = readings(a, Edge::Left);
         if dominant.iter().any(|(v, _)| rs.iter().any(|r| (r.v - v).abs() < MIN_GRID_DELTA)) {
             continue;
@@ -1423,7 +1474,9 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
             }
             let Some(r) = rs.iter().min_by(|p, q| (p.v - v).abs().total_cmp(&(q.v - v).abs())) else { continue };
             let d = (r.v - v).abs();
-            let max_d = if a.table.is_none() && is_structural_box(a) { MAX_CLUSTER_DELTA } else { MAX_DELTA };
+            // The wider window is for boxes; a drawing (an SVG backdrop, a
+            // plot) that far off a text line is not meant to meet it.
+            let max_d = if a.table.is_none() && a.kind == Kind::Surface && is_structural_box(a) { MAX_CLUSTER_DELTA } else { MAX_DELTA };
             if d < MIN_GRID_DELTA || d > max_d {
                 continue;
             }
@@ -1491,7 +1544,13 @@ fn grid_pass(atoms: &[Atom], groups: &BTreeMap<ElId, Vec<usize>>, found: &mut Ve
                 }
             }
         }
-        if let Some((k, r, _, line, count)) = best {
+        if let Some((k, r, d, line, count)) = best {
+            // A display numeral's side bearing against body text: the gap is
+            // in the glyph, not the layout.
+            let anchor_font = atoms[k].font_size();
+            if a.is_text() && atoms[k].is_text() && a.font_size() >= 1.75 * anchor_font && d <= 0.08 * a.font_size() {
+                continue;
+            }
             found.push(Miss {
                 edge: Edge::Left,
                 grid: true,
@@ -2153,6 +2212,19 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     let d = (cap_top - box_top).abs();
                     let min_d = if col_top_diff < 0.75 { 6.5 } else { 4.0 };
                     if d < min_d || d > 24.0 || d > 0.12 * min_col_h {
+                        continue;
+                    }
+                    // A heading moved up into the line above it (its kicker) is
+                    // not a fix: it is placed by that line (REN-3225).
+                    if box_top < cap_top
+                        && atoms.iter().any(|o| {
+                            o.el != t_atom.el
+                                && !o.ancestors.contains(&t_atom.el)
+                                && o.rect.r.min(t_atom.rect.r) - o.rect.l.max(t_atom.rect.l) > 0.0
+                                && o.rect.b <= t_atom.rect.t + 1.0
+                                && o.rect.b > t_atom.rect.t - d - 2.0
+                        })
+                    {
                         continue;
                     }
                     let (mover, anchor, mr, ar) = if box_top > cap_top {
