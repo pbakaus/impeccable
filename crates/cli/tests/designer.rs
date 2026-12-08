@@ -171,6 +171,8 @@ fn answer_refuses_a_version_with_css_not_rooted_at_v_root() {
 // Catches (pristine-live, REN-2916): inside Codex's or agy's sandbox `ps` is denied, and the designer said only
 // "Couldn't find the agent process", which gives the agent nothing to do. It now says to run again outside the
 // sandbox, whether `CODEX_SANDBOX` names it or a denied `ps` shows it.
+// The designer runs on macOS only; elsewhere it says so before any of this.
+#[cfg(target_os = "macos")]
 #[test]
 fn in_a_sandbox_the_designer_says_to_run_outside_it() {
     let root = std::env::temp_dir().join(format!("impeccable-designer-sandbox-{}", std::process::id()));
