@@ -67,7 +67,7 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; void heldMayChange(); } }
+export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -77,20 +77,46 @@ const persons = (at) => driver.by === 'takeover' || (driver.by === 'sign-in' && 
 const holding = (tab, at) => !tab.free && !tab.writesOpen && !persons(at);
 /** Whether the walk's writes are held right now, for the network rules beside this hold (net-hold.js). */
 export const writesHeld = (at = Date.now()) => Boolean(walk) && holding(walk, at);
+/**
+ * Whether writes are held beyond the walked tab (a tab it opened, a worker): as `writesHeld`, but not lifted by the
+ * moments after the person's own press or key at a sign-in, which is theirs in the tab, never a worker's or a popup's
+ * (cross-model read). Lifted by an open write window, a take-over, and a free walk alone.
+ */
+export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.writesOpen && driver.by !== 'takeover';
 /** Tells whoever follows the hold that it may have changed: resolves once they have caught up. */
 const heldMayChange = () => Promise.all(hooks.held.map((hook) => Promise.resolve().then(hook).catch(() => undefined)));
+/** The guard's latest change, until Chrome has it: the network rules a hand-back or a write window calls for. */
+let restoring = Promise.resolve();
+/**
+ * Resolves once the walk is guarded as it stands: its network rules caught up with the last change of who drives or of
+ * the write hold, and a debugger that came back armed again, with the page checked against the walk's sites. Every op
+ * that acts waits on it (control.js `clear`), so none runs in between. A guard that can't be put back ends the walk.
+ */
+export async function guardReady() {
+  for (;;) {
+    await restoring;
+    const tab = walk;
+    if (!tab) return;
+    // Getting back on: nothing acts until the debugger is back, armed, and the page checked. Pushed off, between tries:
+    // refused, never let through (cross-model read); the walk's own op tries again once the tab is back.
+    if (tab.attaching) { await tab.attaching; continue; }
+    if (tab.lost) throw fail('Paused', 'the journey lost its tab for a moment; try again');
+    return;
+  }
+}
 /** Counts each close: a Yes given after one opens nothing (a late Yes to a deed the server already gave up on). */
 let writesShut = 0;
 export const writesNow = () => writesShut;
 function shutWrites() {
   writesShut += 1;
   if (walk) walk.writesOpen = false;
-  void heldMayChange();
+  restoring = heldMayChange();
 }
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
-  return heldMayChange();
+  restoring = heldMayChange();
+  return restoring;
 }
 
 /**
@@ -1295,9 +1321,10 @@ export async function regain(tab = walk) {
       return false;
     }
     if (walk !== tab) { await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined); return false; }
-    tab.lost = false;
     try {
+      // `lost` holds until the guard is back and the page checked (cross-model read): no op reads or acts in between.
       await rearm(tab);
+      if (walk === tab) tab.lost = false;
     } catch {
       // Chrome can let the debugger on and still refuse it the page while the other extension's frame is there
       // ("Cannot access a chrome-extension:// URL of different extension"): off again, and `lost` tries again.
@@ -1319,6 +1346,11 @@ async function rearm(tab) {
   await watchNetwork();
   await cmd('Page.setLifecycleEventsEnabled', { enabled: true });
   const { frameTree } = await cmd('Page.getFrameTree');
+  // Where the tab went while the debugger was off is checked first: a page off the walk's sites ends it before any
+  // script of the walk's goes into it (cross-model read).
+  const at = frameTree.frame.url + (frameTree.frame.urlFragment ?? '');
+  escaped(at);
+  if (walk !== tab) return;
   tab.mainFrame = frameTree.frame.id;
   tab.loader = frameTree.frame.loaderId;
   if (tab.sized) await sizeTo(tab.sized);
@@ -1326,7 +1358,7 @@ async function rearm(tab) {
   // Not while a sign-in pause or a take-over has them off (`seal`): they go back on before the walk's next op.
   if (!tab.withdrawn) await scriptsOn(tab, tab.seals);
   for (const hook of hooks.opened) await hook(tab, true);
-  setUrl(frameTree.frame.url + (frameTree.frame.urlFragment ?? ''));
+  setUrl(at);
 }
 
 /**
@@ -1694,8 +1726,9 @@ async function adopt(name, allow, free, named, signInPage) {
     walk.firstIndex = (await cmd('Page.getNavigationHistory')).currentIndex ?? 0;
     await arm(cmd);
     await sizeTo(device);
-    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
+    // Guarded before the reload a phone or tablet size calls for: what that reload starts meets the network rules.
     for (const hook of hooks.opened) { still(); await hook(walk); }
+    if (Object.hasOwn(DEVICES, device ?? '')) await reloadSized();
     still();
     return { value: { tabId, group, before: { width: tab.width, height: tab.height } } };
   } catch (err) {
@@ -2109,7 +2142,8 @@ export const ops = {
     else if (walk) walk.writesOpen = true;
     else throw fail('OutingClosed', 'no tab is open');
     // Open only once nothing else holds them either: the deed comes next.
-    await heldMayChange();
+    restoring = heldMayChange();
+    await restoring;
     return {};
   },
 

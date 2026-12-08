@@ -23,7 +23,7 @@
 // with its writes closed; down when writes open, the person takes over, for the moments after the person's own press or
 // key at a sign-in pause, and when the walk ends. Every rule of ours is removed when this worker starts, looked at again
 // with each request the tab asks for, and often while any is up, so none outlives its walk.
-import { hooks, note, walk, writesHeld } from './driver.js';
+import { endWalk, fail, hooks, note, walk, writesHeld, writesHeldElsewhere } from './driver.js';
 import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED } from './guard.js';
 
 /**
@@ -64,10 +64,11 @@ function wanted() {
   if (sites.length === 0) return [];
   const block = { type: 'block' };
   const staging = walk.agent && sites.includes(STAGING_APP) ? stagingRules(sites, block) : [];
-  if (!writesHeld()) return staging;
+  // The walked tab's own hold follows the Fetch hold (lifted for the moments after the person's own press at a sign-in);
+  // the hold beyond it (a tab the walk opened, a worker) never lifts for that: the person's sign-in isn't theirs.
   return [...staging,
-    { id: FRAMES, priority: 1, action: block, condition: { tabIds: [walk.tabId], excludedInitiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } },
-    { id: ELSEWHERE, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } },
+    ...(writesHeld() ? [{ id: FRAMES, priority: 1, action: block, condition: { tabIds: [walk.tabId], excludedInitiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } }] : []),
+    ...(writesHeldElsewhere() ? [{ id: ELSEWHERE, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: sites, requestMethods: WRITES, ...EVERY_KIND } }] : []),
   ];
 }
 
@@ -90,24 +91,31 @@ let recheck = null;
 async function apply() {
   const rules = wanted();
   const key = JSON.stringify(rules);
-  if (key === shown) return;
   const dnr = chrome.declarativeNetRequest;
-  // A build without the permission has no rules to set: the Fetch hold holds the tab as ever, and the walk goes on.
-  if (!dnr) { shown = '[]'; return; }
-  // Both ours, always, whether or not they are up: Chrome ignores an id it does not have.
   try {
+    // Already so: nothing to set, but the recheck below still stops once nothing is up (it leaked when a first set failed).
+    if (key === shown) return;
+    // A walk is never driven without its rules: the Fetch hold alone doesn't see frames in a process of their own,
+    // popups or workers. A Chrome that can't set them walks nothing.
+    if (!dnr) { if (rules.length > 0) throw new Error('no network rules in this Chrome'); shown = '[]'; return; }
+    // Both ours, always, whether or not they are up: Chrome ignores an id it does not have.
     await dnr.updateSessionRules({ removeRuleIds: OURS, addRules: rules });
     shown = key;
   } catch (err) {
-    // Rules Chrome will not take still leave none of ours behind; the Fetch hold holds the tab as ever.
+    // Rules Chrome won't take leave the last ones up, never none (a looser set is never put in their place), and
+    // the walk ends: it doesn't drive on what it can't guard. They're tried again until Chrome takes them (below).
     console.warn('walk network rules not set', String(err?.message ?? err));
     note('net-rules');
-    await dnr.updateSessionRules({ removeRuleIds: OURS }).then(() => { shown = '[]'; }, () => undefined);
+    if (walk) void endWalk({ event: 'stopped', by: 'guard', reason: 'unguarded' }, 'unguarded');
+    throw fail('NotAllowed', 'the journey could not be guarded');
+  } finally {
+    // While any rule is up, or one Chrome refused stands to be set, looked at again and again: nothing that ends a walk
+    // is missed, and rules left up come down once Chrome takes the change.
+    const settled = shown === key;
+    const again = shown !== '[]' || !settled;
+    if (again && !recheck) recheck = setInterval(() => { sync().catch(() => undefined); }, RECHECK_MS);
+    if (!again && recheck) { clearInterval(recheck); recheck = null; }
   }
-  // While any rule is up, looked at again and again: nothing that ends a walk is missed.
-  const up = shown !== '[]';
-  if (up && !recheck) recheck = setInterval(sync, RECHECK_MS);
-  if (!up && recheck) { clearInterval(recheck); recheck = null; }
 }
 
 /**
@@ -132,7 +140,7 @@ hooks.opened.push(async (tab) => {
 hooks.closed.push(() => sync());
 hooks.held.push(() => sync());
 // The Fetch hold decides each request as it comes, on the same clock: the rules are brought in line as it does.
-hooks.event.push((method) => { if (method === 'Fetch.requestPaused') void sync(); });
+hooks.event.push((method) => { if (method === 'Fetch.requestPaused') sync().catch(() => undefined); });
 
 // A worker that starts has no walk: whatever rules a last one left go.
 void sync();

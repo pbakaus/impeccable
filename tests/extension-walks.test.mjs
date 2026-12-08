@@ -1863,6 +1863,127 @@ describe('walk worker', () => {
     }
   });
 
+  // The network rules are the only guard on frames in a process of their own, popups and workers: a walk never drives
+  // without them. Rules Chrome won't take leave the last ones up and end the walk; they come down once Chrome takes it.
+  it('ends the walk when Chrome won’t take its network rules, keeping the last ones up until it does', async (t) => {
+    const { ops, rearm, dispatch, current } = await walked();
+    t.mock.method(console, 'warn', () => undefined);
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    const refuse = async () => { throw new Error('rule limit'); };
+    // Closed with Chrome taking changes, then opened with `during` in place of them.
+    const reopen = async (during = updateSessionRules) => {
+      await ops.close().catch(() => undefined);
+      await settle(300);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      if (during) dnr.updateSessionRules = during;
+      return ops.open({ url: `${SITE}/`, name: 'Mira' }).then(() => 'opened', (err) => err.name);
+    };
+    try {
+      // Refused at the start: the walk doesn't open.
+      assert.equal(await reopen(refuse), 'NotAllowed', 'refused rules: no walk');
+      dnr.updateSessionRules = updateSessionRules;
+      await settle(300);
+      // Refused mid-walk: the rules it had stay, and the walk ends.
+      assert.equal(await reopen(), 'opened');
+      await settle(5);
+      const before = JSON.stringify(dnr.rules);
+      assert.ok(dnr.rules.length > 0);
+      dnr.updateSessionRules = refuse;
+      await ops.writes({ open: true }).catch(() => undefined);
+      await settle(20);
+      assert.deepEqual([JSON.stringify(dnr.rules), current().state, current().failure?.reason], [before, 'failed', 'unguarded']);
+      // Chrome takes changes again: the walk's rules come down.
+      dnr.updateSessionRules = updateSessionRules;
+      await settle(600);
+      assert.deepEqual(dnr.rules.filter((rule) => rule.id >= 20540 && rule.id < 20600), [], 'none of ours left up');
+      // A Chrome with no network rules at all walks nothing.
+      await ops.close().catch(() => undefined);
+      await settle(300);
+      delete chrome.declarativeNetRequest;
+      assert.equal(await reopen(null), 'NotAllowed', 'no rules in this Chrome: no walk');
+    } finally {
+      chrome.declarativeNetRequest = dnr;
+      dnr.updateSessionRules = updateSessionRules;
+      await reopen();
+    }
+  });
+
+  // Handed back, the walk acts only once its network rules are back up: a press in between could start a write a frame
+  // or worker sends past them.
+  it('acts after a hand-back only once its network rules are back up', async () => {
+    const { ops, command } = await walked();
+    page.seen = {};
+    const dnr = chrome.declarativeNetRequest;
+    const { updateSessionRules } = dnr;
+    let pressedBeforeRules = null;
+    try {
+      assert.equal(await command('takeover'), true);
+      await settle(5);
+      const from = sent.length;
+      dnr.updateSessionRules = async (change) => {
+        await settle(80);
+        pressedBeforeRules ??= args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent' && a.type === 'mousePressed').length;
+        return updateSessionRules.call(dnr, change);
+      };
+      assert.equal(await command('handback'), true);
+      await ops.mouse({ action: 'click', x: 10, y: 10 }).catch(() => undefined);
+      assert.equal(pressedBeforeRules, 0, 'no press before the rules are back');
+    } finally {
+      dnr.updateSessionRules = updateSessionRules;
+    }
+  });
+
+  // While the debugger was off, the tab may have gone anywhere: an op that comes as it gets back on, or between tries
+  // (cross-model read: no `attaching` then), waits until it is armed again and the page checked; a page elsewhere ends
+  // the walk before any press, any script of the walk's goes into it, or any write window opens.
+  it('acts on a tab it got back onto only once it is armed again and the page is on the walk’s site', async () => {
+    const { ops, rearm, dispatch, current } = await walked();
+    page.seen = {};
+    const tree = answers['Page.getFrameTree'];
+    const { attach } = chrome.debugger;
+    let tries = 0;
+    try {
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'away', url: 'https://elsewhere.example.com/' } } });
+      // The first try is refused: the walk waits between tries, with nothing under way to wait on.
+      chrome.debugger.attach = async () => { tries += 1; if (tries === 1) throw new Error('Another debugger is already attached'); };
+      const from = sent.length;
+      for (const listener of listeners.replaced) listener(11, 11);
+      await settle(5);
+      const pressing = ops.mouse({ action: 'click', x: 10, y: 10 }).then(() => 'pressed', (err) => err.name);
+      const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
+      const [pressed, opened] = await Promise.all([pressing, opening]);
+      // Refused between tries; then the walk gets back on, finds the tab elsewhere, and ends.
+      for (let turn = 0; turn < 200 && !current().failure; turn++) await settle(10);
+      const after = sent.slice(from);
+      const presses = args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent' && a.type === 'mousePressed').length;
+      assert.equal(tries >= 2, true, 'it got back on');
+      // Refused, whichever way the ending reaches the op first, and pressed nowhere.
+      assert.deepEqual([pressed !== 'pressed', opened !== 'opened', presses, current().failure?.reason], [true, true, 0, 'left-site']);
+      assert.equal(after.includes('Page.addScriptToEvaluateOnNewDocument'), false, 'no script of the walk’s into the page elsewhere');
+    } finally {
+      answers['Page.getFrameTree'] = tree;
+      chrome.debugger.attach = attach;
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+    }
+  });
+
+  // A write window opens only on a guarded tab with nothing being asked (cross-model read): never while the person decides.
+  it('opens no write window while the person is answering a question', async () => {
+    const { ops, current, command } = await walked();
+    page.seen = {};
+    const deed = ops.mouse({ action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp' } }).catch((err) => err.name);
+    for (let turn = 0; turn < 50 && !current().ask; turn++) await settle(2);
+    assert.ok(current().ask, 'asking');
+    assert.equal(await ops.writes({ open: true }).then(() => 'opened', (err) => err.name), 'Paused');
+    await command('no');
+    await deed;
+  });
+
   // A journey's server that asks before a submit opens its walk `free`: no write is held and the page may write
   // to any origin but ours, while the tab still never goes off the site, nor sends a form there. An older server never
   // says `free`, so its walk holds as ever.
@@ -2052,7 +2173,10 @@ describe('walk worker', () => {
     // The write held during the pause tells the panel to say how else to sign in (a passkey, a phone): until Continue.
     assert.deepEqual([current().state, current().held, current().withheld], ['paused', 'sign-in', true]);
     // Chrome's network rules say the same as the Fetch hold, row by row: up while it fails a write, down while it lets one go.
-    const ruled = () => chrome.declarativeNetRequest.rules.length > 0;
+    // The walked tab's own rule follows the Fetch hold; the hold beyond the tab (a popup, a worker) never lifts for the
+    // person's press, which is theirs in the tab, not a worker's (cross-model read).
+    const ruled = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.tabIds);
+    const beyond = () => chrome.declarativeNetRequest.rules.some((rule) => rule.condition.excludedTabIds && rule.condition.initiatorDomains);
     for (const [label, act, answer] of [
       ['however long the pause shows', () => t.mock.timers.tick(INPUT_WINDOW_MS * 2), 'fail'],
       ['after a press the page dispatched', () => input('pointerdown', false), 'fail'],
@@ -2065,6 +2189,7 @@ describe('walk worker', () => {
       act();
       assert.deepEqual(await signIn(), [`Fetch.${answer}Request`], `the sign-in sent ${label}`);
       assert.equal(ruled(), answer === 'fail', `the network rules ${label}`);
+      assert.equal(beyond(), true, `held beyond the tab ${label}`);
     }
     assert.deepEqual(await answeredAs('POST', 'https://example.com/collect'), ['Fetch.failRequest'], 'never another site');
     assert.equal(await command('resume'), true);
@@ -2613,9 +2738,11 @@ describe('walk worker', () => {
       const walk = await ownTab();
       const { ops, current, dispatch, DEVICES } = walk;
       const log = [];
+      let rulesAtReload = null;
       const { sendCommand, detach, attach } = chrome.debugger;
       chrome.debugger.sendCommand = async (target, method, params) => {
         if (method.startsWith('Emulation.') || method === 'Page.reload') log.push([method, params]);
+        if (method === 'Page.reload') rulesAtReload ??= chrome.declarativeNetRequest.rules.length;
         if (!end && method === 'Emulation.setTouchEmulationEnabled' && params.enabled) throw new Error('{"message":"no touch here"}');
         if (method === 'Page.captureScreenshot') return { data: 'eA==' };
         return sendCommand(target, method, params);
@@ -2639,6 +2766,8 @@ describe('walk worker', () => {
           // Loaded again once, after the size and before anything else; and kept beyond this worker until given back.
           const methods = log.map(([method]) => method);
           assert.equal(methods.indexOf('Page.reload'), methods.indexOf('Emulation.setUserAgentOverride') + 1, methods.join());
+          // Guarded before that reload: what it starts (a frame on another site, a worker) meets the network rules.
+          assert.ok(rulesAtReload > 0, `network rules up when the sized tab reloads (${rulesAtReload})`);
           assert.deepEqual((await chrome.storage.session.get('sizedTab')).sizedTab, { tabId: 21, device });
           // The engine's own size for the walk does not undo the person's pick.
           await ops.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
