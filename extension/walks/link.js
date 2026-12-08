@@ -125,6 +125,8 @@ export function unlinked({ opened = false, reason = '' } = {}) {
   // Walks were switched off on the server: said once, waiting or on the tab, and nothing tries again.
   if (reason === CLOSED.switchedOff) { dispatch({ type: 'fail', reason: 'switched-off' }); void chrome.storage.session.remove('handoff'); return; }
   if (ON_TAB.includes(state)) { dispatch({ type: 'fail', reason: 'connection' }); return; }
+  // The tab was let go and the server went without a word on how it went: it tells one that went well before it goes.
+  if (state === 'done') { dispatch({ type: 'unsaid' }); return; }
   if (state !== 'waiting') return;
   // Another socket of this walk took this one's place: that one is the walk's now.
   if (reason === CLOSED.replaced) return;

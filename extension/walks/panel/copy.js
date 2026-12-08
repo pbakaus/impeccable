@@ -453,6 +453,7 @@ export const COPY = {
     'switched-off': 'Journeys were switched off, so this one stopped.',
     'left-site': (site) => `The page left ${hostOf(site) || 'the allowed address'}.`,
     unanswered: (site, name) => `${name || 'Your persona'} waited for your answer and stopped.`,
+    ended: 'Something went wrong on our side. Run the journey again.',
   },
 
   badge: {
