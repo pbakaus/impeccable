@@ -75,7 +75,7 @@ export function versionsGate(root, version, { engineVersion } = {}) {
   }
   try { add('ENGINE_VERSION', readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim()); } catch { add('ENGINE_VERSION'); }
   if (existsSync(path.join(root, 'skill/scripts/VERSION'))) {
-    try { add('skill/scripts/VERSION', readFileSync(path.join(root, 'skill/scripts/VERSION'), 'utf8').trim()); } catch { add('skill/scripts/VERSION'); }
+    try { add('skill/scripts/VERSION', readFileSync(path.join(root, 'skill/scripts/VERSION'), 'utf8').trim() || '(empty)'); } catch { add('skill/scripts/VERSION'); }
   }
   if (existsSync(path.join(root, 'Cargo.toml'))) add('Cargo.toml [workspace.package]', workspaceVersion(root));
   const want = (where) => (engineVersion && ENGINE_FIELD(where) ? engineVersion : version);
