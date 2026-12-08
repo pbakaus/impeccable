@@ -35,8 +35,12 @@ const ACCOUNT_PERMISSIONS = ['identity', 'alarms', 'notifications'];
 /** The line to Loop (account/live/loop.js REN-2916) and the person's own CLI (walks/agent.js REN-2053, REN-3189). */
 const AGENT_PERMISSIONS = ['nativeMessaging'];
 
-/** What only walks need: a build without them (`walks: false`) asks for none of these. `tabs` stays: Live reads the tab in front. */
-const WALK_ONLY = ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess'];
+/**
+ * What only walks need: a build without them (`walks: false`) asks for none of these. `alarms` and `notifications` are
+ * the check-ins for journeys an agent asked for (account/waiting.js) and the agent's line (walks/agent.js), both off
+ * there. `tabs` stays: Live reads the tab in front.
+ */
+const WALK_ONLY = ['debugger', 'tabGroups', 'downloads', 'declarativeNetRequestWithHostAccess', 'alarms', 'notifications'];
 
 /**
  * The store manifest: no key (the store gives the id), content scripts on production hosts only (and Live's fence on

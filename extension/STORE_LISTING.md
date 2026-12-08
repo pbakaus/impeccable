@@ -25,57 +25,26 @@ The bar for what you ship with AI agents. Find the slop, friction and clutter on
 
 ## Detailed description
 
-Impeccable is the bar for what you ship when you build with AI agents. This extension checks any page in your browser against 62 rules for slop, friction and clutter. Open the Impeccable panel in DevTools on any page and overlays highlight each issue, from AI-generated design tells to accessibility and quality problems.
+Impeccable checks the design of any page you open, right in Chrome's side panel. No account needed.
 
-WHAT IT DETECTS
+THE LOOK
 
-AI slop (design tells that scream "AI made this"):
-- Cream and beige "AI default" backgrounds
-- Purple/violet AI color palettes
-- Gradient text on headings
-- Side-tab and rounded-border accent stripes
-- Nested cards, monotonous spacing, icon-tile stacks, edge-flush cards
-- Bounce and elastic easing, hover image zoom, marquees, pulsing dots, blinking cursors
-- Dark mode with glowing accents, radial halos and spotlight glows
-- Overused fonts, flat type hierarchy, italic-serif heroes
-- Oversized H1s, extreme negative letter-spacing
-- Uppercase eyebrow chips, kickers above headings, numbered section markers
-- Em-dash overuse, marketing buzzwords, aphoristic cadence, "theater" phrases
-- Thin borders with wide drop shadows, repeating-stripe and grid backgrounds
-- Shape-assembled illustrations, organic clip paths, buried raster images
+- Slop check: 62 rules for what makes a page look vibe coded, from purple gradients, gradient headings and nested cards to low contrast, cramped spacing and skipped headings. Each finding is outlined on the page, with a card that shows what's wrong and what better looks like.
+- Focus check: see your page blurred, or without color, and check that your main message and your main button still stand out.
+- Align check: edges, icons and corners that sit a pixel or two off.
 
-Quality issues (general design and accessibility):
-- Low contrast text (WCAG AA), gray text on colored backgrounds, occluded text
-- Cramped padding, tight line height, uneven heading rhythm
-- Skipped heading levels
-- Line length too long, text running to the viewport edge, columns overflowing the first viewport
-- Tiny body text, undersized UI text, justified text, all-caps body copy, wide letter-spacing
-- Layout-property animations, clipped overflow containers, text overflow
-- Broken images, script errors, content hidden at rest, repeated container text
-- Drift from a project's own design system (fonts, colors, radii, type sizes)
+THE FEEL
 
-HOW IT WORKS
+- Heat map: where eyes go first on the screen you're looking at.
 
-1. Install the extension
-2. Open DevTools on any page (Cmd+Opt+I / F12) and click the "Impeccable" panel tab
-3. The page is scanned and overlays highlight every finding
-4. The panel lists the findings, grouped as AI tells and quality issues
-5. Click any finding to jump to the element in the Elements panel
+Every check runs in your browser. Nothing about the page leaves it. Copy any finding for your coding agent, or turn a rule off if it isn't for you.
 
-FEATURES
+WITH IMPECCABLE PRO
 
-- Scans when you open the panel; opt in to scanning the moment DevTools opens
-- Grouped findings: AI tells vs. quality issues
-- Click-to-inspect: jump from a finding to the element
-- Toggle overlays on/off from the DevTools panel or the side panel
-- Per-rule settings: disable detections you don't care about
-- Re-scans on navigation, including SPA route changes
-- Works on any website, including pages with a strict Content Security Policy
-- Scans run 100% locally, no data sent anywhere
-
-JOURNEYS
-
-Journeys are part of Impeccable Pro, started from the Impeccable web app. The person picks a persona and what it should do; the extension opens one new tab in a tab group of its own and lets Impeccable's server drive that tab, step by step, while the person watches. A side panel shows each step, and the person can pause, take over or stop at any time. A journey acts only on the one tab it opened, and only on the site the person chose.
+Sign in with an Impeccable Pro account and the extension also:
+- runs journeys: a persona tries your site in a tab of its own while you watch in the side panel, with Pause, Take over and Stop;
+- lets your own coding agent use the sites you always allow, in this browser, with the same pill and Stop on the page;
+- brings Live to the app you're building: point at part of it and get redesigns to choose from.
 
 The same 62 rules power the free Impeccable skill and CLI, built from one open-source rule engine.
 
@@ -121,3 +90,26 @@ The extension's own code, including the rule engine (WebAssembly), ships inside 
 
 ## Data usage
 Scans run locally; no page content, findings, or identifiers leave the browser. During a journey the person started, what the server asks for of the journey's tab (screenshots, page content and its address) is sent to Impeccable's server to run the journey and show its results to that person; nothing from any other tab is read or sent. When a journey pauses itself at a sign-in page, it takes one screenshot of that page with every field drawn blank and sends it with the page's title, if the server asks for it. Nothing else of the journey's tab is taken or sent while it is paused. Signed in, the extension also sends the side panel's current page address (query included), the task and persona text the person types to start a journey, and, in Live, the element they pick (its HTML and CSS) and what they ask for it, to Impeccable's server. Live sends a picture of that element only to the Impeccable Loop app on their own computer. When the person's own coding agent uses a site through the Impeccable CLI, what it reads of that tab goes to that agent on their own computer, not to Impeccable's server. Signed out, and outside a journey, the extension sends nothing to any server. Certify: not being sold to third parties, not used for purposes unrelated to the single purpose, not used for creditworthiness or lending.
+
+## The walks-held build (`dist/extension-no-walks.zip`)
+
+The fallback submission, if the journey guard isn't cleared for the store in time: the same checks and sign-in,
+with Live, but no journeys and no agent in this browser. Its manifest has no `debugger`, `tabGroups`, `downloads`,
+`declarativeNetRequestWithHostAccess`, `alarms` or `notifications`. Paste the fields above with these changes; the
+dashboard refuses a justification for a permission the package doesn't ask for.
+
+Detailed description: the same, with WITH IMPECCABLE PRO reading:
+
+Sign in with an Impeccable Pro account and the extension also brings Live to the app you're building: point at part of it and get redesigns to choose from.
+
+Single purpose description:
+
+Check and improve your site's design: find design problems on any page, and, with Impeccable Pro, redesign what you point at with Live.
+
+Permission justifications: paste only activeTab, scripting, storage, webNavigation, offscreen, identity, nativeMessaging and the host permission from above, and these two in place of theirs:
+- **tabs**: Reads the address of the tab in front, so the side panel can say which page it's checking and Live knows the page it's on.
+- **nativeMessaging**: Talks to the Impeccable Loop app on the person's own computer, and nothing else, so Live in Loop can show the page they're designing. Only while they're signed in with Impeccable Pro.
+
+Remote code: The extension's own code, including the rule engine (WebAssembly), ships inside the package. Nothing from the network runs in the extension.
+
+Data usage: Scans run locally; no page content, findings, or identifiers leave the browser. Signed in, in Live, the extension sends the element the person picks (its HTML and CSS) and what they ask for it to Impeccable's server, and a picture of that element only to the Impeccable Loop app on their own computer. Signed out, the extension only asks Impeccable's server whether sign-in is open; that request carries no page address, page content or identifier. Certify: not being sold to third parties, not used for purposes unrelated to the single purpose, not used for creditworthiness or lending.
