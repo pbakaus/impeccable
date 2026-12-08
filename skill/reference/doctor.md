@@ -6,7 +6,11 @@ Keep three kinds of drift separate: **tool version** (`UPDATE_AVAILABLE` at boot
 
 ## Step 1: Run the pass
 
-Run `{{scripts_path}}/impeccable doctor --json` (pass `--target <path>` for a named monorepo workspace, file, or route so it does not scan the wrong root). Output carries `findings` (`id`, `artifact`, `path`, `severity`, `summary`, `fix`) and monorepo `workspaces`. If `ruleRegistryAvailable: false`, state that ignored rule ids could not be validated. If `findings` is empty, say so in one line and stop.
+```bash
+{{scripts_path}}/impeccable doctor --json
+```
+
+Pass `--target <path>` for a named monorepo workspace, file, or route so it does not scan the wrong root. Output carries `findings` (`id`, `artifact`, `path`, `severity`, `summary`, `fix`) and monorepo `workspaces`. If `ruleRegistryAvailable: false`, state that ignored rule ids could not be validated. If `findings` is empty, say so in one line and stop.
 
 ## Step 2: Act by severity
 

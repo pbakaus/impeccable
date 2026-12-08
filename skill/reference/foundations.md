@@ -4,7 +4,11 @@ Walk the user through the foundations every shipped project needs, fixing one at
 
 ## Without an argument: the roadmap
 
-Run `{{scripts_path}}/impeccable foundations` (pass a path for one monorepo app). It scans project files, runs the design detector, checks root `package.json` against npm, and probes the deployed site for HTTPS, headers, email DNS, and `security.txt` (cached daily). Output prints a count, **Next up** with why it matters, and all items (`✓` passing, `✗` failing, `·` unchecked due to network or missing evidence).
+```bash
+{{scripts_path}}/impeccable foundations
+```
+
+Pass a path for one monorepo app. It scans project files, runs the design detector, checks root `package.json` against npm, and probes the deployed site for HTTPS, headers, email DNS, and `security.txt` (cached daily). Output prints a count, **Next up** with why it matters, and all items (`✓` passing, `✗` failing, `·` unchecked due to network or missing evidence).
 
 Relay the count and Next up in two or three sentences and offer to fix it now; list remaining `✗` items on one line by name, skipping `·` unless asked. Stop if it prints `Nothing to check yet`. On `secrets-out-of-repo`, the output names file and line: never print, copy, or quote any secret value.
 
