@@ -53,20 +53,32 @@ On `variant_mount_failed` (`variant`, `url`, `error`), fix the variant files and
 
 ## Start
 
-Boot returns `devUrl`, `pageUrls`, `devCommand`, `pageFiles`, `roots`, `targetPath`, helper `serverPort`/`serverToken`, `contextMissing`, PRODUCT/DESIGN docs, and `surfaceBrief` (never call `impeccable surface-brief` separately). Missing docs never block Live; offer `init` or `document` afterward.
+```bash
+{{scripts_path}}/impeccable live --allow-missing-context --dev-url --auto-config
+```
+
+Returns `devUrl`, `pageUrls`, `devCommand`, `pageFiles`, `roots`, `targetPath`, helper `serverPort`/`serverToken`, `contextMissing`, PRODUCT/DESIGN docs, and `surfaceBrief` (never call `impeccable surface-brief`). Missing docs never block Live; offer `init` or `document` afterward.
 
 Precedence: **DESIGN.md wins on visual decisions; PRODUCT.md wins on durable product and voice; the surface brief wins on this surface's strategy.** Without DESIGN.md, extract identity from CSS variables, computed styles, and siblings (Section 4 Phase A).
 
 Boot config states (load [live-setup.md](live-setup.md) only for `config_missing`, `config_invalid`, `configDrift`, or missing `cspChecked`):
-- `configCreated: true`: boot wrote the default config for plain `index.html` (no CSP); note `.impeccable/live/config.json` once and continue.
+- `configCreated: true`: default config written for plain `index.html` (no CSP); note `.impeccable/live/config.json` once and continue.
 - `config_invalid` (`message`, `path`): repair only the named field at `path` via [live-setup.md](live-setup.md), keeping other fields, then re-boot.
-- `config_missing` (`path`): if `{{scripts_path}}/impeccable detect-csp` returns `shape: null` in a static HTML folder, write `{"files":["<page>.html"],"insertBefore":"</body>","commentSyntax":"html","cspChecked":true}` at `path` and re-boot; otherwise follow [live-setup.md](live-setup.md).
+- `config_missing` (`path`): if `{{scripts_path}}/impeccable detect-csp` returns `shape: null` in a static HTML folder, write `{"files":["<page>.html"],"insertBefore":"</body>","commentSyntax":"html","cspChecked":true}` at `path` and re-boot; else follow [live-setup.md](live-setup.md).
 - Non-null `configDrift`: list uncovered HTML files once and suggest adding them or a glob; never auto-edit.
 - `no_page`: tell the user Live has no page yet and offer `{{command_prefix}}impeccable craft <what they want>`; never create a page unasked.
 
 ## Recovery commands
 
-`.impeccable/live/sessions/` is the canonical journal. Use `{{scripts_path}}/impeccable live-status`, `live-resume --id SESSION_ID`, and `live-complete --id SESSION_ID`. After a helper restart, start `impeccable live-server` and poll; startup requeues unacknowledged events, so never ask the user to click Go again unless `live-resume` reports no active session.
+`.impeccable/live/sessions/` is canonical state:
+
+```bash
+{{scripts_path}}/impeccable live-status
+{{scripts_path}}/impeccable live-resume --id SESSION_ID
+{{scripts_path}}/impeccable live-complete --id SESSION_ID
+```
+
+After a helper restart, start `impeccable live-server` and poll; startup requeues unacknowledged events, so never ask the user to click Go again unless `live-resume` reports no active session.
 
 ## Handle `generate`
 
@@ -74,25 +86,44 @@ Boot config states (load [live-setup.md](live-setup.md) only for `config_missing
 
 ### Insert mode branch
 
-Read `screenshotPath` if present and reuse `event.scaffold`; else run `{{scripts_path}}/impeccable live-insert --id EVENT_ID --count EVENT_COUNT --position <event.insert.position>` with the anchor's `--element-id`, `--classes`, `--tag`, and `--text`. Insert scaffolds omit `data-impeccable-variant="original"` and follow Section 2's `sourceWritten: false` single-edit splice (`replaceEndLine < replaceStartLine` removes nothing) and `svelte-component` (`mode: "insert"`) rules. Load [craft-floor.md](craft-floor.md) and pick visitor mode first; accept and discard remove the wrapper without touching the anchor.
+Read `screenshotPath` if present and reuse `event.scaffold`; otherwise run:
+
+```bash
+{{scripts_path}}/impeccable live-insert --id EVENT_ID --count EVENT_COUNT --position after \
+  --element-id "ANCHOR_ID" --classes "class1,class2" --tag "section" --text "ANCHOR_TEXT"
+```
+
+Map `--position` from `event.insert.position` and anchor flags like `live-wrap`. Insert scaffolds omit `data-impeccable-variant="original"` and follow Section 2's `sourceWritten: false` single-edit splice (`replaceEndLine < replaceStartLine` removes nothing) and `svelte-component` (`mode: "insert"`) flow. Load [craft-floor.md](craft-floor.md) and pick visitor mode first; accept and discard strip the wrapper without touching the anchor.
 
 ### Replace mode (default)
 
 ### 1. Read the screenshot (if present)
 
-`event.screenshotPath` exists only when the user annotated before Go; read it before planning. When absent, never screenshot the page: work from `element.outerHTML`, computed styles, and the prompt so you do not anchor on the existing layout.
+`event.screenshotPath` exists only when annotated before Go; read it first. When absent, never screenshot the page: work from `element.outerHTML`, computed styles, and the prompt so you do not anchor on the existing layout.
 
-Comments bind via element-local `{x, y}` to the child underneath and stay independent of strokes unless paired. Strokes: closed loop means emphasis (not a crop), arrow means direction or movement, cross or slash means delete, scribble means emphasis or delete by context. Ask one short question only if an ambiguous stroke changes the brief; otherwise state your reading in one sentence.
+Comments bind via element-local `{x, y}` to the child underneath and stay independent of strokes unless paired. Strokes: closed loop means emphasis (not a crop), arrow means direction, cross or slash means delete, scribble means emphasis or delete by context. Ask one short question only if an ambiguous stroke changes the brief; otherwise state your reading in one sentence.
 
 ### 2. Wrap the element
 
-Reuse `event.scaffold` when present and skip `live-wrap`. If `event.scaffoldAttempted` has `scaffoldError`, run `{{scripts_path}}/impeccable live-wrap --id EVENT_ID --count EVENT_COUNT --element-id "ID" --classes "c1,c2" --tag "div" --text "SNIPPET"`. Keep flags separate (never collapse into `--query`), pass `--text` (first ~80 chars of `textContent`) every call, and add `--file PATH` when `pageUrl` implies it. For a bare element with no id or classes, omit both and pass `--tag` and `--text`. Multiple matches or `reason: "shared_line"` exit `element_ambiguous` (`fallback: "agent-driven"`): follow **Handle fallback**.
+Reuse `event.scaffold` when present and skip `live-wrap`. If `event.scaffoldAttempted` has `scaffoldError`, run:
+
+```bash
+{{scripts_path}}/impeccable live-wrap --id EVENT_ID --count EVENT_COUNT --element-id "ELEMENT_ID" --classes "class1,class2" --tag "div" --text "TEXT_SNIPPET"
+```
+
+Keep flags separate (never collapse into `--query`), pass `--text` (first ~80 chars of `textContent`) every call, and add `--file PATH` when `pageUrl` implies it. For a bare element with no id or classes, omit both:
+
+```bash
+{{scripts_path}}/impeccable live-wrap --id EVENT_ID --count EVENT_COUNT --tag "h1" --text "TEXT_SNIPPET"
+```
+
+Multiple matches or `reason: "shared_line"` exit `element_ambiguous` (`fallback: "agent-driven"`): follow **Handle fallback**.
 
 **Deferred source-preview (`sourceWritten: false`)**: the helper did not touch the file. Splice variants into `scaffold.wrapperBlock` at "Variants: insert below this line" and replace 1-indexed `[replaceStartLine, replaceEndLine]` in ONE edit (`svelte-component` never sets `sourceWritten`).
 
-Output includes `file`, `insertLine`, `commentSyntax`, `styleMode`, `styleTag`, `cssSelectorPrefixExamples`, and `cssAuthoring`. Treat it as a detected capability mode, not a framework guess: `scoped` uses `@scope ([data-impeccable-variant="N"])`, and `astro-global-prefixed` uses explicit `[data-impeccable-variant="N"]` prefixes with the exact returned `styleTag`. Use `cssAuthoring` as the source of truth for the current file, with no framework-specific exception unless it says so.
+Output carries `file`, `insertLine`, `commentSyntax`, `styleMode`, `styleTag`, `cssSelectorPrefixExamples`, and `cssAuthoring`. Treat it as a detected capability mode, not a framework guess: `scoped` uses `@scope ([data-impeccable-variant="N"])`, and `astro-global-prefixed` uses explicit `[data-impeccable-variant="N"]` prefixes with the exact returned `styleTag`. Use `cssAuthoring` as the source of truth for the current file, with no framework-specific exception unless it says so.
 
-**Svelte (`previewMode: "svelte-component"`)**: `file` is `node_modules/.impeccable-live/<id>/manifest.json`, `componentDir` holds `v1.svelte`.., and `sourceFile` is the route. The AST scaffold preserves `{#each}`/`{#if}`, passes free collections as one `collection` prop, and writes `componentStubMarkup` into each stub (do not read stubs back). Edit `v1.svelte`.. in place (never recreate, keep control flow and `propContract` names, never flatten loops). Omitted seeded `<style>` rules drop from source on accept. Use semantic classes (no `@scope`, no `data-impeccable-*`), put params in `componentDir/params.json` keyed by variant number (never a Svelte attribute) using `:global(...)` around `var(--p-<id>, default)` / `[data-p-<id>="..."]`, and reply `--file` with the manifest (accept merges mechanically). On `previewFallback`, use the returned source-preview wrapper.
+**Svelte (`previewMode: "svelte-component"`)**: `file` is `node_modules/.impeccable-live/<id>/manifest.json`, `componentDir` holds `v1.svelte`.., and `sourceFile` is the route. The AST scaffold keeps `{#each}`/`{#if}`, passes free collections as one `collection` prop, and writes `componentStubMarkup` into each stub (do not read stubs back). Edit `v1.svelte`.. in place (never recreate, keep control flow and `propContract` names, never flatten loops). Omitted seeded `<style>` rules drop from source on accept. Use semantic classes (no `@scope`, no `data-impeccable-*`), put params in `componentDir/params.json` keyed by variant number (never a Svelte attribute) with `:global(...)` around `var(--p-<id>, default)` / `[data-p-<id>="..."]`, and reply `--file` with the manifest (accept merges mechanically). On `previewFallback`, use the returned source-preview wrapper.
 
 **Fallback errors**: `file_is_generated`, `element_not_in_source` (`generatedMatch`), and `element_not_found` return `fallback: "agent-driven"` (see **Handle fallback**).
 
@@ -106,11 +137,11 @@ Live runs on an existing brand; vary **within identity**, never three off-brand 
 
 #### Phase A: Extract the identity (non-skippable)
 
-Check DESIGN.md visual fields, CSS variables, computed styles on element and parent, and siblings in priority order. Write ONE concrete sentence recording real surface/accent values (not "warm"), loaded font pairing, layout topology (stacked, side-by-side, grid, asymmetric, or overlay), surface treatment (corners, borders, shadows, ornament density), and copy voice. Skip an axis rather than fabricate; never name an aesthetic family. This is the **identity lock**; all variants must read as one brand side by side, even without DESIGN.md.
+Check DESIGN.md visual fields, CSS variables, computed styles on element and parent, and siblings in priority order. Write ONE concrete sentence recording real surface/accent values (not "warm"), loaded font pairing, layout topology (stacked, side-by-side, grid, asymmetric, or overlay), surface treatment (corners, borders, shadows, ornament density), and copy voice. Skip an axis rather than fabricate; never name an aesthetic family. This is the **identity lock**; every variant must read as one brand side by side, even without DESIGN.md.
 
 #### Phase B: Pick mode (default vs departure)
 
-**Default** (~90%) preserves identity and varies expression within it. **Departure** rejects identity ONLY on explicit current-request redesign intent ("redesign this", "rebuild from scratch", "something completely different"; stale notes do not authorize it). Unsure means default: wrong default is recoverable, wrong departure wastes all three variants.
+**Default** (~90%) preserves identity and varies expression within it. **Departure** rejects identity ONLY on explicit current-request redesign intent ("redesign this", "rebuild from scratch", "something completely different"; old notes do not authorize it). Unsure means default: wrong default is recoverable, wrong departure wastes all three variants.
 
 #### Phase C: Plan three variants
 
@@ -132,7 +163,7 @@ In both modes, choose each variant's 2 or 3 parameter knobs now (Section 7).
 
 ### 6. Deliver variants
 
-Write complete HTML replacements (never CSS-only patches) plus colocated preview CSS atomically in one edit at `insertLine`:
+Write complete HTML replacements (never CSS-only patches) plus colocated preview CSS in one atomic edit at `insertLine`:
 
 ```html
 <!-- Variants: insert below this line -->
@@ -141,11 +172,11 @@ Write complete HTML replacements (never CSS-only patches) plus colocated preview
 <div data-impeccable-variant="2" style="display: none"><!-- variant 2 --></div>
 ```
 
-Use returned `cssAuthoring.styleTag` and `cssAuthoring.styleClose` (`</component>` on `.vue`). Each variant div holds one top-level element matching the original tag; variant 1 stays visible and others use `display: none`. For `styleMode: "scoped"`, step inside `:scope` with a descendant combinator (`:scope > .card`, `:scope .hero-title`) because `@scope` binds the `display: contents` wrapper. For JSX/TSX, wrap `<style>` CSS in `{`...`}`, use `className=` and `style={{ display: 'none' }}`, and keep `data-impeccable-*` as plain strings inside the `live-wrap` wrapper.
+Use returned `cssAuthoring.styleTag` and `cssAuthoring.styleClose` (`</component>` on `.vue`). Each variant div holds one top-level element matching the original tag; keep variant 1 visible and hide others (`display: none`). For `styleMode: "scoped"`, step inside `:scope` with a descendant combinator (`:scope > .card`, `:scope .hero-title`) because `@scope` binds the `display: contents` wrapper. For JSX/TSX, wrap `<style>` CSS in `{`...`}`, use `className=` and `style={{ display: 'none' }}`, and keep `data-impeccable-*` as plain strings.
 
 ### 7. Parameters (composition-sized, 0-4 per variant)
 
-Expose coarse knobs for zero-regeneration tuning; skip micro-margins. On freeform requests expose chosen axes (a hero with 0 params is almost always a mistake; 1 is underweight unless fixed). Scale with visual children: **Leaf / tiny** (button, icon, heading): **0**; **Small** (card, input, up to ~5): **0-1**; **Medium** (section, nav, 6-15): **target 2** (1 if simple); **Large** (hero, region, 16+): **target 2-3, up to 4** when independent axes exist in CSS. **Hard cap: four** per variant; sub-command MUST params are non-negotiable when expressible; no duplicates.
+Expose coarse knobs for zero-regeneration tuning; skip micro-margins. On freeform requests expose chosen axes (a hero with 0 params is almost always wrong; 1 is underweight unless fixed). Scale with visual children: **Leaf/tiny** (button, icon, heading): **0**; **Small** (card, input, up to ~5): **0-1**; **Medium** (section, nav, 6-15): **target 2** (1 if simple); **Large** (hero, region, 16+): **target 2-3, up to 4** when independent axes exist in CSS. **Hard cap: four** per variant; sub-command MUST params are non-negotiable; no duplicates.
 
 Declare via `data-impeccable-params` on the variant div (or `componentDir/params.json` for component preview):
 
@@ -153,11 +184,15 @@ Declare via `data-impeccable-params` on the variant div (or `componentDir/params
 <div data-impeccable-variant="1" data-impeccable-params='[{"id":"color-amount","kind":"range","min":0,"max":1,"step":0.05,"default":0.5,"label":"Color amount"},{"id":"serif","kind":"toggle","default":false,"label":"Serif display"}]'>
 ```
 
-Kinds: `range` (`--p-<id>`, `min`/`max`/`step`/`default`/`label`, read `var(--p-<id>, default)`), `steps` (`data-p-<id>`, `options`/`default`/`label`, match `:scope[data-p-<id>="value"]`), and `toggle` (`--p-<id>: 0|1` plus attribute presence, `default`/`label`). Switching variants resets knobs. Accept writes `<!-- impeccable-param-values SESSION_ID: {...} -->` for carbonize to bake.
+Kinds: `range` (`--p-<id>`, `min`/`max`/`step`/`default`/`label`, `var(--p-<id>, default)`), `steps` (`data-p-<id>`, `options`/`default`/`label`, `:scope[data-p-<id>="value"]`), and `toggle` (`--p-<id>: 0|1` plus attr presence, `default`/`label`). Switching variants resets knobs. Accept writes `<!-- impeccable-param-values SESSION_ID: {...} -->` for carbonize to bake.
 
 ### 8. Signal done
 
-Run `{{scripts_path}}/impeccable live-poll --reply EVENT_ID done --file RELATIVE_PATH` (project-root relative) and poll immediately. On failure after the browser enters GENERATING, reset the bar with `--reply EVENT_ID error "Short reason"`; never use `live-accept --discard` to abort.
+```bash
+{{scripts_path}}/impeccable live-poll --reply EVENT_ID done --file RELATIVE_PATH
+```
+
+`RELATIVE_PATH` is project-root relative; poll immediately. On failure after GENERATING starts, reset the bar with `--reply EVENT_ID error "Short reason"`; never use `live-accept --discard` to abort.
 
 ## Handle fallback
 
@@ -165,8 +200,7 @@ When wrap returns `fallback: "agent-driven"`, find true source yourself while de
 
 1. **Locate true source**: `element_not_in_source` + `generatedMatch` or `file_is_generated` points to a generator template; `element_not_found` points to a runtime component or data source (visual-only edits may fit a shared stylesheet).
 2. **Preview in the served file**: wrap the element inside the original slot (`<!-- impeccable-variants-start ID --><div data-impeccable-variants="ID" data-impeccable-variant-count="3" style="display: contents"><div data-impeccable-variant="original">THE ELEMENT, UNCHANGED</div><!-- Variants: insert below this line --></div><!-- impeccable-variants-end ID -->`), add variants after the marker, and reply `--reply EVENT_ID done --file <served file>`. Put each marker on its own line (break minified lines first) and never drop the original slot.
-3. **On accept**: write the accepted variant to true source, then strip the temporary wrapper.
-4. **On discard**: strip the temporary wrapper.
+3. **On accept / discard**: on accept, write the chosen variant to true source first; on both, strip the temporary wrapper.
 
 ## Handle `accept`
 
@@ -175,13 +209,13 @@ Event: `{id, variantId, _acceptResult, _completionAck}`. Poll already ran `impec
 - `_completionAck.ok !== true`: run `live-status` / `live-resume`, finish cleanup, then `impeccable live-complete --id EVENT_ID` before polling.
 - `handled: true, carbonize: false`: poll again.
 - `handled: true, carbonize: true`: run **Required after accept** before polling.
-- `handled: false, mode: "fallback"`: persist to true source per fallback Step 3, strip the temporary wrapper, and poll.
-- `handled: false, mode: "error"`: never hand-edit except `markers_share_line` (put each marker on its own line, then rerun `impeccable live-accept`). Rerun `live-accept` on `source_locked`; on `accept_receipt_conflict` or other errors, run `live-status` and report briefly (`priorOperation` on conflict).
+- `handled: false, mode: "fallback"`: persist to true source per fallback Step 3, strip wrapper, and poll.
+- `handled: false, mode: "error"`: never hand-edit except `markers_share_line` (put each marker on its own line, rerun `impeccable live-accept`). Rerun `live-accept` on `source_locked`; on `accept_receipt_conflict` or other errors, run `live-status` and report briefly (`priorOperation` on conflict).
 - `handled: false` without `mode`: clean up markers manually.
 
 ### Required after accept (carbonize)
 
-When `carbonize: true`, rewrite the stitched-in variant in five synchronous steps before polling:
+When `carbonize: true`, rewrite the stitched-in variant synchronously in five steps before polling:
 
 1. **Locate** in `_acceptResult.file`: `<!-- impeccable-carbonize-start/end SESSION_ID -->` brackets `data-impeccable-css`, followed by `data-impeccable-variant` (inside `data-impeccable-carbonize` on JSX). Read any `<!-- impeccable-param-values -->` comment first.
 2. **Move CSS** into the stylesheet that owns that element.
@@ -193,7 +227,7 @@ Run `impeccable live-complete --id SESSION_ID` and confirm `phase: "completed"` 
 
 ## Handle `discard`
 
-Event: `{id, _acceptResult, _completionAck}`. Poll already restored the original; poll again unless `_completionAck.ok !== true`, then run `impeccable live-complete --id EVENT_ID --discarded` first.
+Event: `{id, _acceptResult, _completionAck}`. Poll restored the original; poll again unless `_completionAck.ok !== true`, then run `impeccable live-complete --id EVENT_ID --discarded` first.
 
 ## Handle `steer`
 
@@ -201,7 +235,7 @@ Event: `{id, message, pageUrl}`: page-level Steer message. Inspect files, make e
 
 ## Handle `prefetch`
 
-Event: `{pageUrl}`: fired once per route on first selection. Resolve the route to its source file (`/` maps to boot `pageFile`, multi-page `/foo` often maps to `public/foo/index.html`, SPAs map to one entry), read it if confident, and poll with no `--reply`.
+Event: `{pageUrl}`: fired once per route on first selection. Resolve to its source file (`/` maps to boot `pageFile`, multi-page `/foo` often maps to `public/foo/index.html`, SPAs map to one entry), read if confident, and poll with no `--reply`.
 
 ## Handle `manual_edit_apply`
 
@@ -209,9 +243,9 @@ Event: `{id, pageUrl, batch: {entries}, evidencePath?, chunk?, repair?, deadline
 
 The user already clicked Apply. Do not ask what to do, discard, or redirect to Go: only this thread can apply it. The parent live thread keeps the foreground poll loop and sends the final `/poll --reply --data`.
 
-When native subagents are available, delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd, scripts path, event id, page URL, chunk/deadline, `batch`, `evidencePath`, and the JSON schema. The subagent must not poll or reply. Otherwise apply inline with the same contract (`deleted: true` + `removeElement: true` deletes the whole element, children included).
+When native subagents are available, delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd, scripts path, event id, page URL, chunk/deadline, `batch`, `evidencePath`, and the JSON schema. The subagent must not poll or reply. Else apply inline (`deleted: true` + `removeElement: true` deletes the whole element, children included).
 
-If `repair` is present, previous Apply validation failed. Fix the current source and return the same JSON result; do not roll files back yourself. The browser will ask the user before any rollback.
+If `repair` is present, validation failed. Fix the current source and return the same JSON result; do not roll files back yourself. The browser will ask the user before any rollback.
 
 Reply once with `{{scripts_path}}/impeccable live-poll --reply EVENT_ID done --data '{"status":"done","appliedEntryIds":["8hexid"],"failed":[],"files":["src/page.html"],"notes":[]}'` (or `"status":"partial"` / `"error"` with `failed[]`), then poll again. Never omit event id or use `--reply done --file ...`.
 
@@ -221,4 +255,8 @@ Live stops when the user says so, closes the tab (`exit` after one minute), or c
 
 ## Cleanup
 
-Run `{{scripts_path}}/impeccable live-server stop` (`--keep-inject` keeps injection; `.impeccable/live/config.json` persists). Remove leftover `impeccable-variants-start` or `impeccable-carbonize-start` blocks, stop any session-started dev server by PID, and if boot set `MANUAL_DETECTOR_REQUIRED`, run the detector once on accepted files.
+```bash
+{{scripts_path}}/impeccable live-server stop
+```
+
+`--keep-inject` keeps injection; `.impeccable/live/config.json` persists. Remove leftover `impeccable-variants-start` or `impeccable-carbonize-start` blocks, stop any session-started dev server by PID, and if boot set `MANUAL_DETECTOR_REQUIRED`, run the detector once on accepted files.
