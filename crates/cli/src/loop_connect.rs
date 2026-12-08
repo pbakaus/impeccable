@@ -394,7 +394,7 @@ const AGENTS: &[AgentDescription] = &[
         mcp_format: McpFormat::Json { section: "mcpServers" },
         registration: Registration::Journal,
         rule: "GEMINI.md", rule_override: None, rule_existing_only: false, post_add: &[], follow_up: None,
-        record: RecordLayout::Global, approve_tools: false, wake_gate: Some(ANTIGRAVITY_WAKE),
+        record: RecordLayout::Global, approve_tools: true, wake_gate: Some(ANTIGRAVITY_WAKE),
         plugin: None, hooks: &[
             hook("SessionStart", None, "lifecycle", 10, false, Some(ANTIGRAVITY_WAKE)),
             hook("SessionStart", None, "context", 5, false, Some(ANTIGRAVITY_WAKE)),

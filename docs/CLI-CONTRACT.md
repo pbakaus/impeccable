@@ -2818,8 +2818,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
 - Antigravity (REN-2509) resolves `agy` (override: `IMPECCABLE_ANTIGRAVITY_BIN`), else an app-only
   install's `Applications/Antigravity.app/Contents/Resources/bin/language_server` under the home folder,
   then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
-  `mcpServers.impeccable: {command, args, env, disabled: false}`, in `config/mcp_config.json` (removed
-  with the hooks on disconnect, the file too when connect created it). From the first Loop whose helper
+  `mcpServers.impeccable: {command, args, env, disabled: false}`, in `config/mcp_config.json`, and
+  `"mcp(impeccable/*)"` in `antigravity-cli/settings.json`'s `permissions.allow` (removed
+  with the hooks on disconnect, each file and directory too when connect created it). From the first Loop whose helper
   waits for the agent in the background (the first station build containing pristine #10621, REN-3139), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
   design detector's `impeccable` stays): `SessionStart` `lifecycle` (10 s) and `context` (5 s),
   `PreToolUse` grouped with matcher `run_command` and `permit` (10 s), `PostToolUse` grouped with matcher

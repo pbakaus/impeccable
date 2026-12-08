@@ -100,8 +100,8 @@ pub(super) fn validate(s: &Spec) -> Result<(), String> {
         }
     }
     for a in &s.mcp_approvals {
-        if !["codex", "cursor"].contains(&s.harness.as_str()) {
-            return Err("MCP approvals require Codex or Cursor".into());
+        if !["codex", "cursor", "antigravity"].contains(&s.harness.as_str()) {
+            return Err("MCP approvals require Codex, Cursor or Antigravity".into());
         }
         if a.server.is_empty()
             || !a

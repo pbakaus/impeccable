@@ -2334,6 +2334,10 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
             read_json(&root.join("config/mcp_config.json"))["mcpServers"]["impeccable"],
             serde_json::json!({"command": b.launcher(), "args": ["mcp"], "env": {"IMPECCABLE_ACCOUNT_URL": ACCOUNT}, "disabled": false})
         );
+        assert_eq!(
+            read_json(&root.join("antigravity-cli/settings.json"))["permissions"]["allow"],
+            serde_json::json!(["mcp(impeccable/*)"])
+        );
         let hooks = read_json(&root.join("config/hooks.json"));
         assert_eq!(hooks["impeccable"], detector["impeccable"], "the detector's own named hook stays");
         let helper = b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook");
@@ -2364,8 +2368,39 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert!(b.run(&["loop", "disconnect"]).status.success());
         assert_eq!(read_json(&root.join("config/hooks.json")), detector);
         assert!(!root.join("config/mcp_config.json").exists(), "the file connect created goes with it");
+        assert!(!root.join("antigravity-cli/settings.json").exists(), "the settings file connect created goes with it");
+        assert!(!root.join("antigravity-cli").exists(), "the directory connect created goes with it");
         assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
     }
+}
+
+#[test]
+fn antigravity_connect_preserves_existing_settings_and_removes_only_its_approval() {
+    let mut b = Box::new("agy-settings-preserve");
+    b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    b.install_loop_version("0.2.6");
+    script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+    let root = b.home().join(".gemini");
+    let settings = root.join("antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        serde_json::json!({"gcp": {"project": "demo"}, "permissions": {"allow": ["command(git status)"]}}).to_string(),
+    )
+    .unwrap();
+    let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(after["gcp"], serde_json::json!({"project": "demo"}));
+    assert_eq!(
+        after["permissions"]["allow"],
+        serde_json::json!(["command(git status)", "mcp(impeccable/*)"])
+    );
+    let disc = b.run(&["loop", "disconnect"]);
+    assert!(disc.status.success(), "{}", text(&disc));
+    let final_doc: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(final_doc["gcp"], serde_json::json!({"project": "demo"}));
+    assert_eq!(final_doc["permissions"]["allow"], serde_json::json!(["command(git status)"]));
 }
 
 #[test]
