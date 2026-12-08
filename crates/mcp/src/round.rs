@@ -44,7 +44,7 @@ pub struct Round {
 /// whose service lists `loop.post` reads it, so no one free or signed out is told of it (REN-3177).
 const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
 Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
-First shoot each sketch (impeccable shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>) and set that card's picture to the png it writes. \
+First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport 1440x900 --out <the payload's folder>/<card id>, and set that card's picture to the png it writes. \
 Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer; words alone ask for three more: re-roll and post again with the same question_key. \
 When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
@@ -252,7 +252,24 @@ pub fn addresses(sent: &Value, round: &Round) -> Result<Vec<(usize, String)>, St
 /// Where a round goes when Loop can't take it: the local decision page, with the same payload (`--ready` tells
 /// `serve-question` the sketches/pictures already on disk belong to this round, not an earlier one).
 pub fn page(path: &str) -> String {
-    format!("show this round on the decision page instead: impeccable serve-question --start --ready --payload {path}")
+    format!("show this round on the decision page instead: {} serve-question --start --ready --payload {}", own_command(), quoted(path))
+}
+
+/// This engine as a command the agent can paste: the running binary itself, so a skill-only install with no
+/// `impeccable` on its PATH gets one that works, at the same version.
+fn own_command() -> String {
+    std::env::current_exe().ok().map(|p| quoted(&p.to_string_lossy())).unwrap_or_else(|| "impeccable".into())
+}
+
+/// `s` as one shell word: left as it is when plain, else quoted (a path with a space stays one argument).
+fn quoted(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@=".contains(c)) {
+        s.to_string()
+    } else if cfg!(windows) {
+        format!("\"{s}\"")
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 /// Whether the service's answer to the post says the person's Loop is closed.
@@ -423,6 +440,18 @@ mod tests {
         // One that already fits is sent as it is, byte for byte.
         assert_eq!((round.looks[1].picture.bytes.as_slice(), round.looks[1].picture.format), (b"picture".as_slice(), "png"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_decision_page_command_runs_as_pasted() {
+        // Catches: a fallback that names `impeccable` (not on a skill-only install's PATH), or splits a payload path
+        // with a space into two arguments.
+        let said = page("design rounds/payload.json");
+        let exe = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        assert!(said.contains(&exe), "{said}");
+        let quoted_path = if cfg!(windows) { "\"design rounds/payload.json\"" } else { "'design rounds/payload.json'" };
+        assert!(said.ends_with(&format!("--payload {quoted_path}")), "{said}");
+        assert!(page("r/payload.json").ends_with("--payload r/payload.json"));
     }
 
     #[test]

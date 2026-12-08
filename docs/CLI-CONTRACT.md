@@ -3925,7 +3925,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   items too); the deliveries it hands over are receipted once the reply is
   written, as a `loop.answer`'s are. A wait that fails leaves the post's answer.
   A round Loop can't show goes to the decision page, named with its command
-  (`impeccable serve-question --start --ready --payload <the round's path>`,
+  (`<this engine> serve-question --start --ready --payload <the round's path>`, the running engine's own path and the payload path each quoted when needed,
   where `--ready` tells `serve-question --start` not to fingerprint sketches
   or comps already on disk as stale from an earlier round), in three cases.
   The service's answer says `loop.connected` false: its `loop.next` is
