@@ -15,6 +15,9 @@ globalThis.ImpeccableIssueWords = (() => {
   const type = (x, y, size, words, more = '') => `<text x="${x}" y="${y}" stroke="none" fill="var(--ink)" font-family="Albert Sans" font-size="${size}" font-weight="600" ${more}>${words}</text>`;
   const bars = (y, ...words) => `<path d="${words.map(([x, w]) => `M${x} ${y}h${w}`).join('')}" stroke-width="5"/>`;
   const page = `<rect x="34" y="14" width="152" height="88" rx="10" ${W}/>`;
+  // Gold behind the part that matters, with no outline; a browser window, its content from y 28 down.
+  const mark = (x, y, w, h, r = 5) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" stroke="none" ${G}/>`;
+  const screen = `<rect x="24" y="10" width="172" height="96" rx="10" ${W}/><path d="M24 25h172"/><path d="M34 17.5h.01M41 17.5h.01M48 17.5h.01" stroke-width="2.5"/>`;
   const blob = 'M58 66c-4-26 18-46 50-46s58 16 56 42-24 36-54 36-48-8-52-32z';
   const readMe = (ink, line) => `<rect x="34" y="20" width="152" height="76" rx="10" ${W}/><text x="50" y="66" stroke="none" fill="${ink}" font-family="Albert Sans" font-size="29" font-weight="600">Read me</text><path d="M50 80h86" stroke="${line}"/>`;
 
@@ -152,12 +155,120 @@ globalThis.ImpeccableIssueWords = (() => {
         `<rect x="20" y="14" width="180" height="88" rx="10" ${W}/><circle cx="62" cy="37" r="13" ${G}/><rect x="98" y="25" width="24" height="24" rx="5" ${G}/><path d="M158 24l15 25h-30z" ${G}/><path d="M62 65l14 13-14 13-14-13z" ${G}/><rect x="94" y="69" width="32" height="18" rx="9" ${G}/><path d="M150 66h16l8 12-8 12h-16l-8-12z" ${G}/>`,
       ],
     },
+    'flat-type-hierarchy': {
+      now: 'Visitors get headings and text at nearly the same size, so it’s hard to tell where to look first.',
+      gain: 'Make your headings clearly bigger. People spot the main point, then find the part they came for.',
+      draw: [
+        `${page}${mark(44, 22, 88, 20)}${type(48, 37, 14, 'Lunch menu')}${type(48, 60, 13, 'Soup of the day')}${type(48, 83, 12.5, 'With warm bread')}`,
+        `${page}${mark(44, 22, 124, 28)}${type(48, 43, 21, 'Lunch menu')}${type(48, 69, 14, 'Soup of the day')}${type(48, 88, 10, 'With warm bread')}`,
+      ],
+    },
+    'heading-rhythm': {
+      now: 'The heading sits too close to the text above, so visitors can connect it to the wrong part.',
+      gain: 'Leave more space above the heading than below it. People see right away which text it goes with.',
+      draw: [
+        `${page}${lines(50, 28, 116)}${mark(46, 43, 60, 13)}${bars(49.5, [52, 48])}${lines(50, 80, 116)}`,
+        `${page}${lines(50, 28, 116)}${mark(46, 60, 60, 13)}${bars(66.5, [52, 48])}${lines(50, 82, 116)}`,
+      ],
+    },
+    'monotonous-spacing': {
+      now: 'Most gaps are the same size, so visitors have to work out what goes with what.',
+      gain: 'Keep related things close and leave more space between groups. People see how the page is laid out at a glance.',
+      draw: [
+        `${page}${[33, 53.5, 74].map((y) => mark(50, y, 120, 9, 2)).join('')}${bars(27, [53, 60])}<path d="M51 48h110"/>${bars(69, [53, 60])}<path d="M51 89h110"/>`,
+        `${page}${mark(50, 46, 120, 24, 2)}${bars(27, [53, 60])}<path d="M51 39h110"/>${bars(78, [53, 60])}<path d="M51 90h110"/>`,
+      ],
+    },
+    'oversized-h1': {
+      now: 'A long headline takes over the first screen and leaves little room for what visitors came for.',
+      gain: 'Make it smaller, or cut it to a few words. People can see what you offer and where to press.',
+      draw: [
+        `<clipPath id="win"><rect x="24.75" y="10.75" width="170.5" height="94.5" rx="9"/></clipPath>${screen}${type(34, 47, 19.5, 'Warm bread')}${type(34, 69, 19.5, 'and cakes, made')}${type(34, 91, 19.5, 'here every day')}<g clip-path="url(#win)"><rect x="34" y="99" width="60" height="20" rx="6" ${G}/></g>`,
+        `${screen}${type(34, 43, 13, 'Warm bread and cakes,')}${type(34, 58, 13, 'made here every day')}${lines(34, 69, 170, 1)}<rect x="34" y="78" width="60" height="19" rx="6" ${G}/><path d="M48 87.5h32"/>`,
+      ],
+    },
+    'extreme-negative-tracking': {
+      now: 'Visitors see letters squeezed so tight that they run into each other.',
+      gain: 'Give the letters more room. People recognize each word right away.',
+      draw: [
+        `${page}${mark(44, 29, 92, 58)}${type(50, 53, 25, 'Summer', 'letter-spacing="-3.4"')}${type(50, 78, 25, 'evenings', 'letter-spacing="-3.4"')}`,
+        `${page}${mark(44, 29, 122, 58)}${type(50, 53, 25, 'Summer')}${type(50, 78, 25, 'evenings')}`,
+      ],
+    },
+    'wide-tracking': {
+      now: 'Letters are spread so far apart that visitors have to piece the words together.',
+      gain: 'Bring the letters back to normal spacing. People read whole words at a time.',
+      draw: [
+        `${page}${mark(44, 49, 134, 21)}${type(48, 42, 14, 'We bake it', 'letter-spacing="4.6"')}${type(48, 64, 14, 'fresh every', 'letter-spacing="4.6"')}${type(48, 86, 14, 'morning', 'letter-spacing="4.6"')}`,
+        `${page}${mark(44, 49, 84, 21)}${type(48, 42, 14, 'We bake it')}${type(48, 64, 14, 'fresh every')}${type(48, 86, 14, 'morning')}`,
+      ],
+    },
+    'all-caps-body': {
+      now: 'Visitors get a long passage in capitals, where every word is the same blocky shape.',
+      gain: 'Use normal upper and lower case. People know words by their shape, so reading takes less effort.',
+      draw: [
+        `${page}${mark(44, 24, 130, 20)}${mark(44, 48, 130, 20)}${mark(44, 72, 130, 20)}${type(49, 39, 14, 'WE BAKE IT ALL')}${type(49, 63, 14, 'BY HAND EARLY')}${type(49, 87, 14, 'EACH MORNING')}`,
+        `${page}${mark(44, 24, 130, 20)}${mark(44, 48, 130, 20)}${mark(44, 72, 130, 20)}${type(49, 39, 14, 'We bake it all')}${type(49, 63, 14, 'by hand early')}${type(49, 87, 14, 'each morning')}`,
+      ],
+    },
+    'justified-text': {
+      now: 'Each line is stretched to fill a narrow column, and visitors get uneven gaps between the words.',
+      gain: 'Line the text up on the left. The words stay evenly spaced, so people can read along smoothly.',
+      draw: [
+        `${page}${mark(82, 27, 46, 14, 3)}${mark(74, 43, 18, 14, 3)}${mark(124, 43, 18, 14, 3)}${mark(100, 59, 38, 14, 3)}${mark(95.5, 75, 5, 14, 2)}${bars(34, [52, 26], [132, 36])}${bars(50, [52, 18], [96, 24], [146, 22])}${bars(66, [52, 44], [142, 26])}${bars(82, [52, 40], [104, 20])}`,
+        `${page}${[[81.5, 27], [73.5, 43], [109.5, 43], [99.5, 59], [95.5, 75]].map(([x, y]) => mark(x, y, 5, 14, 2)).join('')}${bars(34, [52, 26], [90, 36])}${bars(50, [52, 18], [82, 24], [118, 22])}${bars(66, [52, 44], [108, 26])}${bars(82, [52, 40], [104, 20])}`,
+      ],
+    },
+    'gray-on-color': {
+      now: 'Gray words look washed out on a colored background, and visitors can pass right over them.',
+      gain: 'Use near-black on a light color, or white on a dark one. People notice your words and can read them easily.',
+      draw: ['oklch(62% 0 0)', 'var(--ink)'].map((ink) => `<rect x="34" y="20" width="152" height="76" rx="10" ${G}/><text x="50" y="66" stroke="none" fill="${ink}" font-family="Albert Sans" font-size="29" font-weight="600">Read me</text><path d="M50 80h86" stroke="${ink}"/>`),
+    },
+    'body-text-viewport-edge': {
+      now: 'Text runs right up to the edge of the screen, or past it, and visitors can lose the start of a line.',
+      gain: 'Keep the text inside the screen with space on both sides. People can easily find where each line starts.',
+      draw: [
+        `${screen}${bars(42, [28, 40], [76, 56], [140, 52])}${bars(58, [28, 60], [96, 34], [138, 54])}${bars(74, [28, 30], [66, 62], [136, 56])}${bars(90, [28, 52], [88, 40])}`,
+        `${screen}<path d="M24.75 25.75h24v79.5H34a9.25 9.25 0 0 1-9.25-9.25zM195.25 25.75h-24v79.5H186a9.25 9.25 0 0 0 9.25-9.25z" stroke="none" ${G}/>${bars(42, [60, 30], [98, 62])}${bars(58, [60, 52], [120, 38])}${bars(74, [60, 22], [90, 70])}${bars(90, [60, 44], [112, 22])}`,
+      ],
+    },
+    'text-overflow': {
+      now: 'Words spill out of their box, and visitors see them cut off or running into something else.',
+      gain: 'Let the words wrap onto a new line. People can read all of them, on any size of screen.',
+      draw: [
+        `<rect x="18" y="26" width="86" height="64" rx="9" ${G}/><rect x="114" y="26" width="88" height="64" rx="9" ${W}/>${type(26, 52, 14, 'Fresh sandwiches')}${type(124, 52, 14, 'Hot soup')}${lines(26, 68, 58)}${lines(124, 68, 58)}`,
+        `<rect x="18" y="26" width="90" height="64" rx="9" ${G}/><rect x="114" y="26" width="88" height="64" rx="9" ${W}/>${type(26, 46, 14, 'Fresh')}${type(26, 62, 14, 'sandwiches')}${type(124, 46, 14, 'Hot soup')}${lines(26, 76, 58, 1)}${lines(124, 62, 58)}`,
+      ],
+    },
+    'text-occlusion': {
+      now: 'Something sits on top of the words, so visitors can only read part of them.',
+      gain: 'Give each one its own space. People get the whole message.',
+      draw: [
+        `${page}${type(48, 46, 18, 'Open until')}${type(48, 70, 18, 'midnight')}<rect x="76" y="26" width="36" height="54" rx="7" ${G}/>`,
+        `${page}${type(46, 50, 16, 'Open until')}${type(46, 72, 16, 'midnight')}<rect x="136" y="31" width="36" height="54" rx="7" ${G}/>`,
+      ],
+    },
+    'edge-flush-cards': {
+      now: 'A card is pushed up against the edge of its row, and visitors see it as if it’s been cut off.',
+      gain: 'Leave the same space at both ends of the row. People see the whole card, corners and all.',
+      draw: [
+        `<clipPath id="row"><rect x="20.75" y="20.75" width="178.5" height="74.5" rx="9"/></clipPath><rect x="20" y="20" width="180" height="76" rx="10" ${W}/><g clip-path="url(#row)">${[36, 94, 152].map((x) => `<rect x="${x}" y="34" width="50" height="48" rx="8" ${x === 152 ? G : W}/>${lines(x + 10, 52, 28)}`).join('')}</g>`,
+        `<rect x="20" y="20" width="180" height="76" rx="10" ${W}/>${[36, 87, 138].map((x) => `<rect x="${x}" y="34" width="46" height="48" rx="8" ${x === 138 ? G : W}/>${lines(x + 10, 52, 26)}`).join('')}`,
+      ],
+    },
+    'first-viewport-column-overflow': {
+      now: 'Visitors scroll down one long column with empty space beside it.',
+      gain: 'Keep the two columns close in length and move the rest below. People take in your opening on one screen.',
+      draw: [
+        `<rect x="40" y="6" width="140" height="104" rx="10" ${W}/>${bars(22, [52, 46])}${lines(52, 34, 46)}<rect x="112" y="16" width="56" height="84" rx="6" ${G}/>${[28, 40, 52, 64, 76, 88].map((y) => `<path d="M122 ${y}h36"/>`).join('')}`,
+        `<rect x="40" y="6" width="140" height="104" rx="10" ${W}/>${bars(22, [52, 46])}${lines(52, 34, 46)}<rect x="112" y="16" width="56" height="34" rx="6" ${G}/><path d="M122 28h36M122 38h24"/><rect x="52" y="62" width="116" height="36" rx="6" ${W}/><path d="M62 74h96M62 86h60"/>`,
+      ],
+    },
 
     // To be drawn.
     'border-accent-on-rounded': { say: 'A thick accent border on a rounded card, where the border clashes with the rounded corners. Remove the border or the border-radius.' },
     'ai-color-palette': { say: 'Purple and violet gradients, and cyan on dark, are on a great many sites. Choose a distinctive, intentional palette.' },
     'cream-palette': { say: 'A warm cream or beige page background is the safe choice on a great many sites. Choose a background that comes from a deliberate palette.' },
-    'monotonous-spacing': { say: 'The same spacing value is used everywhere. Use tight groupings for related items and generous separations between sections.' },
     'bounce-easing': { say: 'Real objects decelerate smoothly. Use exponential easing (ease-out-quart, quint or expo) instead of bounce and elastic.' },
     'hard-offset-shadow': { say: 'A sharp, unblurred shadow set at least 4px to the side can be part of an intentional style. Check whether it fits the design you have in mind.' },
     'dark-glow': { say: 'A colored glow around an element, or a colored blurred shadow on a dark background. Use neutral elevation shadows and subtle, purposeful lighting instead.' },
@@ -170,10 +281,6 @@ globalThis.ImpeccableIssueWords = (() => {
     'em-dash-overuse': { say: 'The body text leans on long dashes, at least eight of them close together. Prefer commas, colons, periods or parentheses.' },
     'marketing-buzzword': { say: 'Phrases like streamline, empower and world-class could be about any product. Pick a specific verb and noun that says what yours literally does.' },
     'aphoristic-cadence': { say: 'Three or more sections end on the same kind of short, punchy contrast. Once is fine. Vary the others so each section sounds like you.' },
-    'oversized-h1': { say: 'A full-sentence headline at display size takes up the first screen and leaves little room for anything else. Set long headlines smaller, or tighten the copy.' },
-    'body-text-viewport-edge': { say: 'Body text runs right up to the edge of the window. Wrap it in a container with at least 16px (ideally 24 to 32px) of horizontal padding.' },
-    'justified-text': { say: 'In a column this narrow, justified text stretches the spaces between words. Use text-align: left, widen the column, or enable hyphens: auto if you want it justified.' },
-    'all-caps-body': { say: 'Long passages in uppercase are hard to read, because we recognize words by their shape. Reserve uppercase for short labels and headings.' },
     'repeated-container-text': { say: 'The same text shows three or more times inside one card or panel. Say it once, in the slot where it matters most.' },
     'gpt-thin-border-wide-shadow': { say: 'Every card in this row has both a hairline border and a wide, soft shadow. Across the row, commit to one: a defined edge or a soft elevation.' },
     'codex-grid-background': { say: 'A grid of thin lines is drawn behind the page as decoration. Keep grids for a canvas, a map or a blueprint, and use product structure or a plain surface elsewhere.' },
