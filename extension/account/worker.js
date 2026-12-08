@@ -299,11 +299,13 @@ const ANSWERS = {
     return { ok: true };
   },
   async 'sign-out'() {
-    // A journey their agent started is theirs alone: it ends first (REN-3189).
+    // Before anything waits, every check-in and press still under way is no longer wanted (`forget` moves its generation
+    // at once), then a journey their agent started ends: theirs alone (REN-3189, cross-model read).
+    const forgetting = agent.forget();
     await endAgentJourney().catch(() => undefined);
     const resume = loop?.accountChanging();
     try {
-      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await agent.forget(); await chrome.storage.session.set({ personaCreate: null });
+      await chrome.storage.local.remove('appForSite').catch(() => undefined); await session.signOut(); await forgetting; await chrome.storage.session.set({ personaCreate: null });
     } finally { resume?.(); }
     return status();
   },
@@ -311,13 +313,15 @@ const ANSWERS = {
     if (!issuerAllowed(server, UNPACKED)) return { ok: false, why: 'server' };
     // The new server takes effect at once: a sign-in that lands while the old server's state is cleared uses it.
     const moved = server !== issuer;
-    // A journey their agent started belongs to the server it came from: it ends before the switch (REN-3189).
+    // A journey their agent started belongs to the server it came from: check-ins under way are let go at once, and it
+    // ends before the switch (REN-3189, cross-model read).
+    const forgetting = moved ? agent.forget() : null;
     if (moved) await endAgentJourney().catch(() => undefined);
     const resume = loop?.accountChanging();
     issuer = server;
     try {
       await chrome.storage.local.set({ accountServer: server });
-      if (moved) { hadPro = null; await agent.forget(); await chrome.storage.local.remove('appForSite').catch(() => undefined); }
+      if (moved) { hadPro = null; await forgetting; await chrome.storage.local.remove('appForSite').catch(() => undefined); }
     } finally { resume?.(); }
     return status().then(checkedIn);
   },

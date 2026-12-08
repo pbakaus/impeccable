@@ -977,7 +977,7 @@ describe('agent journeys that start on their own', async () => {
   const { checkIns } = await import('../extension/account/waiting.js');
   const ID = '01a25300-0000-7000-8000-000000000001';
   const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
-  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true } } = {}) {
+  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {} } = {}) {
     const notices = [];
     const tabs = [];
     const starts = [];
@@ -998,8 +998,8 @@ describe('agent journeys that start on their own', async () => {
       askWaiting: async (id, host) => { asks.push([id, host]); return { ok: true }; },
     };
     const agent = checkIns({
-      session, chrome, issuer: () => 'https://api.impeccable.style',
-      auto: auto ? { sites: async () => allowed, allow: async (origin) => { allowed.push(origin); }, start: async (j, still) => { starts.push([j.id, typeof still]); return start; } } : null,
+      session, chrome, issuer,
+      auto: auto ? { sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still) => { starts.push([j.id, typeof still]); return start; } } : null,
     });
     return { agent, notices, tabs, starts, asks, declines, allowed, waitedWith };
   }
@@ -1019,6 +1019,22 @@ describe('agent journeys that start on their own', async () => {
     await h.agent.pressed(`journey:${ID}`, 0);
     assert.deepEqual([h.allowed, h.starts, h.tabs], [['http://localhost:3000'], [[ID, 'function']], []]);
   });
+
+  // A sign-out or a server switch while the press is still allowing the site: the journey doesn't start (cross-model read).
+  for (const [label, during] of [['a sign-out', (h) => h.agent.forget()], ['a switch of server', (h, set) => set('https://api.impeccable-staging.style')]]) {
+    it(`starts nothing when ${label} comes while the press is allowing the site`, async () => {
+      let server = 'https://api.impeccable.style';
+      let go;
+      const h = harness({ issuer: () => server, allowing: () => new Promise((resolve) => { go = resolve; }) });
+      await h.agent.checkIn();
+      const pressing = h.agent.pressed(`journey:${ID}`, 0);
+      for (let turn = 0; turn < 20 && !go; turn++) await new Promise((resolve) => setImmediate(resolve));
+      await during(h, (next) => { server = next; });
+      go();
+      await pressing;
+      assert.deepEqual(h.starts, []);
+    });
+  }
 
   // Codex's read: a look is never a grant. Clicking the notice itself opens the journey's page and allows nothing.
   it('opens the journey page when the notice itself is clicked, and allows no site', async () => {

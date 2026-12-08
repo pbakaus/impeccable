@@ -154,9 +154,12 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
       const origin = auto && button === 0 ? originOf(journey.url) : null;
       if (origin) {
+        // As a check-in's: still this sign-in and this server, through every await (cross-model read).
         const at = generation;
-        const still = () => at === generation;
+        const server = issuer();
+        const still = () => at === generation && server === issuer();
         await auto.allow(origin);
+        if (!still()) return;
         const started = await auto.start({ id, ...journey }, still).catch(() => ({ ok: false, why: 'failed' }));
         if (started.why === 'refused') { if (still()) await decline(id); return; }
         if (started.ok || started.why === 'gone') return;
