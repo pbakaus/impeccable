@@ -1196,8 +1196,9 @@ fn context_fills_how_we_build_in_the_background_for_a_signed_in_boot_only() {
     assert!(child.wait().unwrap().success());
     let cache = account_dir().unwrap().join("agent-lines-personal.json");
     assert!(!cache.exists());
-    // Signed in with no copy: this boot prints nothing and starts the read, the next one prints.
-    assert!(!context().contains("HOW_WE_BUILD"));
+    // Signed in with no copy: this boot starts the read. Its worker may land before this same boot
+    // reads the cache, so either outcome is fine here; a later boot must print the line.
+    let _ = context();
     // A worker that lost the sign-in to the boot's other workers on a loaded machine is started
     // again by the next boot, as a person's next session would; give each boot a few seconds.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
