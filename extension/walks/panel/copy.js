@@ -5,6 +5,8 @@
 
 const issues = (n) => (n === 1 ? '1 issue' : `${n} issues`);
 const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
+/** A short list in a sentence: 'design', 'design and optical', 'design, alignment and optical'. */
+const and = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 export const COPY = {
   product: 'Impeccable',
@@ -20,8 +22,33 @@ export const COPY = {
   },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', lead: 'With Impeccable Pro,', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', signingIn: 'Finish in the window Chrome opened.' },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },
-  /** Scan's two lenses (REN-2750): the detector, and the align instrument's edges that are off. */
-  lens: { design: 'Design', alignment: 'Alignment', views: 'Views' },
+  /** Scan's lenses: Check (REN-3110: the detector, alignment and optical as one list), Alignment alone, and Views. */
+  lens: { check: 'Check', alignment: 'Alignment', views: 'Views' },
+  check: {
+    checking: 'Checking design, alignment and optical…',
+    found: (n) => (n === 1 ? '1 thing to fix on this page.' : `${n} things to fix on this page.`),
+    clean: 'Nothing to fix on this page.',
+    /** Couldn't check at all: why, when it's one a person can act on. */
+    failed: (why) => (/chrome:|chrome-extension:|webstore|Cannot access|cannot be scripted/i.test(why ?? '') ? 'Chrome doesn’t let extensions check this page.'
+      : why === 'timeout' ? 'This page took too long to check. Check again once it has loaded.'
+        : /too big/i.test(why ?? '') ? 'This page is too big to check. Try a smaller page.' : 'Couldn’t check this page.'),
+    /** Some of it couldn't run: said first, never a bare count. */
+    missed: (kinds) => `Couldn’t check ${and(kinds)} on this page.`,
+    checked: (kinds) => `Checked ${and(kinds)}.`,
+    kinds: { design: 'Design', alignment: 'Alignment', optical: 'Optical' },
+    copy: 'Copy for your agent',
+    copied: 'Copied',
+    uncopied: 'Couldn’t copy',
+    again: 'Check again',
+    /** A row as a screen reader says it: what, by how much, where; never the arrow glyphs. */
+    spoken: (r) => [r.what, r.fix ? r.fix.replace(/\s*[←→↑↓]$/, '').replace('px', ' pixels') + ({ '←': ' left', '→': ' right', '↑': ' up', '↓': ' down' }[r.fix.slice(-1)] ?? '') : '', r.where].filter(Boolean).join(', '),
+    /** What the agent gets: the page, each row in page order, and what wasn't checked. */
+    forAgent: (url, rows, missed) => [
+      `Check on ${url}:`,
+      ...rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}${r.where ? ` at ${r.where}` : ''}${r.detail && r.detail !== r.what ? `\n   ${r.detail}` : ''}`),
+      ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
+    ].join('\n'),
+  },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
   views: {
     drawing: 'Drawing what’s on screen…',

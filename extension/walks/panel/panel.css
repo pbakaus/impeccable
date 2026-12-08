@@ -391,6 +391,14 @@ b { font-weight: 500; }
 .align-sel { grid-column: 1; font-family: var(--mono); font-size: 11px; color: oklch(46% .08 188); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .align-fix { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--mono); font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .align-acts { display: flex; margin-top: 12px; }
+/* Check (REN-3110): Alignment's rows with the row's number before them, in page order. */
+.check-sub { margin: -12px 0 16px; font-size: 13px; line-height: 18px; color: var(--muted); }
+.check-rows li { grid-template-columns: 20px minmax(0, 1fr) auto; }
+.check-n { grid-row: 1 / span 2; padding-top: 2px; font-family: var(--mono); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.check-rows .align-name { grid-column: 2; }
+.check-rows .align-sel { grid-column: 2; }
+.check-rows .align-fix { grid-column: 3; }
+.check-detail { grid-column: 2 / span 2; margin-top: 2px; font-size: 12px; line-height: 17px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* The Views lens (REN-2750, pick A): the three views of what is on screen, one to a row and wide; one hovered lies over the page. */
 .views { flex: 1 0 auto; display: flex; flex-direction: column; }
 .views-hd { margin: 40px 0 20px; }

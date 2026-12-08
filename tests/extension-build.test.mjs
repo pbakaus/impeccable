@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, align } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure, answer } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -46,8 +46,9 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         tabMessages.push({ tabId, ...message });
         if (failScanDelivery && message.action === 'scan') throw new Error('Receiving end does not exist');
         if (deliverScan && message.action === 'scan') return deliverScan(message);
-        if (align && message.action === 'align') return align(message);
+        if (measure && message.action === 'measure') return measure(message);
         if (message.action === 'get-scan-id') return { scanId: recoverScan ? await recoverScan() : null };
+        if (answer) return answer(message);
       },
     },
   };
@@ -62,7 +63,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, crypto: webcrypto });
+  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
@@ -804,22 +805,101 @@ describe('extension findings list on the page', () => {
   });
 });
 
-// The align instrument: the panel or popup asks the worker, the tab measures,
+// The instruments (align, optical): the panel or popup asks the worker, the tab measures,
 // the offscreen core runs the instrument over the tab's capture.
-describe('extension align instrument', () => {
+describe('extension instruments', () => {
   const measurement = { schema: 1, instrument: 'align', findings: [{ check: 'align.left' }] };
   // Objects made in a vm context have that context's prototypes.
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const ask = (h, msg, sender) => new Promise(resolve => h.listeners.message(msg, sender, resolve)).then(plain);
 
   it('answers the panel with the tab\'s measurement and refuses a page', async () => {
-    const h = scannerHarness({ existingHost: true, align: () => ({ measurement }) });
+    const h = scannerHarness({ existingHost: true, measure: (m) => ({ measurement: { ...measurement, instrument: m.instrument } }) });
     const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, panel), { ok: true, measurement });
+    assert.deepEqual(await ask(h, { action: 'optical', tabId: 7 }, panel), { ok: true, measurement: { ...measurement, instrument: 'optical' } });
     const page = { id: 'test', url: 'https://example.test/', tab: { id: 7 } };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, page), { ok: false, why: 'origin' });
-    assert.equal(h.tabMessages.filter(m => m.action === 'align').length, 1);
+    assert.deepEqual(h.tabMessages.filter(m => m.action === 'measure').map(m => m.instrument), ['align', 'optical']);
     assert.equal(h.tabMessages.some(m => m.action === 'scan'), false, 'measuring starts no scan');
+  });
+
+  // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
+  function checkHarness({ hold = null, scanNever = false, shown = { ok: true, rows: [], unsure: false } } = {}) {
+    const h = scannerHarness({
+      existingHost: true,
+      deliverScan: (m) => {
+        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings: [] }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
+        return { ok: true };
+      },
+      // A scan that never ends holds the core: a measurement queued behind it never answers either.
+      measure: async (m) => { if (scanNever) await new Promise(() => {}); if (hold && m.instrument === 'align') await hold; return { measurement: { schema: 1, findings: [] } }; },
+      answer: (m) => (m.action === 'check-show' ? shown : m.action === 'check-quiet' || m.action === 'align-clear' ? { ok: true } : undefined),
+    });
+    return h;
+  }
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const until = async (ok) => { for (let n = 0; n < 200 && !ok(); n += 1) await new Promise((r) => setTimeout(r, 5)); };
+
+  it('puts an abandoned check on no page: leaving Check while it measures wins', async () => {
+    let release;
+    const h = checkHarness({ hold: new Promise((r) => { release = r; }) });
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'measure'));
+    h.listeners.message({ action: 'align-clear', tabId: 7 }, panel, () => {});
+    release();
+    assert.equal((await checking).why, 'replaced');
+    assert.equal(h.tabMessages.some((m) => m.action === 'check-show'), false, 'no rows put back on the page');
+  });
+
+  // REN-3145: Loop's pick runs a check on its own element, under the person's eyes.
+  it('checks a pick quietly: the page is quiet before the scan, the badge moves once, and rows keep where they are', async () => {
+    const box = { x: 10, y: 400, w: 120, h: 40 };
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [{ n: 1, kind: 'alignment', what: 'Left edge is off', fix: '2px →', where: '.card h3', detail: '', box }] } });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const order = h.tabMessages.map((m) => m.action);
+    assert.ok(order.indexOf('check-quiet') > -1 && order.indexOf('check-quiet') < order.indexOf('scan'), 'quiet before the scan');
+    assert.deepEqual(badges, [''], 'the badge shows the page once, at the end');
+    assert.deepEqual(answer.rows.map((r) => r.box), [box]);
+  });
+
+  it('lets a navigation during a pick\'s check clear the badge', async () => {
+    const h = checkHarness({ scanNever: true });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = h.context.impeccableLooks.check(7, { selector: '.card' });
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    h.listeners.navigation({ frameId: 0, tabId: 7 });
+    assert.deepEqual(badges, [''], 'the new page shows unscanned');
+    // Past the check's deadline, so its measurements behind the cut-short scan end now.
+    now = 61_000;
+    await checking;
+    h.context.Date = real;
+  });
+
+  it('answers a pick that left the page as gone, and takes its quiet off', async () => {
+    const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    assert.deepEqual([answer.ok, answer.why, answer.checked.length], [false, 'gone', 0]);
+    assert.equal(h.tabMessages.at(-1).action, 'align-clear');
+  });
+
+  it('answers a check whose scan ran past the deadline as timed out, measuring nothing behind it', async () => {
+    const h = checkHarness({ scanNever: true });
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    now = 61_000;
+    const answer = await checking;
+    h.context.Date = real;
+    assert.deepEqual([answer.ok, answer.why], [false, 'timeout']);
   });
 
   it('measures one capture with its facts and the page\'s target', async () => {
@@ -849,10 +929,10 @@ describe('extension align instrument', () => {
       } },
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
-    const answer = await new Promise(resolve => listener({ action: 'align' }, {}, resolve));
+    const answer = await new Promise(resolve => listener({ action: 'measure', instrument: 'optical' }, {}, resolve));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(plain(sent), [{
-      target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}',
+      target: 'impeccable-offscreen', action: 'measure', instrument: 'optical', snapshot: '{"v":1}',
       facts: { dpr: 2, glyphs: [], drawn: [], centred_x: [] },
       page: { url: 'https://example.test/docs', viewport: { w: 1280, h: 800 }, document: { w: 1280, h: 3000 } },
     }]);
@@ -863,7 +943,7 @@ describe('extension align instrument', () => {
     const calls = [];
     const wasm = {
       snapshot_load: (json) => { calls.push(['load', json]); return 1; },
-      measure_align_json: (facts, target) => { calls.push(['align', JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
+      measure_instrument_json: (name, facts, target) => { calls.push([name, JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
       snapshot_clear: () => calls.push(['clear']),
     };
     const context = vm.createContext({
@@ -872,7 +952,7 @@ describe('extension align instrument', () => {
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
     const answer = await new Promise(resolve => listener(
-      { target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
+      { target: 'impeccable-offscreen', action: 'measure', instrument: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
     ));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(calls, [['load', '{"v":1}'], ['align', 2, 'https://example.test/'], ['clear']]);
