@@ -451,7 +451,7 @@
     // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
     const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
     // A focused custom element whose root is closed may hold a field we can't see: its keys are its own.
-    const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner === document.activeElement;
+    const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner.getRootNode().activeElement === inner;
     const field = sealed || (inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable));
     let handled = true;
     if (e.key === 'Escape') back();
