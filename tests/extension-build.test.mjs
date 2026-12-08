@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure, answer } = {}) {
+function scannerHarness({ clock = false, firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure, answer } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -63,9 +63,14 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
+  // `clock`: virtual time, so a wait of seconds runs at once: each timer moves the clock by its delay.
+  let now = 0;
+  const timers = clock
+    ? { Date: { now: () => now }, setTimeout: (fn, ms = 0) => { now += ms; return setImmediate(fn); }, clearTimeout: clearImmediate }
+    : { setTimeout, clearTimeout };
+  const context = vm.createContext({ chrome, document, ...timers, crypto: webcrypto });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
-  return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
+  return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates, now: () => now };
 }
 
 describe('extension settings rescans', () => {
@@ -140,25 +145,41 @@ describe('extension rule core startup', () => {
       assert.equal(h.runtimeMessages.filter(m => m.action === 'scan-failed').length, 0);
     });
 
+    // Catches (REN-3145) a cold machine's first scan giving up while the core is still starting: the first check of a
+    // pick said "Design wasn't checked" when the core took longer than 2.5 s to load.
+    it(`waits for a ${browser} core that takes seconds to start, and scans`, async () => {
+      let pings = 0;
+      const h = scannerHarness({ clock: true, firefox, ping: () => {
+        pings++;
+        if (h.now() < 4000) throw new Error('Could not establish connection. Receiving end does not exist.');
+        return { ok: true };
+      } });
+      await vm.runInContext('sendScanToTab(7)', h.context);
+      assert.deepEqual(h.tabMessages.map(m => [m.tabId, m.action]), [[7, 'scan']]);
+      assert.equal(h.runtimeMessages.filter(m => m.action === 'scan-failed').length, 0);
+      assert.ok(pings > 50, `${pings} pings`);
+    });
+
     it(`reports exhausted ${browser} startup retries and recovers on the next scan`, async () => {
       let listenerReady = false;
       let pings = 0;
-      const h = scannerHarness({ firefox, ping: () => {
+      const h = scannerHarness({ clock: true, firefox, ping: () => {
         pings++;
         if (!listenerReady) throw new Error('Could not establish connection. Receiving end does not exist.');
         return { ok: true };
       } });
       await vm.runInContext('sendScanToTab(7)', h.context);
-      assert.equal(pings, 50);
+      assert.ok(h.now() >= 15_000 && h.now() < 60_000, `gave up at ${h.now()} ms, inside a check's 60 s`);
       assert.equal(h.tabMessages.length, 0);
       const failures = h.runtimeMessages.filter(m => m.action === 'scan-failed');
       assert.equal(failures.length, 1);
       assert.equal(failures[0].tabId, 7);
       assert.match(failures[0].message, /rule core did not answer/);
+      const failedAt = pings;
 
       listenerReady = true;
       await vm.runInContext('sendScanToTab(7)', h.context);
-      assert.equal(pings, 51, 'a failed startup must not leave a cached rejected promise');
+      assert.equal(pings, failedAt + 1, 'a failed startup must not leave a cached rejected promise');
       assert.equal(h.creates(), 1, 'reuse the existing core host');
       assert.deepEqual(h.tabMessages.map(m => [m.tabId, m.action]), [[7, 'scan']]);
       assert.equal(h.runtimeMessages.filter(m => m.action === 'scan-failed').length, 1);

@@ -112,6 +112,8 @@ async function buildScanConfig() {
 // background event page instead, so it can host the same extension document in
 // a hidden iframe. Both keep WASM under the extension CSP, not the scanned page's.
 let offscreenReady = null;
+/** How long the first scan waits for the rule core to start: seconds on a cold machine, inside a check's DETECTOR_MS. */
+const CORE_START_MS = 15_000;
 async function ensureOffscreenDocument() {
   if (offscreenReady) return offscreenReady;
   offscreenReady = (async () => {
@@ -141,8 +143,11 @@ async function ensureOffscreenDocument() {
         document.body.appendChild(frame);
       }
     }
-    // Wait for the core to be instantiated so the first scan does not race it.
-    for (let attempt = 0; attempt < 50; attempt++) {
+    // Wait for the core to be instantiated so the first scan does not race it. A cold machine can take seconds to load
+    // and compile its ~2 MB of WebAssembly: a first scan that gave up after 2.5 s came back as "Design wasn't checked"
+    // while the core was still starting (REN-3145). The wait stays well inside a check's DETECTOR_MS.
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < CORE_START_MS) {
       try {
         const r = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'ping' });
         if (r && r.ok) return true;
