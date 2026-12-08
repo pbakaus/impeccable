@@ -1858,7 +1858,7 @@ describe('walk worker', () => {
   // A frame on another site can start a shared worker (Chrome's tab -1, its own site as initiator): its host joins the
   // rules before its page loads, so the worker never runs ahead of them (Codex on #1945; measured on Chrome for Testing 158).
   it('holds what a frame’s workers start, from before the frame’s page loads', async () => {
-    const { ops } = await walked();
+    const { ops, rearm, dispatch } = await walked();
     page.seen = {};
     const dnr = chrome.declarativeNetRequest;
     const { updateSessionRules } = dnr;
@@ -1879,19 +1879,30 @@ describe('walk worker', () => {
       assert.ok(args.slice(from).some((a, i) => sent[from + i] === 'Fetch.continueRequest' && a.requestId === 'frame-doc'), 'then it loads');
     } finally {
       dnr.updateSessionRules = updateSessionRules;
+      // A fresh walk for the tests after this one, as `walked` opens it: this one's frame hosts stay with it.
       await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
     }
   });
 
   // A popup's page can start a worker too: its host is held as soon as the walk hears of the popup (cross-model read).
   it('holds what a popup’s workers start, from when the walk hears of the popup', async () => {
-    const { ops } = await walked();
+    const { ops, rearm, dispatch } = await walked();
     page.seen = {};
-    fire('Page.windowOpen', { url: 'https://popup.example/landing', windowName: '', windowFeatures: [], userGesture: false });
-    await settle(20);
-    const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
-    assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('popup.example')));
-    await ops.close().catch(() => undefined);
+    try {
+      fire('Page.windowOpen', { url: 'https://popup.example/landing', windowName: '', windowFeatures: [], userGesture: false });
+      await settle(20);
+      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('popup.example')));
+    } finally {
+      // A fresh walk for the tests after this one, as `walked` opens it: this one's frame hosts stay with it.
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
   });
 
   // A tab list Chrome refuses is asked again; refused twice, the walk's site is held in every other tab rather than let
@@ -2778,27 +2789,6 @@ describe('walk worker', () => {
     fireOn(21, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'n2', url: `${SHOP}/cart` } });
   });
 
-  // A frame the person's tab already has, which the walk never saw load, can start workers too: its host is held from
-  // the start (cross-model read).
-  it('holds what a frame already on the person’s tab starts, from the start', async () => {
-    const { ops } = await ownTab();
-    const tree = answers['Page.getFrameTree'];
-    answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'own-1', url: `${SHOP}/` }, childFrames: [{ frame: { id: 'w', url: 'https://widget.example/embed' } }] } });
-    try {
-      const before = sockets.length;
-      assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21)).ok, true);
-      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
-      await ops.open({ url: `${SHOP}/`, name: 'Ines' });
-      await settle(10);
-      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
-      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('widget.example')), JSON.stringify(elsewhere.map((r) => r.condition.initiatorDomains)));
-    } finally {
-      answers['Page.getFrameTree'] = tree;
-      await ops.close().catch(() => undefined);
-      sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
-    }
-  });
-
   it('lets go of the person’s tab at the end and leaves it open, out of the group it was put in', async () => {
     const { ops, current } = await ownTab();
     await ops.writes({ open: true });
@@ -2880,6 +2870,28 @@ describe('walk worker', () => {
       }
     });
   }
+
+  // A frame the person's tab already has, which the walk never saw load, can start workers too: its host is held from
+  // the start (cross-model read).
+  it('holds what a frame already on the person’s tab starts, from the start', async () => {
+    const { ops } = await ownTab();
+    const tree = answers['Page.getFrameTree'];
+    answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'own-1', url: `${SHOP}/` }, childFrames: [{ frame: { id: 'w', url: 'https://widget.example/embed' } }] } });
+    try {
+      const before = sockets.length;
+      assert.equal((await (await import('../extension/walks/link.js')).adopt(started(), 21)).ok, true);
+      for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+      await ops.open({ url: `${SHOP}/`, name: 'Ines' });
+      await settle(10);
+      const elsewhere = chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.initiatorDomains && rule.condition.excludedTabIds);
+      assert.ok(elsewhere.length > 0 && elsewhere.every((rule) => rule.condition.initiatorDomains.includes('widget.example')), JSON.stringify(elsewhere.map((r) => r.condition.initiatorDomains)));
+    } finally {
+      answers['Page.getFrameTree'] = tree;
+      await ops.close().catch(() => undefined);
+      sockets.at(-1)?.onclose?.({ reason: 'cancelled' });
+    }
+  });
+
 
   it('gives back the size of a tab the last worker sized and never let go of, as the next worker starts', async () => {
     await ownTab();
