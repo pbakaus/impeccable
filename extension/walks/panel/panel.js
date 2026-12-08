@@ -748,7 +748,7 @@ function focusBox() {
     if (pick) {
       const clear = el('button', { class: 'fc-x', type: 'button', 'data-act': 'focus-clear', 'aria-label': words.clear, title: words.clear, onclick: unpick }, icon('close'));
       const name = pick.text ? `“${pick.text}”` : pick.kind;
-      next.replaceChildren(el('div', { class: 'fc-who' }, el('b', { title: name, text: name }), pick.text ? el('small', { text: pick.kind }) : null, clear),
+      next.replaceChildren(el('div', { class: 'fc-who' }, pick.text ? el('small', { text: pick.kind }) : null, el('b', { title: name, text: name }), clear),
         el('p', { class: 'fc-msg', text: copied === 'copied' ? words.paste : copied === 'uncopied' ? words.uncopied : words[goal].next }),
         button('focus-copy', copied === 'copied' ? words.copied : words.copy, 'gold', () => { void copyPick(); }));
     } else {

@@ -612,10 +612,10 @@ b { font-weight: 500; }
 .fc-idle svg { width: 34px; height: 34px; overflow: visible; }
 .fc-idle .cur { animation: fc-tap 2.4s var(--ease) infinite; }
 @keyframes fc-tap { 0%, 55%, 100% { transform: none; } 25% { transform: translate(-3px, -3px); } 35% { transform: translate(-3px, -3px) scale(.9); } }
-.fc-who { display: flex; align-items: center; gap: 8px; }
+.fc-who { display: flex; align-items: baseline; }
 .fc-who b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fc-who small { flex: none; font-size: 13px; line-height: 18px; color: var(--muted); }
-.fc-x { flex: none; width: 32px; height: 32px; margin: -5px -8px -5px auto; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.fc-who small { flex: none; margin-right: 8px; padding: 1px 6px; border-radius: 5px; background: var(--paper-deep); font-size: 12px; line-height: 16px; color: var(--muted); }
+.fc-x { flex: none; align-self: center; width: 32px; height: 32px; margin: -5px -8px -5px auto; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
 .fc-x:hover { background: var(--paper-deep); color: var(--ink); }
 .fc-msg { margin: 8px 0 14px; }
 .fc-next .btn-gold { width: 100%; height: 44px; margin-top: auto; border-radius: 12px; font-size: 15px; }
