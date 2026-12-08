@@ -8,6 +8,13 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; }
 /** A short list in a sentence: 'design', 'design and optical', 'design, alignment and optical'. */
 const and = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
+/** An element's words, short, for an agent. */
+const cut = (text) => (text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text);
+/** Heat map's scores, 0 to 1: one under the first blends in, one from the second on stands out. */
+const BLENDS_IN_UNDER = 0.35;
+const STANDS_OUT_FROM = 0.6;
+const standing = (t) => (t < BLENDS_IN_UNDER ? 'blends' : t < STANDS_OUT_FROM ? 'middle' : 'stands');
+
 export const COPY = {
   product: 'Impeccable',
 
@@ -85,8 +92,41 @@ export const COPY = {
     uncopied: 'Couldn’t copy it. Try again.',
     /** What is copied: the element as the page has it (content/focus-overlay.js `describe`), and what to do with it. */
     forAgent: (url, kind, { kind: what, text, selector, now }) => [
-      `Page: ${url}`, `Element: ${selector} (${what}${text ? ` “${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”` : ''})`, `Now: ${now}`, '',
+      `Page: ${url}`, `Element: ${selector} (${what}${text ? ` “${cut(text)}”` : ''})`, `Now: ${now}`, '',
       COPY.focus[kind].request, 'Keep the wording and the rest of the design as they are.', COPY.focus[kind].proof,
+    ].join('\n'),
+  },
+  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is Focus check's, and its words for copying. */
+  heat: {
+    question: ['Does your best part', 'blend in or ', 'stand\u00a0out?'],
+    from: 'Blends in',
+    to: 'Stands out',
+    bar: 'Colors from blends in to stands out',
+    how: 'How we calculate it',
+    howSpoken: 'How we calculate it, opens in a new tab',
+    page: 'https://impeccable.style/heat-map',
+    why: {
+      fact: 'People notice what looks different from what’s around it',
+      by: 'Jeremy Wolfe', link: 'https://search.bwh.harvard.edu/new/pubs/FiveFactors_Wolfe-Horowitz_2017.pdf', role: ', vision researcher',
+    },
+    ask: 'What matters most here?',
+    click: 'Click it on your page to see how much it stands out.',
+    off: 'Turn the heat map back on to pick something.',
+    hide: 'Show original page',
+    show: 'Turn heat map back on',
+    next: ({ t }) => ({
+      blends: 'It blends in right now. Ask your agent to help it stand out.',
+      middle: 'It’s in the middle. Ask your agent to help it stand out more.',
+      stands: 'It already stands out. Ask your agent to keep the rest calmer.',
+    })[standing(t)],
+    failed: 'Couldn’t make a heat map of this page',
+    failedHow: 'Give it a moment to finish loading, then try again.',
+    again: 'Try again',
+    forAgent: (url, { kind, text, selector, t }) => [
+      `Page: ${url}`, `Element: ${selector} (${kind}${text ? ` “${cut(text)}”` : ''})`, `How much it stands out on this screen: ${Math.round(t * 100)} of 100`, '',
+      standing(t) === 'stands' ? 'This is the most important thing here, and it already stands out. Keep it as it is, and calm what competes with it.'
+        : 'This matters most on this screen. Make it stand out: more contrast with the background, or a stronger color. Calm what competes with it.',
+      'Keep the wording and the rest of the design as they are.', 'To check, make the heat map again: this should be one of the strongest spots.',
     ].join('\n'),
   },
   top: { walking: 'On', noSite: 'Open a web page to start a journey.', scan: 'Scan', back: 'Back' },

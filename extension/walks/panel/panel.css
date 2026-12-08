@@ -452,7 +452,7 @@ b { font-weight: 500; }
 /* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
 .out-hd, .out-line { text-align: center; }
-.out-hd:has(+ .out-body:not(.out-slop, .out-focus, .out-align)):not(:has(+ .out-body .scan)) { text-align: left; }
+.out-hd:has(+ .out-body:not(.out-slop, .out-focus, .out-align, .out-heat)):not(:has(+ .out-body .scan)) { text-align: left; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .out-grp::before { content: ""; }
@@ -636,6 +636,30 @@ b { font-weight: 500; }
 }
 @media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
 @media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
+/* Heat map: Focus check's page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) in the tiles' place. */
+.hm-key { margin-top: 23px; }
+.hm-bar { position: relative; height: 26px; border-radius: 13px; background: linear-gradient(90deg, #dfe3e6, rgb(20 122 152) 25%, rgb(238 190 44) 50%, rgb(236 96 34) 75%, rgb(246 32 56)); }
+.hm-key.off .hm-bar { filter: grayscale(1); opacity: .45; }
+:is(.hm-ring, .hm-pin) { position: absolute; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 4px solid #fff; border-radius: 50%; opacity: 0; }
+.hm-ring { box-shadow: 0 0 0 1.6px var(--ink), inset 0 0 0 1.6px var(--ink); transition: left .22s var(--ease), opacity .15s; }
+.hm-pin { box-shadow: 0 0 0 1.6px var(--ink), 0 2px 5px oklch(13% 0 0 / .3); transition: left .5s var(--ease); }
+:is(.hm-ring, .hm-pin).on { opacity: 1; }
+:is(.hm-ring, .hm-pin).set { transition: opacity .15s; }
+.hm-ends { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; margin-top: 11px; font-size: 13px; line-height: 18px; color: var(--muted); }
+.hm-ends b { font-weight: 600; text-align: right; color: var(--ink); }
+.hm-how { position: relative; font-size: 12.5px; line-height: 18px; color: var(--muted); text-decoration: underline; text-decoration-color: oklch(13% 0 0 / .35); text-underline-offset: 3px; }
+.hm-how::after { content: ""; position: absolute; inset: -9px -6px; }
+.hm-how:hover { color: var(--ink); text-decoration-color: currentColor; }
+.hm-how:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
+.hm-how svg { display: inline-block; width: 9px; height: 9px; margin-left: 4px; overflow: visible; }
+.hm .fc-by { margin-bottom: 0; }
+.hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 30px; }
+.hm-none { display: flex; flex-direction: column; align-items: center; max-width: 400px; margin: 26px auto 0; text-align: center; font-size: 15px; line-height: 22px; color: var(--text); text-wrap: balance; }
+.hm-none svg { width: 190px; height: auto; }
+.hm-none h2 { margin: 20px 0 4px; font-size: 21px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-wrap: balance; }
+.hm-none .btn { margin-top: 20px; min-width: 140px; }
+@media (max-width: 530px) { .hm-key { margin-top: 18px; } .hm-ends { margin-top: 9px; } .hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 22px; } }
+@media (prefers-reduced-motion: reduce) { .hm-ring, .hm-pin { transition: none; } }
 /* Align check: Focus check's question and box, then Slop check's cards in two groups. */
 .ac .fc-goal { max-width: none; }
 .ac .fc-next { margin-top: 23px; }

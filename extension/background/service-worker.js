@@ -467,6 +467,37 @@ function viewsStep(msg) {
   return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl, shot: msg.shot } : { action });
 }
 
+// Heat map (content/heat-overlay.js): `heat-open` puts its scripts in the tab, the side panel holds it there over its own
+// port, and each `heat` works out what is on screen now: the page alone captured, then its scores given to the page, which
+// draws them only if it is still where it was (`moved` when it isn't: the page says when it rests). `capture`: Chrome takes
+// two a second, and the panel asks again.
+const HEAT_FILES = ['content/views-overlay.js', 'content/select.js', 'content/heat-overlay.js'];
+/** The one place the scores come from: the core's, in the offscreen document. `{ cell, cols, rows, scores }`, or null. */
+async function heatScores(dataUrl, { width, height }) {
+  await ensureOffscreenDocument();
+  const grid = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'scores', dataUrl, width, height });
+  return grid?.scores ? { cell: grid.cell, cols: grid.cols, rows: grid.rows, scores: grid.scores } : null;
+}
+async function heatOf(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'heat-prepare' });
+    if (!size) return { ok: false, why: 'page' };
+    const tab = await stillShowing(tabId);
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+    if (!dataUrl) return { ok: false, why: 'capture' };
+    const grid = await heatScores(dataUrl, size);
+    if (!grid) return { ok: false, why: 'draw' };
+    const shown = await chrome.tabs.sendMessage(tabId, { action: 'heat-scores', shot: size.shot, grid });
+    return shown?.ok ? { ok: true } : { ok: false, why: 'moved' };
+  } catch {
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    return { ok: false, why: 'page' };
+  }
+}
+
 // Focus check (content/focus-overlay.js): puts its script in the tab and answers where Notan splits this page's tones.
 // The side panel then holds the look on the page itself, over its own port.
 async function focusOn(tabId) {
@@ -547,6 +578,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Drawing the views takes longer than a mark: its lane step may hold 15 s.
     const work = msg.action === 'views' ? inLane(msg.tabId, () => viewsOf(msg.tabId), 15000) : inLane(msg.tabId, () => viewsStep(msg));
     work.then((answer) => sendResponse(msg.action === 'views' ? (answer ?? { ok: false, why: 'slow' }) : { ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg?.action === 'heat-open' || msg?.action === 'heat') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    if (msg.action === 'heat-open') chrome.scripting.executeScript({ target: { tabId: msg.tabId }, files: HEAT_FILES }).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, why: 'page' }));
+    else inLane(msg.tabId, () => heatOf(msg.tabId), 15000).then((answer) => sendResponse(answer ?? { ok: false, why: 'slow' }));
     return true;
   }
 

@@ -21,10 +21,15 @@
   function moved(event) {
     const pane = event.type === 'scroll' && event.target !== document ? event.target : null;
     if (pane && pane.clientWidth * pane.clientHeight < innerWidth * innerHeight / 4) return;
+    change();
+  }
+  /** What is on screen is no longer what was captured. */
+  function change() {
     shot = 0;
     cancelAnimationFrame(showing);
     // At once, with no fade: the page is already moving under it.
     if (cover) { cover.style.transition = 'none'; cover.classList.remove('on'); }
+    globalThis.__impeccableViews.onmove?.();
     clearTimeout(resting);
     resting = setTimeout(() => { void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-moved' })).catch(() => undefined); }, REST_MS);
   }
@@ -107,7 +112,8 @@
     host = cover = quiet = capturing = null;
   }
 
-  globalThis.__impeccableViews = { prepare, ready, show, hide, clear };
+  // Heat map (heat-overlay.js) captures the page the same way, and draws its own: `onmove` is called as the page moves.
+  globalThis.__impeccableViews = { prepare, ready, show, hide, clear, change, isNow: (of) => of === shot, onmove: null };
 
   // The side panel's Views lens, through the worker (background/service-worker.js `viewsStep`).
   globalThis.chrome?.runtime?.onMessage?.addListener((msg, _sender, reply) => {

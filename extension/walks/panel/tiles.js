@@ -152,3 +152,18 @@ const ALIGNED = {
 export const ALIGN_BOX = '-21 -9 120 90';
 export const ALIGN_PAIRS = Object.fromEntries(Object.entries(ALIGNED).map(([card, inside]) => [card, [true, false].map((off) => `<clipPath id="${off}"><rect x="1" y="1" width="76" height="70" rx="6"/></clipPath>
   ${bar(1, 1, 76, 70, '#fff', 6)}<g clip-path="url(#${off})"><g transform="translate(1 1)">${inside(off)}</g></g><rect x="1" y="1" width="76" height="70" rx="6"/>`)]));
+
+/* Heat map: one thing that differs from what is around it, and the same one lost among others that all do. */
+const cells = (fill) => [0, 1, 2].flatMap((row) => [0, 1, 2].map((col) => bar(9 + col * 21, 9 + row * 19.5, 18, 15, fill(row * 3 + col), 3))).join('');
+const MANY = ['#f0432f', '#eebe2c', '#147a98', '#3f7358', '#f0432f', '#8a5bb5', '#eebe2c', '#147a98', '#ec6022'];
+export const HEAT_PAIR = `<svg viewBox="0 0 164 72" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.6" stroke-linejoin="round">${[(i) => (i === 4 ? '#f0432f' : '#cfcdc8'), (i) => MANY[i]]
+  .map((fill, i) => `<g transform="translate(${i * 86})"><rect x="1" y="1" width="76" height="70" rx="6" fill="#fff"/>${cells(fill)}</g>`).join('')}</svg>`;
+/** Couldn't be made: a page with its colors not in. */
+export const HEAT_NONE = `<svg viewBox="0 0 170 100" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.6"><rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/>${Array.from({ length: 9 * 14 }, (_, i) => {
+  const x = 31 + i % 14 * 8.4;
+  const y = 14 + Math.floor(i / 14) * 8.8;
+  const heat = Math.min(1, Math.exp(-((x - 56) ** 2 + (y - 62) ** 2) / 420) + 0.62 * Math.exp(-((x - 118) ** 2 + (y - 30) ** 2) / 300));
+  return heat > 0.16 ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(0.6 + 3.1 * heat).toFixed(2)}" ${heat > 0.74 ? 'fill="#fff" stroke-width=".8"' : `fill="${I}" stroke="none"`}/>` : '';
+}).join('')}</svg>`;
+/** A small arrow after a link that opens a tab. */
+export const OUT = '<svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 8 8 1M2.5 1H8v5.5"/></svg>';

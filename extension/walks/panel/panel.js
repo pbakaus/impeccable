@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -338,6 +338,7 @@ function leaveLens() {
   if (aligned || pre.lens === 'alignment') leaveAlign();
   if (viewed || pre.lens === 'views') leaveViews();
   if (focus) leaveFocus();
+  if (heat) leaveHeat();
   pre.lens = 'check';
 }
 function scan() {
@@ -612,7 +613,6 @@ async function drawViews() {
   if (turn !== viewsTurn) return;
   const drawn = answer?.ok === true && answer.views?.length;
   if (!drawn && loads !== pageLoads) { void drawViews(); return; }
-  if (!drawn && stillLoading()) { viewed.held = true; return; }
   viewed = drawn ? { ...viewed, state: 'drawn', views: answer.views, shot: answer.shot } : { ...viewed, state: 'failed' };
   render();
 }
@@ -651,15 +651,15 @@ const overPage = (kind) => {
 };
 const offPage = () => { viewOver = null; if (viewed?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'views-hide', tabId: viewed.tab })).catch(() => undefined); };
 
-function viewsBox(kinds = null) {
+function viewsBox() {
   // Another tab or another page: its own views, never the old page's.
   const moved = viewed && viewed.tab !== null && viewed.state !== 'drawing'
     && ((here !== undefined && viewed.tab !== here) || pageOf(hereUrl) !== viewed.page);
   if (moved) { viewed = { ...viewed, state: 'drawing', views: null }; queueMicrotask(() => void drawViews()); }
   const state = viewed?.state ?? 'drawing';
   return el('div', { class: 'views', 'data-state': state },
-    kinds && state === 'drawing' ? null : el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
-    state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.filter((view) => !kinds || kinds.includes(view.kind)).map((view) => {
+    el('h2', { class: 'scan-hd views-hd', role: 'status', 'aria-live': 'polite', text: COPY.views[state] }),
+    state === 'drawn' ? el('ul', { class: 'views-grid' }, viewed.views.map((view) => {
       const [name, line] = COPY.views.kinds[view.kind] ?? [view.kind, ''];
       return el('li', { tabindex: '0', 'data-view': view.kind, onmouseenter: () => overPage(view.kind), onmouseleave: offPage, onfocus: () => overPage(view.kind), onblur: offPage },
         el('img', { src: view.dataUrl, alt: '' }), el('b', { text: name }), el('small', { text: line }));
@@ -759,12 +759,48 @@ async function copyPick() {
   if (said === 'copied') focusCopied = setTimeout(() => { if (focus?.copied === 'copied') { focus.copied = null; drawFocus?.(); } }, 2600);
 }
 // Esc takes back the pick, here as on the page. The cog's menu, open over it, has Esc first.
-document.addEventListener?.('keydown', (event) => { if (event.key === 'Escape' && focus && !pre.menu) unpick(); }, true);
+document.addEventListener?.('keydown', (event) => { if (event.key !== 'Escape' || pre.menu) return; if (focus) unpick(); if (heat) unheat(); }, true);
 
 function leaveFocus() {
   focusTurn += 1;
   focus?.port?.disconnect();
   focus = peek = drawFocus = null;
+}
+
+/**
+ * The box under a check that asks for a click on the page (Focus check, Heat map): what to click, or what was, with its
+ * request. Answers how to draw it, which it does again only when it says something else: `what` it is about (a new one
+ * comes in with a move), the `pick` if there is one and what it `says`, how the last press of Copy went (`copied`), else
+ * what to `ask` and `how`. `rest`: a button that is always there, for the focus of one that goes.
+ */
+function pickBox(next, box, rest, name, onCopy, onClear) {
+  const words = COPY.focus;
+  let drawn = null;
+  let was = null;
+  return ({ what, pick, says, copied, ask, how }) => {
+    const about = JSON.stringify(what);
+    const now = JSON.stringify([about, says, copied]);
+    if (now === drawn) return;
+    const same = drawn !== null && was === about;
+    drawn = now;
+    was = about;
+    const held = next.contains?.(document.activeElement) ? document.activeElement.dataset.act : null;
+    next.classList.toggle('has', !!pick);
+    next.classList.toggle('in', false);
+    if (pick) {
+      const clear = el('button', { class: 'fc-x', type: 'button', 'data-act': `${name}-clear`, 'aria-label': words.clear, title: words.clear, onclick: onClear }, icon('close'));
+      const title = pick.text ? `“${pick.text}”` : pick.kind;
+      next.replaceChildren(el('div', { class: 'fc-who' }, pick.text ? el('small', { text: pick.kind }) : null, el('b', { title, text: title }), clear),
+        el('p', { class: 'fc-msg', text: copied === 'copied' ? words.paste : copied === 'uncopied' ? words.uncopied : says }),
+        button(`${name}-copy`, copied === 'copied' ? words.copied : words.copy, 'gold', () => { void onCopy(); }));
+    } else {
+      const idle = el('div', { class: 'fc-idle' }, el('b', { text: ask }), el('p', { text: how }));
+      idle.insertAdjacentHTML?.('afterbegin', POINT);
+      next.replaceChildren(idle);
+    }
+    if (!same && box.classList.contains('moves')) { void next.offsetWidth; next.classList.toggle('in', true); }
+    if (held) (next.querySelector(`[data-act="${held}"]`) ?? rest).focus({ preventScroll: true });
+  };
 }
 
 function focusBox() {
@@ -805,33 +841,8 @@ function focusBox() {
   const box = el('div', { class: 'fc' },
     el('div', { 'aria-live': 'polite' }, asks),
     el('div', { class: 'fc-tiles' }, tiles), why, next, off);
-  let drawn = null;
   let goalWas = null;
-  /** The box under the tiles: what to click, or what was, with its request. Drawn again only when it says something else. */
-  const drawNext = (goal, on) => {
-    const pick = focus?.picks?.[goal];
-    const copied = focus?.copied;
-    const now = JSON.stringify([goal, pick ?? on, copied]);
-    if (now === drawn) return;
-    const same = drawn !== null && JSON.stringify(JSON.parse(drawn).slice(0, 2)) === JSON.stringify([goal, pick ?? on]);
-    drawn = now;
-    const held = next.contains?.(document.activeElement) ? document.activeElement.dataset.act : null;
-    next.classList.toggle('has', !!pick);
-    next.classList.toggle('in', false);
-    if (pick) {
-      const clear = el('button', { class: 'fc-x', type: 'button', 'data-act': 'focus-clear', 'aria-label': words.clear, title: words.clear, onclick: unpick }, icon('close'));
-      const name = pick.text ? `“${pick.text}”` : pick.kind;
-      next.replaceChildren(el('div', { class: 'fc-who' }, pick.text ? el('small', { text: pick.kind }) : null, el('b', { title: name, text: name }), clear),
-        el('p', { class: 'fc-msg', text: copied === 'copied' ? words.paste : copied === 'uncopied' ? words.uncopied : words[goal].next }),
-        button('focus-copy', copied === 'copied' ? words.copied : words.copy, 'gold', () => { void copyPick(); }));
-    } else {
-      const idle = el('div', { class: 'fc-idle' }, el('b', { text: words[goal].ask }), el('p', { text: on ? words[goal].how : words.off }));
-      idle.insertAdjacentHTML?.('afterbegin', POINT);
-      next.replaceChildren(idle);
-    }
-    if (!same && box.classList.contains('moves')) { void next.offsetWidth; next.classList.toggle('in', true); }
-    if (held) (next.querySelector(`[data-act="${held}"]`) ?? off).focus({ preventScroll: true });
-  };
+  const drawNext = pickBox(next, box, off, 'focus', copyPick, unpick);
   const draw = () => {
     const held = focus ? focus.view : 'squint';
     const seen = peek ?? held;
@@ -842,10 +853,171 @@ function focusBox() {
     for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === goal);
     tiles.forEach((made, i) => made.setAttribute('aria-pressed', held === kinds[i] ? 'true' : 'false'));
     off.textContent = held ? words.hide : words.show;
-    drawNext(goal, !!seen);
+    const pick = focus?.picks?.[goal];
+    drawNext({ what: [goal, pick ?? !!seen], pick, says: words[goal].next, copied: focus?.copied, ask: words[goal].ask, how: seen ? words[goal].how : words.off });
   };
   const paint = () => { box.classList.add('moves'); if (focus) focus.copied = null; draw(); lookOver(); };
   drawFocus = (moves) => { if (moves) box.classList.add('moves'); draw(); };
+  draw();
+  return box;
+}
+
+/* ------------------------------ heat map ------------------------------ */
+
+/**
+ * Heat map, signed out: how strongly each part of what is on screen stands out, in colors over the page
+ * (content/heat-overlay.js), from the moment it opens. `{ tab, state, on, port, stale, over, pick, copied }`: state
+ * `drawing`, `drawn` or `failed`; `port` holds it on the page, and closing it takes it off; `stale`, the page moved while it
+ * was off. `over` and `pick` are what the pointer is on and what was clicked there, each with its score `t`, 0 to 1, and
+ * that score's color.
+ */
+let heat = null;
+let heatTurn = 0;
+let heatWork = 0;
+let drawHeat = null;
+
+async function openHeat() {
+  if (unread()) return;
+  const turn = ++heatTurn;
+  const loads = pageLoads;
+  const was = heat;
+  heat = { tab: null, state: 'drawing', on: was?.on ?? true, port: null, stale: false, over: null, pick: null, copied: null };
+  was?.port?.disconnect();
+  render();
+  const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
+  if (turn !== heatTurn) return;
+  heat.tab = tab?.id ?? null;
+  const answer = tab?.id == null ? null : await Promise.resolve(chrome.runtime.sendMessage({ action: 'heat-open', tabId: tab.id })).catch(() => null);
+  if (turn !== heatTurn) return;
+  if (!answer?.ok) { if (loads !== pageLoads) void openHeat(); else failHeat(); return; }
+  const port = chrome.tabs.connect(tab.id, { name: 'impeccable-heat', frameId: 0 });
+  heat.port = port;
+  port.onMessage?.addListener((msg) => {
+    if (heat?.port !== port) return;
+    if ('over' in msg) heat.over = msg.over;
+    if ('pick' in msg) {
+      // The same one at another score, as the page moved: how Copy went stands.
+      if (msg.pick?.selector !== heat.pick?.selector) heat.copied = null;
+      heat.pick = msg.pick;
+    }
+    drawHeat?.(true);
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (heat?.port !== port) return;
+    // The page went. The next one is worked out as it finishes loading, or now if it already has.
+    heat = { ...heat, state: 'drawing', port: null, over: null, pick: null, copied: null };
+    heatWork += 1;
+    if (loads !== pageLoads) void openHeat(); else render();
+  });
+  port.postMessage({ on: heat.on });
+  void workHeat();
+}
+
+/** On a page still loading it goes on showing as at work: it is made again once the page has loaded. */
+function failHeat() {
+  heat.port?.disconnect();
+  heat.port = null;
+  if (stillLoading()) return;
+  heat.state = 'failed';
+  render();
+}
+
+/** What is on screen now, worked out and drawn there. The page moving meanwhile asks again as it rests, and Chrome's two captures a second are waited for. */
+async function workHeat(tries = 4) {
+  if (!heat?.port) return;
+  if (!heat.on && heat.state === 'drawn') { heat.stale = true; return; }
+  const work = ++heatWork;
+  const { port } = heat;
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'heat', tabId: heat.tab })).catch(() => null);
+  if (work !== heatWork || heat?.port !== port) return;
+  if (answer?.ok) {
+    heat.stale = false;
+    if (heat.state !== 'drawn') { heat.state = 'drawn'; render(); }
+    return;
+  }
+  // Another tab is in front: it is opened there.
+  if (answer?.why === 'moved' || answer?.why === 'hidden') return;
+  if (tries > 1) setTimeout(() => { if (work === heatWork && heat?.port === port) void workHeat(tries - 1); }, 550);
+  else failHeat();
+}
+
+function unheat() {
+  if (!heat?.pick) return;
+  heat.port?.postMessage({ clear: true });
+  Object.assign(heat, { pick: null, copied: null });
+  drawHeat?.(true);
+}
+async function copyHeat() {
+  const pick = heat?.pick;
+  if (!pick) return;
+  const said = await navigator.clipboard.writeText(COPY.heat.forAgent(hereUrl.split('#')[0], pick)).then(() => 'copied', () => 'uncopied');
+  if (heat?.pick?.selector !== pick.selector) return;
+  heat.copied = said;
+  drawHeat?.();
+  clearTimeout(heat.copiedFor);
+  if (said === 'copied') heat.copiedFor = setTimeout(() => { if (heat?.copied === 'copied') { heat.copied = null; drawHeat?.(); } }, 2600);
+}
+
+function leaveHeat() {
+  heatTurn += 1;
+  heatWork += 1;
+  const was = heat;
+  heat = drawHeat = null;
+  was?.port?.disconnect();
+}
+
+function heatBox() {
+  const words = COPY.heat;
+  drawHeat = null;
+  // Another tab came to the front: it goes there.
+  if (heat?.tab != null && here !== undefined && heat.tab !== here) queueMicrotask(() => { if (heat?.tab != null && heat.tab !== here) void openHeat(); });
+  if (heat?.state === 'failed') {
+    const gone = el('div', { class: 'hm-none', 'data-state': 'failed', role: 'status' }, el('h2', { text: words.failed }), el('p', { text: words.failedHow }), button('heat-again', words.again, 'sec', () => { void openHeat(); }));
+    gone.insertAdjacentHTML?.('afterbegin', HEAT_NONE);
+    return gone;
+  }
+  if (heat?.state !== 'drawn') return el('div', { 'data-state': 'drawing' });
+  const [first, second, marked] = words.question;
+  const ring = el('span', { class: 'hm-ring' });
+  const pin = el('span', { class: 'hm-pin' });
+  const how = el('a', { class: 'hm-how', href: words.page, target: '_blank', rel: 'noreferrer', 'aria-label': words.howSpoken, text: words.how });
+  how.insertAdjacentHTML?.('beforeend', OUT);
+  const key = el('div', { class: 'hm-key' }, el('div', { class: 'hm-bar', role: 'img', 'aria-label': words.bar }, ring, pin),
+    el('div', { class: 'hm-ends' }, el('span', { text: words.from }), how, el('b', { text: words.to })));
+  const { fact, by, link, role } = words.why;
+  const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: COPY.focus.stands }), el('span', { text: COPY.focus.lost })));
+  picture.insertAdjacentHTML?.('afterbegin', HEAT_PAIR);
+  const why = el('div', { class: 'fc-why' }, el('div', {}, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
+    el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role))));
+  const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
+  const off = button('heat-off', '', 'sec', () => {
+    heat.on = !heat.on;
+    heat.copied = null;
+    heat.port?.postMessage({ on: heat.on });
+    if (heat.on && heat.stale) void workHeat();
+    draw(true);
+  });
+  const box = el('div', { class: 'fc hm', 'data-state': 'drawn' }, el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), key, why, next, off);
+  const drawNext = pickBox(next, box, off, 'heat', copyHeat, unheat);
+  /** A mark at its place on the bar, inside the bar's round ends. One just shown starts there, without the slide. */
+  const at = (mark, t) => {
+    if (!mark.classList.contains('on')) { mark.classList.add('set'); mark.style.left = `calc(13px + (100% - 26px) * ${t.toFixed(3)})`; void mark.offsetLeft; mark.classList.remove('set'); }
+    mark.style.left = `calc(13px + (100% - 26px) * ${t.toFixed(3)})`;
+  };
+  const draw = (moves) => {
+    if (!heat) return;
+    if (moves) box.classList.add('moves');
+    const { on, over, pick, copied } = heat;
+    key.classList.toggle('off', !on);
+    if (pick) { at(pin, pick.t); pin.style.background = `rgb(${pick.color.join(' ')})`; }
+    pin.classList.toggle('on', !!pick);
+    if (on && over) at(ring, over.t);
+    ring.classList.toggle('on', !!(on && over));
+    drawNext({ what: pick ? pick.selector : on, pick, says: pick && words.next(pick), copied, ask: words.ask, how: on ? words.click : words.off });
+    off.textContent = on ? words.hide : words.show;
+  };
+  drawHeat = draw;
   draw();
   return box;
 }
@@ -1840,14 +2012,12 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 /**
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
  * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
- * page seen through Squint or Notan), Align check (the align and optical instruments). The feel: Heat map (the weight view) and Journeys, which
+ * page seen through Squint or Notan), Align check (the align and optical instruments). The feel: Heat map (the page's scores as colors) and Journeys, which
  * is Pro: its dark foot is the panel's own Sign in with Pro.
  */
-const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'check', heat: 'views' };
-/** The views a tool shows of the three the core draws. */
-const OUT_VIEWS = { heat: ['weight'] };
-/** A tool's screen that draws a Check, Views or Focus lens; the rest have none. */
-const outLens = () => (['views', 'check', 'focus'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
+const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'check', heat: 'heat' };
+/** A tool's screen that draws on the page while it is open, beside the detector's. */
+const outLens = () => (['check', 'focus', 'heat'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
 
 function openTool(tool) {
   pre.out = tool;
@@ -1857,7 +2027,7 @@ function openTool(tool) {
   // pages it can't scan. The lenses check or draw as they open.
   if (tool === 'slop') document.getElementById('btn-scan')?.click();
   if (tool === 'focus') void openFocus();
-  if (tool === 'heat') void drawViews();
+  if (tool === 'heat') void openHeat();
 }
 function leaveTool() {
   const was = pre.out;
@@ -1900,7 +2070,7 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : pre.out === 'focus' ? focusBox() : viewsBox(OUT_VIEWS[pre.out]);
+  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : pre.out === 'focus' ? focusBox() : heatBox();
   return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
@@ -2080,7 +2250,7 @@ function render() {
   const shown = screen();
   if (shown !== voiceAt) hush();
   // Away from Scan (a walk starting, signing out), the Alignment marks leave the page with it.
-  if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (checked || aligned || viewed || focus)) leaveLens();
+  if (shown !== 'scan' && !(shown === 'signed-out' && outLens()) && (checked || aligned || viewed || focus || heat)) leaveLens();
   // The account popover belongs to the screens that have the cog: another screen closes it.
   if (!['home', 'signed-out', 'not-pro', 'terminal', 'scan', 'make', 'history', 'personas', 'end'].includes(shown)) pre.menu = false;
   // The moment's time runs from when it is first drawn; a stand-in holds it.
@@ -2202,7 +2372,10 @@ async function start() {
     // An agent's run that opened this panel is over (agent.js `leavePanel`): it closes, as it was before. Only the
     // extension's own worker says so.
     chrome.runtime.onMessage?.addListener((message, sender) => {
-      if (message?.action === 'views-moved' && sender.id === chrome.runtime.id && viewed && sender.tab?.id === viewed.tab) void redrawViews();
+      if (message?.action === 'views-moved' && sender.id === chrome.runtime.id) {
+        if (viewed && sender.tab?.id === viewed.tab) void redrawViews();
+        if (heat && sender.tab?.id === heat.tab) void workHeat();
+      }
       // The pointer back on the page, or a press there, which lets go of what is selected (the page has already).
       if (message?.action === 'page-pointer-active' && sender.id === chrome.runtime.id && alignOnly() && checked && message.tabId === checked.tab) { if (message.pressed) alignCards?.letGo(true); else alignCards?.leave(true); }
       if (message?.agentPanel !== 'close' || sender.id !== chrome.runtime.id || sender.tab) return;
@@ -2256,7 +2429,8 @@ async function start() {
         pageLoads += 1;
         if (checked && (checked.state !== 'checking' || checked.held)) void runCheck();
         if (aligned?.state === 'failed') void checkAlign();
-        if (viewed?.state === 'drawn' || viewed?.state === 'failed' || viewed?.held) void drawViews();
+        if (viewed?.state === 'drawn' || viewed?.state === 'failed') void drawViews();
+        if (heat && !heat.port) void openHeat();
         if (focus?.state === 'failed' || (focus?.state === 'on' && !focus.port)) void openFocus(); else lookOver();
       }
       if (within) hereUrl = change.url;
@@ -2265,7 +2439,7 @@ async function start() {
       const site = hostOf(hereUrl) !== hostOf(change.url);
       hereUrl = change.url;
       moved();
-      if ((screen() === 'home' || screen() === 'scan' || (SCANS.has(screen()) && (site || (screen() === 'signed-out' && ['check', 'views'].includes(outLens()))))) && !isLive(view)) render();
+      if ((screen() === 'home' || screen() === 'scan' || (SCANS.has(screen()) && (site || (screen() === 'signed-out' && outLens() === 'check')))) && !isLive(view)) render();
     });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;
@@ -2282,6 +2456,6 @@ async function start() {
 // The panel closing ends the mic: the recognition and the stream the bars read.
 // The panel closing ends the Alignment lens too: its marks, spotlight and the detector's hidden outlines leave the page.
 addEventListener('pagehide', () => hush());
-addEventListener('pagehide', () => { if (checked || aligned || viewed || focus) leaveLens(); });
+addEventListener('pagehide', () => { if (checked || aligned || viewed || focus || heat) leaveLens(); });
 
 void start();
