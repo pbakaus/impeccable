@@ -2305,6 +2305,29 @@ describe('walk worker', () => {
     await ops.writes({ open: false });
   });
 
+  // A close that comes while an open reads the page for a sign-in wins: the open never undoes it (Greptile on #1948).
+  it('keeps writes closed when a close comes while an open reads the page for a sign-in', async () => {
+    const { ops } = await walked();
+    const { walk: now } = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    let release = null;
+    answers['Runtime.evaluate'] = (params) => (release === false ? was(params) : new Promise((resolve) => { release = () => resolve(was(params)); }));
+    try {
+      const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
+      for (let turn = 0; turn < 50 && !release; turn++) await settle(1);
+      assert.ok(release, 'the open is reading the page');
+      const go = release;
+      release = false;
+      await ops.writes({ open: false });
+      go();
+      assert.equal(await opening, 'Paused');
+      assert.equal(now.writesOpen === true, false, 'writes stay closed');
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
   // A tab the person opens during the walk is theirs, as is one their tabs open; one the walk's tab or its tabs open
   // stays held, and so does one nothing opened until its first page came by the person's hand (cross-model floor read on
   // #1955: a popup Chrome gave no opener, or a site's service worker's window, comes as a link).
