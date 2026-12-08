@@ -26,7 +26,7 @@
   let parts = null;
   let held = null;
   let on = false;
-  /** The scores of what is on screen, `{ cell, cols, rows, at }`; null from the moment the page moves. */
+  /** The scores of what is on screen, `{ cell, cols, rows, at, seen }`, `seen` the part of the window they are of; null from the moment the page moves. */
   let grid = null;
   let hover = null;
   let picked = null;
@@ -89,9 +89,9 @@
     }
   }
   function draw() {
-    const { cell, cols, rows, at } = grid;
+    const { cell, cols, rows, at, seen } = grid;
     Object.assign(parts.colors, { width: cols, height: rows });
-    parts.colors.style.cssText = `width:${cols * cell}px;height:${rows * cell}px`;
+    parts.colors.style.cssText = `left:${seen.left}px;top:${seen.top}px;width:${cols * cell}px;height:${rows * cell}px`;
     const ctx = parts.colors.getContext('2d');
     const image = ctx.createImageData(cols, rows);
     for (let i = 0; i < cols * rows; i++) {
@@ -114,11 +114,11 @@
   function scoreOf(el) {
     const r = boxOf(el);
     if (!grid || !r) return null;
-    const { cell, cols, rows, at } = grid;
-    const right = Math.min(r.right, innerWidth, cols * cell);
-    const bottom = Math.min(r.bottom, innerHeight, rows * cell);
-    const left = Math.max(0, r.left);
-    const top = Math.max(0, r.top);
+    const { cell, cols, rows, at, seen } = grid;
+    const right = Math.min(r.right - seen.left, seen.width, cols * cell);
+    const bottom = Math.min(r.bottom - seen.top, seen.height, rows * cell);
+    const left = Math.max(0, r.left - seen.left);
+    const top = Math.max(0, r.top - seen.top);
     if (right <= left || bottom <= top) return null;
     // The cells whose middle is in it; for one thinner than a cell, those at its own middle.
     const span = (from, to) => { const a = Math.ceil(from / cell - 0.5); const b = Math.ceil(to / cell - 0.5); return b > a ? [a, b] : [Math.floor((from + to) / 2 / cell), Math.floor((from + to) / 2 / cell) + 1]; };
@@ -146,8 +146,8 @@
   function tellPick() {
     const r = boxOf(picked);
     if (!r || !grid) return;
-    const seen = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
-    if (!late && seen < Math.min(r.height, innerHeight) / 2) return;
+    const { top, height } = grid.seen;
+    if (!late && Math.min(r.bottom, top + height) - Math.max(r.top, top) < Math.min(r.height, height) / 2) return;
     const score = scored(picked);
     if (!score) return;
     late = false;
@@ -227,7 +227,7 @@
       if (current) {
         const { cell, cols, rows, scores } = msg.grid;
         const bytes = atob(scores);
-        grid = { cell, cols, rows, at: (i) => bytes.charCodeAt(i) / 255 };
+        grid = { cell, cols, rows, at: (i) => bytes.charCodeAt(i) / 255, seen: views.seen() };
         mount();
         draw();
         // A frame first, so a host just added fades in.

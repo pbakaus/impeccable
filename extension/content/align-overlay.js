@@ -140,6 +140,12 @@
     drawMarks();
   }
 
+  /** What is seen of the page, in its own px: with the page pinched larger on a trackpad, less than the window, and what Chrome captures. */
+  function seen() {
+    const { scale = 1, offsetLeft = 0, offsetTop = 0 } = globalThis.visualViewport ?? {};
+    return { x: scrollX + offsetLeft, y: scrollY + offsetTop, w: innerWidth / scale, h: innerHeight / scale };
+  }
+
   /**
    * Brings finding `index` into view if it is not, and answers where its gap is in the viewport and the scale of a
    * capture of the visible tab (device px per CSS px). The panel takes the capture, then calls `focus`.
@@ -152,14 +158,16 @@
     const painted = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 100))]);
     if (as && lit !== null) { hush(); await painted(); }
     const box = spot.s;
-    const inView = box.y >= scrollY && box.y + Math.min(box.h, 48) <= scrollY + innerHeight;
+    const view = seen();
+    const inView = box.y >= view.y && box.y + Math.min(box.h, 48) <= view.y + view.h;
     if (!inView) {
-      scrollTo({ top: Math.max(0, box.y - innerHeight / 3), behavior: 'instant' });
+      scrollTo({ top: Math.max(0, box.y - view.h / 3 - (view.y - scrollY)), behavior: 'instant' });
       // Two frames for the scroll to paint, or 100 ms: a hidden tab runs no frames, and a prepare that never ends would
       // hold the tab's lane in the worker, and the clear queued behind it.
       await painted();
     }
-    return { scrollX, scrollY, width: innerWidth };
+    const { x, y, w } = seen();
+    return { scrollX: x, scrollY: y, width: w };
   }
 
   /** Dims the page around finding `index` and, given a capture of the visible tab, magnifies its gap. */
@@ -183,8 +191,9 @@
     if (!capture?.dataUrl || !zoom) return;
     // The loupe sits beside the spotlight, right of it if there is room, else left; centred on the gap.
     const scale = capture.imageWidth / capture.width;
-    const left = r + 24 + LOUPE <= scrollX + innerWidth ? r + 24 : Math.max(scrollX + 8, x - 24 - LOUPE);
-    const top = Math.min(Math.max(g.y - LOUPE / 2, scrollY + 8), scrollY + innerHeight - LOUPE - 8);
+    const view = seen();
+    const left = r + 24 + LOUPE <= view.x + view.w ? r + 24 : Math.max(view.x + 8, x - 24 - LOUPE);
+    const top = Math.min(Math.max(g.y - LOUPE / 2, view.y + 8), view.y + view.h - LOUPE - 8);
     // The capture is of the viewport: the gap's place in it is its document place less the scroll at capture.
     const cx = (g.x - capture.scrollX) * scale;
     const cy = (g.y - capture.scrollY) * scale;
