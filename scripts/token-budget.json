@@ -25,6 +25,7 @@
     "reference/distill.md": 6000,
     "reference/doctor.md": 6000,
     "reference/document.md": 14000,
+    "reference/element-scope.md": 2000,
     "reference/extract.md": 3500,
     "reference/foundations.md": 8000,
     "reference/generate.md": 8500,
@@ -68,6 +69,14 @@
         "reference/critique.md"
       ],
       "max": 29250
+    },
+    "critique-element": {
+      "loads": [
+        "SKILL.src.md",
+        "reference/critique.md",
+        "reference/element-scope.md"
+      ],
+      "max": 31250
     },
     "build": {
       "loads": [
