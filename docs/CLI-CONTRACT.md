@@ -3910,8 +3910,8 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   - `round` with `interaction`, `attachments`, `screenshot` or `options` is
     refused. Any refusal is the tool's error text, naming the field or path, and
     nothing reaches the service.
-  The process then makes the agent's own call with `round` replaced by today's
-  pick: `interaction` `{kind: "pick", variants}` with one variant per look
+  The process then makes the agent's own call with `round` replaced by the
+  service's looks card: `interaction` `{kind: "looks", variants}` with one variant per look
   (`id` `A` to `D` in order, `name`, `note`, `image`) and `attachments`
   (`look-a` to `look-d`, with format and byte length); `title` defaults to the
   payload's. Every other argument (`from`, `question_key`, `workspace`,
