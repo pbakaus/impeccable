@@ -360,7 +360,9 @@ function scan() {
  * page order of what the detector, align and optical found (background/service-worker.js `checkTab`). The page stays
  * quiet; a row hovered or focused dims the page around its element and magnifies it, as Alignment's rows do. A check an
  * instrument couldn't finish says which, and never shows a bare count.
+ * Signed out, Align check is the same without the detector (`alignOnly`): Alignment's plain rows, and its marks on the page.
  */
+const alignOnly = () => screen() === 'signed-out';
 let checked = null;
 let checkTurn = 0;
 
@@ -376,7 +378,7 @@ async function runCheck() {
   // (Chrome's front tab can be ahead of it at the press).
   checked = { tab: tab.id, seen: here, url: tab.url ?? hereUrl, page: pageOf(hereUrl), state: 'checking' };
   render();
-  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'check', tabId: tab.id })).catch(() => null);
+  const answer = await Promise.resolve(chrome.runtime.sendMessage({ action: 'check', tabId: tab.id, ...(alignOnly() ? { design: false } : {}) })).catch(() => null);
   if (turn !== checkTurn) return;
   // The page loaded while it was checked, which can cut a part of the check short: once more, on the page as it is now.
   if (loads !== pageLoads && (answer?.ok !== true || answer.missed?.length)) { void runCheck(); return; }
@@ -396,12 +398,14 @@ function checkBox() {
   const moved = checked && checked.tab !== null && checked.state !== 'checking' && (checked.seen !== here || pageOf(hereUrl) !== checked.page);
   if (moved || !checked) { checked = { ...(checked ?? {}), state: 'checking', rows: null }; queueMicrotask(() => void runCheck()); }
   const { state } = checked;
+  const only = alignOnly();
+  const say = only ? { ...COPY.check, ...COPY.alignCheck } : COPY.check;
   const rows = checked.rows ?? [];
   const missed = checked.missed ?? [];
   const partial = state !== 'checking' && state !== 'failed' && missed.length > 0;
-  const head = state === 'checking' ? COPY.check.checking : state === 'failed' ? COPY.check.failed(checked.why)
-    : partial ? COPY.check.missed(missed) : state === 'clean' ? COPY.check.clean : COPY.check.found(rows.length);
-  const done = COPY.check.checked(LENS_KINDS.filter((kind) => !missed.includes(kind)));
+  const head = state === 'checking' ? say.checking : state === 'failed' ? say.failed(checked.why)
+    : partial ? say.missed(missed) : state === 'clean' ? say.clean : say.found(rows.length);
+  const done = COPY.check.checked(LENS_KINDS.filter((kind) => !missed.includes(kind) && !(only && kind === 'design')));
   const copy = button('check-copy', COPY.check.copy, 'gold full', async () => {
     let said = COPY.check.copied;
     try { await navigator.clipboard.writeText(COPY.check.forAgent(checked.url, rows, missed)); } catch { said = COPY.check.uncopied; }
@@ -410,11 +414,11 @@ function checkBox() {
   });
   return el('div', { class: 'align check', 'data-state': state },
     el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
-    state === 'checking' || state === 'failed' ? null : el('p', { class: 'check-sub', text: done }),
-    rows.length ? el('ul', { class: 'align-rows check-rows' }, rows.map((row, i) => el('li', {
+    state === 'checking' || state === 'failed' || (only && !partial) ? null : el('p', { class: 'check-sub', text: done }),
+    rows.length ? el('ul', { class: only ? 'align-rows' : 'align-rows check-rows' }, rows.map((row, i) => el('li', {
       tabindex: '0', 'data-row': String(row.n), 'aria-label': COPY.check.spoken(row),
       onmouseenter: () => focusMiss(i, checked.tab), onmouseleave: () => blurMiss(checked.tab), onfocus: () => focusMiss(i, checked.tab), onblur: () => blurMiss(checked.tab),
-    }, el('span', { class: 'check-n', text: String(row.n) }),
+    }, only ? null : el('span', { class: 'check-n', text: String(row.n) }),
     el('span', { class: 'align-name', text: row.what }),
     el('span', { class: 'align-fix', text: row.fix }),
     el('span', { class: 'align-sel', text: `${COPY.check.kinds[row.kind] ?? row.kind}${row.where ? ` · ${row.where}` : ''}` }),
@@ -1679,14 +1683,14 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 /**
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
  * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
- * page seen through Squint or Notan), Align check (the align instrument). The feel: Heat map (the weight view) and Journeys, which
+ * page seen through Squint or Notan), Align check (the align and optical instruments). The feel: Heat map (the weight view) and Journeys, which
  * is Pro: its dark foot is the panel's own Sign in with Pro.
  */
-const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'alignment', heat: 'views' };
+const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'check', heat: 'views' };
 /** The views a tool shows of the three the core draws. */
 const OUT_VIEWS = { heat: ['weight'] };
-/** A tool's screen that draws an Alignment, Views or Focus lens; the rest have none. */
-const outLens = () => (['views', 'alignment', 'focus'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
+/** A tool's screen that draws a Check, Views or Focus lens; the rest have none. */
+const outLens = () => (['views', 'check', 'focus'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
 
 function openTool(tool) {
   pre.out = tool;
@@ -1695,7 +1699,6 @@ function openTool(tool) {
   // Slop check scans the front tab at once, through the detector's own Scan this page (popup/popup.js), which knows the
   // pages it can't scan. The lenses check or draw as they open.
   if (tool === 'slop') document.getElementById('btn-scan')?.click();
-  if (tool === 'align') void checkAlign();
   if (tool === 'focus') void openFocus();
   if (tool === 'heat') void drawViews();
 }
@@ -1740,7 +1743,7 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? alignBox() : pre.out === 'focus' ? focusBox() : viewsBox(OUT_VIEWS[pre.out]);
+  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : pre.out === 'focus' ? focusBox() : viewsBox(OUT_VIEWS[pre.out]);
   return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${pre.out}` }, box)];
 }
@@ -2102,7 +2105,7 @@ async function start() {
       const site = hostOf(hereUrl) !== hostOf(change.url);
       hereUrl = change.url;
       moved();
-      if ((screen() === 'home' || screen() === 'scan' || (SCANS.has(screen()) && site)) && !isLive(view)) render();
+      if ((screen() === 'home' || screen() === 'scan' || (SCANS.has(screen()) && (site || (screen() === 'signed-out' && ['check', 'views'].includes(outLens()))))) && !isLive(view)) render();
     });
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     if (kept?.v === 1) view = kept;

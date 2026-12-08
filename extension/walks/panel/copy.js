@@ -86,6 +86,11 @@ export const COPY = {
       ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
     ].join('\n'),
   },
+  /** Align check, signed out: Check's words, but for these, true of alignment and optical (an icon by its text, a corner in a corner). */
+  alignCheck: {
+    checking: 'Checking alignment and optical…',
+    clean: 'Edges, icons and corners all line up.',
+  },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
   views: {
     drawing: 'Drawing what’s on screen…',

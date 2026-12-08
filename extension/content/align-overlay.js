@@ -275,9 +275,12 @@
     return { rows: rows.sort(before).map((row, i) => ({ ...row, n: i + 1 })), unsure };
   }
 
-  /** Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. */
-  function showCheck(found, scope = '') {
-    findings = [];
+  /**
+   * Puts Check's rows on the page, quiet until a row is focused; answers them, numbered, for the list. `marked` (Align
+   * check): with alignment's marks at rest, as `show` has them.
+   */
+  function showCheck(found, scope = '', marked = false) {
+    findings = marked ? found.align ?? [] : [];
     const { rows, unsure, gone } = rowsOf(found, scope);
     if (gone) return { rows, unsure, gone };
     mount();
@@ -285,9 +288,9 @@
     svg.setAttribute('width', w);
     svg.setAttribute('height', h);
     blur();
-    marks.replaceChildren();
+    drawMarks();
     // A design rule is about a whole element: the spotlight shows it, and a loupe made for a few pixels would not.
-    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: false } : null));
+    spots = rows.map((r) => (r.box ? { s: r.box, a: r.anchor ?? r.box, gap: r.gap ?? { x: r.box.x + r.box.w / 2, y: r.box.y + Math.min(r.box.h, 48) / 2 }, label: r.fix, zoom: r.kind !== 'design', k: r.k ?? ZOOM, gutter: marked && r.kind === 'alignment' } : null));
     return { rows: rows.map(({ anchor: _anchor, gap: _gap, k: _k, ...row }) => row), unsure };
   }
 
@@ -307,7 +310,7 @@
     if (msg?.action === 'align-show') { show(msg.measurement); reply({ ok: true }); }
     // A pick's check (REN-3145) quiets the page before its scan, so the detector's outlines never flash on it.
     else if (msg?.action === 'check-quiet') { mount(); reply({ ok: true }); }
-    else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '') });
+    else if (msg?.action === 'check-show') reply({ ok: true, ...showCheck(msg.found ?? {}, typeof msg.scope === 'string' ? msg.scope : '', msg.marked === true) });
     // A focus is a turn: begun by its prepare, and dropped if a blur or a newer focus came while it was captured.
     else if (msg?.action === 'align-prepare') { const turn = ++focusTurn; prepare(msg.index).then((at) => reply(at && { ...at, turn }), () => reply(null)); return true; }
     else if (msg?.action === 'align-focus') {

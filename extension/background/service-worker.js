@@ -362,7 +362,8 @@ function scanToEnd(tabId, { quiet = false } = {}) {
 // never puts its rows on the page.
 const checkTurns = new Map();
 const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
-async function checkTab(tabId, { selector = '' } = {}) {
+// `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page.
+async function checkTab(tabId, { selector = '', design = true } = {}) {
   const turn = nextCheckTurn(tabId);
   // One deadline for the whole check: a scan that ran past it leaves the core busy, and align and optical would wait
   // behind it, so what is left of the deadline bounds them too.
@@ -384,10 +385,10 @@ async function checkTab(tabId, { selector = '' } = {}) {
       return chrome.tabs.sendMessage(tabId, { action: 'check-quiet' });
     });
   }
-  const scan = await scanToEnd(tabId, { quiet: !!selector });
+  const scan = design ? await scanToEnd(tabId, { quiet: !!selector }) : { ok: false };
   const align = await bounded(measureTab(tabId, 'align', selector));
   const optical = await bounded(measureTab(tabId, 'optical', selector));
-  const ran = { design: scan.ok, alignment: align.ok, optical: optical.ok };
+  const ran = { ...(design && { design: scan.ok }), alignment: align.ok, optical: optical.ok };
   const checked = Object.keys(ran).filter((kind) => ran[kind]);
   const missed = Object.keys(ran).filter((kind) => !ran[kind]);
   if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
@@ -396,7 +397,7 @@ async function checkTab(tabId, { selector = '' } = {}) {
   const shown = await inLane(tabId, async () => {
     if (checkTurns.get(tabId) !== turn) return null;
     await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
-    return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}) });
+    return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}), ...(design ? {} : { marked: true }) });
   });
   if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
   if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
@@ -577,7 +578,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'check') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else checkTab(msg.tabId).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+    else checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
   }
 
   else if (msg.action === 'align' || msg.action === 'optical') {
