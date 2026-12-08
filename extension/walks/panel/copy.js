@@ -44,7 +44,7 @@ export const COPY = {
    */
   focus: {
     squint: {
-      question: 'Is your main message easy\u00a0to\u00a0spot?', marked: 'main message',
+      question: 'Can you spot your main message\u00a0at\u00a0a\u00a0glance?', marked: 'main message',
       tile: 'First look', name: 'Squint',
       ask: 'What should people notice first?',
       how: 'Click it on your page. Your agent can help it stand out.',
