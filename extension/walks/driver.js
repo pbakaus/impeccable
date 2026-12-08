@@ -97,10 +97,10 @@ export async function guardReady() {
     await restoring;
     const tab = walk;
     if (!tab) return;
-    // Pushed off, or getting back on: nothing acts until the debugger is back, armed, and the page checked; between
-    // tries there is no `attaching` to wait on (cross-model read), so it looks again shortly.
+    // Getting back on: nothing acts until the debugger is back, armed, and the page checked. Pushed off, between tries:
+    // refused, never let through (cross-model read); the walk's own op tries again once the tab is back.
     if (tab.attaching) { await tab.attaching; continue; }
-    if (tab.lost) { await sleep(REGAIN_MS / 5); continue; }
+    if (tab.lost) throw fail('Paused', 'the journey lost its tab for a moment; try again');
     return;
   }
 }

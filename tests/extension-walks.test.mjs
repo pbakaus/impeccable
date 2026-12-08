@@ -1954,6 +1954,8 @@ describe('walk worker', () => {
       const pressing = ops.mouse({ action: 'click', x: 10, y: 10 }).then(() => 'pressed', (err) => err.name);
       const opening = ops.writes({ open: true }).then(() => 'opened', (err) => err.name);
       const [pressed, opened] = await Promise.all([pressing, opening]);
+      // Refused between tries; then the walk gets back on, finds the tab elsewhere, and ends.
+      for (let turn = 0; turn < 200 && !current().failure; turn++) await settle(10);
       const after = sent.slice(from);
       const presses = args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent' && a.type === 'mousePressed').length;
       assert.equal(tries >= 2, true, 'it got back on');
