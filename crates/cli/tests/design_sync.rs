@@ -723,3 +723,44 @@ fn a_stale_design_grant_requires_the_current_service_offering() {
     );
 }
 
+#[test]
+fn legacy_health_json_off_stops_design_upload_after_upgrade() {
+    for (name, health_json) in [
+        ("legacy-design-off", r#"{"design":false}"#),
+        ("legacy-sync-off", r#"{"sync":false}"#),
+    ] {
+        let fake = Fake::start();
+        fake.knobs.lock().unwrap().design = true;
+        let env = fake.env(name);
+        login(&env);
+        let account = impeccable_account::config::Account::from_env(&env).unwrap();
+        // Simulate pre-upgrade state: uploads.json without healthMigrated and health.json opting out.
+        impeccable_account::store::private_dir(&account.dir()).unwrap();
+        impeccable_account::store::write_private(
+            &account.dir().join("uploads.json"),
+            br#"{"on":["design","critiques"]}"#,
+        )
+        .unwrap();
+        std::fs::write(account.home.join("health.json"), health_json).unwrap();
+        let root = repo(&env, Some("https://github.com/acme/legacy-off"));
+        std::fs::write(root.join("DESIGN.md"), "# Design\n").unwrap();
+
+        let out = run(&env, &root, &["detect", "."]);
+        assert!(
+            matches!(out.status.code(), Some(0 | 2)),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            fake.hits("/cli/v1/design"),
+            0,
+            "{name}: old health.json opt-out must prevent DESIGN.md upload"
+        );
+        let status = run(&env, &root, &["uploads", "--json"]);
+        assert!(status.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(v["uploads"]["design"], false, "{name}: {v}");
+        assert_eq!(v["uploads"]["critiques"], true, "{name}: {v}");
+    }
+}
+
