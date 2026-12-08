@@ -1411,6 +1411,149 @@ fn content_meets(atoms: &[Atom], surface: &Atom, edge: Edge, at: f64) -> bool {
     })
 }
 
+// ── across regions ─────────────────────────────────────────────────────
+//
+// The sibling window (0.5 to 4 px, 16 px for clusters) never compares a top
+// bar with the page under it, a sidebar with the bar beside it, or one card
+// with the next. Paul's four misalignments on our own app (REN-3225) were all
+// of that kind, 8 to 50 px: the bar's first control off the page's content
+// column, the sidebar's logo off the bar's centre line, icon rows whose
+// labels start at different x, and cards in a row whose footers don't share
+// a line. Each rule here needs the structure to say the two were meant to
+// meet, so a bigger window doesn't bring back unrelated neighbours.
+
+/// Furthest a cross-region miss may be and still read as meant to meet.
+const MAX_REGION_DELTA: f64 = 48.0;
+/// Least a cross-region miss must be to be worth reporting.
+const MIN_REGION_DELTA: f64 = 2.0;
+
+fn inside(a: &Atom, el: ElId) -> bool {
+    a.el == el || a.ancestors.contains(&el)
+}
+
+fn content(a: &Atom) -> bool {
+    !a.decor && (a.is_text() || (a.kind == Kind::Media && a.how != "marker box" && a.how != "chart frame"))
+}
+
+fn region_pass(dom: &dyn Dom, atoms: &[Atom], found: &mut Vec<Miss>) {
+    let tag = |el: ElId| dom.tag_name(el).to_ascii_lowercase();
+    let first_with_tag = |t: &str| atoms.iter().flat_map(|a| a.ancestors.iter().copied()).find(|&e| tag(e) == t);
+    let (header, aside, main) = (first_with_tag("header"), first_with_tag("aside"), first_with_tag("main"));
+    let push = |found: &mut Vec<Miss>, edge: Edge, mover: usize, anchor: usize, mv: (f64, &'static str), av: (f64, &'static str), why: &str| {
+        let d = (mv.0 - av.0).abs();
+        if (MIN_REGION_DELTA..=MAX_REGION_DELTA).contains(&d) && !found.iter().any(|f| f.mover == mover && f.edge.horizontal() == edge.horizontal()) {
+            found.push(Miss { edge, grid: false, mover, anchor, mover_at: mv, anchor_at: av, support: 1, why: why.into() });
+        }
+    };
+    let left_of = |i: usize| readings(&atoms[i], Edge::Left).0.first().map(|r| (r.v, r.how));
+    // 1. The top bar's first control starts on the page's content column.
+    if let (Some(h), Some(m)) = (header, main) {
+        let hr = dom.rect(h);
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        let title = (0..atoms.len())
+            .filter(|&i| inside(&atoms[i], m) && atoms[i].is_text() && !atoms[i].decor && !inside(&atoms[i], h))
+            .min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t).then(atoms[p].rect.l.total_cmp(&atoms[q].rect.l)));
+        if let (Some(l), Some(t)) = (lead, title) {
+            let over = atoms[t].rect.l >= hr.x - 1.0 && atoms[t].rect.l <= hr.x + hr.width;
+            if over && atoms[t].rect.t > atoms[l].rect.b {
+                if let (Some(lv), Some(tv)) = (left_of(l), left_of(t)) {
+                    push(found, Edge::Left, l, t, lv, tv, "the top bar's first control and the page's content start on different lines");
+                }
+            }
+        }
+    }
+    // 2. The sidebar's top item sits on the top bar's centre line.
+    if let (Some(h), Some(a)) = (header, aside) {
+        let lead = (0..atoms.len()).filter(|&i| inside(&atoms[i], h) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.l.total_cmp(&atoms[q].rect.l));
+        let top = (0..atoms.len()).filter(|&i| inside(&atoms[i], a) && content(&atoms[i])).min_by(|&p, &q| atoms[p].rect.t.total_cmp(&atoms[q].rect.t));
+        if let (Some(l), Some(t)) = (lead, top) {
+            let (lr, tr) = (atoms[l].rect, atoms[t].rect);
+            let side_by_side = tr.r <= lr.l && tr.t < lr.b + MAX_REGION_DELTA && tr.b > lr.t - MAX_REGION_DELTA;
+            if side_by_side {
+                push(found, Edge::CentreY, t, l, (tr.cy(), "box centre"), (lr.cy(), "box centre"), "the sidebar's top item and the top bar beside it are centred on different lines");
+            }
+        }
+    }
+    // 3. Rows led by an icon or picture: the icons line up, so the labels should.
+    let rows: Vec<(usize, usize)> = (0..atoms.len())
+        .filter(|&t| atoms[t].is_text() && !atoms[t].decor)
+        .filter_map(|t| {
+            let tr = atoms[t].rect;
+            (0..atoms.len())
+                .filter(|&m| {
+                    let mr = atoms[m].rect;
+                    atoms[m].kind != Kind::Text
+                        && atoms[m].landmark == atoms[t].landmark
+                        && mr.r <= tr.l + 0.5
+                        && tr.l - mr.r <= 24.0
+                        && mr.h() <= 2.5 * atoms[t].font_size().max(12.0)
+                        && mr.b.min(tr.b) - mr.t.max(tr.t) > 0.5 * mr.h().min(tr.h())
+                })
+                .max_by(|&p, &q| atoms[p].rect.r.total_cmp(&atoms[q].rect.r))
+                .map(|m| (m, t))
+        })
+        .collect();
+    for &(m1, t1) in &rows {
+        // Those on the same icon line within reach, and how many labels hold each x.
+        let col: Vec<(usize, usize)> = rows
+            .iter()
+            .copied()
+            .filter(|&(m2, t2)| {
+                (atoms[m2].rect.l - atoms[m1].rect.l).abs() <= 1.0
+                    && atoms[m2].landmark == atoms[m1].landmark
+                    && (atoms[t2].rect.t - atoms[t1].rect.t).abs() <= 160.0
+            })
+            .collect();
+        if col.len() < 2 {
+            continue;
+        }
+        let holds = |v: f64| col.iter().filter(|&&(_, t)| (atoms[t].rect.l - v).abs() <= 0.5).count();
+        let mine = holds(atoms[t1].rect.l);
+        if let Some(&(_, t2)) = col.iter().filter(|&&(_, t)| holds(atoms[t].rect.l) > mine || (holds(atoms[t].rect.l) == mine && t < t1)).min_by(|&&(_, p), &&(_, q)| {
+            (atoms[p].rect.t - atoms[t1].rect.t).abs().total_cmp(&(atoms[q].rect.t - atoms[t1].rect.t).abs())
+        }) {
+            if (atoms[t2].rect.l - atoms[t1].rect.l).abs() >= MIN_REGION_DELTA {
+                if let (Some(a), Some(b)) = (left_of(t1), left_of(t2)) {
+                    push(found, Edge::Left, t1, t2, a, b, "rows whose icons line up but whose labels start at different x");
+                }
+            }
+        }
+    }
+    // 4. Cards of one kind side by side in a row: their footers share a line.
+    let shape = |el: ElId| shape_of(dom, el);
+    let cards: Vec<usize> = (0..atoms.len()).filter(|&i| atoms[i].kind == Kind::Surface && is_structural_box(&atoms[i])).collect();
+    for &c in &cards {
+        let peers: Vec<usize> = cards
+            .iter()
+            .copied()
+            .filter(|&o| {
+                o != c
+                    && shape(atoms[o].el) == shape(atoms[c].el)
+                    && (atoms[o].rect.t - atoms[c].rect.t).abs() <= 1.0
+                    && (atoms[o].rect.h() - atoms[c].rect.h()).abs() <= 1.0
+                    && (atoms[o].rect.l >= atoms[c].rect.r || atoms[o].rect.r <= atoms[c].rect.l)
+            })
+            .collect();
+        if peers.is_empty() {
+            continue;
+        }
+        // A footer: the last piece of content in the card, in its lower part.
+        let foot = |card: usize| {
+            let cr = atoms[card].rect;
+            (0..atoms.len())
+                .filter(|&i| i != card && atoms[i].ancestors.contains(&atoms[card].el) && content(&atoms[i]) && atoms[i].rect.t > cr.t + cr.h() / 2.0)
+                .max_by(|&p, &q| atoms[p].rect.b.total_cmp(&atoms[q].rect.b))
+        };
+        let Some(fc) = foot(c) else { continue };
+        let others: Vec<usize> = peers.iter().filter_map(|&p| foot(p)).collect();
+        // Move only when the others agree on a line this one misses.
+        let Some(&line) = others.first() else { continue };
+        if others.iter().all(|&o| (atoms[o].rect.t - atoms[line].rect.t).abs() <= 0.5) {
+            push(found, Edge::Top, fc, line, (atoms[fc].rect.t, "box top"), (atoms[line].rect.t, "box top"), "cards of one kind side by side whose footers sit on different lines");
+        }
+    }
+}
+
 fn is_micro_surface(a: &Atom) -> bool {
     a.kind == Kind::Surface && ((a.rect.w() <= 14.0 && a.rect.h() <= 14.0) || a.rect.h() <= 6.0 || a.rect.w() <= 6.0)
 }
@@ -2589,7 +2732,8 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
     let (atoms, rows) = collect_with_rows(dom, options)?;
     let body = dom.body();
     let name = |c: ElId| if Some(c) == body { String::new() } else { selector_of(dom, c) };
-    let (misses, counts) = analyze_with_rows(&atoms, &rows, &name);
+    let (mut misses, counts) = analyze_with_rows(&atoms, &rows, &name);
+    region_pass(dom, &atoms, &mut misses);
     // Groups: misses on the same edge against the same line, in the same
     // container or off the same page grid line, are one problem.
     // A repeat of one structure (the same cell off in every table row) is
