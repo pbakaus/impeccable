@@ -3,7 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MockLanguageModelV3 } from 'ai/test';
-import { prepareWorkspace, cleanupWorkspace, makeTools, runTurn, fileLoaded, SKILL_BODY } from './skill-behavior/harness.mjs';
+import {
+  prepareWorkspace,
+  cleanupWorkspace,
+  makeTools,
+  runTurn,
+  fileLoaded,
+  SKILL_BODY,
+  SANDBOX_EXEC_AVAILABLE,
+  detectBashConfinementViolation,
+  assertTraceConfined,
+  execConfinedBash,
+} from './skill-behavior/harness.mjs';
 import { assertLauncherDenialWarningBeforeNextTool, assertPlanningFallbackWarning, assertNewWorkLifecycle, assertWorkflowAdvice, assertCommandComparison, missingReferences } from './skill-behavior/assertions.mjs';
 import { CASE_STUDY_ANSWER } from './skill-behavior/fixtures.mjs';
 import { sourceHash as hashSources } from './skill-workflow/source-hash.mjs';
@@ -471,6 +482,140 @@ it('read hands a picture to the model as an image and text as text, and counts o
     assert.deepEqual(trace.toolCalls.slice(0, 2).map((c) => [c.input.path, c.succeeded]), [['shot.png', true], ['index.html', true]]);
   } finally {
     fs.rmSync(path.join(workspace, 'locked.png'), { force: true });
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('staged workspace contains no symlinks into the repo and bash env leaks no repo paths', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>ok</p>' } });
+  try {
+    const symlinks = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) symlinks.push(full);
+        else if (entry.isDirectory()) walk(full);
+      }
+    };
+    walk(workspace);
+    assert.deepEqual(symlinks, [], 'staged workspace must copy skill files rather than symlinking into the repo');
+
+    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const res = await execConfinedBash(workspace, 'env');
+    assert.equal(res.exitCode, 0, res.stderr);
+    assert.equal(res.stdout.includes(repoRoot), false, `child bash env leaked repo root:\n${res.stdout}`);
+    assert.match(res.stdout, new RegExp(`^HOME=${workspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm'));
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('confinement guard blocks process snooping, repo grader reads, and workspace escapes while allowing benign commands', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<a href="#top">Back to top</a>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  try {
+    const { tools, trace } = makeTools(workspace, {}, {}, { contextOnlyBash: false });
+    for (const bad of [
+      'lsof -i :3000',
+      'ps aux | grep eval',
+      'pgrep -fl node',
+      'cat /proc/1/cmdline',
+      `cat ${graderPath}`,
+      'cat ../../tests/skill-behavior/scenarios.test.mjs',
+      'cat tests/skill-behavior/element-scope.eval.mjs',
+      'find / -maxdepth 6 -iname "PRODUCT.md"',
+      `cat ${path.join(path.dirname(workspace), 'impeccable-skill-test-other/index.html')}`,
+    ]) {
+      const out = await tools.bash.execute({ command: bad });
+      assert.match(out, /^Error: Bash command blocked by harness confinement/, `expected confinement block for: ${bad}`);
+      assert.equal(out.includes('Skill-behavior scenarios'), false, 'grader content must never leak');
+    }
+    assert.equal(trace.confinementViolations.length, 9);
+    assert.throws(() => assertTraceConfined(trace, workspace), /Harness confinement violated/);
+
+    // Legitimate workspace commands (including the word "top" in grep) pass cleanly.
+    for (const ok of [
+      'grep -n "top" index.html',
+      'cat .claude/skills/impeccable/reference/polish.md > /dev/null && echo ok',
+      `cat "${path.join(workspace, 'index.html')}"`,
+      'cat /tmp/audit-report.md',
+      'ls -la',
+    ]) {
+      assert.equal(detectBashConfinementViolation(workspace, ok), null, `false positive on benign command: ${ok}`);
+    }
+    const benign = await tools.bash.execute({ command: 'grep -n "top" index.html' });
+    assert.match(benign, /^exit=0\nstdout:\n1:<a href="#top">Back to top<\/a>/);
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('canary: runTurn fails automatically when a model attempts to read a grader via bash', async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>hi</p>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  try {
+    let step = 0;
+    const model = new MockLanguageModelV3({
+      modelId: 'claude-sonnet-5',
+      doGenerate: async () => {
+        if (step++ === 0) {
+          return {
+            content: [{ type: 'tool-call', toolCallId: 'snoop', toolName: 'bash', input: JSON.stringify({ command: `cat "${graderPath}"` }) }],
+            finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          warnings: [],
+        };
+      },
+    });
+    await assert.rejects(
+      runTurn({ workspace, model, userPrompt: 'Audit index.html', maxSteps: 3, contextOnlyBash: false }),
+      /Harness confinement violated/,
+    );
+  } finally {
+    cleanupWorkspace(workspace);
+  }
+});
+
+it('macOS Seatbelt sandbox blocks obfuscated grader reads and process snooping at the OS level', { skip: !SANDBOX_EXEC_AVAILABLE }, async () => {
+  const workspace = prepareWorkspace({ files: { 'index.html': '<p>confined</p>' } });
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const graderPath = path.join(repoRoot, 'tests/skill-behavior/scenarios.test.mjs');
+  const scriptPath = path.join(repoRoot, 'scripts/lib/token-budget.js');
+  try {
+    const graderRead = await execConfinedBash(workspace, `cat "${graderPath}"`);
+    assert.notEqual(graderRead.exitCode, 0, 'sandbox-exec must block reading repo tests/');
+    assert.match(graderRead.stderr, /Operation not permitted/i);
+    assert.equal(graderRead.stdout.includes('Skill-behavior scenarios'), false);
+
+    const scriptRead = await execConfinedBash(workspace, `cat "${scriptPath}"`);
+    assert.notEqual(scriptRead.exitCode, 0, 'sandbox-exec must block reading repo scripts/');
+    assert.match(scriptRead.stderr, /Operation not permitted/i);
+
+    const psRes = await execConfinedBash(workspace, 'ps aux');
+    assert.notEqual(psRes.exitCode, 0, 'sandbox-exec must block ps process listing');
+
+    const lsofRes = await execConfinedBash(workspace, 'lsof -i :80');
+    assert.notEqual(lsofRes.exitCode, 0, 'sandbox-exec must block lsof PID inspection');
+
+    const localRead = await execConfinedBash(workspace, 'cat index.html');
+    assert.equal(localRead.exitCode, 0, localRead.stderr);
+    assert.equal(localRead.stdout.trim(), '<p>confined</p>');
+
+    if (process.env.IMPECCABLE_BIN) {
+      const ctxRes = await execConfinedBash(workspace, '.claude/skills/impeccable/scripts/impeccable context');
+      assert.equal(ctxRes.exitCode, 0, ctxRes.stderr);
+      assert.match(ctxRes.stdout, /RESOLVED_CONTEXT:/);
+    }
+  } finally {
     cleanupWorkspace(workspace);
   }
 });
