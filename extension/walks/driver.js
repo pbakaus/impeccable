@@ -445,7 +445,7 @@ async function letGo(tab, why) {
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
-  if (tidy) await rememberTyped(tab);
+  rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
@@ -1888,32 +1888,25 @@ async function focusedNode() {
 }
 
 /**
- * What the persona left typed when the walk ends (8 Dec ruling, REN-3192): once it ends, the tab is the person's, and a
- * page may save a field's text on its own. Each field the walk typed into is remembered in the walk's own world (never
- * what it holds, and gone with the page); at the end, the names of those that still hold text, for the panel to say.
+ * What the persona typed in, for the walk's end to say (8 Dec ruling, REN-3192): once it ends, the tab is the person's,
+ * and a page may save a field's text on its own. Each field's name is read as the walk starts typing in it (never its
+ * text), so nothing of the page is read at the end: after Stop, nothing reaches the tab.
  */
-const TYPED = '__impeccableWalkTyped';
+function fieldName() {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (!el || el === document.body) return null;
+  const label = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+  return label.trim().replace(/\s+/g, ' ').slice(0, 40);
+}
 async function markTyped() {
   const tab = walk;
   if (!tab) return;
-  tab.typedAny = true;
-  await inLookout(`(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; if (el && el !== document.body) (globalThis.${TYPED} ??= new Set()).add(el); return true; })()`).catch(() => undefined);
+  const named = await inLookout(`(${fieldName})()`).catch(() => null);
+  if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(named.value);
 }
-function typedLeft(key) {
-  const named = [];
-  for (const el of globalThis[key] ?? []) {
-    if (!el.isConnected) continue;
-    const held = 'value' in el ? String(el.value ?? '') : el.isContentEditable ? el.textContent ?? '' : '';
-    if (!held.trim()) continue;
-    const label = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
-    named.push(label.trim().replace(/\s+/g, ' ').slice(0, 40));
-  }
-  return [...new Set(named)].slice(0, 4);
-}
-async function rememberTyped(tab) {
-  if (!tab.typedAny || walk !== tab) return;
-  const found = await inLookout(`(${typedLeft})(${JSON.stringify(TYPED)})`).catch(() => null);
-  tab.leftTyped = Array.isArray(found?.value) ? found.value : [];
+function rememberTyped(tab) {
+  tab.leftTyped = [...(tab.typedIn ?? [])].slice(0, 4);
 }
 
 /** The one picture a walk ever attaches: a plain square, drawn here. Nothing from the person's computer, nothing fetched. */
@@ -2565,7 +2558,7 @@ export const ops = {
   async close() {
     stopOpening();
     const tab = walk;
-    if (tab) await rememberTyped(tab);
+    if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;

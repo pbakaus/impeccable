@@ -3607,9 +3607,9 @@ describe('walk worker', () => {
     }
   });
 
-  // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona left typed, by the fields'
-  // names, never their text, as the page may still save it.
-  it('says at its end what the persona left typed, by the fields’ names only', async () => {
+  // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona typed in, by the fields' names
+  // (read as typing starts, never their text), as the page may still save it. Nothing is read of the page after Stop.
+  it('says at its end what the persona typed in, by the fields’ names only, reading nothing after Stop', async () => {
     const { ops, current, rearm, dispatch, command } = await walked();
     await ops.close().catch(() => undefined);
     rearm();
@@ -3617,18 +3617,19 @@ describe('walk worker', () => {
     await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
     page.seen = {};
     const was = answers['Runtime.evaluate'];
-    const marked = [];
-    answers['Runtime.evaluate'] = (params) => {
-      if (/__impeccableWalkTyped \?\?=/.test(params.expression)) { marked.push(true); return { result: { value: true } }; }
-      if (/isConnected/.test(params.expression) && /__impeccableWalkTyped/.test(params.expression)) return { result: { value: ['Email', ''] } };
-      return was(params);
-    };
+    const named = ['Email', 'Email', ''];
+    let asked = 0;
+    answers['Runtime.evaluate'] = (params) => (/function fieldName/.test(params.expression) ? { result: { value: named[asked++] } } : was(params));
     try {
       await ops.keyboard({ action: 'type', text: 'mira@example.com' });
-      assert.equal(marked.length, 1, 'the field marked once, as typing starts');
+      await ops.keyboard({ action: 'press', key: 'x' });
+      await ops.keyboard({ action: 'type', text: 'hello' });
+      assert.equal(asked, 3, 'each field’s name read as typing starts, once an op');
+      const from = sent.length;
       await command('stop');
       await settle(20);
       assert.deepEqual([current().state, current().left], ['stopped', ['Email', '']]);
+      assert.equal(sent.slice(from).includes('Runtime.evaluate'), false, 'nothing of the page read after Stop');
     } finally {
       answers['Runtime.evaluate'] = was;
     }
