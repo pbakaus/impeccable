@@ -89,6 +89,7 @@ export const STUBS = {
   done: run(walking, [finish([])]),
   'done-issues': run(walking, [finish(ISSUES)]),
   stopped: run(walking, [{ type: 'stop' }]),
+  'stopped-left': run(walking, [{ type: 'left', fields: ['Email', 'Message'] }, { type: 'stop' }]),
   'failed-tab-closed': run(walking, [{ type: 'fail', reason: 'tab-closed' }]),
   'failed-connection': run(walking, [{ type: 'fail', reason: 'connection' }]),
   'failed-switched-off': run(walking, [{ type: 'fail', reason: 'switched-off' }]),

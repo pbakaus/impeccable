@@ -445,6 +445,7 @@ async function letGo(tab, why) {
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  if (tidy) await rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
@@ -1886,6 +1887,35 @@ async function focusedNode() {
   return id;
 }
 
+/**
+ * What the persona left typed when the walk ends (8 Dec ruling, REN-3192): once it ends, the tab is the person's, and a
+ * page may save a field's text on its own. Each field the walk typed into is remembered in the walk's own world (never
+ * what it holds, and gone with the page); at the end, the names of those that still hold text, for the panel to say.
+ */
+const TYPED = '__impeccableWalkTyped';
+async function markTyped() {
+  const tab = walk;
+  if (!tab) return;
+  tab.typedAny = true;
+  await inLookout(`(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; if (el && el !== document.body) (globalThis.${TYPED} ??= new Set()).add(el); return true; })()`).catch(() => undefined);
+}
+function typedLeft(key) {
+  const named = [];
+  for (const el of globalThis[key] ?? []) {
+    if (!el.isConnected) continue;
+    const held = 'value' in el ? String(el.value ?? '') : el.isContentEditable ? el.textContent ?? '' : '';
+    if (!held.trim()) continue;
+    const label = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+    named.push(label.trim().replace(/\s+/g, ' ').slice(0, 40));
+  }
+  return [...new Set(named)].slice(0, 4);
+}
+async function rememberTyped(tab) {
+  if (!tab.typedAny || walk !== tab) return;
+  const found = await inLookout(`(${typedLeft})(${JSON.stringify(TYPED)})`).catch(() => null);
+  tab.leftTyped = Array.isArray(found?.value) ? found.value : [];
+}
+
 /** The one picture a walk ever attaches: a plain square, drawn here. Nothing from the person's computer, nothing fetched. */
 const PHOTO = { name: 'photo.png', type: 'image/png', side: 192, rgb: [0xb8, 0xc4, 0xd6] };
 let photoData = null;
@@ -2441,14 +2471,16 @@ export const ops = {
     if (action === 'press') {
       await typable(String(key));
       overtaken(at);
+      if (String(key).length === 1) await markTyped();
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
       if (listed?.value !== true) await press(key);
     } else {
-      for (const ch of text) {
+      for (const [i, ch] of [...text].entries()) {
         if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
         await typable();
         overtaken(at);
+        if (i === 0) await markTyped();
         if (ch === '\n' || ch === '\r') await press('Enter');
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
@@ -2533,6 +2565,7 @@ export const ops = {
   async close() {
     stopOpening();
     const tab = walk;
+    if (tab) await rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;

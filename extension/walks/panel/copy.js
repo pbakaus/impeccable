@@ -268,6 +268,12 @@ export const COPY = {
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
     saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    /** What the persona left typed in the page when it ended: it's the person's tab now, and the page may save it. */
+    leftTyped: (name, fields) => {
+      const named = fields.map((field, i) => (field ? `“${field}”` : i ? 'another field' : 'a field'));
+      const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
+      return `${name || 'Your persona'} left text in ${list}. The page may still save it.`;
+    },
     home: 'Done',
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
   },

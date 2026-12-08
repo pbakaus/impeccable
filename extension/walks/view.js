@@ -127,6 +127,8 @@ function step(view, action) {
     case 'takeover': return view.state === 'walking' || view.state === 'paused' ? { ...view, state: 'takeover' } : view;
     case 'handback': return view.state === 'takeover' ? { ...view, state: 'walking', held: null } : view;
     case 'stop': return live ? { ...view, state: 'stopped' } : view;
+    // What the persona left typed as the walk ended (driver.js `rememberTyped`): the fields' names, never their text.
+    case 'left': return { ...view, left: Array.isArray(action.fields) ? action.fields.slice(0, 4).map((field) => text(field, 40)) : [] };
     // The server's word on how it went. It may come before or after the tab is let go.
     case 'finish': {
       if (!live && view.state !== 'done') return view;

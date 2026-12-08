@@ -3607,6 +3607,33 @@ describe('walk worker', () => {
     }
   });
 
+  // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona left typed, by the fields'
+  // names, never their text, as the page may still save it.
+  it('says at its end what the persona left typed, by the fields’ names only', async () => {
+    const { ops, current, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const was = answers['Runtime.evaluate'];
+    const marked = [];
+    answers['Runtime.evaluate'] = (params) => {
+      if (/__impeccableWalkTyped \?\?=/.test(params.expression)) { marked.push(true); return { result: { value: true } }; }
+      if (/isConnected/.test(params.expression) && /__impeccableWalkTyped/.test(params.expression)) return { result: { value: ['Email', ''] } };
+      return was(params);
+    };
+    try {
+      await ops.keyboard({ action: 'type', text: 'mira@example.com' });
+      assert.equal(marked.length, 1, 'the field marked once, as typing starts');
+      await command('stop');
+      await settle(20);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Email', '']]);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+    }
+  });
+
   // Last, as it ends the walk: a frame already running when Chrome hands it over, which the guard can't be put on, ends
   // the walk rather than let it drive beside an unguarded frame (cross-model floor read on #1950).
   it('ends the walk when a frame already running can’t be guarded', async () => {
