@@ -2,7 +2,7 @@
  * Impeccable extension - Content Script
  *
  * Runs in the tab's isolated world with two generated companions injected
- * before it (detector/snapshot.js, detector/overlay.js). A scan is:
+ * before it (detector/snapshot.js, detector/overlay.js), and select.js. A scan is:
  *
  *   1. capture a snapshot of the page (measurement only, snapshot.js);
  *   2. hand it to the offscreen document, where the WebAssembly rule core
@@ -69,12 +69,15 @@
     }).catch(() => {});
   }
 
+  /** The rules' names, as the panel has them. */
+  const ruleNames = new Map();
   async function ensureUI() {
     if (ui) return ui;
     if (!uiPromise) {
       uiPromise = send({ action: 'antipatterns' }).then((r) => {
         if (!r || r.error) throw new Error(r?.error || 'rule registry unavailable');
         ui = createOverlay({ extensionMode: true, antipatterns: r.antipatterns });
+        for (const rule of r.antipatterns ?? []) ruleNames.set(rule.id, rule.name);
         return ui;
       });
       uiPromise.catch(() => { uiPromise = null; });
@@ -128,13 +131,20 @@
     }).catch(() => {});
   }
 
+  /** An outlined element. Pointing at it is `pointAt`'s: the outline's own hover is taken off it. */
+  function outline(el, findings) {
+    ui.highlight(el, findings);
+    el._impeccableOverlay?._cleanup?.();
+  }
+
   function drawGroups(groups, onlyIds) {
     for (const g of groups) {
       if (onlyIds && !onlyIds.includes(g.el)) continue;
       const el = elementOf(g.el);
       if (!el || el === document.body || el === document.documentElement) continue;
-      ui.highlight(el, g.findings);
+      outline(el, g.findings);
     }
+    frame();
   }
 
   function disconnectLazy() {
@@ -295,7 +305,7 @@
         const group = out.groups.find(g => g.el === out.el);
         if (el && group) {
           groupMap.set(el, group.findings);
-          if (el !== document.body && el !== document.documentElement) ui.highlight(el, group.findings);
+          if (el !== document.body && el !== document.documentElement) { outline(el, group.findings); frame(); }
           if (out.serialized) postFindings(out.serialized, true);
         }
       }
@@ -313,7 +323,7 @@
   // the scan's outlines and spotlight backdrop (overlay.js), and the root of
   // the align marks. Not every `impeccable-*` class: overlay.js marks the
   // page's own <body> `impeccable-hidden`.
-  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-live'];
+  const OWN = ['impeccable-overlay', 'impeccable-spotlight-backdrop', 'impeccable-align', 'impeccable-views', 'impeccable-select', 'impeccable-live'];
   const isOwn = (el) => OWN.some((c) => el.classList?.contains(c));
 
   // The instruments (align, optical): one capture and its geometry facts, read in one
@@ -353,27 +363,71 @@
 
   // Slop check's cards (walks/panel/issue-cards.js) light a place in two strengths: `peek` while it is pointed at in the
   // panel, `held` once Show has selected it, until the page is pressed. The spotlight is overlay.js's own, a class on the
-  // body (as its `impeccable-hidden`) saying which; the findings list's plain highlight has neither.
+  // body (as its `impeccable-hidden`) saying which dims more; the findings list's plain highlight has neither.
+  // select.js frames the place, and an outlined issue pointed at on the page; its resting outline steps aside meanwhile.
   const LIGHTS = ['impeccable-peek', 'impeccable-held'];
+  const layer = globalThis.__impeccableSelect?.layer();
   let lightStyle = null;
   let goingUntil = 0;
-  function unlight() {
-    ui?.unspotlight();
-    document.body?.classList.remove(...LIGHTS);
-  }
-  function light(selector, as) {
-    let el = null;
-    try { el = snapshot.queryAll(selector)[0]; } catch { /* invalid selector */ }
-    if (!ui || !el) { unlight(); return; }
-    if (!lightStyle?.isConnected) {
+  /** What the panel lit, `{ el, name, held }`, and the outlined element under the pointer on the page. */
+  let lit = null;
+  let pointed = null;
+  /** Whether its outline shows at rest: not once outlines are hidden, nor while another check has them step aside. */
+  const outlined = (el) => {
+    const own = el?._impeccableOverlay;
+    if (!own) return false;
+    own.classList.remove('impeccable-framed');
+    const { display, visibility } = getComputedStyle(own);
+    return display !== 'none' && visibility !== 'hidden';
+  };
+  const target = (el, name) => ({
+    el,
+    name: name || [...new Set((groupMap.get(el) ?? []).map(({ type }) => ruleNames.get(type) ?? type))].join(', '),
+    rect: () => el._impeccableOverlay?._getRect?.() ?? el.getBoundingClientRect(),
+  });
+  function frame() {
+    if (!ui || !layer) return;
+    const over = outlined(pointed) ? pointed : null;
+    if ((lit || over) && !lightStyle?.isConnected) {
       lightStyle = document.createElement('style');
       lightStyle.textContent = `
         .impeccable-peek .impeccable-spotlight-backdrop { -webkit-backdrop-filter: brightness(0.84); backdrop-filter: brightness(0.84); }
-        .impeccable-peek .impeccable-overlay.impeccable-spotlight { outline-width: 2px; }
-        .impeccable-held .impeccable-overlay.impeccable-spotlight { outline-width: 3px; }`;
+        .impeccable-overlay.impeccable-framed { visibility: hidden !important; }`;
       (document.head || document.documentElement).append(lightStyle);
     }
-    for (const name of LIGHTS) document.body.classList.toggle(name, name === `impeccable-${as}`);
+    layer.show({
+      selected: lit?.held ? target(lit.el, lit.name) : null,
+      pointed: over ? target(over, over === lit?.el ? lit.name : '') : lit && !lit.held ? target(lit.el, lit.name) : null,
+    });
+    const framed = [over, over && !lit?.held ? null : lit?.el];
+    for (const own of ui.overlays ?? []) own.classList.toggle('impeccable-framed', framed.includes(own._targetEl));
+  }
+  function unlight() {
+    ui?.unspotlight();
+    document.body?.classList.remove(...LIGHTS);
+    lit = null;
+    frame();
+  }
+  /** The innermost outlined element under the pointer. */
+  function pointAt(path) {
+    const el = path.find((node) => node._impeccableOverlay) ?? null;
+    if (el === pointed) return;
+    pointed = el;
+    frame();
+  }
+  function plainLight(selector) {
+    if (!ui) return;
+    ui.highlightSelector(selector);
+    let el = null;
+    try { el = snapshot.queryAll(selector)[0]; } catch { /* invalid selector */ }
+    lit = el ? { el, name: '', held: false } : null;
+    frame();
+  }
+  function light(selector, as, name) {
+    let el = null;
+    try { el = snapshot.queryAll(selector)[0]; } catch { /* invalid selector */ }
+    if (!ui || !el) { unlight(); return; }
+    for (const cls of LIGHTS) document.body.classList.toggle(cls, cls === `impeccable-${as}`);
     // To the middle of the view, if it is not in view already or the page is still on its way to another.
     const r = el.getBoundingClientRect();
     if (performance.now() < goingUntil || r.top < 12 || r.left < 0 || r.bottom > innerHeight - 12 || r.right > innerWidth) {
@@ -383,6 +437,8 @@
     // overlay.js would jump there; this script's view of the element says it needn't (the page's own never sees it).
     el.scrollIntoView = () => {};
     try { ui.highlightSelector(selector); } finally { delete el.scrollIntoView; }
+    lit = { el, name, held: as === 'held' };
+    frame();
   }
 
   // The scan's outlines shown or put away, whatever they were (overlay.js only switches them).
@@ -390,6 +446,7 @@
     if (!ui && !scanId) return;
     if (!visible) unlight();
     document.body?.classList.toggle('impeccable-hidden', !visible);
+    frame();
     chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
   }
 
@@ -415,17 +472,18 @@
     } else if (msg.action === 'toggle-overlays') {
       if (ui) {
         const visible = ui.toggleOverlays();
+        frame();
         chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
       }
       sendResponse({ ok: true });
     } else if (msg.action === 'highlight') {
-      if (msg.as) light(msg.selector, msg.as);
-      else if (ui) ui.highlightSelector(msg.selector);
+      if (msg.as) light(msg.selector, msg.as, msg.name);
+      else plainLight(msg.selector);
       sendResponse({ ok: true });
     } else if (msg.action === 'reveal') {
       // A click in the findings list: the element to the middle of the view, then outlined.
       try { snapshot.queryAll(msg.selector)[0]?.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch { /* invalid selector */ }
-      if (ui) ui.highlightSelector(msg.selector);
+      plainLight(msg.selector);
       sendResponse({ ok: true });
     } else if (msg.action === 'unhighlight') {
       unlight();
@@ -444,6 +502,9 @@
     lastPageActive = now;
     chrome.runtime.sendMessage({ action: 'page-pointer-active' }).catch(() => {});
   }, { passive: true, capture: true });
+
+  document.addEventListener('pointerover', (event) => pointAt(event.composedPath()), { passive: true, capture: true });
+  document.addEventListener('pointerout', (event) => { if (!event.relatedTarget) pointAt([]); }, { passive: true, capture: true });
 
   // Pressing the page lets go of the place Show selected.
   document.addEventListener('pointerdown', () => {

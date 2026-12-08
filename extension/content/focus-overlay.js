@@ -9,7 +9,8 @@
 // The side panel holds it on over a port of its own (walks/panel/panel.js `openFocus`): the port closing, whatever
 // closed it (the check left, the panel closed, the extension reloaded), takes it off.
 //
-// One host element with a closed shadow root, so no page style reaches it. A classic script for the content world.
+// One host element with a closed shadow root, so no page style reaches it; the frames in it are select.js's.
+// A classic script for the content world.
 (() => {
   if (globalThis.__impeccableFocus) return;
   globalThis.__impeccableFocus = true;
@@ -40,17 +41,6 @@
       .notan { backdrop-filter:url(#tones); opacity:0; transition:opacity 220ms cubic-bezier(0.2,0.8,0.2,1), visibility 0s 220ms; }
       .notan.on { opacity:1; transition-delay:0s; }
       svg { position:absolute; width:0; height:0; }
-      section { position:absolute; left:0; top:0; box-sizing:border-box; pointer-events:none; }
-      section[hidden] { display:none; }
-      i { position:absolute; box-sizing:border-box; width:18px; height:18px; border:0 solid oklch(84% .19 80.46); filter:drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
-      i:nth-of-type(1) { left:0; top:0; border-width:4px 0 0 4px; } i:nth-of-type(2) { right:0; top:0; border-width:4px 4px 0 0; }
-      i:nth-of-type(3) { left:0; bottom:0; border-width:0 0 4px 4px; } i:nth-of-type(4) { right:0; bottom:0; border-width:0 4px 4px 0; }
-      .set { border:3px solid oklch(84% .19 80.46); border-radius:5px; box-shadow:0 0 0 1.5px #000, inset 0 0 0 1.5px #000; }
-      .set i { display:none; }
-      span { position:absolute; left:0; bottom:calc(100% + 5px); box-sizing:border-box; max-width:260px; height:24px; padding:0 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-radius:5px; background:#171614; color:#fff; font:500 12.5px/24px system-ui, sans-serif; }
-      .low span { bottom:auto; top:calc(100% + 5px); }
-      .low.tall span { top:8px; margin-left:8px; }
-      .set span { background:oklch(84% .19 80.46); color:oklch(14% .018 95); box-shadow:0 0 0 1px #000; }
       @media (prefers-reduced-motion: reduce) { div { transition:none !important; } }
     `;
     const svg = (tag, attrs = {}, ...inside) => {
@@ -62,14 +52,10 @@
     const veil = (kind) => Object.assign(document.createElement('div'), { className: kind });
     const gray = '.2126 .7152 .0722 0 0 ';
     const tones = ['feFuncR', 'feFuncG', 'feFuncB'].map((tag) => svg(tag, { type: 'discrete' }));
-    const mark = (cls) => {
-      const made = Object.assign(document.createElement('section'), { className: cls, hidden: true });
-      made.append(...['i', 'i', 'i', 'i', 'span'].map((tag) => document.createElement(tag)));
-      return made;
-    };
-    parts = { squint: veil('squint'), notan: veil('notan'), tones, set: mark('set'), over: mark('over'), cursor: document.createElement('style') };
+    parts = { squint: veil('squint'), notan: veil('notan'), tones, cursor: document.createElement('style') };
     root.append(style, svg('svg', { 'aria-hidden': 'true' }, svg('filter', { id: 'tones', 'color-interpolation-filters': 'sRGB', x: 0, y: 0, width: 1, height: 1 },
-      svg('feColorMatrix', { values: `${gray}${gray}${gray}0 0 0 1 0` }), svg('feComponentTransfer', {}, ...tones))), parts.squint, parts.notan, parts.over, parts.set);
+      svg('feColorMatrix', { values: `${gray}${gray}${gray}0 0 0 1 0` }), svg('feComponentTransfer', {}, ...tones))), parts.squint, parts.notan);
+    parts.frames = globalThis.__impeccableSelect.frames(root);
     // Outside the shadow root, so it says what the pointer is over the page; gone with the host.
     host.append(parts.cursor);
     document.documentElement.append(host);
@@ -162,29 +148,18 @@
       now: text && kind !== 'Section' ? `${size}, ${Math.round(parseFloat(css.fontSize))}px text, weight ${css.fontWeight}${ink ? `, ${ink}${back ? ` on ${back}` : ''}` : ''}` : size };
   }
 
-  /** A frame around `el` (none: hidden) with its name over it, held inside the window. */
-  function put(mark, el) {
-    const r = el?.isConnected ? el.getBoundingClientRect() : null;
-    mark.hidden = !r || (!r.width && !r.height);
-    if (mark.hidden) return;
-    const wide = document.documentElement.clientWidth;
-    const x = Math.max(3, r.left - 6);
-    const y = Math.max(r.top - 6, r.top < 9 && r.bottom > 40 ? 3 : r.top - 6);
-    const w = Math.max(0, Math.min(r.right + 6, wide - 3) - x);
-    const h = Math.max(0, r.bottom + 6 - y);
-    mark.style.cssText = `width:${w}px;height:${h}px;transform:translate(${x}px,${y}px)`;
-    mark.classList.toggle('low', y < 32);
-    mark.classList.toggle('tall', y + h + 32 > innerHeight);
-    const label = mark.lastChild;
+  const boxOf = (el) => (el?.isConnected ? el.getBoundingClientRect() : null);
+  function tagOf(el) {
+    if (!el?.isConnected) return '';
     const { kind, text } = nameOf(el);
-    label.textContent = text ? `${kind}: ${text}` : kind;
-    label.style.left = `${Math.min(0, wide - 4 - x - label.offsetWidth)}px`;
+    return text ? `${kind}: ${text}` : kind;
   }
   function place() {
     if (!parts) return;
     const pick = view && picks[view];
-    put(parts.set, pick);
-    put(parts.over, view && hover !== pick ? hover : null);
+    const over = view && hover !== pick ? hover : null;
+    parts.frames.select(boxOf(pick), tagOf(pick));
+    parts.frames.point(boxOf(over), tagOf(over));
   }
   function under() {
     let el = at && document.elementFromPoint(...at);

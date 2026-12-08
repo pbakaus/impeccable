@@ -171,7 +171,7 @@ async function ensureContentScriptInjected(tabId, scanId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['detector/snapshot.js', 'detector/overlay.js', 'content/content-script.js'],
+      files: ['detector/snapshot.js', 'detector/overlay.js', 'content/select.js', 'content/content-script.js'],
       injectImmediately: true,
     });
     if (tabState.get(tabId) === state && state.scanId === scanId) state.csInjected = true;
@@ -469,7 +469,7 @@ function viewsStep(msg) {
 async function focusOn(tabId) {
   if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/focus-overlay.js'] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/select.js', 'content/focus-overlay.js'] });
     const size = await chrome.tabs.sendMessage(tabId, { action: 'focus-prepare' });
     const tab = await stillShowing(tabId);
     const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
@@ -604,7 +604,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
   // into view on a click.
   else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
-    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as } : {}) }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as, name: msg.name } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 
