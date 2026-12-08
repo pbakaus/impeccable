@@ -56,7 +56,11 @@ describe('the store build lets an agent in only with Pro', () => {
     runtime: {
       id: 'ext', getURL: (file) => `chrome-extension://ext/${file}`, getManifest: () => ({ version: '0' }), onMessage: on('message'), onConnect: none, onStartup: none, onInstalled: none, async sendMessage() {}, async getContexts() { return []; },
       connectNative() {
-        const port = { open: true, posted: [], onMessage: { addListener(fn) { port.say = fn; } }, onDisconnect: none, postMessage(message) { port.posted.push(message); }, disconnect() { port.open = false; } };
+        const port = { open: true, posted: [], onMessage: { addListener(fn) { port.say = fn; } }, onDisconnect: none, postMessage(message) {
+          // As Chrome does on a line closed from this end.
+          if (!port.open) throw new Error('Attempting to use a disconnected port object');
+          port.posted.push(message);
+        }, disconnect() { port.open = false; } };
         ports.push(port);
         return port;
       },

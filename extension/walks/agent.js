@@ -488,6 +488,9 @@ async function gone() {
   await end().catch(() => undefined);
 }
 
+/** Answers on the line the call came by: one closed since (`admit`) throws, and nobody is there to hear it. */
+const post = (to, message) => { try { to?.postMessage(message); } catch { /* closed */ } };
+
 /** One call at a time, in the order they came. */
 let queue = Promise.resolve();
 function heard(frame) {
@@ -496,13 +499,13 @@ function heard(frame) {
   if (typeof frame?.id !== 'number' || typeof frame.tool !== 'string') return;
   const from = port;
   // Ending always ends, at once: not behind a call a pause holds.
-  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => from?.postMessage({ id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
+  if (frame.tool === 'browser_end') { void end().catch(() => undefined).then(() => post(from, { id: frame.id, result: text('Ended. The tab is the person’s again.') })); return; }
   // Paused or taken over: answered at once, never queued to run after Continue.
   const { state } = current();
-  if (walk?.agent && (state === 'paused' || state === 'takeover')) { from?.postMessage({ id: frame.id, result: pausedLine() }); return; }
+  if (walk?.agent && (state === 'paused' || state === 'takeover')) { post(from, { id: frame.id, result: pausedLine() }); return; }
   queue = queue.then(async () => {
     const { replied, run } = answer(frame);
-    void replied.then((result) => from?.postMessage({ id: frame.id, result }));
+    void replied.then((result) => post(from, { id: frame.id, result }));
     await run;
   }).catch(() => undefined);
 }
