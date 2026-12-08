@@ -361,3 +361,85 @@ fn help_says_what_a_world_is_without_signing_in() {
     assert!(!text(&out.stderr).contains("impeccable login, then"), "no sign-in error");
     assert!(!dir.join("DESIGN.md").exists());
 }
+
+#[test]
+fn seeds_reference_image_into_reference_dir_and_rewrites_design_md() {
+    use std::io::{Read, Write};
+    const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 01234567";
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let card_port = listener.local_addr().unwrap().port();
+    let card_base = format!("http://127.0.0.1:{card_port}/cards");
+    let card_url = format!("{card_base}/kinpaku.webp");
+    let missing_url = format!("{card_base}/missing.webp");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 512];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains("GET /cards/kinpaku.webp ") {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    WEBP.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(WEBP);
+            } else {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        }
+    });
+
+    let (f, mut env) = signed_in("world-ref-cache");
+    env.insert("IMPECCABLE_CARD_BASE".into(), card_base.clone());
+    f.route(
+        "GET",
+        SEED,
+        200,
+        vec![],
+        serde_json::json!({
+            "id": "kinpaku",
+            "name": "Kinpaku",
+            "design_md": format!("# Kinpaku\n\nReference image: {card_url}\n\nGold leaf on lacquer.\n"),
+            "sidecar": { "schemaVersion": 1, "colors": { "gold": "#c9a227" } },
+        })
+        .to_string(),
+    );
+    let dir = project("ref-cache");
+    let out = run(&env, &dir, &["world", "kinpaku"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let md = std::fs::read_to_string(dir.join("DESIGN.md")).unwrap();
+    assert!(md.contains("Reference image: .impeccable/reference/kinpaku-board.webp\n"), "{md}");
+    assert!(!md.contains(&card_url), "{md}");
+    assert_eq!(std::fs::read(dir.join(".impeccable/reference/kinpaku-board.webp")).unwrap(), WEBP);
+    assert!(std::fs::read_to_string(dir.join(".impeccable/reference/.gitignore")).unwrap().ends_with("\n*\n"));
+    let boot = run(&env, &dir, &["context"]);
+    assert!(boot.status.success(), "{}", text(&boot.stderr));
+    let boot_out = text(&boot.stdout);
+    assert!(boot_out.contains("Reference image: .impeccable/reference/kinpaku-board.webp"), "{boot_out}");
+    assert!(boot_out.contains("open the `Reference image:` named in DESIGN.md"), "{boot_out}");
+    assert!(!boot_out.contains("download the `Reference image:`"), "{boot_out}");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // A 404 reference image leaves the original URL in DESIGN.md and still succeeds.
+    f.route(
+        "GET",
+        SEED,
+        200,
+        vec![],
+        serde_json::json!({
+            "id": "kinpaku",
+            "name": "Kinpaku",
+            "design_md": format!("# Kinpaku\n\nReference image: {missing_url}\n"),
+            "sidecar": { "schemaVersion": 1 },
+        })
+        .to_string(),
+    );
+    let dir2 = project("ref-404");
+    let out2 = run(&env, &dir2, &["world", "kinpaku"]);
+    assert!(out2.status.success(), "{}", text(&out2.stderr));
+    let md2 = std::fs::read_to_string(dir2.join("DESIGN.md")).unwrap();
+    assert!(md2.contains(&format!("Reference image: {missing_url}\n")), "{md2}");
+    assert!(!dir2.join(".impeccable/reference").exists());
+    std::fs::remove_dir_all(dir2).unwrap();
+}

@@ -241,7 +241,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             return 1;
         }
     }
-    match write(&root, &design_root, &seed) {
+    let ref_plan = prepare_reference_image(&root, &io.env, &seed);
+    match write(&root, &design_root, &seed, &ref_plan) {
         Ok(()) => {
             let name = &seed.name;
             let mut out = format!("{name} is now this project's design system.\n");
@@ -571,14 +572,225 @@ impl Dir {
             let _ = std::fs::remove_file(self.path.join(name));
         }
     }
+
+    /// Whether `name` in this held directory is a regular file (never a symlink
+    /// or directory).
+    fn is_regular_file(&self, name: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let Ok(c) = std::ffi::CString::new(name) else { return false };
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: live directory descriptor, NUL-terminated name, valid stat buffer.
+            let rc = unsafe {
+                libc::fstatat(
+                    self.handle.as_raw_fd(),
+                    c.as_ptr(),
+                    st.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                return false;
+            }
+            // SAFETY: fstatat succeeded and initialized `st`.
+            let mode = unsafe { st.assume_init().st_mode };
+            (mode & libc::S_IFMT) == libc::S_IFREG
+        }
+        #[cfg(not(unix))]
+        {
+            if self.child && !real_folder(&self.path) {
+                return false;
+            }
+            let Ok(m) = self.path.join(name).symlink_metadata() else {
+                return false;
+            };
+            #[cfg(windows)]
+            let redirect = {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            };
+            #[cfg(not(windows))]
+            let redirect = false;
+            m.is_file() && !m.file_type().is_symlink() && !redirect
+        }
+    }
+
+    /// Ensures `<self>/.gitignore` ignores `*` without following a symlink.
+    fn ensure_gitignore(&self) -> Result<(), WriteError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let header = impeccable_common::git::RUNTIME_IGNORE_HEADER;
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let c = std::ffi::CString::new(".gitignore").map_err(|e| Failed(e.to_string()))?;
+            // SAFETY: live directory descriptor and NUL-terminated name.
+            let fd = unsafe {
+                libc::openat(
+                    self.handle.as_raw_fd(),
+                    c.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o644 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                return Err(Failed(".impeccable/reference/.gitignore is not a regular file".into()));
+            }
+            // SAFETY: fd was just opened and is owned by nothing else.
+            let f = unsafe { std::fs::File::from_raw_fd(fd) };
+            let meta = f.metadata().map_err(|e| Failed(e.to_string()))?;
+            if !meta.is_file() {
+                return Err(Failed(".impeccable/reference/.gitignore is not a regular file".into()));
+            }
+            f
+        };
+        #[cfg(not(unix))]
+        let mut file = {
+            if self.child && !real_folder(&self.path) {
+                return Err(Failed(format!("{} is not a folder", self.path.display())));
+            }
+            let p = self.path.join(".gitignore");
+            if p.symlink_metadata().is_ok() && !self.is_regular_file(".gitignore") {
+                return Err(Failed(".impeccable/reference/.gitignore is not a regular file".into()));
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&p)
+                .map_err(|e| Failed(e.to_string()))?
+        };
+        let mut current = String::new();
+        file.read_to_string(&mut current).map_err(|e| Failed(e.to_string()))?;
+        if current.lines().any(|l| l.trim() == "*") {
+            return Ok(());
+        }
+        let mut add = String::new();
+        if current.is_empty() {
+            add.push_str(header);
+            add.push('\n');
+        } else if !current.ends_with('\n') {
+            add.push('\n');
+        }
+        add.push_str("*\n");
+        file.seek(SeekFrom::End(0)).map_err(|e| Failed(e.to_string()))?;
+        file.write_all(add.as_bytes()).map_err(|e| Failed(e.to_string()))
+    }
 }
 
-/// Writes DESIGN.md, then the sidecar, each create-new inside a held
-/// directory handle, so a file that appeared since the check (or a symlink
-/// planted in its place, or a swapped `.impeccable`) is never followed or
-/// replaced. Whatever this run created is removed again when a later step
-/// fails; nothing that was there before is ever touched.
-fn write(root: &Path, design_root: &Path, seed: &Seed) -> Result<(), WriteError> {
+/// What `write()` should do for a seeded world's `Reference image:` URL.
+enum RefPlan {
+    None,
+    /// A real non-symlink file `<filename>` already sits under `.impeccable/reference/`.
+    Existing(String),
+    /// Freshly downloaded image bytes to write as `.impeccable/reference/<filename>`.
+    Write { filename: String, bytes: Vec<u8> },
+}
+
+/// Extracts the HTTP(S) URL from the first `Reference image:` line in DESIGN.md.
+fn reference_image_url(design_md: &str) -> Option<String> {
+    for line in design_md.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Reference image:") else { continue };
+        let val = rest.trim();
+        if val.starts_with("https://") || val.starts_with("http://") {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+/// Rewrites the first `Reference image:` line in DESIGN.md to `local_rel`,
+/// preserving its line ending.
+fn replace_reference_image(design_md: &str, local_rel: &str) -> String {
+    let mut out = String::with_capacity(design_md.len());
+    let mut replaced = false;
+    for chunk in design_md.split_inclusive('\n') {
+        if !replaced {
+            let (body, eol) = if let Some(b) = chunk.strip_suffix("\r\n") {
+                (b, "\r\n")
+            } else if let Some(b) = chunk.strip_suffix('\n') {
+                (b, "\n")
+            } else {
+                (chunk, "")
+            };
+            if body.trim().starts_with("Reference image:") {
+                out.push_str("Reference image: ");
+                out.push_str(local_rel);
+                out.push_str(eol);
+                replaced = true;
+                continue;
+            }
+        }
+        out.push_str(chunk);
+    }
+    out
+}
+
+/// Checks if a real non-symlink `<id>-board.<ext>` already sits under
+/// `<root>/.impeccable/reference/`, avoiding a duplicate network fetch.
+fn existing_real_ref(root: &Path, id: &str) -> Option<String> {
+    let dot_imp = root.join(".impeccable");
+    let dot_meta = dot_imp.symlink_metadata().ok()?;
+    if !dot_meta.is_dir() || dot_meta.file_type().is_symlink() {
+        return None;
+    }
+    let refs = dot_imp.join("reference");
+    let refs_meta = refs.symlink_metadata().ok()?;
+    if !refs_meta.is_dir() || refs_meta.file_type().is_symlink() {
+        return None;
+    }
+    for ext in ["webp", "png", "jpg", "jpeg"] {
+        let name = format!("{id}-board.{ext}");
+        if let Ok(m) = refs.join(&name).symlink_metadata() {
+            if m.is_file() && !m.file_type().is_symlink() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// Best-effort fetch of a seeded world's `Reference image:` URL before
+/// touching disk. Failures leave `RefPlan::None` so DESIGN.md keeps its URL
+/// and seeding still succeeds.
+fn prepare_reference_image(
+    root: &Path,
+    env: &std::collections::HashMap<String, String>,
+    seed: &Seed,
+) -> RefPlan {
+    let Some(url) = reference_image_url(&seed.design_md) else {
+        return RefPlan::None;
+    };
+    if let Some(name) = existing_real_ref(root, &seed.id) {
+        return RefPlan::Existing(name);
+    }
+    let Some((bytes, ext)) = impeccable_context::world_refs::fetch_card_bytes(
+        env,
+        &url,
+        impeccable_context::world_refs::WORLD_CARD_TIMEOUT,
+    ) else {
+        return RefPlan::None;
+    };
+    RefPlan::Write {
+        filename: format!("{}-board.{ext}", seed.id),
+        bytes,
+    }
+}
+
+/// Writes any cached reference image, then DESIGN.md, then the sidecar, each
+/// create-new inside a held directory handle, so a file that appeared since
+/// the check (or a symlink planted in its place, or a swapped `.impeccable` or
+/// `.impeccable/reference`) is never followed or replaced. Whatever this run
+/// created is removed again when a later step fails; nothing that was there
+/// before is ever touched.
+fn write(
+    root: &Path,
+    design_root: &Path,
+    seed: &Seed,
+    ref_plan: &RefPlan,
+) -> Result<(), WriteError> {
     if let Some(found) = existing(design_root).or_else(|| existing(root)) {
         return Err(Exists(found));
     }
@@ -609,16 +821,60 @@ fn write(root: &Path, design_root: &Path, seed: &Seed) -> Result<(), WriteError>
         local_dir.as_ref().unwrap()
     };
     let dir = top.child(".impeccable")?;
+    let mut created_ref: Option<(Dir, String)> = None;
+    let design_md = match ref_plan {
+        RefPlan::None => seed.design_md.clone(),
+        RefPlan::Existing(filename) => {
+            let refs = dir.child("reference")?;
+            if !refs.is_regular_file(filename) {
+                return Err(Failed(format!(
+                    ".impeccable/reference/{filename} is not a regular file"
+                )));
+            }
+            refs.ensure_gitignore()?;
+            replace_reference_image(
+                &seed.design_md,
+                &format!("{}/{filename}", impeccable_context::world_refs::WORLD_REFS_DIR),
+            )
+        }
+        RefPlan::Write { filename, bytes } => {
+            let refs = dir.child("reference")?;
+            refs.ensure_gitignore()?;
+            match refs.create(filename, ".impeccable/reference", |f| f.write_all(bytes)) {
+                Ok(()) => created_ref = Some((refs, filename.clone())),
+                Err(Exists(_)) => {
+                    if !refs.is_regular_file(filename) {
+                        return Err(Failed(format!(
+                            ".impeccable/reference/{filename} is not a regular file"
+                        )));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+            replace_reference_image(
+                &seed.design_md,
+                &format!("{}/{filename}", impeccable_context::world_refs::WORLD_REFS_DIR),
+            )
+        }
+    };
     // DESIGN.md first: the boot's staleness check reads a DESIGN.md newer than
     // its sidecar as edited since the sidecar was written, so a sidecar
     // written first made every fresh seed report design-sidecar-stale.
-    design_dir.create("DESIGN.md", "DESIGN.md", |f| {
-        f.write_all(seed.design_md.as_bytes())
-    })?;
+    if let Err(e) = design_dir.create("DESIGN.md", "DESIGN.md", |f| {
+        f.write_all(design_md.as_bytes())
+    }) {
+        if let Some((refs, name)) = &created_ref {
+            refs.remove(name);
+        }
+        return Err(e);
+    }
     if let Err(e) = dir.create("design.json", ".impeccable/design.json", |f| {
         f.write_all(&sidecar_bytes)
     }) {
         design_dir.remove("DESIGN.md");
+        if let Some((refs, name)) = &created_ref {
+            refs.remove(name);
+        }
         return Err(e);
     }
     Ok(())
@@ -662,10 +918,76 @@ mod tests {
         let root = std::env::temp_dir().join(format!("world-order-{}", crate::oauth::random_b64(9)));
         std::fs::create_dir_all(&root).unwrap();
         let seed = Seed { id: "kinpaku".into(), name: "Kinpaku".into(), design_md: "---\nworld: \"kinpaku\"\n---\n# K\n".into(), sidecar: serde_json::Map::new() };
-        assert!(write(&root, &root, &seed).is_ok());
+        assert!(write(&root, &root, &seed, &RefPlan::None).is_ok());
         let mtime = |p: &str| std::fs::metadata(root.join(p)).unwrap().modified().unwrap();
         assert!(mtime(".impeccable/design.json") >= mtime("DESIGN.md"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_caches_reference_image_rewrites_design_md_and_keeps_design_before_sidecar() {
+        let root = std::env::temp_dir().join(format!("world-ref-write-{}", crate::oauth::random_b64(9)));
+        std::fs::create_dir_all(&root).unwrap();
+        let seed = Seed {
+            id: "kinpaku".into(),
+            name: "Kinpaku".into(),
+            design_md: "---\nworld: \"kinpaku\"\n---\n# K\n\nReference image: https://impeccable.style/worlds/cards/kinpaku.webp\n".into(),
+            sidecar: serde_json::Map::new(),
+        };
+        let plan = RefPlan::Write {
+            filename: "kinpaku-board.webp".into(),
+            bytes: b"RIFF\x10\x00\x00\x00WEBPVP8 01234567".to_vec(),
+        };
+        assert!(write(&root, &root, &seed, &plan).is_ok());
+        let written_md = std::fs::read_to_string(root.join("DESIGN.md")).unwrap();
+        assert!(written_md.contains("Reference image: .impeccable/reference/kinpaku-board.webp\n"), "{written_md}");
+        assert!(!written_md.contains("https://impeccable.style"), "{written_md}");
+        assert_eq!(
+            std::fs::read(root.join(".impeccable/reference/kinpaku-board.webp")).unwrap(),
+            b"RIFF\x10\x00\x00\x00WEBPVP8 01234567"
+        );
+        assert!(std::fs::read_to_string(root.join(".impeccable/reference/.gitignore")).unwrap().ends_with("\n*\n"));
+        let mtime = |p: &str| std::fs::metadata(root.join(p)).unwrap().modified().unwrap();
+        assert!(mtime(".impeccable/design.json") >= mtime("DESIGN.md"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_reference_folder_or_file_is_refused_not_followed() {
+        let base = std::env::temp_dir().join(format!("world-ref-symlink-{}", crate::oauth::random_b64(9)));
+        let (root, outside) = (base.join("project"), base.join("outside"));
+        std::fs::create_dir_all(root.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".impeccable/reference")).unwrap();
+        let seed = Seed {
+            id: "kinpaku".into(),
+            name: "Kinpaku".into(),
+            design_md: "---\nworld: \"kinpaku\"\n---\n# K\n\nReference image: https://impeccable.style/worlds/cards/kinpaku.webp\n".into(),
+            sidecar: serde_json::Map::new(),
+        };
+        let plan = RefPlan::Write {
+            filename: "kinpaku-board.webp".into(),
+            bytes: b"RIFF\x10\x00\x00\x00WEBPVP8 01234567".to_vec(),
+        };
+        assert!(matches!(write(&root, &root, &seed, &plan), Err(Failed(_))));
+        assert!(!outside.join("kinpaku-board.webp").exists());
+        assert!(!root.join("DESIGN.md").exists());
+        assert!(!root.join(".impeccable/design.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+
+        // A symlinked file inside a real reference folder is also refused.
+        let base = std::env::temp_dir().join(format!("world-ref-file-symlink-{}", crate::oauth::random_b64(9)));
+        let (root, outside) = (base.join("project"), base.join("outside"));
+        std::fs::create_dir_all(root.join(".impeccable/reference")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim.webp");
+        std::fs::write(&victim, b"victim").unwrap();
+        std::os::unix::fs::symlink(&victim, root.join(".impeccable/reference/kinpaku-board.webp")).unwrap();
+        assert!(matches!(write(&root, &root, &seed, &plan), Err(Failed(_))));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert!(!root.join("DESIGN.md").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
