@@ -325,7 +325,7 @@
   function take(el, at) {
     if (S.mode === 'working' || S.mode === 'ready') stop();
     selGen++;
-    if (LP) { LP.removing = false; LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
+    if (LP) { LP.removing = false; if (LP.offered) { LP.mode = 'pick'; LP.offered = false; } LP.place = LP.mode === 'insert' ? placeOf(el, at) : null; }
     S.el = el;
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
@@ -403,9 +403,24 @@
     set('asking');
   }
 
+  /**
+   * Delete on a pick (REN-3145): offers its removal. The pill takes remove mode with the pick kept; Loop's line follows
+   * the state and shows its Remove key, whose confirm alone sends the removal to the designer. Nothing leaves from here.
+   */
+  function offerRemove() {
+    if (!LP || LP.mode !== 'pick' || !S.el || !S.pick || LP.removing) return false;
+    if (S.mode === 'working' || S.mode === 'ready') stop();
+    LP.mode = 'remove'; LP.place = null; LP.offered = true;
+    S.line = '';
+    set('asking');
+    return true;
+  }
+
   /** Esc: one step back each time, then Live closes. */
   function back() {
-    if (S.mode === 'working' || S.mode === 'ready') discard();
+    // A removal offered by Delete goes back to the pick it was offered for.
+    if (LP?.offered && LP.mode === 'remove' && S.el && !LP.removing) { LP.mode = 'pick'; LP.offered = false; draw(); }
+    else if (S.mode === 'working' || S.mode === 'ready') discard();
     else if (S.mode === 'asking') { S.el = null; S.pick = null; S.line = ''; set('picking'); }
     else close();
   }
@@ -433,10 +448,14 @@
     // A notice takes no keys of the page's: only its own buttons, by Tab, as any button.
     if (!e.isTrusted || S.mode === 'off' || S.mode === 'notice') return;
     // The root is closed, so the page's event path stops at the host: what has focus inside it says where the key went.
-    const inner = e.target === host ? $.root.activeElement : e.target;
-    const field = inner instanceof Element && inner.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+    // In the page, the path's first node is the field inside any open shadow root of its own (a web component's input).
+    const inner = e.target === host ? $.root.activeElement : e.composedPath()[0];
+    // A focused custom element whose root is closed may hold a field we can't see: its keys are its own.
+    const sealed = inner !== host && inner instanceof Element && inner.localName.includes('-') && !inner.shadowRoot && inner.getRootNode().activeElement === inner;
+    const field = sealed || (inner instanceof Element && (inner.matches('input, textarea, select') || inner.isContentEditable));
     let handled = true;
     if (e.key === 'Escape') back();
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && !field && !e.metaKey && !e.ctrlKey && !e.altKey) handled = offerRemove();
     else if (S.mode === 'ready' && !field) {
       if (e.key === 'ArrowRight') flip(1);
       else if (e.key === 'ArrowLeft') flip(-1);
@@ -729,6 +748,8 @@
     // Only for the pick it was sent for: an answer that comes after another pick changes nothing.
     if (!LP?.removing || LP.removing !== atGen || atGen !== selGen || !S.el) return;
     LP.removing = false;
+    // A removal Delete offered ends back in picking, as it started.
+    if (LP.offered) { LP.mode = 'pick'; LP.offered = false; }
     if (outcome !== 'refused') { S.el.style.setProperty('display', 'none', 'important'); S.el = null; S.pick = null; set('picking'); return; }
     draw();
   }
@@ -740,7 +761,7 @@
       // A new mode starts from nothing picked (selGen moves on), and no draw carries over.
       if (S.mode === 'working' || S.mode === 'ready') stop();
       selGen++;
-      LP.mode = cmd.mode; LP.place = null; LP.removing = false;
+      LP.mode = cmd.mode; LP.place = null; LP.removing = false; LP.offered = false;
       S.el = null; S.pick = null; S.line = '';
       set('picking');
       return { outcome: 'done' };

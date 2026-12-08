@@ -142,7 +142,7 @@ const LONG = Array.from({ length: 25 }, (_, i) => journey([...JOURNEYS[i % JOURN
 /** Before a walk: the panel's own state, by stub name. */
 export const PRE = {
   home: { personas: PERSONAS, task: TASK, pick: 3, here: 'https://shop.example/' },
-  // The account and its personas still coming: the top bar and the dots.
+  // The account and its personas still coming: the mark alone.
   loading: { here: 'https://shop.example/' },
   // Rosa's card says phone: picking her sets Screen to Phone.
   'home-card-phone': { personas: [{ ...MADE, device: 'mobile' }, ...PERSONAS], task: TASK, pick: 4, here: 'https://shop.example/' },
