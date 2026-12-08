@@ -977,7 +977,7 @@ describe('agent journeys that start on their own', async () => {
   const { checkIns } = await import('../extension/account/waiting.js');
   const ID = '01a25300-0000-7000-8000-000000000001';
   const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
-  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {} } = {}) {
+  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {}, clearing = async () => {} } = {}) {
     const notices = [];
     const tabs = [];
     const starts = [];
@@ -986,7 +986,7 @@ describe('agent journeys that start on their own', async () => {
     const kept = {};
     const allowed = [...sites];
     const chrome = {
-      notifications: { create: async (id, opts) => { notices.push({ id, ...opts }); return id; }, clear: async () => true, getAll: async () => ({}) },
+      notifications: { create: async (id, opts) => { notices.push({ id, ...opts }); return id; }, clear: async () => { await clearing(); return true; }, getAll: async () => ({}) },
       storage: { session: { get: async (key) => ({ [key]: kept[key] }), set: async (values) => { Object.assign(kept, values); }, remove: async (key) => { delete kept[key]; } } },
       runtime: { getURL: (file) => file },
       tabs: { create: async (opts) => { tabs.push(opts); } },
@@ -1033,6 +1033,24 @@ describe('agent journeys that start on their own', async () => {
       go();
       await pressing;
       assert.deepEqual(h.starts, []);
+    });
+  }
+
+  // Earlier still: a sign-out or switch while the press is clearing its notice. Nothing is allowed, started or opened for a
+  // press made under the sign-in that's gone (cross-model read).
+  for (const [label, during] of [['a sign-out', (h) => h.agent.forget()], ['a switch of server', (h, set) => set('https://api.impeccable-staging.style')]]) {
+    it(`does nothing for a press when ${label} comes while its notice is clearing`, async () => {
+      let server = 'https://api.impeccable.style';
+      let go = null;
+      let gated = false;
+      const h = harness({ issuer: () => server, clearing: () => (gated ? Promise.resolve() : (gated = true, new Promise((resolve) => { go = resolve; }))) });
+      await h.agent.checkIn();
+      const pressing = h.agent.pressed(`journey:${ID}`, 0);
+      for (let turn = 0; turn < 20 && !go; turn++) await new Promise((resolve) => setImmediate(resolve));
+      const meanwhile = during(h, (next) => { server = next; });
+      go();
+      await Promise.all([pressing, meanwhile]);
+      assert.deepEqual([h.allowed, h.starts, h.tabs], [[], [], []]);
     });
   }
 

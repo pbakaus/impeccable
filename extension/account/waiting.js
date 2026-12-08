@@ -147,22 +147,23 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     async pressed(notice, button) {
       if (typeof notice !== 'string' || !notice.startsWith(NOTICE)) return;
       const id = notice.slice(NOTICE.length);
+      // As a check-in's: the sign-in and server the press was made under, held through every await from the press
+      // itself, so a sign-out or switch meanwhile does nothing more for it (cross-model read).
+      const at = generation;
+      const server = issuer();
+      const still = () => at === generation && server === issuer();
       await chrome.notifications.clear(notice).catch(() => undefined);
       const journey = (await shown())[id];
-      if (!journey) return;
+      if (!journey || !still()) return;
       if (button === 1) { await decline(id); return; }
       // Always allow and start, pressed as such: the site joins the person's list, and the journey starts with no page.
       const origin = auto && button === 0 ? originOf(journey.url) : null;
       if (origin) {
-        // As a check-in's: still this sign-in and this server, through every await (cross-model read).
-        const at = generation;
-        const server = issuer();
-        const still = () => at === generation && server === issuer();
         await auto.allow(origin);
         if (!still()) return;
         const started = await auto.start({ id, ...journey }, still).catch(() => ({ ok: false, why: 'failed' }));
         if (started.why === 'refused') { if (still()) await decline(id); return; }
-        if (started.ok || started.why === 'gone') return;
+        if (started.ok || started.why === 'gone' || !still()) return;
       }
       if (isOutingPage(journey.page)) await chrome.tabs.create({ url: journey.page, active: true });
     },
