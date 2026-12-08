@@ -412,7 +412,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return typeof focusCheck === 'function' ? focusCheck() : focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
       // Focus check's or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
@@ -1378,6 +1378,31 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
   await h.loaded();
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
 });
+
+for (const found of [true, false]) {
+  test(`a check that failed ${found ? 'on one tab' : 'with no tab to be found'} is tried on the next one that comes to the front`, async () => {
+    const rows = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
+    const tools = { focus: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
+    for (const [tool, [answers, action, good]] of Object.entries(tools)) {
+      let works = false;
+      const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, [answers]: () => (works ? good : { ok: false, why: 'origin' }) });
+      const { query } = globalThis.chrome.tabs;
+      if (!found) globalThis.chrome.tabs.query = async () => [];
+      const send = globalThis.chrome.runtime.sendMessage; // the panel's own stand-in always opens Heat map
+      if (tool === 'heat') globalThis.chrome.runtime.sendMessage = async (message) => (message.action === 'heat-open' && !works ? (h.sent.push(message), { ok: false }) : send(message));
+      await h.press(`out-${tool}`);
+      for (let n = 0; n < 5; n += 1) await tick();
+      const again = `${tool === 'align' ? 'check' : tool}-again`;
+      const failed = () => h.app.querySelectorAll('[data-state="failed"]').length > 0;
+      assert.deepEqual([tool, failed(), h.acts().includes(again)], [tool, true, true]);
+      works = true;
+      globalThis.chrome.tabs.query = query;
+      await h.switchTo(2, 'https://other.example/');
+      for (let n = 0; n < 5; n += 1) await tick();
+      assert.deepEqual([tool, failed(), h.sent.filter((m) => m.action === action).at(-1)?.tabId], [tool, false, 2]);
+    }
+  });
+}
 
 // Align check's own page, with the cards as a stand-in that keeps what it was given (the real ones: extension-checks.test.mjs).
 const miss = (card, name, say) => ({ kind: card === 'icon' || card === 'corner' ? 'optical' : 'alignment', where: `.${name}`, detail: `${name} is off.`, miss: { card, name: `“${name}”`, say } });
