@@ -106,8 +106,9 @@ Single purpose description:
 
 Check and improve your site's design: find design problems on any page, and, with Impeccable Pro, redesign what you point at with Live.
 
-Permission justifications: paste only activeTab, scripting, storage, webNavigation, offscreen, identity, nativeMessaging and the host permission from above, and these two in place of theirs:
+Permission justifications: paste only activeTab, scripting, storage, webNavigation, offscreen, identity and the host permission from above, and these three in place of theirs:
 - **tabs**: Reads the address of the tab in front, so the side panel can say which page it's checking and Live knows the page it's on.
+- **sidePanel**: Shows the checks (Slop check, Focus check, Align check and Heat map) beside the page, and the account.
 - **nativeMessaging**: Talks to the Impeccable Loop app on the person's own computer, and nothing else, so Live in Loop can show the page they're designing. Only while they're signed in with Impeccable Pro.
 
 Remote code: The extension's own code, including the rule engine (WebAssembly), ships inside the package. Nothing from the network runs in the extension.
