@@ -517,6 +517,24 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     }
 }
 
+fn path_search_dirs(path_os: &std::ffi::OsStr) -> Vec<std::path::PathBuf> {
+    if path_os.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        std::env::split_paths(path_os)
+            .map(|d| if d.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { d })
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::split_paths(path_os)
+            .filter(|d| !d.as_os_str().is_empty())
+            .collect()
+    }
+}
+
 /// Checks `PATH` in-process for available image converters without spawning
 /// `which` or `where` subprocesses.
 pub fn probe_image_tools(env: &Env) -> Vec<&'static str> {
@@ -524,9 +542,7 @@ pub fn probe_image_tools(env: &Env) -> Vec<&'static str> {
         Some(p) => std::ffi::OsString::from(p),
         None => std::env::var_os("PATH").unwrap_or_default(),
     };
-    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_os)
-        .filter(|d| !d.as_os_str().is_empty())
-        .collect();
+    let dirs = path_search_dirs(&path_os);
     #[cfg(windows)]
     let exts: Vec<String> = env
         .get("PATHEXT")
@@ -2877,6 +2893,21 @@ mod boot_directive_budget_tests {
             std::fs::set_permissions(&fake, perms).unwrap();
         }
         assert_eq!(probe_image_tools(&empty_env), vec!["cwebp"]);
+
+        assert!(path_search_dirs(std::ffi::OsStr::new("")).is_empty());
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                path_search_dirs(std::ffi::OsStr::new(":/usr/bin::/bin:")),
+                vec![
+                    std::path::PathBuf::from("."),
+                    std::path::PathBuf::from("/usr/bin"),
+                    std::path::PathBuf::from("."),
+                    std::path::PathBuf::from("/bin"),
+                    std::path::PathBuf::from("."),
+                ]
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
