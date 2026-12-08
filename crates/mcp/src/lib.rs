@@ -19,6 +19,7 @@ pub mod host_setup;
 pub mod lease;
 pub mod page_agent;
 pub mod presence;
+pub mod round;
 
 use impeccable_account::{config::Account, http::ApiError, session::{Session, SessionError}};
 use impeccable_common::Io;
@@ -391,7 +392,8 @@ pub fn serve_limited(
                         _ => {
                             let key = id.to_string();
                             let upload = method == "tools/call" && request.pointer("/params/name") == Some(&json!(asset::NAME));
-                            let allowance = if upload { limits.upload } else { limits.call };
+                            let a_round = is_round(&request);
+                            let allowance = if upload || a_round { limits.upload } else { limits.call };
                             flying.insert(key.clone(), InFlight { request: request.clone(), until: Instant::now() + allowance, allowance });
                             let (upstream, tx, cwd) = (upstream.clone(), tx.clone(), cwd.clone());
                             // Detached: a call stuck on the service is answered at its deadline, and never holds the
@@ -402,6 +404,8 @@ pub fn serve_limited(
                                 }
                                 let reply = if upload {
                                     uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
+                                } else if a_round {
+                                    rounded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
                                 } else {
                                     answer(&request, &key, &tx, upstream.as_ref())
                                 };
@@ -439,8 +443,14 @@ fn told(inbox: &claims::Claims, request: &Value, reply: &mut Value) -> Vec<Strin
             content.push(json!({ "type": "text", "text": note }));
         }
     }
+    handed(request, reply)
+}
+
+/// The deliveries a reply hands the agent: a `loop.answer`'s, and those of a round posted with `wait_seconds`, whose
+/// reply carries its card's answer and is receipted like any answer.
+fn handed(request: &Value, reply: &Value) -> Vec<String> {
     match reply.get("result") {
-        Some(result) if request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
+        Some(result) if is_round(request) || request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.answer") => claims::deliveries(result),
         _ => Vec::new(),
     }
 }
@@ -531,6 +541,13 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, d
     if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
         if let Some(at) = list.iter().position(|t| t["name"] == asset::NAME) {
             list[at] = asset::tool();
+        }
+        // A design round posts through the `loop.post` the service listed, and only there: a list without it
+        // (signed out, no Loop) gains nothing.
+        for tool in list.iter_mut().filter(|t| t["name"].as_str().is_some_and(|n| loop_name(n) == "loop.post")) {
+            if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
+                properties.insert(round::FIELD.into(), round::property());
+            }
         }
     }
     if driving || socket.is_some_and(browser::ready) {
@@ -708,6 +725,87 @@ fn uploaded(
             Err(line) => said(&id, request, &line),
         },
     }
+}
+
+/// A `loop.post` that names a design round's payload file.
+fn is_round(request: &Value) -> bool {
+    request.get("method").and_then(Value::as_str) == Some("tools/call")
+        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(|n| loop_name(n) == "loop.post")
+        && request.pointer("/params/arguments").is_some_and(|a| a.get(round::FIELD).is_some())
+}
+
+/// `loop.post` with `round` (REN-3035): the round's looks read here, posted as one card under the agent's own call
+/// (so its claim, `from` and receipt are the session's), and each picture sent from here. Everything is read before
+/// the post, so a refused picture posts nothing. With `wait_seconds`, the card's answer is read once the pictures
+/// are up, since the service never waits on a card it still owes pictures.
+fn rounded(
+    request: &Value,
+    key: &str,
+    tx: &std::sync::mpsc::Sender<Msg>,
+    upstream: &dyn Upstream,
+    cwd: Option<&std::path::Path>,
+) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let args = request.pointer("/params/arguments").and_then(Value::as_object).cloned().unwrap_or_default();
+    let Some(path) = args.get(round::FIELD).and_then(Value::as_str) else {
+        return said(&id, request, "Pass round: the path of the round's payload file.");
+    };
+    let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let looks = match round::read(&here, path) {
+        Ok(r) => r,
+        Err(line) => return said(&id, request, &line),
+    };
+    let wait = args.get("wait_seconds").cloned();
+    let (from, workspace) = (args.get("from").cloned(), args.get("workspace").cloned());
+    let post = match round::arguments(args, &looks) {
+        Ok(a) => a,
+        Err(line) => return said(&id, request, &line),
+    };
+    let mut ask = request.clone();
+    ask["params"]["arguments"] = Value::Object(post);
+    let reply = held(&ask, key, tx, upstream);
+    let Some(result) = reply.get("result") else { return reply };
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        return reply;
+    }
+    let again = "The card is posted but not every picture arrived, so it isn't shown yet. Post again with the same question_key.";
+    let Some(sent) = result.pointer("/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok()) else {
+        return said(&id, request, again);
+    };
+    let places = match round::addresses(&sent, &looks) {
+        Ok(p) => p,
+        Err(line) => return said(&id, request, &line),
+    };
+    for (at, url) in places {
+        let picture = &looks.looks[at].picture;
+        if upstream.upload(&url, picture.content_type, &picture.bytes).is_err() {
+            return said(&id, request, again);
+        }
+    }
+    let card = sent["id"].clone();
+    let mut done = round::done(sent, &looks);
+    if let (Some(wait), true) = (wait, card.is_string()) {
+        let mut read = json!({ "id": card, "wait_seconds": wait });
+        for (name, value) in [("from", from), ("workspace", workspace)] {
+            if let Some(v) = value {
+                read[name] = v;
+            }
+        }
+        let answer = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "loop.answer", "arguments": read } });
+        // The card is up either way: a wait that fails leaves the post's own answer.
+        if let Ok(waited) = upstream.call(&answer) {
+            if let (Some(more), Some(content)) = (waited.pointer("/result/content").and_then(Value::as_array), done["content"].as_array_mut()) {
+                if waited.pointer("/result/isError") != Some(&Value::Bool(true)) {
+                    content.extend(more.iter().cloned());
+                    // The answer's items ride along in either form, so their deliveries are receipted (`handed`).
+                    if let Some(items) = waited.pointer("/result/structuredContent/items") {
+                        done["structuredContent"] = json!({ "items": items });
+                    }
+                }
+            }
+        }
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "result": done })
 }
 
 /// A browser tool's call, answered over the relay; None for anything else.
