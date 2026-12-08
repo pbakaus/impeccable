@@ -22,6 +22,9 @@
  * IMPECCABLE_EVAL_PRICES='{"model":[in,out]}'). After the first run of each model it projects the whole matrix and
  * stops before going past IMPECCABLE_EVAL_CAP_USD (default 20).
  *
+ * Part of the matrix: IMPECCABLE_EVAL_CELLS='model:page:kind,...' runs only those cells. IMPECCABLE_EVAL_KEEP=<an
+ * earlier results.json> carries its runs in (rechecked, their spend counted against the cap) and skips their cells.
+ *
  *   node tests/skill-behavior/element-scope.eval.mjs --self-test   checks the checks, no model calls
  *   node tests/skill-behavior/element-scope.eval.mjs --plan        the matrix and a projection, no model calls
  *   node tests/skill-behavior/element-scope.eval.mjs               the billed run (writes to IMPECCABLE_EVAL_OUT)
@@ -249,13 +252,21 @@ async function billed(models) {
   fs.mkdirSync(out, { recursive: true });
   const { default: puppeteer } = await import('puppeteer');
   const browser = await puppeteer.launch({ headless: true });
-  const results = [];
-  let spent = 0;
-  const perRun = {};
+  const all = models.flatMap((m) => PAGES.flatMap((p) => KINDS.map((kind) => ({ modelId: m, p, kind }))));
+  const named = process.env.IMPECCABLE_EVAL_CELLS?.split(',').map((c) => c.trim()).filter(Boolean);
+  const key = (m, page, kind) => `${m}:${page}:${kind}`;
+  let cells = named ? all.filter((c) => named.includes(key(c.modelId, c.p.id, c.kind))) : all;
+  if (named && cells.length !== named.length) throw new Error(`Unknown cells: ${named.filter((n) => !cells.some((c) => key(c.modelId, c.p.id, c.kind) === n)).join(', ')}`);
+  // Earlier runs carried in: their checks rerun on what they wrote (a check fixed since counts), their spend counts.
+  const results = process.env.IMPECCABLE_EVAL_KEEP ? JSON.parse(fs.readFileSync(process.env.IMPECCABLE_EVAL_KEEP, 'utf8')).results.map((r) => ({
+    ...r, checks: { ...r.checks, scope: hasScopeLine(r.report), ...(r.kind === 'audit' ? { notRun: namesNotRun(r.report) } : {}) } })) : [];
+  cells = cells.filter((c) => !results.some((r) => key(r.model, r.page, r.kind) === key(c.modelId, c.p.id, c.kind)));
+  let spent = results.reduce((s, r) => s + r.cost, 0);
+  const perRun = Object.fromEntries(results.map((r) => [r.model, r.cost]));
   try {
-    for (const modelId of models) {
-      for (const p of PAGES) {
-        for (const kind of KINDS) {
+    for (const [i, { modelId, p, kind }] of cells.entries()) {
+      {
+        {
           const workspace = prepareWorkspace({ files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE, 'DESIGN.md': DESIGN_MD_SAMPLE, [p.file]: p.html } });
           const home = path.join(workspace, '.test-home');
           fs.mkdirSync(path.join(home, '.config'), { recursive: true });
@@ -272,9 +283,11 @@ async function billed(models) {
             results.push({ id: crypto.randomUUID(), model: modelId, page: p.id, kind, outcome: turn.outcome, usage: turn.usage, cost, checks, jsonWhy: json.why, wheres, report });
             console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { cleanupWorkspace(workspace); }
-          // After each model's first run, project the whole matrix from what was measured, and stop before the cap.
+          // After each model's first run, project what's spent plus the cells left from what was measured, and stop
+          // before the cap. A model not yet run is priced at its own rates for the largest run measured so far.
           perRun[modelId] ??= results.at(-1).cost;
-          const projected = models.reduce((s, m) => s + (perRun[m] ?? perRun[modelId]) * PAGES.length * KINDS.length, 0);
+          const largest = results.reduce((a, r) => ((r.usage?.inputTokens ?? 0) > (a?.inputTokens ?? 0) ? r.usage : a), null);
+          const projected = spent + cells.slice(i + 1).reduce((s, c) => s + (perRun[c.modelId] ?? costOf(c.modelId, largest)), 0);
           // The judge reads every report afterwards: its share is held back from the cap.
           if (projected + JUDGE_RESERVE_USD > CAP_USD) {
             fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ stopped: `projected ${projected.toFixed(2)} USD over the ${CAP_USD} USD cap`, spent, results }, null, 2));
@@ -296,7 +309,7 @@ async function billed(models) {
   const stayed = median(results.map((r) => r.judge.stayed));
   const useful = median(results.map((r) => r.judge.useful));
   const pass = mechanical && stayed >= 4 && useful >= 4;
-  const summary = { pass, mechanical, judgeMedian: { stayed, useful }, spent: Number(spent.toFixed(2)), runs: results.length };
+  const summary = { pass, mechanical, judgeMedian: { stayed, useful }, spent: Number(spent.toFixed(2)), runs: results.length, coverage: `${results.length} of ${all.length} cells` };
   fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ summary, results }, null, 2));
   console.log(JSON.stringify(summary, null, 2), `\nresults: ${out}`);
   process.exitCode = pass ? 0 : 1;
