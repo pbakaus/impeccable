@@ -50,7 +50,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
     document: h.document,
-    setTimeout, clearTimeout, URL, URLSearchParams,
+    Date, setTimeout, clearTimeout, URL, URLSearchParams,
     async fetch(url) {
       if (!rules || !url.endsWith('detector/antipatterns.json')) throw new Error('not found');
       return { ok: true, async json() { return rules; } };
@@ -356,19 +356,28 @@ const { STUBS } = await import('../extension/walks/panel/stub.js');
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
 // `pressScan`: what a press of the detector's own Scan does (popup/popup.js drives that button, not the panel).
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, pressScan = () => {} } = {}) {
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, pressScan = () => {} } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, textContent: '', className: '', hidden: false, disabled: false,
-    setAttribute(name, value) { this.attributes[name] = String(value); },
+    setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
+    get classList() {
+      const has = (name) => this.className.split(' ').includes(name);
+      const toggle = (name, on = !has(name)) => { this.className = [...this.className.split(' ').filter((each) => each && each !== name), ...(on ? [name] : [])].join(' '); };
+      return { contains: has, toggle, add: (name) => toggle(name, true), remove: (name) => toggle(name, false) };
+    },
     addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); },
     // A node lives in one place, as in a page: appending it elsewhere takes it from its old parent.
     append(...kids) { for (const kid of kids.filter((k) => typeof k === 'object')) { if (kid.parentElement && kid.parentElement !== this) kid.parentElement.children = kid.parentElement.children.filter((k) => k !== kid); kid.parentElement = this; this.children.push(kid); } },
     replaceChildren(...kids) { for (const kid of this.children) kid.parentElement = null; this.children = []; this.append(...kids); },
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((k) => k !== this); this.parentElement = null; },
     focus() { document.activeElement = this; },
     *nodes() { for (const kid of this.children) { yield kid; yield* kid.nodes(); } },
-    // Enough of a selector for the panel: `tag`, `.class` and `[attr]` / `[attr="value"]`, one of each at most.
+    // Enough of a selector for the panel: `tag`, `.class` and `[attr]` / `[attr="value"]`, one of each at most, and one
+    // of those within another.
     querySelectorAll(selector) {
+      const [outer, ...within] = selector.split(' ');
+      if (within.length) return [...new Set(this.querySelectorAll(outer).flatMap((node) => node.querySelectorAll(within.join(' '))))];
       const [, tag, cls, attr, value] = selector.match(/^([a-z]*)(?:\.([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/);
       return [...this.nodes()].filter((node) => (!tag || node.tagName === tag.toUpperCase()) && (!cls || node.className.split(' ').includes(cls))
         && (!attr || (value === undefined ? attr in node.attributes : node.attributes[attr] === value)));
@@ -384,6 +393,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const document = { body, activeElement: null, getElementById: (id) => id === 'panel-scan' ? [...body.nodes()].find((n) => n.attributes.id === 'panel-scan') ?? null : id === 'btn-scan' ? { click: pressScan } : app, createElement: make, createElementNS: (_, tag) => make(tag) };
   const sent = [];
   const opened = [];
+  const ports = [];
   const local = { firstRunSeen, appForSite };
   const session = { view, connected };
   const changed = [];
@@ -398,10 +408,11 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     chrome: {
       // A persona made is in the list from then on, as the worker's is; one removed is gone from it. The account comes
       // as a copy, as a message does: a test changes it for the next answer only.
-      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
+      runtime: { getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'focus') return focusCheck; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
-      tabs: { async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
+      // Focus check's hold on a page: every look sent over it, and whether the panel has let go.
+      tabs: { connect(id, { name }) { const port = { id, name, looks: [], held: true, postMessage(look) { this.looks.push(look); }, disconnect() { this.held = false; }, onDisconnect: { addListener() {} } }; ports.push(port); return port; }, async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
     },
   });
   // `mic`: a browser that hears (speech recognition, the microphone given) and whose mic level can be read; it counts
@@ -430,7 +441,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const moveFront = (id, next = at) => { front = id; at = next; };
   const close = () => { for (const listener of pageListeners.pagehide ?? []) listener({}); };
   const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
-  return { app, body: document.body, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
+  return { app, body: document.body, scanBox, ports, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -945,18 +956,18 @@ for (const [label, status, offers] of [
 }
 
 // `hold`: the account's answer, then its personas', each released by the test.
-test('the side panel shows only its loading dots until the account and its personas are known', async () => {
+test('the side panel shows only the quiet mark until the account and its personas are known', async () => {
   const release = {};
   const hold = Object.fromEntries(['status', 'personas'].map((ask) => [ask, new Promise((done) => { release[ask] = done; })]));
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], hold });
-  const drawn = () => [h.body.dataset.screen, h.app.querySelectorAll('.dots').length, h.acts().filter((act) => !['scan', 'history', 'settings'].includes(act))];
+  const drawn = () => [h.body.dataset.screen, h.body.querySelectorAll('.opening').length, h.acts().filter((act) => !['scan', 'history', 'settings'].includes(act))];
   assert.deepEqual(drawn(), ['loading', 1, []], 'the account still coming');
   release.status();
   for (let n = 0; n < 5; n += 1) await tick();
   assert.deepEqual(drawn(), ['home', 1, []], 'its personas still coming');
   release.personas();
   for (let n = 0; n < 5; n += 1) await tick();
-  assert.deepEqual([h.body.dataset.screen, h.app.querySelectorAll('.dots').length, h.acts().includes('send')], ['home', 0, true]);
+  assert.deepEqual([h.body.dataset.screen, h.body.querySelectorAll('.opening').length, h.acts().includes('send')], ['home', 0, true]);
 });
 
 // The account lives in the panel: the cog opens it under itself, never the options page in a window of its own.
@@ -1170,6 +1181,47 @@ test('Scan’s Views lens draws the three views of the front tab, lays one over 
     { action: 'views-clear', tabId: 1, dataUrl: undefined },
   ]);
   assert.ok(h.app.querySelector('.scan-wrap'), 'Design shows the detector again');
+});
+
+// Focus check: the look is on from the start, and a switch is one message to the page already held. A second capture or a
+// second hold would take the look off and put it back, which reads as the page jumping.
+test('Focus check holds one look on the page: Squint, Notan, the page as it is, and nothing once it is left', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, focusCheck: { ok: true, tones: [70, 160] } });
+  await h.press('out-focus');
+  const looks = () => h.ports.map((port) => [port.name, port.id, port.held, port.looks.map((look) => look.view)]);
+  const seen = () => h.app.querySelectorAll('[data-for]').filter((each) => each.classList.contains('on')).map((each) => each.dataset.for);
+  const pressed = () => ['squint', 'notan'].map((kind) => h.app.querySelector(`[data-act="focus-${kind}"]`).attributes['aria-pressed']);
+  assert.deepEqual([looks(), pressed(), seen()], [[['impeccable-focus', 1, true, ['squint']]], ['true', 'false'], ['squint', 'squint', 'squint', 'squint']]);
+  await h.press('focus-notan');
+  assert.deepEqual([looks()[0][3], pressed(), seen(), h.ports[0].looks.at(-1).tones], [['squint', 'notan'], ['false', 'true'], ['notan', 'notan', 'notan', 'notan'], [70, 160]]);
+  await h.press('focus-off');
+  assert.deepEqual([h.ports[0].looks.at(-1).view, pressed(), h.app.querySelector('[data-act="focus-off"]').textContent], [null, ['false', 'false'], 'Turn check back on']);
+  await h.press('focus-off');
+  assert.equal(h.ports[0].looks.at(-1).view, 'notan', 'back to the look it had');
+  assert.deepEqual([h.ports.length, h.sent.filter((m) => m.action === 'focus').length, h.sent.some((m) => String(m.action).startsWith('views'))], [1, 1, false], 'one hold, one capture, no picture laid over');
+  await h.press('out-back');
+  assert.deepEqual([h.ports[0].held, h.ports.length, h.acts().includes('out-focus')], [false, 1, true]);
+});
+
+// Every screen with a way back has the home's top row: the chevron, the site, then the cog.
+test('each signed-out check has the chevron, the site and the cog, and its chevron goes home', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, focusCheck: { ok: true, tones: [70, 160] } });
+  for (const tool of ['slop', 'focus', 'align', 'heat']) {
+    await h.press(`out-${tool}`);
+    const row = h.app.querySelector('div.top');
+    assert.deepEqual([tool, row.querySelectorAll('[data-act]').map((each) => each.attributes['data-act']), where(h)], [tool, ['out-back', 'settings'], 'tidy.example']);
+    await h.press('out-back');
+    assert.ok(h.acts().includes(`out-${tool}`));
+  }
+});
+
+test('on a page no extension can read, each check shows the detector’s Open a web page and asks nothing of the page', async () => {
+  for (const tool of ['focus', 'align', 'heat']) {
+    const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, url: 'chrome://extensions/', focusCheck: { ok: true, tones: [70, 160] } });
+    h.scanBox.dataset.state = 'blocked';
+    await h.press(`out-${tool}`);
+    assert.deepEqual([tool, h.app.querySelectorAll('section[id="panel-scan"]').length, h.sent.filter((m) => ['focus', 'align', 'views'].includes(m.action)), h.ports], [tool, 1, [], []]);
+  }
 });
 
 // Catches the panel flickering as a page that marks its section in the address scrolls: the home drawn again at each
@@ -1591,19 +1643,22 @@ for (const changes of [[{ url: 'https://example.test/page#next' }], [{ status: '
   });
 }
 
-test('the findings list: one row per rule, AI tells first, opening to its elements, which outline and scroll on the page', async () => {
+test('the findings list: the whole page’s findings first, then one row per rule, AI tells first, opening to its elements, which outline and scroll on the page', async () => {
   const h = await popup({ initial: state([finding, slop, pageWide]) });
   const list = h.node('findings-list');
   const groups = list.children;
-  assert.deepEqual(groups.map((g) => g.dataset.category), ['slop', 'quality', 'advisory']);
+  assert.deepEqual(groups.map((g) => g.dataset.category), ['page', 'slop', 'quality', 'advisory']);
   const rules = [...under(list)].filter((n) => n.className === 'fl-rule');
-  assert.deepEqual(rules.map((r) => [r.children[0].children[0].textContent, r.children[0].children[1].textContent]), [['Gradient text', '2'], ['Low contrast', '1'], ['Hard offset shadow', '1']]);
-  const [gradient] = rules;
+  assert.deepEqual(rules.map((r) => [r.children[0].children[0].textContent, r.children[0].children[1].textContent]), [['Gradient text', '1'], ['Gradient text', '1'], ['Low contrast', '1'], ['Hard offset shadow', '1']]);
+  const [whole, gradient] = rules;
   const [row, elements] = gradient.children;
   assert.deepEqual([row.attributes['aria-expanded'], elements.hidden], ['false', true]);
   row.listeners.click();
   assert.deepEqual([row.attributes['aria-expanded'], elements.hidden], ['true', false]);
-  const [hero, page] = elements.children.map((li) => li.children[0]);
+  assert.equal(whole.children[0].attributes['aria-expanded'], 'false', 'the same rule in both groups: each row opens by itself');
+  const [hero] = elements.children.map((li) => li.children[0]);
+  const [page] = whole.children[1].children.map((li) => li.children[0]);
+  assert.match(words(page), /twice on the page/);
   assert.match(words(hero), /\.hero h1.*linear-gradient on text/);
   hero.listeners.pointerenter();
   hero.listeners.click();
@@ -1616,8 +1671,8 @@ test('the findings list: one row per rule, AI tells first, opening to its elemen
   assert.deepEqual([learn.textContent, learn.attributes.href, learn.attributes.target], ['What this is', 'https://impeccable.style/slop/gradient-text/', '_blank']);
   // Opened rules stay open as the scan's results update.
   h.broadcast({ action: 'findings-updated', tabId: 7, ...state([finding, slop, pageWide]) });
-  const again = [...under(h.node('findings-list'))].find((n) => n.className === 'fl-rule');
-  assert.equal(again.children[0].attributes['aria-expanded'], 'true');
+  const again = [...under(h.node('findings-list'))].filter((n) => n.className === 'fl-rule');
+  assert.deepEqual(again.slice(0, 2).map((rule) => rule.children[0].attributes['aria-expanded']), ['false', 'true']);
 });
 
 // Catches the page staying spotlit after the popup closes on a focused finding (Greptile, #1711).
@@ -1884,4 +1939,137 @@ test('Options signs in to the server the field ends on when it changes twice bef
   await page.el('btn-account').listeners.click();
   assert.deepEqual(page.sent.map((m) => [m.account, m.server]), [['status', undefined], ['server', 'https://api.impeccable-staging.style'], ['server', PRODUCTION_STATUS.server], ['sign-in', undefined]]);
   assert.equal(server, PRODUCTION_STATUS.server);
+});
+
+/* ------------------------------ Slop check scans by itself ------------------------------ */
+
+const NOTHING = { findings: [], url: '', scanComplete: false, scanning: false, scanError: null };
+const FOUND = [{ selector: '.a', findings: [{ type: 'x', name: 'X', category: 'quality', detail: 'd' }] }];
+const NEXT = 'https://example.test/next';
+/** The detector with Slop check open on it (`open`), on a clock the test moves with `wait`. */
+async function slopCheck(t, { initial = NOTHING, open = true } = {}) {
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const h = await popup({ initial });
+  const box = h.node('panel-scan');
+  h.state = () => box.dataset.state;
+  h.scans = () => h.messages.filter((m) => m.action === 'scan').length;
+  h.wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 3; n += 1) await tick(); };
+  h.open = async (yes) => { if (yes) box.dataset.auto = 'yes'; else delete box.dataset.auto; box.listeners.auto(); for (let n = 0; n < 3; n += 1) await tick(); };
+  h.to = (change) => { Object.assign(h.tab, change); h.navigate(change); };
+  h.say = (action, more) => h.broadcast({ action, tabId: h.tab.id, ...more });
+  h.finish = () => { h.say('scan-started'); h.say('findings-updated', { findings: FOUND, url: h.tab.url, scanComplete: true }); };
+  if (open) await h.open(true);
+  return h;
+}
+
+test('Slop check scans the page it opens on once, never showing Scan this page', async (t) => {
+  const h = await slopCheck(t);
+  assert.deepEqual([h.scans(), h.state()], [1, 'scanning']);
+  h.finish();
+  assert.deepEqual([h.state(), h.node('scan-label').textContent, h.node('copy-label').textContent], ['found', 'Rescan', 'Copy all issues']);
+});
+
+test('opened from the home, Slop check’s opening and its press of Scan are one scan', async (t) => {
+  const h = await slopCheck(t, { open: false });
+  const opening = h.open(true);
+  void h.click('btn-scan');
+  await opening;
+  await h.wait(20);
+  assert.equal(h.scans(), 1);
+});
+
+for (const first of ['navigated', 'complete']) {
+  test(`Slop check scans the next page once, after it loads (${first} first), and drops the last page’s late results`, async (t) => {
+    const h = await slopCheck(t);
+    h.finish();
+    h.to({ status: 'loading', url: NEXT });
+    await h.wait(800);
+    assert.deepEqual([h.state(), h.scans()], ['scanning', 1]);
+    h.say('findings-updated', { findings: FOUND, url: pageUrl, scanComplete: true });
+    assert.equal(h.state(), 'scanning');
+    if (first === 'navigated') { h.say('navigated'); h.to({ status: 'complete' }); } else { h.to({ status: 'complete' }); h.say('navigated'); }
+    await h.wait(0);
+    h.finish();
+    await h.wait(800);
+    assert.deepEqual([h.state(), h.scans()], ['found', 2]);
+  });
+}
+
+test('a page that changes its own address is scanned once it has settled, or by its own rescan after Back', async (t) => {
+  for (const rescans of [false, true]) {
+    const h = await slopCheck(t);
+    h.finish();
+    h.to({ status: 'loading', url: NEXT });
+    h.to({ status: 'complete' });
+    await h.wait(500);
+    assert.deepEqual([h.state(), h.scans()], ['scanning', 1]);
+    if (rescans) h.finish();
+    await h.wait(400);
+    assert.deepEqual([h.state(), h.scans()], rescans ? ['found', 1] : ['scanning', 2]);
+  }
+});
+
+test('Slop check scans a reloaded page again, and keeps its results as the #fragment moves', async (t) => {
+  const h = await slopCheck(t);
+  h.finish();
+  h.to({ status: 'loading', url: 'https://example.test/page#other' });
+  h.to({ status: 'complete' });
+  await h.wait(800);
+  assert.deepEqual([h.state(), h.scans()], ['found', 1]);
+  h.to({ status: 'loading' });
+  await h.wait(750);
+  h.say('navigated');
+  h.to({ status: 'complete' });
+  await h.wait(0);
+  assert.equal(h.scans(), 2);
+});
+
+test('a scan that failed in Slop check is tried again only when asked', async (t) => {
+  const h = await slopCheck(t);
+  h.say('scan-started');
+  h.say('scan-failed', { message: 'no' });
+  h.to({ status: 'complete' });
+  await h.wait(800);
+  assert.deepEqual([h.state(), h.scans(), h.node('scan-label').textContent], ['failed', 1, 'Rescan']);
+  await h.click('btn-scan');
+  assert.deepEqual([h.state(), h.scans()], ['scanning', 2]);
+});
+
+test('Slop check scans only a tab that has no results, no scan under way, none that failed, and can be read', async (t) => {
+  const tabs = {
+    1: ['https://one.example/', { ...NOTHING, findings: FOUND, url: 'https://one.example/', scanComplete: true }, 'found', 0],
+    2: ['https://two.example/', { ...NOTHING, scanning: true }, 'scanning', 0],
+    3: ['https://three.example/', { ...NOTHING, scanError: 'no' }, 'failed', 0],
+    4: ['chrome://extensions/', NOTHING, 'blocked', 0],
+    5: ['https://five.example/', NOTHING, 'scanning', 1],
+  };
+  const h = await slopCheck(t, { initial: (id) => tabs[id]?.[1] ?? NOTHING });
+  h.finish();
+  for (const [id, [url, , state, scans]] of Object.entries(tabs)) {
+    const switched = h.activate({ id: Number(id), url, status: 'complete' });
+    assert.notEqual(h.state(), 'rest');
+    await switched;
+    await h.wait(0);
+    assert.deepEqual([id, h.state(), h.scans() - 1], [id, state, scans]);
+  }
+});
+
+test('Slop check left while a page loads or settles scans nothing, and a page is never scanned by itself outside it', async (t) => {
+  for (const loading of [true, false]) {
+    const h = await slopCheck(t);
+    h.finish();
+    h.to({ status: 'loading', url: NEXT });
+    if (!loading) h.to({ status: 'complete' });
+    await h.open(false);
+    if (loading) { h.say('navigated'); h.to({ status: 'complete' }); }
+    await h.wait(900);
+    assert.deepEqual([loading, h.scans(), h.state()], [loading, 1, 'rest']);
+  }
+  const h = await slopCheck(t, { open: false });
+  h.to({ status: 'loading', url: NEXT });
+  assert.equal(h.state(), 'loading');
+  h.say('navigated');
+  await h.wait(800);
+  assert.deepEqual([h.scans(), h.state(), h.node('scan-label').textContent], [0, 'rest', 'Scan this page']);
 });

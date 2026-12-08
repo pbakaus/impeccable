@@ -878,3 +878,162 @@ describe('extension align instrument', () => {
     assert.deepEqual(calls, [['load', '{"v":1}'], ['align', 2, 'https://example.test/'], ['clear']]);
   });
 });
+
+describe('outlines on the page while Slop check is open', () => {
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const settle = async () => { for (let n = 0; n < 30; n += 1) await new Promise((r) => setImmediate(r)); };
+  /** Tabs 7 and 8 in one window, 9 in another. `told`: what the tabs heard since last asked. */
+  function windows(options = {}) {
+    const h = scannerHarness({ existingHost: true, ...options });
+    const tabs = [{ id: 7, windowId: 1 }, { id: 8, windowId: 1 }, { id: 9, windowId: 2 }];
+    h.context.chrome.tabs.query = async ({ windowId }) => tabs.filter((tab) => tab.windowId === windowId);
+    h.context.chrome.tabs.get = async (id) => tabs.find((tab) => tab.id === id);
+    const say = async (message, from = panel) => { let answer; h.listeners.message(message, from, (said) => { answer = said; }); await settle(); return answer; };
+    const told = () => h.tabMessages.splice(0).filter((m) => ['set-overlays', 'scan'].includes(m.action)).map((m) => [m.tabId, m.action, m.visible ?? m.outlines]);
+    return { say, told, shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
+  }
+  const leave = { action: 'outlines', windowId: 1, tabId: 7, visible: false };
+
+  it('hides them on every page of its window as it is left, and brings them back', async () => {
+    const h = windows();
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
+    await h.say(leave);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false], [8, 'set-overlays', false]], false]);
+    await h.say({ ...leave, visible: true });
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true], [8, 'set-overlays', true]], true]);
+  });
+
+  it('draws a scan still on its way hidden', async () => {
+    let inject;
+    const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
+    await h.say({ action: 'scan', tabId: 7 });
+    await h.say(leave);
+    inject();
+    await settle();
+    assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
+  });
+
+  it('shows them for a Scan pressed on another screen', async () => {
+    const h = windows();
+    await h.say(leave);
+    h.told();
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', true]]);
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]], 'a settings rescan leaves them');
+  });
+
+  it('keeps a page’s own rescan hidden while away, and takes no word from a page', async () => {
+    const h = windows();
+    const page = { id: 'test', tab: { id: 7 }, url: 'https://x.example/' };
+    await h.say(leave);
+    h.told();
+    await h.say({ action: 'scan' }, page);
+    assert.deepEqual(h.told(), [[7, 'scan', false]]);
+    await h.say({ action: 'outlines', windowId: 1, visible: true }, page);
+    assert.deepEqual(h.told(), []);
+  });
+});
+
+/**
+ * A page scrolled to 1,200 px for the scripts that draw over it: every way to scroll it, and anything written on its own
+ * root or body, is recorded in `touched`. `paint` runs the frames asked for; `fire` sends a window event.
+ */
+function scrolledPage(script) {
+  const touched = [];
+  const frames = [];
+  const events = {};
+  const heard = {};
+  const sent = [];
+  const made = [];
+  const element = (tag) => {
+    const classes = new Set();
+    const node = {
+      tag, children: [], attributes: {}, isConnected: false,
+      style: { cssText: '', setProperty(name, value) { this[name] = value; } },
+      classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      append(...kids) { for (const kid of kids) { kid.isConnected = true; kid.parent = this; this.children.push(kid); } },
+      remove() { this.isConnected = false; if (this.parent) this.parent.children = this.parent.children.filter((kid) => kid !== this); },
+      attachShadow() { return element('#shadow'); },
+      focus() { touched.push(`${tag}.focus`); },
+    };
+    for (const scroll of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll']) node[scroll] = () => touched.push(`${tag}.${scroll}`);
+    made.push(node);
+    return node;
+  };
+  // The page's own root and body take children, and report anything else done to them.
+  const guarded = (tag) => new Proxy(Object.assign(element(tag), { scrollTop: 1200, scrollLeft: 0 }), {
+    get(target, name) { if (['style', 'classList', 'setAttribute'].includes(name)) touched.push(`${tag}.${name}`); return target[name]; },
+    set(target, name, value) { if (name !== 'children') touched.push(`${tag}.${name}`); target[name] = value; return true; },
+  });
+  const root = guarded('html');
+  const document = { documentElement: root, scrollingElement: root, body: guarded('body'), createElement: element, createElementNS: (_, tag) => element(tag) };
+  const on = (name) => ({ addListener(callback) { heard[name] = callback; } });
+  const timers = new Map();
+  const context = vm.createContext({
+    document, innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 1200,
+    scrollTo: () => touched.push('scrollTo'), scrollBy: () => touched.push('scrollBy'), scroll: () => touched.push('scroll'),
+    requestAnimationFrame: (callback) => frames.push(callback), cancelAnimationFrame: (id) => { frames[id - 1] = () => {}; },
+    setTimeout: (callback, ms) => { const id = timers.size + 1; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id) => timers.delete(id),
+    addEventListener: (type, callback) => { events[type] = callback; }, removeEventListener: (type) => { delete events[type]; },
+    chrome: { runtime: { onConnect: on('connect'), onMessage: on('message'), async sendMessage(message) { sent.push(message); } } },
+  });
+  vm.runInContext(readFileSync(path.join(ROOT, 'extension/content', script), 'utf8'), context);
+  const paint = () => { for (let n = 0; n < frames.length; n += 1) { const frame = frames[n]; frames[n] = () => {}; frame(); } };
+  return {
+    context, root, touched, heard, sent, made, events, timers, paint,
+    scroll: (to) => { context.scrollY = to; events.scroll?.({ type: 'scroll', target: document }); },
+    /** The message's answer, with the frames it waits for painted. */
+    ask: async (message) => { let answer; heard.message(message, {}, (said) => { answer = said; }); for (let n = 0; n < 3; n += 1) { paint(); await new Promise((r) => setImmediate(r)); } return answer; },
+    at: () => [context.scrollX, context.scrollY, root.scrollTop],
+  };
+}
+
+// The page seemed to jump as Squint or Notan came on: a picture of the top of the page was laid over one scrolled down.
+describe('Squint and Notan keep the page where it is scrolled', () => {
+  it('Focus check: on, switched, off and let go, with a live filter and never a picture', async () => {
+    const page = scrolledPage('focus-overlay.js');
+    const { touched, at } = page;
+    const port = { name: 'impeccable-focus', onMessage: { addListener(callback) { port.say = callback; } }, onDisconnect: { addListener(callback) { port.drop = callback; } } };
+    assert.deepEqual({ ...(await page.ask({ action: 'focus-prepare' })) }, { width: 1280, height: 800 });
+    page.heard.connect(port);
+    const veils = () => page.made.filter((node) => ['squint', 'notan'].includes(node.className) && node.classList.contains('on')).map((node) => node.className);
+    for (const [view, on] of [['squint', ['squint']], ['notan', ['notan']], ['squint', ['squint']], [null, []], ['notan', ['notan']]]) {
+      port.say({ view, tones: [70, 160] });
+      page.paint();
+      assert.deepEqual([view, veils(), at(), touched], [view, on, [0, 1200, 1200], []]);
+    }
+    const hosts = page.root.children;
+    assert.deepEqual(hosts.map((host) => host.tag), ['impeccable-focus'], 'one host for every look');
+    assert.match(hosts[0].style.cssText, /position:fixed.*pointer-events:none/, 'out of the page’s flow, and the page still scrolls under it');
+    assert.equal(page.made.some((node) => ['img', 'canvas'].includes(node.tag)), false);
+    page.scroll(1500);
+    assert.deepEqual(veils(), ['notan'], 'the look stays on as the page scrolls');
+    port.drop();
+    assert.deepEqual([page.root.children, at()[1], touched], [[], 1500, []], 'the panel letting go takes it off');
+  });
+
+  it('Scan’s Views: a picture of where the page was is never shown once it has scrolled', async () => {
+    const page = scrolledPage('views-overlay.js');
+    const cover = () => page.made.find((node) => node.tag === 'img');
+    const shown = () => cover()?.classList.contains('on') ?? false;
+    const { shot } = await page.ask({ action: 'views-prepare' });
+    await page.ask({ action: 'views-ready' });
+    for (const dataUrl of ['data:squint', 'data:notan']) {
+      await page.ask({ action: 'views-show', dataUrl, shot });
+      assert.deepEqual([shown(), cover().src, page.at(), page.touched], [true, dataUrl, [0, 1200, 1200], []]);
+    }
+    page.scroll(1500);
+    assert.equal(shown(), false, 'off at once');
+    await page.ask({ action: 'views-show', dataUrl: 'data:late', shot });
+    assert.deepEqual([shown(), cover().src], [false, 'data:notan']);
+    const rest = [...page.timers.values()].find((timer) => timer.ms === 200);
+    rest.callback();
+    assert.deepEqual(page.sent.map((message) => message.action), ['views-moved'], 'at rest, the panel is told to draw them again');
+    const again = await page.ask({ action: 'views-prepare' });
+    await page.ask({ action: 'views-show', dataUrl: 'data:here', shot: again.shot });
+    assert.deepEqual([shown(), cover().src, page.at()[1], page.touched], [true, 'data:here', 1500, []]);
+  });
+});
