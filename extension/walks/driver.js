@@ -1074,25 +1074,24 @@ async function inLookout(expression) {
  * approve, save, delete, send, pay, add, buy, order, book or follow (a plain link's go somewhere), it is a switch or a
  * toggle, Enter is in a text box, or it sends a form that does more than search. Runs in the walk's own world. Its name, or null.
  */
-function submitsAt(at, enter) {
+function submitsAt(at, enter, start) {
   const control = 'a, button, [role="button"], [role="link"], [role="tab"], [role="slider"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="treeitem"], input:not([type="hidden"]), select, textarea, summary, label, [onclick], [tabindex]:not([tabindex="-1"])';
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const changes = /\b(?:approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer)\b|\bcancel [a-z]/;
   const shops = /\b(?:add|buy|order|checkout|book|post|like|follow|subscribe)\b/;
-  // What can't be read here is asked about, never taken for harmless (cross-model floor read on #1948): a frame under the
-  // pointer (what it holds isn't this page's), or an element whose own inside is a closed shadow root (a custom element
-  // with none open: its button can't be named).
+  // What can't be read here is asked about, never taken for harmless (cross-model read): a frame under the pointer, or
+  // focus in another site's frame. A click starts from the very node Chrome hit (`start`, closed shadow roots included:
+  // submitIn), never what the page's elementFromPoint stops at. Tags by name in either case (an XHTML page's are lower).
   const UNREAD = '\u0000unread';
-  let el = at ? document.elementFromPoint(at.x, at.y) : document.activeElement;
-  for (; at && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
-  if (at && el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME' || el.tagName === 'EMBED' || el.tagName === 'OBJECT')) return UNREAD;
-  // (Its own registry isn't this world's, so any element named as a custom one, hit itself with no root open.)
-  if (at && el && el.tagName.includes('-') && !el.shadowRoot) return UNREAD;
+  const tag = (e) => String(e?.localName ?? '').toLowerCase();
+  let el = start ?? (at ? document.elementFromPoint(at.x, at.y) : document.activeElement);
+  for (; at && !start && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
+  if (at && el && ['iframe', 'frame', 'embed', 'object'].includes(tag(el))) return UNREAD;
   // A key goes to the control focus is on, through shadow roots and same-site frames, as signin.js `lookInPage` follows
   // it; in another site's frame it can't be named, as a button with none can't: the server asks about that one.
   for (; !at;) {
     if (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
-    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+    if (el && (tag(el) === 'iframe' || tag(el) === 'frame')) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
       if (!inner) return UNREAD;
@@ -1136,10 +1135,26 @@ export async function submitIn(name, req, around = (look) => look()) {
   const keys = name === 'keyboard' && ((req.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))));
   if (!clicks && !keys) return null;
   const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
-  const found = await around(() => inLookout(`(${submitsAt})(${JSON.stringify(at)}, ${keys && req.key !== ' ' && req.key !== 'Space'})`));
+  const enter = keys && req.key !== ' ' && req.key !== 'Space';
+  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
+  // One it can't reach from there (in a frame) is asked about.
+  const found = await around(() => (clicks ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
   // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
   if (!found || found.value === '\u0000unread') return UNREADABLE;
   return typeof found.value === 'string' && found.value ? found.value : null;
+}
+
+/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it. */
+async function clickedControl(tab, at) {
+  const hit = await nodeAt(at.x, at.y);
+  await inLookout('0');
+  const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
+  try {
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${submitsAt})({ x: 0, y: 0 }, false, this); }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value };
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+  }
 }
 
 /** What `submitIn` names a press it can't read: control.js asks about it plainly. */
@@ -1152,8 +1167,24 @@ export const UNREADABLE = Symbol('unreadable');
  * gives it focus, and an arrow key, Home or End on a focused one steps its choice the way Chrome does on Windows,
  * with the `input` and `change` a person's choice fires. Space and Enter, which only open the menu, do nothing there.
  */
-/** The elements that hold a frame. */
+/** The elements that hold a frame, by name in either case (an XHTML document names them in lower case: cross-model read). */
 const FRAME_HOLDERS = ['IFRAME', 'FRAME', 'EMBED', 'OBJECT'];
+const holdsFrame = (node) => FRAME_HOLDERS.includes(String(node?.nodeName ?? '').toUpperCase());
+
+/**
+ * Where the viewport is in the document, in CSS pixels: Chrome's hit test (DOM.getNodeForLocation) takes document
+ * coordinates, where a mouse event takes viewport ones (measured on Chrome for Testing 158, a page scrolled 1000px).
+ */
+async function pageOffset() {
+  const metrics = await cmd('Page.getLayoutMetrics');
+  return { x: Number(metrics?.cssVisualViewport?.pageX) || 0, y: Number(metrics?.cssVisualViewport?.pageY) || 0 };
+}
+/** Chrome's hit test at viewport point (x, y). */
+async function nodeAt(x, y) {
+  await cmd('DOM.getDocument', { depth: 0 });
+  const offset = await pageOffset();
+  return cmd('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y), includeUserAgentShadowDOM: true });
+}
 
 /**
  * Where a frame is now, by its frame id: one of this process by Chrome's frame tree, one in a process of its own by its
@@ -1180,13 +1211,12 @@ async function framesNow() {
  * `node`: what Chrome hit, so a press can be checked against it again just before it is made.
  */
 async function frameAt(x, y) {
-  await cmd('DOM.getDocument', { depth: 0 });
-  const at = await cmd('DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: true });
+  const at = await nodeAt(x, y);
   const originOf = await framesNow();
   const here = originOf(at.frameId);
   if (!walk.allowed.includes(here)) return { off: here, node: at.backendNodeId };
   const { node } = await cmd('DOM.describeNode', { backendNodeId: at.backendNodeId });
-  if (!FRAME_HOLDERS.includes(node.nodeName)) return { off: null, node: at.backendNodeId };
+  if (!holdsFrame(node)) return { off: null, node: at.backendNodeId };
   const inner = originOf(node.frameId);
   return { off: walk.allowed.includes(inner) ? null : inner, node: at.backendNodeId };
 }
@@ -1201,12 +1231,17 @@ async function focusHidden() {
   let objectId = null;
   try {
     await inLookout('0');
-    const deepest = '(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el; })()';
+    // Through open shadow roots and same-origin frames, as far as a page script can see (cross-model read).
+    const deepest = `(() => { let el = document.activeElement; for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      const tag = String(el?.localName ?? '').toLowerCase();
+      if (tag === 'iframe' || tag === 'frame') { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
+      return el; } })()`;
     ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
     if (!objectId) return false;
     const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
     if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
-    if (FRAME_HOLDERS.includes(node.nodeName)) return !walk.allowed.includes((await framesNow())(node.frameId));
+    if (holdsFrame(node)) return !walk.allowed.includes((await framesNow())(node.frameId));
     return false;
   } catch {
     return true;
@@ -1706,7 +1741,8 @@ function secretField(node) {
   const attrs = node?.attributes ?? [];
   const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
   const tokens = attr('autocomplete').split(/\s+/);
-  return (node?.nodeName === 'INPUT' && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (node?.nodeName === 'INPUT' && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
+  const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
+  return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
 }
 
 /** A tree without what a secret field holds: its value and the text inside it go, its name stays. One that can't be described counts as one. */

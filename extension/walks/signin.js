@@ -61,7 +61,8 @@ export function lookInPage() {
   for (let at = 0; at < roots.length; at++) {
     for (const el of roots[at].querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
-      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      // By name in either case: an XHTML document names its elements in lower case (cross-model read).
+      if (['iframe', 'frame'].includes(String(el.localName).toLowerCase())) {
         try { if (el.contentDocument) roots.push(el.contentDocument); } catch { /* another origin's */ }
       }
     }
@@ -154,7 +155,7 @@ export function lookInPage() {
   let el = document.activeElement;
   for (;;) {
     if (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
-    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+    if (el && ['iframe', 'frame'].includes(String(el.localName).toLowerCase())) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
       if (!inner) { focus = 'frame'; break; }
@@ -165,7 +166,7 @@ export function lookInPage() {
   }
   if (!focus && el) {
     const tokens = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
-    if (el.tagName === 'INPUT' && (String(el.type).toLowerCase() === 'password' || el.getAttribute?.(MARK) != null || tokens.some((token) => token === 'current-password' || token === 'new-password'))) focus = 'password';
+    if (String(el.localName).toLowerCase() === 'input' && (String(el.type).toLowerCase() === 'password' || el.getAttribute?.(MARK) != null || tokens.some((token) => token === 'current-password' || token === 'new-password'))) focus = 'password';
     else if (tokens.some((token) => token.startsWith('cc-'))) focus = 'card';
     else if (tokens.includes('one-time-code')) focus = 'code';
   }
