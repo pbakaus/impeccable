@@ -173,6 +173,8 @@ pub struct Atom {
     /// Horizontally coordinate-positioned via `position: absolute` with an
     /// inline `left`/`right` style (e.g. Gantt/waterfall bars, sparkline dots).
     pub abs_x: bool,
+    /// Inside `aria-hidden="true"`: decoration, never paired with decoration.
+    pub decor: bool,
     pub text: Option<TextGeom>,
 }
 
@@ -434,6 +436,14 @@ impl Walk<'_> {
         if d.style(el, "display") == "none" || !plain_transform(&d.style(el, "transform")) {
             return;
         }
+        // Not rendered for the reader: `[hidden]`, a skipped subtree, or the
+        // body of a closed <details> (its summary still shows). REN-3225.
+        if d.attr(el, "hidden").is_some() || d.style(el, "contentVisibility") == "hidden" {
+            return;
+        }
+        if tag != "summary" && d.parent(el).is_some_and(|p| d.tag_name(p).eq_ignore_ascii_case("details") && d.attr(p, "open").is_none()) {
+            return;
+        }
         let rect = d.rect(el);
         let is_body = Some(el) == d.body();
         if !is_body {
@@ -486,6 +496,11 @@ impl Walk<'_> {
                 let skip_prose = is_inline_phrase_in_prose(d, el);
                 if !skip_prose && el_paints && !paints_only_left_border(d, el) {
                     let r = self.doc(rect);
+                    // An outline drawn outside the box (with its offset) is
+                    // the edge a reader sees.
+                    let ow = if matches!(d.style(el, "outlineStyle").as_str(), "" | "none") { 0.0 } else { px(&d.style(el, "outlineWidth")) };
+                    let out = if ow > 0.0 { (ow + px(&d.style(el, "outlineOffset"))).max(0.0) } else { 0.0 };
+                    let r = R { l: r.l - out, t: r.t - out, r: r.r + out, b: r.b + out };
                     if visible_in_doc_and_clip(r, active_clip) {
                         self.push(el, Kind::Surface, "border box", r, container, my_landmark, my_table, my_is_cell, my_interior_cell, ancestors, centred_x, abs_x, None);
                     }
@@ -652,6 +667,7 @@ impl Walk<'_> {
         text: Option<TextGeom>,
     ) {
         let order = self.atoms.len();
+        let decor = ancestors.iter().chain([&el]).any(|&e| self.dom.attr(e, "aria-hidden").as_deref() == Some("true"));
         self.atoms.push(Atom {
             el,
             kind,
@@ -666,6 +682,7 @@ impl Walk<'_> {
             order,
             centred_x,
             abs_x,
+            decor,
             text,
         });
     }
@@ -915,6 +932,7 @@ fn relation(a: &Atom, b: &Atom) -> Option<(Relation, f64)> {
         && ((a.kind == Kind::Media && a.how == "glyph ink" && b.kind == Kind::Text)
             || (b.kind == Kind::Media && b.how == "glyph ink" && a.kind == Kind::Text));
     if (!same_el_icon_label && (a.el == b.el || a.contains(b) || b.contains(a)))
+        || (a.decor && b.decor)
         || a.container != b.container
         || a.landmark != b.landmark
         || ((a.interior_cell || b.interior_cell) && a.table != b.table)
@@ -2163,8 +2181,12 @@ fn column_top_pass(atoms: &[Atom], rows: &[LayoutRow], container_name: &dyn Fn(E
                     if col_top_diff < 0.75 || ratio > 2.0 {
                         continue;
                     }
-                    // Skip intentional vertical centring of two different-height text blocks.
-                    if (a.rect.h() - b.rect.h()).abs() >= 24.0 && (a.rect.cy() - b.rect.cy()).abs() <= 3.0 {
+                    // Skip intentional vertical centring of two different-height text blocks
+                    // (a two-line and a three-line column centred in one row: their first
+                    // baselines differ by design). REN-3225: fired at 10-12 px on staging.
+                    if (a.rect.h() - b.rect.h()).abs() >= 2.0
+                        && ((a.rect.cy() - b.rect.cy()).abs() <= 3.0 || (rect1.cy() - rect2.cy()).abs() < MIN_CENTRE_DELTA)
+                    {
                         continue;
                     }
                     let base_d = (ta.baseline - tb.baseline).abs();
@@ -2594,8 +2616,25 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
         }
         group_of.push(gi);
     }
+    // A repeat of one structure is one fix: report it once, with the count.
+    let mut repeats: Vec<usize> = vec![0; misses.len()];
+    let mut first_of_shape: Vec<(String, usize)> = Vec::new();
+    let mut keep: Vec<bool> = vec![true; misses.len()];
+    for (n, m) in misses.iter().enumerate() {
+        let shape = format!("{}|{}|{}|{}", m.edge.name(), (m.delta() * 4.0).round(), shape_of(dom, atoms[m.mover].el), shape_of(dom, atoms[m.anchor].el));
+        match first_of_shape.iter().find(|(s, _)| *s == shape) {
+            Some(&(_, first)) => {
+                repeats[first] += 1;
+                keep[n] = false;
+            }
+            None => first_of_shape.push((shape, n)),
+        }
+    }
     let mut findings = Vec::new();
     for (n, m) in misses.iter().enumerate() {
+        if !keep[n] {
+            continue;
+        }
         let (ma, aa) = (&atoms[m.mover], &atoms[m.anchor]);
         let gi = group_of[n];
         let crop = crop_for(m.edge, &ma.rect, &aa.rect, m.mover_at.0, m.anchor_at.0);
@@ -2624,12 +2663,16 @@ pub fn measure(dom: &dyn Dom, target: Target, options: &Options) -> Result<Measu
             // worth leading with.
             severity: if m.delta().abs() < 1.0 { Severity::Info } else { Severity::Warn },
             summary: format!(
-                "Move {} {}px {} so its {} edge meets {}.",
+                "Move {} {}px {} so its {} edge meets {}.{}",
                 s.selector,
                 pxv,
                 m.direction(),
                 m.edge.name(),
-                an.selector
+                an.selector,
+                match repeats[n] {
+                    0 => String::new(),
+                    k => format!(" The same miss repeats {k} more times in this structure; fix it once."),
+                }
             ),
             group: format!("g{}", gi + 1),
             measure: Measure { value: r2(m.delta()), unit: "px".into(), window: Some([MIN_EDGE_DELTA, MAX_DELTA]) },
