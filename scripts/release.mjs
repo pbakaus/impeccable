@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
 import { readEngineVersion } from './fetch-engine.mjs';
 import { signReleaseBundle } from './sign-bundle.mjs';
-import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered } from './release-gates.mjs';
+import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered, workspaceVersion } from './release-gates.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -575,10 +575,24 @@ async function releaseEngine() {
   if (wrong.length) fail(`package.json pins ${wrong.map(([n, r]) => `${n}@${r}`).join(', ')}; expected ${version}. Bump them with ENGINE_VERSION.`);
   ok(`${pins.length} platform package pins agree`);
 
-  // The release binary is built from this tree; a lock the version bump left
-  // behind makes every `cargo build --locked` refuse (the 0.1.35 bump did).
+  const skillPinPath = path.join(repoRoot, 'skill/scripts/VERSION');
+  if (existsSync(skillPinPath)) {
+    step('Checking skill/scripts/VERSION matches ENGINE_VERSION');
+    const skillPin = readFileSync(skillPinPath, 'utf8').trim();
+    if (skillPin !== version) {
+      fail(`skill/scripts/VERSION says ${skillPin || '(empty)'}; expected ${version}. Run \`bun run build\` or update it with ENGINE_VERSION.`);
+    }
+    ok(`skill/scripts/VERSION agrees (${skillPin})`);
+  }
+
+  // The release binary is built from this tree; both Cargo.toml's workspace
+  // version and Cargo.lock must agree with ENGINE_VERSION before tagging.
   // Skipped where there is no workspace, as in most release-test fixtures.
   if (existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    const wsVersion = workspaceVersion(repoRoot);
+    if (wsVersion && wsVersion !== version) {
+      fail(`Cargo.toml [workspace.package] says ${wsVersion}; expected ${version}. Bump it with ENGINE_VERSION and run \`cargo update -w --offline\`.`);
+    }
     step('Checking Cargo.lock matches the workspace manifests');
     const lock = lockGate(repoRoot);
     if (!lock.ok) fail(lock.detail.replace(/^could not/, 'Could not'));

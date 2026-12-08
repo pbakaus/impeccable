@@ -31,6 +31,7 @@ const agreeing = (v = V) => ({
   '.claude-plugin/marketplace.json': { plugins: [{ version: v }] },
   'package.json': { name: 'impeccable', version: v, optionalDependencies: { '@impeccable/cli-linux-x64': v } },
   ENGINE_VERSION: `${v}\n`,
+  'skill/scripts/VERSION': `${v}\n`,
   'Cargo.toml': `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "${v}"\n`,
   'scripts/cli-pro-release-keys.json': { 'release-1': 'ab'.repeat(32) },
   'site/pages/changelog.astro': `<span class="cf-version">v${v}</span>\n<span class="cf-version">CLI v${v}</span>\n`,
@@ -83,10 +84,11 @@ describe('release gates', () => {
     const root = fresh('versions-ok', agreeing());
     assert.equal(versionsGate(root, V).ok, true);
     assert.equal(workspaceVersion(root), V);
-    writeAll(root, { ENGINE_VERSION: '0.1.35\n', 'package.json': { version: V, optionalDependencies: { '@impeccable/cli-linux-x64': '^0.1.35' } } });
+    writeAll(root, { ENGINE_VERSION: '0.1.35\n', 'skill/scripts/VERSION': '0.1.34\n', 'package.json': { version: V, optionalDependencies: { '@impeccable/cli-linux-x64': '^0.1.35' } } });
     const r = versionsGate(root, V);
     assert.equal(r.ok, false);
     assert.match(r.detail, /ENGINE_VERSION says 0\.1\.35/);
+    assert.match(r.detail, /skill\/scripts\/VERSION says 0\.1\.34/);
     assert.match(r.detail, /@impeccable\/cli-linux-x64 says 0\.1\.35/);
   });
 
@@ -94,6 +96,7 @@ describe('release gates', () => {
     const root = fresh('versions-two', agreeing());
     writeAll(root, {
       ENGINE_VERSION: '0.1.36\n',
+      'skill/scripts/VERSION': '0.1.36\n',
       'Cargo.toml': '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.36"\n',
       'package.json': { version: '4.13.2', optionalDependencies: { '@impeccable/cli-linux-x64': '0.1.36' } },
       '.claude-plugin/plugin.json': { version: '4.13.2' },
@@ -107,6 +110,12 @@ describe('release gates', () => {
     const wrong = versionsGate(root, '4.13.2', { engineVersion: '0.1.37' });
     assert.equal(wrong.ok, false);
     assert.match(wrong.detail, /ENGINE_VERSION says 0\.1\.36, expected 0\.1\.37/);
+    assert.match(wrong.detail, /skill\/scripts\/VERSION says 0\.1\.36, expected 0\.1\.37/);
+    // Stale launcher pin alone still fails two-version mode.
+    writeAll(root, { 'skill/scripts/VERSION': '0.1.35\n' });
+    const stalePin = versionsGate(root, '4.13.2', { engineVersion: '0.1.36' });
+    assert.equal(stalePin.ok, false);
+    assert.match(stalePin.detail, /skill\/scripts\/VERSION says 0\.1\.35, expected 0\.1\.36/);
   });
 
   it('lock: stale only on cargo\'s --locked refusal, otherwise cargo\'s own words', { skip: process.platform === 'win32' && 'fake cargo is a node shebang' }, () => {
