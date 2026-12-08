@@ -54,7 +54,7 @@ fn named_files(design: &str, design_path: &str, repo_root: Option<&str>) -> (Vec
     for line in design.lines() {
         for p in crate::design_map::path_mentions(line) {
             let p = p.split(['#', '?']).next().unwrap_or_default().to_string();
-            if p.contains('/') && crate::design_map::is_relative_path(&p) && !p.starts_with('@') && !p.contains(['*', '{', '}']) && !named.contains(&p) {
+            if p.contains('/') && crate::design_map::is_relative_path(&p) && !p.starts_with(['@', '$']) && !p.contains(['*', '{', '}']) && !named.contains(&p) {
                 named.push(p);
             }
         }

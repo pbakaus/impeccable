@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Run the real worker with browser API boundaries replaced. Firefox exposes
 // getContexts, but rejects OFFSCREEN_DOCUMENT before the scan can start.
-function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, align } = {}) {
+function scannerHarness({ firefox = false, existingHost = false, failFirstCreate = false, failScanDelivery = false, deliverScan, recoverScan, inject, ping, measure, answer } = {}) {
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
@@ -46,8 +46,9 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         tabMessages.push({ tabId, ...message });
         if (failScanDelivery && message.action === 'scan') throw new Error('Receiving end does not exist');
         if (deliverScan && message.action === 'scan') return deliverScan(message);
-        if (align && message.action === 'align') return align(message);
+        if (measure && message.action === 'measure') return measure(message);
         if (message.action === 'get-scan-id') return { scanId: recoverScan ? await recoverScan() : null };
+        if (answer) return answer(message);
       },
     },
   };
@@ -62,7 +63,7 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, crypto: webcrypto });
+  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
   return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
 }
@@ -349,7 +350,7 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
       __impeccableCreateOverlay: () => overlay,
       addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance,
     setTimeout() {},
     chrome: { runtime: {
@@ -556,7 +557,7 @@ function restartHarness({ rejectImage = false, replacementWaits = false } = {}) 
       },
       __impeccableCreateOverlay: () => overlay, addEventListener() {},
     },
-    document: { body: {}, documentElement: {}, addEventListener() {} },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
     location: { href: 'https://example.test/' }, performance, setTimeout() {},
     chrome: { runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
@@ -660,7 +661,7 @@ function lazyCandidatesHarness() {
       constructor(callback) { this.callback = callback; observers.push(this); }
       observe() {} unobserve() {} disconnect() {}
     },
-    document: { body: {}, documentElement: {}, addEventListener() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
+    Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {}, querySelector: selector => elements[selector === '#a' ? 0 : 1] },
     window: {
       addEventListener: (name, fn) => { events[name] = fn; },
       __impeccableCreateOverlay: () => overlay,
@@ -804,22 +805,101 @@ describe('extension findings list on the page', () => {
   });
 });
 
-// The align instrument: the panel or popup asks the worker, the tab measures,
+// The instruments (align, optical): the panel or popup asks the worker, the tab measures,
 // the offscreen core runs the instrument over the tab's capture.
-describe('extension align instrument', () => {
+describe('extension instruments', () => {
   const measurement = { schema: 1, instrument: 'align', findings: [{ check: 'align.left' }] };
   // Objects made in a vm context have that context's prototypes.
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const ask = (h, msg, sender) => new Promise(resolve => h.listeners.message(msg, sender, resolve)).then(plain);
 
   it('answers the panel with the tab\'s measurement and refuses a page', async () => {
-    const h = scannerHarness({ existingHost: true, align: () => ({ measurement }) });
+    const h = scannerHarness({ existingHost: true, measure: (m) => ({ measurement: { ...measurement, instrument: m.instrument } }) });
     const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, panel), { ok: true, measurement });
+    assert.deepEqual(await ask(h, { action: 'optical', tabId: 7 }, panel), { ok: true, measurement: { ...measurement, instrument: 'optical' } });
     const page = { id: 'test', url: 'https://example.test/', tab: { id: 7 } };
     assert.deepEqual(await ask(h, { action: 'align', tabId: 7 }, page), { ok: false, why: 'origin' });
-    assert.equal(h.tabMessages.filter(m => m.action === 'align').length, 1);
+    assert.deepEqual(h.tabMessages.filter(m => m.action === 'measure').map(m => m.instrument), ['align', 'optical']);
     assert.equal(h.tabMessages.some(m => m.action === 'scan'), false, 'measuring starts no scan');
+  });
+
+  // Check (REN-3110): a scan that completes at once, then align and optical; `hold` keeps align waiting until released.
+  function checkHarness({ hold = null, scanNever = false, shown = { ok: true, rows: [], unsure: false } } = {}) {
+    const h = scannerHarness({
+      existingHost: true,
+      deliverScan: (m) => {
+        if (!scanNever) setImmediate(() => h.listeners.message({ action: 'findings', scanId: m.scanId, scanComplete: true, findings: [] }, { tab: { id: 7 }, url: 'https://example.test/' }, () => {}));
+        return { ok: true };
+      },
+      // A scan that never ends holds the core: a measurement queued behind it never answers either.
+      measure: async (m) => { if (scanNever) await new Promise(() => {}); if (hold && m.instrument === 'align') await hold; return { measurement: { schema: 1, findings: [] } }; },
+      answer: (m) => (m.action === 'check-show' ? shown : m.action === 'check-quiet' || m.action === 'align-clear' ? { ok: true } : undefined),
+    });
+    return h;
+  }
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const until = async (ok) => { for (let n = 0; n < 200 && !ok(); n += 1) await new Promise((r) => setTimeout(r, 5)); };
+
+  it('puts an abandoned check on no page: leaving Check while it measures wins', async () => {
+    let release;
+    const h = checkHarness({ hold: new Promise((r) => { release = r; }) });
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'measure'));
+    h.listeners.message({ action: 'align-clear', tabId: 7 }, panel, () => {});
+    release();
+    assert.equal((await checking).why, 'replaced');
+    assert.equal(h.tabMessages.some((m) => m.action === 'check-show'), false, 'no rows put back on the page');
+  });
+
+  // REN-3145: Loop's pick runs a check on its own element, under the person's eyes.
+  it('checks a pick quietly: the page is quiet before the scan, the badge moves once, and rows keep where they are', async () => {
+    const box = { x: 10, y: 400, w: 120, h: 40 };
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [{ n: 1, kind: 'alignment', what: 'Left edge is off', fix: '2px →', where: '.card h3', detail: '', box }] } });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const order = h.tabMessages.map((m) => m.action);
+    assert.ok(order.indexOf('check-quiet') > -1 && order.indexOf('check-quiet') < order.indexOf('scan'), 'quiet before the scan');
+    assert.deepEqual(badges, [''], 'the badge shows the page once, at the end');
+    assert.deepEqual(answer.rows.map((r) => r.box), [box]);
+  });
+
+  it('lets a navigation during a pick\'s check clear the badge', async () => {
+    const h = checkHarness({ scanNever: true });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = h.context.impeccableLooks.check(7, { selector: '.card' });
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    h.listeners.navigation({ frameId: 0, tabId: 7 });
+    assert.deepEqual(badges, [''], 'the new page shows unscanned');
+    // Past the check's deadline, so its measurements behind the cut-short scan end now.
+    now = 61_000;
+    await checking;
+    h.context.Date = real;
+  });
+
+  it('answers a pick that left the page as gone, and takes its quiet off', async () => {
+    const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
+    const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
+    assert.deepEqual([answer.ok, answer.why, answer.checked.length], [false, 'gone', 0]);
+    assert.equal(h.tabMessages.at(-1).action, 'align-clear');
+  });
+
+  it('answers a check whose scan ran past the deadline as timed out, measuring nothing behind it', async () => {
+    const h = checkHarness({ scanNever: true });
+    const real = h.context.Date;
+    let now = 0;
+    h.context.Date = { now: () => now };
+    const checking = ask(h, { action: 'check', tabId: 7 }, panel);
+    await until(() => h.tabMessages.some((m) => m.action === 'scan'));
+    now = 61_000;
+    const answer = await checking;
+    h.context.Date = real;
+    assert.deepEqual([answer.ok, answer.why], [false, 'timeout']);
   });
 
   it('measures one capture with its facts and the page\'s target', async () => {
@@ -840,7 +920,7 @@ describe('extension align instrument', () => {
         },
         __impeccableCreateOverlay: () => ({}),
       },
-      document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {} },
+      Event, document: { documentElement: { scrollWidth: 1280, scrollHeight: 3000 }, addEventListener() {}, dispatchEvent() {} },
       location: { href: 'https://example.test/docs?q=1#top' },
       performance, setTimeout() {},
       chrome: { runtime: {
@@ -849,10 +929,10 @@ describe('extension align instrument', () => {
       } },
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
-    const answer = await new Promise(resolve => listener({ action: 'align' }, {}, resolve));
+    const answer = await new Promise(resolve => listener({ action: 'measure', instrument: 'optical' }, {}, resolve));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(plain(sent), [{
-      target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}',
+      target: 'impeccable-offscreen', action: 'measure', instrument: 'optical', snapshot: '{"v":1}',
       facts: { dpr: 2, glyphs: [], drawn: [], centred_x: [] },
       page: { url: 'https://example.test/docs', viewport: { w: 1280, h: 800 }, document: { w: 1280, h: 3000 } },
     }]);
@@ -863,7 +943,7 @@ describe('extension align instrument', () => {
     const calls = [];
     const wasm = {
       snapshot_load: (json) => { calls.push(['load', json]); return 1; },
-      measure_align_json: (facts, target) => { calls.push(['align', JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
+      measure_instrument_json: (name, facts, target) => { calls.push([name, JSON.parse(facts).dpr, JSON.parse(target).url]); return JSON.stringify(measurement); },
       snapshot_clear: () => calls.push(['clear']),
     };
     const context = vm.createContext({
@@ -872,9 +952,255 @@ describe('extension align instrument', () => {
     });
     vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
     const answer = await new Promise(resolve => listener(
-      { target: 'impeccable-offscreen', action: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
+      { target: 'impeccable-offscreen', action: 'measure', instrument: 'align', snapshot: '{"v":1}', facts: { dpr: 2 }, page: { url: 'https://example.test/' } }, { tab: { id: 7 } }, resolve,
     ));
     assert.deepEqual(plain(answer), { measurement });
     assert.deepEqual(calls, [['load', '{"v":1}'], ['align', 2, 'https://example.test/'], ['clear']]);
+  });
+});
+
+describe('Slop check’s cards, open on a tab', () => {
+  it('have the page told what is off their list, and the toolbar’s number without it until the next scan', async () => {
+    const h = scannerHarness({ existingHost: true });
+    const badges = [];
+    h.context.chrome.action.setBadgeText = async ({ text }) => { badges.push(text); };
+    await vm.runInContext('sendScanToTab(7)', h.context);
+    const { scanId } = h.tabMessages.at(-1);
+    const found = () => new Promise((resolve) => h.listeners.message({ action: 'findings', scanId, findings: [{ selector: 'p', findings: [{ type: 'x' }, { type: 'y' }] }], scanComplete: true }, { tab: { id: 7 } }, resolve));
+    await found();
+    const without = [['p', 'x', 'd']];
+    h.listeners.message({ action: 'slop-cards', tabId: 7, without }, { id: 'test', url: 'https://example.test/', tab: { id: 7 } }, () => {});
+    assert.deepEqual([badges.at(-1), h.tabMessages.at(-1).action], ['2', 'scan'], 'a page can’t say so');
+    h.listeners.message({ action: 'slop-cards', tabId: 7, without }, { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' }, () => {});
+    assert.deepEqual([badges.at(-1), JSON.parse(JSON.stringify(h.tabMessages.at(-1)))], ['1', { tabId: 7, action: 'slop-cards', without }]);
+    await vm.runInContext('sendScanToTab(7)', h.context);
+    assert.equal(vm.runInContext('getState(7).removed', h.context), 0);
+  });
+});
+
+// Heat map: the worker takes the page alone, the core scores it at CSS size, and the page gets the scores.
+describe('Heat map’s scores', () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const grid = { cell: 4, cols: 2, rows: 1, scores: 'AP8=' };
+  function heat({ capture = async () => 'data:shot', scores = grid, still = true, active = () => true } = {}) {
+    const h = scannerHarness({ existingHost: true, answer: (m) => ({ 'heat-prepare': { width: 8, height: 4, shot: 3 }, 'views-ready': { ok: true }, 'heat-scores': { ok: still } })[m.action] });
+    const injected = [];
+    h.context.chrome.tabs.get = async () => ({ id: 7, windowId: 1, active: active(h) });
+    h.context.chrome.tabs.captureVisibleTab = capture;
+    h.context.chrome.scripting.executeScript = async ({ files }) => { injected.push(...files); };
+    const send = h.context.chrome.runtime.sendMessage;
+    h.context.chrome.runtime.sendMessage = async (m) => (m.action === 'scores' ? (h.runtimeMessages.push(m), scores) : send(m));
+    return { ...h, injected, ask: (action, sender = panel) => new Promise((resolve) => h.listeners.message({ action, tabId: 7 }, sender, resolve)).then(plain), steps: () => h.tabMessages.map((m) => m.action) };
+  }
+
+  it('come from one capture of the page alone, and go to the page with its number', async () => {
+    const h = heat();
+    assert.deepEqual([await h.ask('heat-open'), h.injected.map((file) => path.basename(file))], [{ ok: true }, ['views-overlay.js', 'select.js', 'heat-overlay.js']]);
+    assert.deepEqual(await h.ask('heat'), { ok: true });
+    assert.deepEqual(h.steps(), ['heat-prepare', 'views-ready', 'heat-scores']);
+    assert.deepEqual(plain(h.runtimeMessages.find((m) => m.action === 'scores')), { target: 'impeccable-offscreen', action: 'scores', dataUrl: 'data:shot', width: 8, height: 4 });
+    assert.deepEqual(plain(h.tabMessages.at(-1)), { tabId: 7, action: 'heat-scores', shot: 3, grid });
+  });
+
+  for (const [label, options, why, steps] of [
+    ['a capture Chrome refuses', { capture: async () => { throw new Error('too many a second'); } }, 'capture', ['heat-prepare', 'views-ready']],
+    ['a core that could not score it', { scores: { error: 'no scores' } }, 'draw', ['heat-prepare', 'views-ready']],
+    ['a page that moved meanwhile', { still: false }, 'moved', ['heat-prepare', 'views-ready', 'heat-scores']],
+    ['another tab in front', { active: () => false }, 'hidden', []],
+    ['a switch of tab during the capture', { active: (h) => !h.tabMessages.some((m) => m.action === 'views-ready') }, 'hidden', ['heat-prepare', 'views-ready']],
+  ]) {
+    it(`are not shown after ${label}, and our own marks come back`, async () => {
+      const h = heat(options);
+      assert.deepEqual([await h.ask('heat'), h.steps()], [{ ok: false, why }, steps]);
+    });
+  }
+
+  it('are for the panel alone', async () => {
+    const h = heat();
+    assert.deepEqual([await h.ask('heat', { id: 'test', url: 'https://example.test/', tab: { id: 7 } }), h.steps()], [{ ok: false, why: 'origin' }, []]);
+  });
+
+  for (const [label, out, answer] of [['the scores', JSON.stringify(grid), grid], ['an empty answer as a failure', '', { error: 'no scores' }]]) {
+    it(`the core’s host draws the capture at CSS size and passes on ${label}`, async () => {
+      let listener;
+      const calls = [];
+      const context = vm.createContext({
+        performance, __impeccableLoadCore: async () => ({ weight_scores_json: (w, h, rgba) => { calls.push([w, h, rgba.length]); return out; } }),
+        fetch: async () => ({ blob: async () => ({}) }), createImageBitmap: async () => ({ width: 16, height: 8, close() {} }),
+        OffscreenCanvas: class { getContext() { return { drawImage: (_, ...at) => calls.push(at), getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) }; } },
+        chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } } } },
+      });
+      vm.runInContext(readFileSync(path.join(ROOT, 'browser-bundle/60-offscreen.js'), 'utf8'), context);
+      const said = await new Promise((resolve) => listener({ target: 'impeccable-offscreen', action: 'scores', dataUrl: 'data:shot', width: 8, height: 4 }, {}, resolve));
+      assert.deepEqual([plain(said), calls], [answer, [[0, 0, 8, 4], [8, 4, 128]]]);
+    });
+  }
+});
+
+describe('outlines on the page while Slop check is open', () => {
+  const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
+  const settle = async () => { for (let n = 0; n < 30; n += 1) await new Promise((r) => setImmediate(r)); };
+  /** Tabs 7 and 8 in one window, 9 in another. `told`: what the tabs heard since last asked. */
+  function windows(options = {}) {
+    const h = scannerHarness({ existingHost: true, ...options });
+    const tabs = [{ id: 7, windowId: 1 }, { id: 8, windowId: 1 }, { id: 9, windowId: 2 }];
+    h.context.chrome.tabs.query = async ({ windowId }) => tabs.filter((tab) => tab.windowId === windowId);
+    h.context.chrome.tabs.get = async (id) => tabs.find((tab) => tab.id === id);
+    const say = async (message, from = panel) => { let answer; h.listeners.message(message, from, (said) => { answer = said; }); await settle(); return answer; };
+    const told = () => h.tabMessages.splice(0).filter((m) => ['set-overlays', 'scan'].includes(m.action)).map((m) => [m.tabId, m.action, m.visible ?? m.outlines]);
+    return { say, told, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
+  }
+  const leave = { action: 'outlines', windowId: 1, tabId: 7, visible: false };
+
+  it('hides them on every page of its window as it is left, and brings them back', async () => {
+    const h = windows();
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
+    await h.say(leave);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false], [8, 'set-overlays', false]], false]);
+    await h.say({ ...leave, visible: true });
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true], [8, 'set-overlays', true]], true]);
+  });
+
+  it('draws a scan still on its way hidden', async () => {
+    let inject;
+    const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
+    await h.say({ action: 'scan', tabId: 7 });
+    await h.say(leave);
+    inject();
+    await settle();
+    assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
+  });
+
+  it('shows them for a Scan pressed on another screen', async () => {
+    const h = windows();
+    await h.say(leave);
+    h.told();
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', true]]);
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]], 'a settings rescan leaves them');
+  });
+
+  it('never draws them for Check, which has its own spotlight', async () => {
+    const h = windows();
+    await h.say({ action: 'check', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', false]]);
+    h.close(7); // the check ends with its tab
+  });
+
+  it('keeps a page’s own rescan hidden while away, and takes no word from a page', async () => {
+    const h = windows();
+    const page = { id: 'test', tab: { id: 7 }, url: 'https://x.example/' };
+    await h.say(leave);
+    h.told();
+    await h.say({ action: 'scan' }, page);
+    assert.deepEqual(h.told(), [[7, 'scan', false]]);
+    await h.say({ action: 'outlines', windowId: 1, visible: true }, page);
+    assert.deepEqual(h.told(), []);
+  });
+});
+
+/**
+ * A page scrolled to 1,200 px for the scripts that draw over it: every way to scroll it, and anything written on its own
+ * root or body, is recorded in `touched`. `paint` runs the frames asked for; `fire` sends a window event.
+ */
+function scrolledPage(...scripts) {
+  const touched = [];
+  const frames = [];
+  const events = {};
+  const heard = {};
+  const sent = [];
+  const made = [];
+  const element = (tag) => {
+    const classes = new Set();
+    const node = {
+      tag, children: [], attributes: {}, isConnected: false,
+      style: { cssText: '', setProperty(name, value) { this[name] = value; } },
+      classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      append(...kids) { for (const kid of kids) { kid.isConnected = true; kid.parent = this; this.children.push(kid); } },
+      remove() { this.isConnected = false; if (this.parent) this.parent.children = this.parent.children.filter((kid) => kid !== this); },
+      attachShadow() { return element('#shadow'); },
+      getContext: () => ({}),
+      focus() { touched.push(`${tag}.focus`); },
+    };
+    for (const scroll of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll']) node[scroll] = () => touched.push(`${tag}.${scroll}`);
+    made.push(node);
+    return node;
+  };
+  // The page's own root and body take children, and report anything else done to them.
+  const guarded = (tag) => new Proxy(Object.assign(element(tag), { scrollTop: 1200, scrollLeft: 0 }), {
+    get(target, name) { if (['style', 'classList', 'setAttribute'].includes(name)) touched.push(`${tag}.${name}`); return target[name]; },
+    set(target, name, value) { if (name !== 'children') touched.push(`${tag}.${name}`); target[name] = value; return true; },
+  });
+  const root = guarded('html');
+  const document = { documentElement: root, scrollingElement: root, body: guarded('body'), createElement: element, createElementNS: (_, tag) => element(tag) };
+  const on = (name) => ({ addListener(callback) { heard[name] = callback; } });
+  const timers = new Map();
+  const context = vm.createContext({
+    document, innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 1200,
+    scrollTo: () => touched.push('scrollTo'), scrollBy: () => touched.push('scrollBy'), scroll: () => touched.push('scroll'),
+    requestAnimationFrame: (callback) => frames.push(callback), cancelAnimationFrame: (id) => { frames[id - 1] = () => {}; },
+    setTimeout: (callback, ms) => { const id = timers.size + 1; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id) => timers.delete(id), setInterval: () => 1, clearInterval() {}, location: new URL('https://example.test/'),
+    addEventListener: (type, callback) => { events[type] = callback; }, removeEventListener: (type) => { delete events[type]; },
+    chrome: { runtime: { onConnect: on('connect'), onMessage: on('message'), async sendMessage(message) { sent.push(message); } } },
+  });
+  for (const script of scripts) vm.runInContext(readFileSync(path.join(ROOT, 'extension/content', script), 'utf8'), context);
+  const paint = () => { for (let n = 0; n < frames.length; n += 1) { const frame = frames[n]; frames[n] = () => {}; frame(); } };
+  return {
+    context, root, touched, heard, sent, made, events, timers, paint,
+    scroll: (to) => { context.scrollY = to; events.scroll?.({ type: 'scroll', target: document }); },
+    /** The message's answer, with the frames it waits for painted. */
+    ask: async (message) => { let answer; heard.message(message, {}, (said) => { answer = said; }); for (let n = 0; n < 3; n += 1) { paint(); await new Promise((r) => setImmediate(r)); } return answer; },
+    at: () => [context.scrollX, context.scrollY, root.scrollTop],
+  };
+}
+
+// The page seemed to jump as Squint or Notan came on: a picture of the top of the page was laid over one scrolled down.
+describe('Squint and Notan keep the page where it is scrolled', () => {
+  it('Focus check: on, switched, off and let go, with a live filter and never a picture', async () => {
+    const page = scrolledPage('select.js', 'focus-overlay.js');
+    const { touched, at } = page;
+    const port = { name: 'impeccable-focus', onMessage: { addListener(callback) { port.say = callback; } }, onDisconnect: { addListener(callback) { port.drop = callback; } } };
+    assert.deepEqual({ ...(await page.ask({ action: 'focus-prepare' })) }, { width: 1280, height: 800 });
+    page.heard.connect(port);
+    const veils = () => page.made.filter((node) => ['squint', 'notan'].includes(node.className) && node.classList.contains('on')).map((node) => node.className);
+    for (const [view, on] of [['squint', ['squint']], ['notan', ['notan']], ['squint', ['squint']], [null, []], ['notan', ['notan']]]) {
+      port.say({ view, tones: [70, 160] });
+      page.paint();
+      assert.deepEqual([view, veils(), at(), touched], [view, on, [0, 1200, 1200], []]);
+    }
+    const hosts = page.root.children;
+    assert.deepEqual(hosts.map((host) => host.tag), ['impeccable-focus'], 'one host for every look');
+    assert.match(hosts[0].style.cssText, /position:fixed.*pointer-events:none/, 'out of the page’s flow, and the page still scrolls under it');
+    assert.equal(hosts[0].children.some((node) => ['img', 'canvas'].includes(node.tag)), false);
+    page.scroll(1500);
+    assert.deepEqual(veils(), ['notan'], 'the look stays on as the page scrolls');
+    port.drop();
+    assert.deepEqual([page.root.children, at()[1], touched], [[], 1500, []], 'the panel letting go takes it off');
+  });
+
+  it('Scan’s Views: a picture of where the page was is never shown once it has scrolled', async () => {
+    const page = scrolledPage('views-overlay.js');
+    const cover = () => page.made.find((node) => node.tag === 'img');
+    const shown = () => cover()?.classList.contains('on') ?? false;
+    const { shot } = await page.ask({ action: 'views-prepare' });
+    await page.ask({ action: 'views-ready' });
+    for (const dataUrl of ['data:squint', 'data:notan']) {
+      await page.ask({ action: 'views-show', dataUrl, shot });
+      assert.deepEqual([shown(), cover().src, page.at(), page.touched], [true, dataUrl, [0, 1200, 1200], []]);
+    }
+    page.scroll(1500);
+    assert.equal(shown(), false, 'off at once');
+    await page.ask({ action: 'views-show', dataUrl: 'data:late', shot });
+    assert.deepEqual([shown(), cover().src], [false, 'data:notan']);
+    const rest = [...page.timers.values()].find((timer) => timer.ms === 200);
+    rest.callback();
+    assert.deepEqual(page.sent.map((message) => message.action), ['views-moved'], 'at rest, the panel is told to draw them again');
+    const again = await page.ask({ action: 'views-prepare' });
+    await page.ask({ action: 'views-show', dataUrl: 'data:here', shot: again.shot });
+    assert.deepEqual([shown(), cover().src, page.at()[1], page.touched], [true, 'data:here', 1500, []]);
   });
 });

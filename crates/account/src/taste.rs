@@ -44,21 +44,29 @@ fn cache(body: &Value, issuer: &str, etag: Option<String>) -> Option<Value> {
     }
     let rules = if state == "ready" { taste::rules(&body["rules"]) } else { vec![] };
     let repository_rules = if state == "ready" { taste::rules(&body["repositoryRules"]) } else { vec![] };
-    let say = body["say"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control())
+    let line = |key: &str| body[key].as_str().unwrap_or_default().chars().filter(|c| !c.is_control())
         .collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let say = line("say");
+    // How to apply the rules, sent beside them by newer servers; empty when the server sends none.
+    let apply = if state == "ready" { line("apply") } else { String::new() };
     // The HTTP validator is the server's revision. Servers without one still
     // get a stable content revision, independent of fetchedAt and cache location.
     let rev = etag.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| {
         use sha2::{Digest, Sha256};
-        Sha256::digest(json!([state, rules, repository_rules, say, state == "ready" && body["paused"] == true]).to_string().as_bytes())
+        let mut parts = json!([state, rules, repository_rules, say, state == "ready" && body["paused"] == true]);
+        // Revisions of replies without it stay as they were.
+        if !apply.is_empty() { parts.as_array_mut().unwrap().push(json!(apply)); }
+        Sha256::digest(parts.to_string().as_bytes())
             .iter().map(|b| format!("{b:02x}")).collect()
     });
     Some(json!({
         "version": 1, "fetchedAt": now(), "etag": etag.unwrap_or_default(),
         "issuer": issuer, "state": state, "rules": rules,
-        "repositoryRules": repository_rules, "say": say, "rev": rev,
+        "repositoryRules": repository_rules, "say": say, "apply": apply, "rev": rev,
         // Ready with the person's own taste paused: only the repository's rules apply.
         "paused": state == "ready" && body["paused"] == true,
+        // A distilled principle is in the served slice: context prints TASTE_SETTLED.
+        "settled": state == "ready" && body["settled"] == true,
     }))
 }
 
@@ -120,8 +128,9 @@ fn refresh(focus: Option<&str>, io: &Io) -> Result<Value, String> {
     let snapshot = taste::read(&path);
     let previous = snapshot.clone().filter(|v| v["issuer"] == account.issuer && v["repository"].as_str() == repository.as_deref());
     // Upgrade pre-foreground caches with a full response so say and rev exist.
-    // A cache written before `paused` existed fetches one full reply, so a pause isn't hidden behind 304s.
-    let etag = previous.as_ref().filter(|v| v["say"].is_string() && v["rev"].is_string() && v["paused"].is_boolean())
+    // A cache written before `paused`, `settled` or `apply` existed fetches one full reply, so none of them
+    // hides behind 304s.
+    let etag = previous.as_ref().filter(|v| v["say"].is_string() && v["rev"].is_string() && v["paused"].is_boolean() && v["settled"].is_boolean() && v["apply"].is_string())
         .and_then(|v| v["etag"].as_str());
     let mut url = url::Url::parse(&format!("{}/cli/v1/taste?limit=12", account.issuer)).unwrap();
     if let Some(repository) = &repository { url.query_pairs_mut().append_pair("repository", repository); }
@@ -178,6 +187,20 @@ mod tests {
         let mut paused = body.clone();
         paused["paused"] = json!(true);
         assert_ne!(cache(&body, "https://i.invalid", None).unwrap()["rev"], cache(&paused, "https://i.invalid", None).unwrap()["rev"]);
+    }
+
+    #[test]
+    fn settled_is_kept_only_for_a_ready_taste_that_says_so() {
+        // Catches (REN-3182): the service's `settled` dropped on the way into the cache context reads.
+        let ready = json!({"version":1, "state":"ready", "rules":[], "say":"", "settled":true});
+        assert_eq!(cache(&ready, "https://i.invalid", None).unwrap()["settled"], true);
+        for body in [
+            json!({"version":1, "state":"ready", "rules":[], "say":""}),
+            json!({"version":1, "state":"ready", "rules":[], "say":"", "settled":"true"}),
+            json!({"version":1, "state":"empty", "rules":[], "say":"", "settled":true}),
+        ] {
+            assert_eq!(cache(&body, "https://i.invalid", None).unwrap()["settled"], false, "{body}");
+        }
     }
 
     #[test]
@@ -298,7 +321,9 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
                     let label = if rule["direction"] == "prefer" { "Prefer" } else { "Avoid" };
                     io.out(&format!("- {label}: {}\n", rule["text"].as_str().unwrap_or_default()));
                 }
-                if let Some(say) = value["say"].as_str().filter(|s| !s.is_empty()) { io.out(&format!("{say}\n")); }
+                for key in ["say", "apply"] {
+                    if let Some(line) = value[key].as_str().filter(|s| !s.is_empty()) { io.out(&format!("{line}\n")); }
+                }
                 io.out(&format!("rev: {}\n", value["rev"].as_str().unwrap_or_default()));
             }
             0
@@ -338,9 +363,11 @@ fn read_command(args: &[String], io: &Io) -> Result<Value, String> {
     if rev.as_str().is_some_and(|rev| Some(rev) == since) {
         return Ok(json!({"unchanged":true, "rev":rev}));
     }
-    Ok(json!({"state":value["state"], "rules":value["rules"],
+    let mut out = json!({"state":value["state"], "rules":value["rules"],
         "repositoryRules":value["repositoryRules"], "say":value["say"], "rev":rev,
-        "paused":value["paused"] == true}))
+        "paused":value["paused"] == true});
+    if value["apply"].as_str().is_some_and(|s| !s.is_empty()) { out["apply"] = value["apply"].clone(); }
+    Ok(out)
 }
 
 fn note_body(args: &[String], io: &Io) -> Result<Value, String> {

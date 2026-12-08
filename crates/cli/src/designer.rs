@@ -593,6 +593,17 @@ mod imp {
         serde_json::from_slice(&buf).ok()
     }
 
+    /// For an agent whose shell runs commands in a sandbox (Codex, Antigravity): the designer needs the process list,
+    /// `~/.impeccable`, `lsof` and Loop's socket, none of which the sandbox opens. One line the agent can act on, so it
+    /// asks the person once to run the command outside it (pristine-live, REN-2916).
+    const SANDBOXED: &str = "Live's designer can't run inside your sandbox: it needs to see this session's processes and reach Loop. Run this command again with permission to run outside the sandbox.\n";
+
+    /// Whether this looks like a sandboxed agent shell: Codex says so in `CODEX_SANDBOX`, and any sandbox that denies
+    /// `ps` (as Codex's and agy's do) shows it by refusing to list this very process.
+    fn sandboxed(env: &std::collections::HashMap<String, String>) -> bool {
+        env.get("CODEX_SANDBOX").is_some_and(|v| !v.is_empty()) || started(std::process::id()).is_none()
+    }
+
     /// A process as `ps` names it by start time, so a reused pid isn't taken for it.
     fn started(pid: u32) -> Option<String> {
         let out = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
@@ -645,7 +656,7 @@ mod imp {
         }
         let (agent_pid, agent_name) = agent();
         let Some(agent_start) = started(agent_pid) else {
-            io.err("Couldn't find the agent process the designer should live with.\n");
+            io.err(if sandboxed(&io.env) { SANDBOXED } else { "Couldn't find the agent process the designer should live with.\n" });
             return 1;
         };
         for f in ["ready", "error"] {

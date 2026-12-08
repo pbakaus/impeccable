@@ -64,9 +64,12 @@ function cancelTabScans(tabId) {
 
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
+  // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
+  if (state?.quietBadge) return;
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
-  const count = state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0;
+  // Without those taken off Slop check's list.
+  const count = (state?.findings?.reduce((sum, f) => sum + (f.findings?.length || 0), 0) || 0) - (state?.removed || 0);
   const text = count > 0 ? String(count) : '';
   chrome.action.setBadgeText({ text, tabId }).catch(() => {});
   // The detector's own tag: kinpaku gold (--ks-kinpaku, oklch(84% 0.19 80.46))
@@ -197,11 +200,31 @@ function reportScanFailure(tabId, raw, scanId) {
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
-async function sendScanToTab(tabId) {
+// The outlines show only while Slop check is open in the side panel (popup/popup.js `outlines`): the windows where it
+// was left, whose scanned pages have theirs put away. A scan still on its way when it is left draws hidden.
+const putAway = new Set();
+async function showOutlines({ windowId, tabId, visible }) {
+  if (visible) putAway.delete(windowId); else putAway.add(windowId);
+  // The tab in front at once: the panel asks for its state next.
+  if (tabState.has(tabId)) getState(tabId).overlaysVisible = visible;
+  for (const { id } of await chrome.tabs.query({ windowId })) {
+    const now = !putAway.has(windowId);
+    if (tabState.has(id)) getState(id).overlaysVisible = now;
+    // Only a page with the content script answers.
+    chrome.tabs.sendMessage(id, { action: 'set-overlays', visible: now }).catch(() => {});
+  }
+}
+
+/**
+ * `byHand`: Scan pressed in the side panel or the popup, which shows the outlines again on the tab. `outlined: false`: a
+ * check that draws its own spotlight, so the scan's outlines stay off the page, after it too. `quiet`: the badge waits.
+ */
+async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = false } = {}) {
+  const away = new Set(putAway);
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
-  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null });
+  Object.assign(state, { scanId, findings: [], url: '', scanComplete: false, scanning: true, scanError: null, quietBadge: quiet, removed: 0 });
   updateBadge(tabId);
   chrome.runtime.sendMessage({ action: 'scan-started', tabId }).catch(() => {});
   await cancelTabScans(tabId);
@@ -230,7 +253,15 @@ async function sendScanToTab(tabId) {
     if (!isCurrent()) return;
     const config = await buildScanConfig();
     if (!isCurrent()) return;
-    await chrome.tabs.sendMessage(tabId, { action: 'scan', config, scanId });
+    const outlines = outlined ? {} : { outlines: false };
+    if (outlined && (away.size || putAway.size)) {
+      const { windowId } = await chrome.tabs.get(tabId);
+      if (!isCurrent()) return;
+      // Away before the press, not since it.
+      if (byHand && away.has(windowId)) { putAway.delete(windowId); outlines.outlines = true; }
+      else if (putAway.has(windowId)) outlines.outlines = false;
+    }
+    await chrome.tabs.sendMessage(tabId, { action: 'scan', config, scanId, ...outlines });
   } catch (err) {
     reportScanFailure(tabId, `Couldn’t start the scan: ${err?.message || err}`, scanId);
   }
@@ -241,9 +272,11 @@ async function sendScanToTab(tabId) {
 const fromExtensionPage = (sender) => sender?.id === chrome.runtime.id && !sender.tab && typeof sender.url === 'string'
   && [chrome.runtime.getURL('popup/'), chrome.runtime.getURL('walks/panel/')].some((page) => sender.url.startsWith(page));
 
-// The align instrument on one tab: inject and start the core as a scan does,
-// then the tab measures and answers the Measurement. Leaves the tab's scan alone.
-async function alignTab(tabId) {
+// An instrument (`align` or `optical`) on one tab: inject and start the core as a scan does, then the tab measures and
+// answers the Measurement. `selector`: inside a pick alone. Leaves the tab's scan alone.
+const INSTRUMENTS = ['align', 'optical'];
+async function measureTab(tabId, instrument = 'align', selector = '') {
+  if (!INSTRUMENTS.includes(instrument)) return { ok: false, why: 'instrument' };
   const { ok, error } = await ensureContentScriptInjected(tabId, getState(tabId).scanId);
   if (!ok) return { ok: false, why: `Couldn’t measure this page${error ? `: ${error}` : '.'}` };
   try {
@@ -252,7 +285,7 @@ async function alignTab(tabId) {
     return { ok: false, why: `Couldn’t start the rule core: ${err?.message || err}` };
   }
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { action: 'align' });
+    const r = await chrome.tabs.sendMessage(tabId, { action: 'measure', instrument, ...(selector ? { selector } : {}) });
     if (!r || r.error) return { ok: false, why: r?.error || 'The page did not answer.' };
     return { ok: true, measurement: r.measurement };
   } catch (err) {
@@ -291,7 +324,91 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: alignTab, view: viewTab };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+
+// The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
+// that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
+const DETECTOR_MS = 60_000;
+// `quiet`: the badge holds still until the scan ends, then shows the page's count once.
+function scanToEnd(tabId, { quiet = false } = {}) {
+  const run = sendScanToTab(tabId, { quiet, outlined: false });
+  const { scanId } = getState(tabId);
+  const settled = (answer) => {
+    const state = tabState.get(tabId);
+    if (quiet && state?.scanId === scanId) { state.quietBadge = false; updateBadge(tabId); }
+    return answer;
+  };
+  return run.then(() => new Promise((resolve) => {
+    const started = Date.now();
+    const look = () => {
+      const state = tabState.get(tabId);
+      if (state?.scanId !== scanId) resolve({ ok: false, why: 'replaced' });
+      else if (state.scanError) resolve({ ok: false, why: state.scanError });
+      else if (state.scanComplete) resolve({ ok: true, findings: state.findings });
+      else if (Date.now() - started > DETECTOR_MS) resolve({ ok: false, why: 'timeout' });
+      else setTimeout(look, 150);
+    };
+    look();
+  })).then(settled);
+}
+
+// Check (REN-3110): the detector, align and optical on one tab, as one list in page order (content/align-overlay.js puts
+// the rows in order, where their elements can be measured, and keeps them for the spotlight). `selector`: a pick alone
+// (REN-3145): align and optical measure inside it, and the detector's rules count only its elements in it.
+// `{ ok, rows: [{ n, kind, what, fix, where, detail, box }], checked, missed }`: `detail` says why in the finding's own
+// words; `box` is where it is in document coordinates (null when it has no place); `missed` names what couldn't run,
+// never hidden. A pick's check keeps the page quiet from the start (no outline flashes, the badge holds still), and a
+// pick no longer on the page answers `gone`.
+// A tab's newest check: a newer check, or a clear of its marks (leaving Check), makes an older one's answer stale, so it
+// never puts its rows on the page.
+const checkTurns = new Map();
+const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
+// `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page;
+// each row then has `miss: { card, name, say }`, what its card says.
+async function checkTab(tabId, { selector = '', design = true } = {}) {
+  const turn = nextCheckTurn(tabId);
+  // One deadline for the whole check: a scan that ran past it leaves the core busy, and align and optical would wait
+  // behind it, so what is left of the deadline bounds them too.
+  const started = Date.now();
+  const bounded = (work) => {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, why: 'timeout' }), Math.max(0, started + DETECTOR_MS - Date.now())); });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  };
+  // A pick's check that ends without rows takes its quiet off the page again, unless a newer check owns the page.
+  const fail = async (answer) => {
+    if (selector && checkTurns.get(tabId) === turn) await inLane(tabId, () => chrome.tabs.sendMessage(tabId, { action: 'align-clear' }).catch(() => null));
+    return answer;
+  };
+  if (selector) {
+    await inLane(tabId, async () => {
+      if (checkTurns.get(tabId) !== turn) return null;
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
+      return chrome.tabs.sendMessage(tabId, { action: 'check-quiet' });
+    });
+  }
+  const scan = design ? await scanToEnd(tabId, { quiet: !!selector }) : { ok: false };
+  const align = await bounded(measureTab(tabId, 'align', selector));
+  const optical = await bounded(measureTab(tabId, 'optical', selector));
+  const ran = { ...(design && { design: scan.ok }), alignment: align.ok, optical: optical.ok };
+  const checked = Object.keys(ran).filter((kind) => ran[kind]);
+  const missed = Object.keys(ran).filter((kind) => !ran[kind]);
+  if (!checked.length) return fail({ ok: false, why: scan.why || align.why || optical.why || 'page', checked, missed });
+  const found = { detector: scan.ok ? scan.findings : [], align: align.measurement?.findings ?? [], optical: optical.measurement?.findings ?? [] };
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
+  const shown = await inLane(tabId, async () => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    await chrome.scripting.executeScript({ target: { tabId }, files: design ? ['content/align-overlay.js'] : ['content/select.js', 'content/align-marks.js', 'content/align-overlay.js'] });
+    return chrome.tabs.sendMessage(tabId, { action: 'check-show', found, ...(selector ? { scope: selector } : {}), ...(design ? {} : { marked: true }) });
+  });
+  if (checkTurns.get(tabId) !== turn) return { ok: false, why: 'replaced', checked, missed };
+  if (shown?.gone) return fail({ ok: false, why: 'gone', checked: [], missed: Object.keys(ran) });
+  if (!Array.isArray(shown?.rows)) return fail({ ok: false, why: 'page', checked, missed });
+  // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
+  const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
+  if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched });
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), ...vouched };
+}
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
 // One lane per tab: a tab's show, focus, blur and clear run in the order asked, so a clear never overtakes a show
@@ -312,16 +429,18 @@ const stillShowing = (tabId) => chrome.tabs.get(tabId).then((tab) => (tab.active
 async function alignStep(msg) {
   const { tabId, action } = msg;
   if (action === 'align-show') await chrome.scripting.executeScript({ target: { tabId }, files: ['content/align-overlay.js'] });
-  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
+  if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : action === 'align-marks' ? { action, without: msg.without } : { action });
   // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
   // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
-  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index });
-  if (!at) return null;
+  // `as`: Align check's, pointed at (`peek`) or selected (`held`); a row lit already stays as it is (`done`).
+  const as = msg.as ? { as: msg.as } : {};
+  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index, ...as });
+  if (!at || at.done) return null;
   const tab = await stillShowing(tabId);
   const shot = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
   const dataUrl = shot && (await stillShowing(tabId)) ? shot : null;
   const { turn, ...view } = at;
-  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
+  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, ...as, capture: dataUrl ? { dataUrl, ...view } : null });
 }
 
 // The Views lens (REN-2750): the three pixel views of what the tab shows, drawn by the core in the offscreen document
@@ -336,8 +455,9 @@ async function viewsOf(tabId) {
     await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
     if (!dataUrl || !(await stillShowing(tabId))) return { ok: false, why: 'capture' };
     await ensureOffscreenDocument();
-    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, ...size });
-    return drawn?.views ? { ok: true, views: drawn.views } : { ok: false, why: 'draw' };
+    const drawn = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'views', dataUrl, width: size.width, height: size.height });
+    // `shot`: the capture they are of, which the page shows only while it is still where it was then.
+    return drawn?.views ? { ok: true, views: drawn.views, shot: size.shot } : { ok: false, why: 'draw' };
   } catch {
     await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
     return { ok: false, why: 'page' };
@@ -345,7 +465,100 @@ async function viewsOf(tabId) {
 }
 function viewsStep(msg) {
   const { tabId, action } = msg;
-  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl } : { action });
+  return chrome.tabs.sendMessage(tabId, action === 'views-show' ? { action, dataUrl: msg.dataUrl, shot: msg.shot } : { action });
+}
+
+// Heat map (content/heat-overlay.js): `heat-open` puts its scripts in the tab, the side panel holds it there over its own
+// port, and each `heat` works out what is on screen now: the page alone captured, then its scores given to the page, which
+// draws them only if it is still where it was (`moved` when it isn't: the page says when it rests). `capture`: Chrome takes
+// two a second, and the panel asks again.
+const HEAT_FILES = ['content/views-overlay.js', 'content/select.js', 'content/heat-overlay.js'];
+/** The one place the scores come from: the core's, in the offscreen document. `{ cell, cols, rows, scores }`, or null. */
+async function heatScores(dataUrl, { width, height }) {
+  await ensureOffscreenDocument();
+  const grid = await chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'scores', dataUrl, width, height });
+  return grid?.scores ? { cell: grid.cell, cols: grid.cols, rows: grid.rows, scores: grid.scores } : null;
+}
+async function heatOf(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'heat-prepare' });
+    if (!size) return { ok: false, why: 'page' };
+    const tab = await stillShowing(tabId);
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+    if (!dataUrl) return { ok: false, why: 'capture' };
+    const grid = await heatScores(dataUrl, size);
+    if (!grid) return { ok: false, why: 'draw' };
+    const shown = await chrome.tabs.sendMessage(tabId, { action: 'heat-scores', shot: size.shot, grid });
+    return shown?.ok ? { ok: true } : { ok: false, why: 'moved' };
+  } catch {
+    await chrome.tabs.sendMessage(tabId, { action: 'views-ready' }).catch(() => undefined);
+    return { ok: false, why: 'page' };
+  }
+}
+
+// Focus check (content/focus-overlay.js): puts its script in the tab and answers where Notan splits this page's tones.
+// The side panel then holds the look on the page itself, over its own port.
+async function focusOn(tabId) {
+  if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/select.js', 'content/focus-overlay.js'] });
+    const size = await chrome.tabs.sendMessage(tabId, { action: 'focus-prepare' });
+    const tab = await stillShowing(tabId);
+    const dataUrl = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
+    if (!(await stillShowing(tabId))) return { ok: false, why: 'hidden' };
+    // No picture (Chrome takes two a second): even thirds.
+    return { ok: true, tones: (dataUrl && await tonesOf(dataUrl, size).catch(() => null)) || [85, 170] };
+  } catch {
+    return { ok: false, why: 'page' };
+  }
+}
+/**
+ * The two brightnesses that best split a picture into dark, middle and light: the core's Notan (crates/comp
+ * `views::notan`, Otsu's method over the softened picture), read from every other pixel.
+ */
+async function tonesOf(dataUrl, { width, height }) {
+  const shot = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(shot, 0, 0, width, height);
+  shot.close();
+  const { data } = ctx.getImageData(0, 0, width, height);
+  const gray = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
+  const counts = new Float64Array(256);
+  let total = 0;
+  for (let y = 1; y < height - 1; y += 2) {
+    for (let x = 1; x < width - 1; x += 2) {
+      let sum = 0;
+      for (let at = (y - 1) * width + x; at <= (y + 1) * width + x; at += width) sum += gray[at - 1] + gray[at] + gray[at + 1];
+      counts[Math.round(sum / 9)] += 1;
+      total += 1;
+    }
+  }
+  // Up to each brightness: the share of the picture, and its sum.
+  const share = [];
+  const sums = [];
+  counts.forEach((n, v) => { share.push((share[v - 1] ?? 0) + n / total); sums.push((sums[v - 1] ?? 0) + v * n / total); });
+  const mean = sums[255];
+  let best = null;
+  let most = -1;
+  for (let a = 1; a < 254; a++) {
+    if (share[a] < 1e-4) continue;
+    const dark = sums[a] / share[a];
+    for (let b = a + 1; b < 255; b++) {
+      const middles = share[b] - share[a];
+      const lights = 1 - share[b];
+      if (middles < 1e-4 || lights < 1e-4) continue;
+      const middle = (sums[b] - sums[a]) / middles;
+      const light = (mean - sums[b]) / lights;
+      if (middle - dark < 6 || light - middle < 6) continue;
+      const apart = share[a] * (dark - mean) ** 2 + middles * (middle - mean) ** 2 + lights * (light - mean) ** 2;
+      if (apart > most) { most = apart; best = [a + 0.5, b + 0.5]; }
+    }
+  }
+  return best;
 }
 
 // Handle messages from content scripts and popup
@@ -354,8 +567,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // is addressed to the offscreen document; it answers, this worker stays out.
   if (msg && msg.target === 'impeccable-offscreen') return false;
 
-  if (['align-show', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
+  if (['align-show', 'align-marks', 'align-focus', 'align-blur', 'align-clear'].includes(msg?.action)) {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    if (msg.action === 'align-clear') nextCheckTurn(msg.tabId);
     alignMarks(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
@@ -365,6 +579,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Drawing the views takes longer than a mark: its lane step may hold 15 s.
     const work = msg.action === 'views' ? inLane(msg.tabId, () => viewsOf(msg.tabId), 15000) : inLane(msg.tabId, () => viewsStep(msg));
     work.then((answer) => sendResponse(msg.action === 'views' ? (answer ?? { ok: false, why: 'slow' }) : { ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg?.action === 'heat-open' || msg?.action === 'heat') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    if (msg.action === 'heat-open') chrome.scripting.executeScript({ target: { tabId: msg.tabId }, files: HEAT_FILES }).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, why: 'page' }));
+    else inLane(msg.tabId, () => heatOf(msg.tabId), 15000).then((answer) => sendResponse(answer ?? { ok: false, why: 'slow' }));
+    return true;
+  }
+
+  if (msg?.action === 'focus') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) { sendResponse({ ok: false, why: 'origin' }); return false; }
+    inLane(msg.tabId, () => focusOn(msg.tabId), 15000).then((answer) => sendResponse(answer ?? { ok: false, why: 'slow' }));
     return true;
   }
 
@@ -391,13 +618,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
   }
 
-  else if (msg.action === 'align') {
+  else if (msg.action === 'check') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else alignTab(msg.tabId).then(sendResponse);
+    else checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+  }
+
+  else if (msg.action === 'align' || msg.action === 'optical') {
+    if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
+    else measureTab(msg.tabId, msg.action).then(sendResponse);
   }
 
   else if (msg.action === 'scan' && tabId) {
-    sendScanToTab(tabId);
+    sendScanToTab(tabId, { byHand: fromExtensionPage(sender) });
+    sendResponse({ ok: true });
+  }
+
+  else if (msg.action === 'outlines') {
+    if (fromExtensionPage(sender) && Number.isInteger(msg.windowId)) void showOutlines({ windowId: msg.windowId, tabId: msg.tabId, visible: msg.visible === true }).catch(() => {});
+    sendResponse({ ok: true });
+  }
+
+  // Slop check's cards are open on the tab (popup/popup.js `tellPage`); `without`: the findings taken off its list.
+  else if (msg.action === 'slop-cards') {
+    if (fromExtensionPage(sender) && Number.isInteger(msg.tabId) && Array.isArray(msg.without)) {
+      getState(msg.tabId).removed = msg.without.length;
+      updateBadge(msg.tabId);
+      chrome.tabs.sendMessage(msg.tabId, { action: 'slop-cards', without: msg.without }).catch(() => {});
+    }
     sendResponse({ ok: true });
   }
 
@@ -409,7 +656,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
   // into view on a click.
   else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
-    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 
@@ -420,7 +667,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'page-pointer-active' && tabId) {
     // The cursor back on the page takes the findings list's outline off.
-    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId }).catch(() => {});
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId, ...(msg.pressed ? { pressed: true } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 
@@ -465,6 +712,9 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   // Always clear: the content script is gone after reload, full stop. A stale
   // csInjected: true would make the next scan no-op against a tab with no listener.
   state.scanId = null;
+  // A pick's check the navigation cut short no longer holds the badge: it shows the new page as unscanned.
+  state.quietBadge = false;
+  state.removed = 0;
   state.findings = [];
   state.url = '';
   state.scanComplete = false;
@@ -472,6 +722,7 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
   state.scanError = null;
   state.injected = false;
   state.csInjected = false;
+  state.overlaysVisible = true;
   updateBadge(details.tabId);
   chrome.runtime.sendMessage({ action: 'navigated', tabId: details.tabId }).catch(() => {});
 });

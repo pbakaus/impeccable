@@ -4,6 +4,7 @@
 //! the agent's `browser_look view` (REN-2053).
 
 use crate::dom_source::with_snapshot_mut;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use impeccable_comp::raster::Image;
 use impeccable_comp::views;
 use impeccable_core::browser::snapshot::InstrumentFacts;
@@ -31,6 +32,21 @@ pub fn pixel_view(kind: &str, width: u32, height: u32, rgba: Vec<u8>) -> Vec<u8>
         _ => return Vec::new(),
     };
     drawn.data
+}
+
+/// The grid the Heat map's scores come in, in pixels of the picture.
+const SCORE_CELL: usize = 4;
+
+/// How strongly each part of a picture stands out, for the extension's Heat map: the numbers behind the `weight` view of
+/// the same `rgba`, without its picture. `{"cell":4,"cols":360,"rows":225,"scores":"…"}`: one score for each `cell` x
+/// `cell` pixels, row by row, 0 (blends in) to 255 (stands out), as base64, so it goes through a message as it is. Give
+/// it the capture at CSS size, as the views get it: the blur and the grid are in the picture's pixels. A picture with
+/// nothing on it is all 0. Empty where `pixel_view` is.
+#[wasm_bindgen]
+pub fn weight_scores_json(width: u32, height: u32, rgba: Vec<u8>) -> String {
+    let Some(base) = image(width, height, rgba) else { return String::new() };
+    let views::Scores { cell, cols, rows, data } = views::weight_scores(&base, SCORE_CELL);
+    format!(r#"{{"cell":{cell},"cols":{cols},"rows":{rows},"scores":"{}"}}"#, STANDARD.encode(data))
 }
 
 /// The layout view `kind` (`boxes`, `guides`, `gaps`) of the loaded snapshot, with the instrument facts `facts_json`
@@ -89,6 +105,17 @@ mod tests {
         assert!(pixel_view("gray", 9, 4, page()).is_empty());
         assert!(pixel_view("squint", 0, 1, Vec::new()).is_empty(), "no size, nothing to blur");
         assert!(pixel_view("mirror", u32::MAX, u32::MAX, page()).is_empty(), "a size that would wrap");
+    }
+
+    #[test]
+    fn scores_come_with_their_grid() {
+        let out: serde_json::Value = serde_json::from_str(&weight_scores_json(8, 4, page())).unwrap();
+        assert_eq!((&out["cell"], &out["cols"], &out["rows"]), (&4.into(), &2.into(), &1.into()));
+        let scores = STANDARD.decode(out["scores"].as_str().unwrap()).unwrap();
+        assert_eq!(scores.len(), 2);
+        assert!(weight_scores_json(9, 4, page()).is_empty(), "a size that doesn't match");
+        assert!(weight_scores_json(0, 1, Vec::new()).is_empty());
+        assert!(weight_scores_json(u32::MAX, u32::MAX, page()).is_empty(), "a size that would wrap");
     }
 
     /// Three filled bars on a 400 x 300 viewport, the third 2 px right of the others: one `measure align` miss.

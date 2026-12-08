@@ -19,6 +19,8 @@ const HARNESSES: &[(&str, &str)] = &[
     ("pi", "pi"),
     ("cursor-agent", "cursor"),
     ("antigravity", "antigravity"),
+    // The Antigravity CLI runs as `agy`; the app's own process is `Antigravity` (pristine-live, REN-2916).
+    ("agy", "antigravity"),
     ("gemini", "gemini-cli"),
     ("opencode", "opencode"),
 ];
@@ -270,8 +272,16 @@ pub fn key_for_harness(env: &HashMap<String, String>, harness: u32) -> Option<St
     key_in(&agents(dir(env).as_deref(), snapshot), harness)
 }
 
+/// One session's key, never a guess: when several sessions share the harness process (the Codex app's app-server
+/// runs every thread), it isn't known which one started the designer, so none is named and Loop falls back to its
+/// worktree rule (pristine-live, REN-2916).
 fn key_in(listed: &[Value], harness: u32) -> Option<String> {
-    listed.iter().find(|a| a["parent"]["pid"].as_u64() == Some(u64::from(harness))).and_then(|a| a["key"].as_str().map(str::to_string))
+    let mut hits = listed.iter().filter(|a| a["parent"]["pid"].as_u64() == Some(u64::from(harness)));
+    let first = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    first["key"].as_str().map(str::to_string)
 }
 
 /// `impeccable agents running [--json] [--url <local page>]`. With `--url`, the sessions working on that page and the
@@ -356,6 +366,9 @@ mod tests {
         assert_eq!(key_in(&list, 100).as_deref(), Some("201@Mon Nov 16 09:00:06 2026"));
         assert_eq!(key_in(&list, 300).as_deref(), Some("300@Mon Nov 16 10:00:00 2026"));
         assert_eq!(key_in(&list, 77), None);
+        // Two sessions under one harness process (the Codex app's threads): neither is named.
+        let shared = [json!({ "key": "a@1", "parent": { "pid": 9 } }), json!({ "key": "b@2", "parent": { "pid": 9 } })];
+        assert_eq!(key_in(&shared, 9), None);
         let shown: Vec<(String, bool)> = list.iter().map(|a| (a["name"].as_str().unwrap().to_string(), a["connected"] == true)).collect();
         assert_eq!(shown, [("t1jp".to_string(), true), ("codex".to_string(), false)]);
         assert!(!dir.join("999.json").exists() && !dir.join("400.json").exists() && dir.join("201.json").exists());
