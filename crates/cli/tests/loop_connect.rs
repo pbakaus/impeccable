@@ -1686,6 +1686,16 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
         assert!(!root.join(file).exists(), "{file} was written");
     }
     assert!(!b.support().join("cursor-install.json").exists());
+    // Cursor the only agent: connect says why nothing connected, not "No coding agent found" (Greptile on #1952).
+    let solo = cursor_box("cursor-old-loop-alone");
+    solo.install_loop_version("0.2.5");
+    fs::remove_dir_all(solo.home().join(".claude")).unwrap();
+    fs::remove_dir_all(solo.home().join(".codex")).unwrap();
+    fs::create_dir_all(solo.home().join(".cursor")).unwrap();
+    let alone = solo.run(&["loop", "connect", "--no-taste"]);
+    assert!(!alone.status.success(), "{}", text(&alone));
+    assert!(text(&alone).contains("Cursor: not connected. Update Loop to use it with Cursor"), "{}", text(&alone));
+    assert!(!text(&alone).contains("No coding agent found"), "{}", text(&alone));
     // Among every agent it's said, and the others still connect.
     let all = b.run(&["loop", "connect", "--no-taste"]);
     assert!(all.status.success(), "{}", text(&all));

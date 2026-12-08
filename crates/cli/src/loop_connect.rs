@@ -711,7 +711,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     write_launcher(io)?;
     let mut out = String::new();
     let mut rows = Vec::new();
-    let (mut connected, mut failed) = (0, 0);
+    let (mut connected, mut failed, mut need_update) = (0, 0, 0);
     let installed_loop = bundle_version(&helper).as_deref().and_then(loop_version);
     for d in AGENTS {
         let (harness, label) = (d.harness, d.label);
@@ -738,6 +738,7 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                 if only.is_some() {
                     return Err(format!("{label}: not connected. {step}"));
                 }
+                need_update += 1;
                 out.push_str(&format!("{label}: not connected. {step}\n"));
                 rows.push(json!({ "agent": harness, "label": label, "result": "update", "update": step }));
                 continue;
@@ -770,6 +771,11 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
                 rows.push(json!({ "agent": harness, "label": label, "result": "failed", "error": e }));
             }
         }
+    }
+    // Nothing connected because every agent found needs a newer Loop: that's why, not "no coding agent found"
+    // (Greptile on #1952).
+    if connected == 0 && failed == 0 && need_update > 0 {
+        failed = need_update;
     }
     if connected > 0 {
         out.push_str("To check it works, ask your agent to post a test question to Loop.\n");
