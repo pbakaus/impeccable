@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS } from './tiles.js';
+import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -360,7 +360,7 @@ function scan() {
  * page order of what the detector, align and optical found (background/service-worker.js `checkTab`). The page stays
  * quiet; a row hovered or focused dims the page around its element and magnifies it, as Alignment's rows do. A check an
  * instrument couldn't finish says which, and never shows a bare count.
- * Signed out, Align check is the same without the detector (`alignOnly`): Alignment's plain rows, and its marks on the page.
+ * Signed out, Align check is the same without the detector (`alignOnly`), on a page of its own (`alignPage`), with Alignment's marks on the page.
  */
 const alignOnly = () => screen() === 'signed-out';
 /** Signed out, a check that fails on a page still loading goes on showing as at work (`held`): it runs again once the page has loaded. */
@@ -372,6 +372,7 @@ async function runCheck() {
   if (unread()) return;
   const turn = ++checkTurn;
   const loads = pageLoads;
+  alignCards?.letGo(true);
   if (checked?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: checked.tab })).catch(() => undefined);
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
   if (turn !== checkTurn) return;
@@ -393,6 +394,7 @@ async function runCheck() {
 
 function leaveCheck() {
   checkTurn += 1;
+  alignCards?.render(alignList, [], [], alignActions);
   if (checked?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: checked.tab })).catch(() => undefined);
   checked = null;
 }
@@ -403,13 +405,14 @@ function checkBox() {
   if (moved || !checked) { checked = { ...(checked ?? {}), state: 'checking', rows: null }; queueMicrotask(() => void runCheck()); }
   const { state } = checked;
   const only = alignOnly();
-  const say = only ? { ...COPY.check, ...COPY.alignCheck } : COPY.check;
+  if (only && (state === 'found' || state === 'clean')) return alignPage();
+  const say = COPY.check;
   const rows = checked.rows ?? [];
   const missed = checked.missed ?? [];
   const partial = state !== 'checking' && state !== 'failed' && missed.length > 0;
   const head = state === 'checking' ? say.checking : state === 'failed' ? say.failed(checked.why)
     : partial ? say.missed(missed) : state === 'clean' ? say.clean : say.found(rows.length);
-  const done = COPY.check.checked(LENS_KINDS.filter((kind) => !missed.includes(kind) && !(only && kind === 'design')));
+  const done = COPY.check.checked(LENS_KINDS.filter((kind) => !missed.includes(kind)));
   const copy = button('check-copy', COPY.check.copy, 'gold full', async () => {
     let said = COPY.check.copied;
     try { await navigator.clipboard.writeText(COPY.check.forAgent(checked.url, rows, missed)); } catch { said = COPY.check.uncopied; }
@@ -418,11 +421,11 @@ function checkBox() {
   });
   return el('div', { class: 'align check', 'data-state': state },
     only && state === 'checking' ? null : el('h2', { class: 'scan-hd align-hd', role: 'status', 'aria-live': 'polite', text: head }),
-    state === 'checking' || state === 'failed' || (only && !partial) ? null : el('p', { class: 'check-sub', text: done }),
-    rows.length ? el('ul', { class: only ? 'align-rows' : 'align-rows check-rows' }, rows.map((row, i) => el('li', {
+    state === 'checking' || state === 'failed' ? null : el('p', { class: 'check-sub', text: done }),
+    rows.length ? el('ul', { class: 'align-rows check-rows' }, rows.map((row, i) => el('li', {
       tabindex: '0', 'data-row': String(row.n), 'aria-label': COPY.check.spoken(row),
       onmouseenter: () => focusMiss(i, checked.tab), onmouseleave: () => blurMiss(checked.tab), onfocus: () => focusMiss(i, checked.tab), onblur: () => blurMiss(checked.tab),
-    }, only ? null : el('span', { class: 'check-n', text: String(row.n) }),
+    }, el('span', { class: 'check-n', text: String(row.n) }),
     el('span', { class: 'align-name', text: row.what }),
     el('span', { class: 'align-fix', text: row.fix }),
     el('span', { class: 'align-sel', text: `${COPY.check.kinds[row.kind] ?? row.kind}${row.where ? ` · ${row.where}` : ''}` }),
@@ -434,6 +437,71 @@ function checkBox() {
 }
 /** What Check runs, in the words its lines use. */
 const LENS_KINDS = ['design', 'alignment', 'optical'];
+
+/**
+ * Align check's page, signed out: its question, how many things to fix with Copy, and a card for each kind of miss
+ * (issue-cards.js, as Slop check's), in two groups. A part of the check that couldn't run has no group, and nothing here
+ * says it was checked.
+ */
+const ALIGN_PARTS = ['alignment', 'optical'];
+const alignList = el('div', { class: 'findings-list' });
+const alignCards = globalThis.ImpeccableIssueCards?.create({
+  heads: COPY.alignCheck.heads, where: COPY.alignCheck.where, pick: COPY.alignCheck.pick,
+  words: Object.fromEntries(Object.entries(COPY.alignCheck.cards).map(([card, { now, gain }]) => [card, { draw: ALIGN_PAIRS[card], box: ALIGN_BOX, now, gain }])),
+  group: (rows) => (rows.length ? ALIGN_PARTS.filter((part) => !checked?.missed?.includes(part)).map((part) => {
+    const { name, clean } = COPY.alignCheck.groups[part];
+    const rules = Object.entries(COPY.alignCheck.cards).filter(([, card]) => card.part === part).map(([type, card]) => ({ type, name: card.name,
+      items: rows.flatMap((row, index) => (row.miss.card === type ? [{ selector: row.where, label: COPY.alignCheck.place(row.miss), index }] : [])) })).filter(({ items }) => items.length);
+    return { key: part, label: name, count: rules.reduce((sum, { items }) => sum + items.length, 0), none: rules.length ? '' : clean, rules };
+  }) : []),
+});
+/** How a card lights its place on the page: pointed at (`peek`), selected (`held`), or null for nothing. All the page's side of it is content/align-overlay.js. */
+function lightMiss(index, as) {
+  if (checked?.tab == null) return;
+  void Promise.resolve(chrome.runtime.sendMessage(as ? { action: 'align-focus', tabId: checked.tab, index, as } : { action: 'align-blur', tabId: checked.tab })).catch(() => undefined);
+}
+const alignActions = {
+  onLight: (selector, as, _name, item) => lightMiss(item?.index, selector === null ? null : as),
+  onCopy: (type) => copyMisses(checked.rows.filter(({ miss }) => miss.card === type)),
+};
+let sayAlign = null;
+async function copyMisses(rows) {
+  try { await navigator.clipboard.writeText(COPY.alignCheck.forAgent(checked.url, rows)); } catch { sayAlign?.('uncopied'); return false; }
+  return true;
+}
+
+function alignPage() {
+  const words = COPY.alignCheck;
+  const { rows } = checked;
+  const n = rows.length;
+  const again = button('check-again', words.again, 'sec', () => { void runCheck(); });
+  const next = el('div', { class: `fc-next${n ? ' has' : ''}` });
+  if (n) {
+    const how = el('p', { class: 'ac-how', role: 'status', text: words.how(n) });
+    const copy = button('check-copy', words.copy(n), 'gold', async () => { if (await copyMisses(rows)) sayAlign('copied'); });
+    let back = null;
+    sayAlign = (said) => {
+      clearTimeout(back);
+      how.textContent = said === 'copied' ? words.paste : said === 'uncopied' ? words.uncopied : words.how(n);
+      how.classList.toggle('bad', said === 'uncopied');
+      copy.textContent = said === 'copied' ? words.copied : words.copy(n);
+      if (said) back = setTimeout(sayAlign, 2600);
+    };
+    next.append(el('b', { role: 'status', text: words.found(n) }), how, copy);
+  } else {
+    sayAlign = null;
+    const ran = ALIGN_PARTS.filter((part) => !checked.missed.includes(part));
+    const { clean, checked: done } = ran.length === 1 ? words.groups[ran[0]] : words;
+    next.append(el('div', { class: 'fc-idle', role: 'status' }, el('span', { class: 'ac-ok' }, icon('check')), el('b', { text: clean }), el('p', { text: done })));
+  }
+  const held = alignList.contains?.(document.activeElement) ? document.activeElement : null;
+  alignCards?.render(alignList, rows, [], alignActions);
+  // A redraw of the screen takes the list out of it and puts it back.
+  if (held) queueMicrotask(() => { if (held.isConnected) held.focus({ preventScroll: true }); });
+  const [first, second, marked] = words.question;
+  return el('div', { class: 'fc ac', 'data-state': checked.state },
+    el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), next, again, n ? alignList : null);
+}
 
 /* ------------------------------ alignment (REN-2750) ------------------------------ */
 
@@ -2135,6 +2203,8 @@ async function start() {
     // extension's own worker says so.
     chrome.runtime.onMessage?.addListener((message, sender) => {
       if (message?.action === 'views-moved' && sender.id === chrome.runtime.id && viewed && sender.tab?.id === viewed.tab) void redrawViews();
+      // The pointer back on the page, or a press there, which lets go of what is selected (the page has already).
+      if (message?.action === 'page-pointer-active' && sender.id === chrome.runtime.id && alignOnly() && checked && message.tabId === checked.tab) { if (message.pressed) alignCards?.letGo(true); else alignCards?.leave(true); }
       if (message?.agentPanel !== 'close' || sender.id !== chrome.runtime.id || sender.tab) return;
       void chrome.windows?.getCurrent?.().then((mine) => { if (mine?.id === message.windowId) globalThis.close?.(); }).catch(() => undefined);
     });

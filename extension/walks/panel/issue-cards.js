@@ -1,4 +1,4 @@
-// Slop check's list: one card a rule, in place of shared/findings-list.js's rows (popup/popup.js `updateFindings` picks).
+// The checks' cards. Slop check's list: one card a rule, in place of shared/findings-list.js's rows (popup/popup.js `updateFindings` picks).
 // The design: build/extension-captures/slop-rows, round 2. A card opens to the difference drawn out (issue-words.js), or to
 // the rule's description until it has drawings, then its places on the page, Copy and Read more. Pointing at a card, or
 // tabbing into it, brings the page to it (`onLight` peek); Show, or a place's number, keeps it selected there (`held`).
@@ -6,16 +6,21 @@
 // Results arrive in steps, and again as the page scrolls: cards are kept and changed in place, so one midway through
 // opening, its menu and the focus stay as they are. Selectors and details come from the page, so they are only ever text.
 // Needs ImpeccableReport, ImpeccableFindingsList and ImpeccableIssueWords. Chrome's side panel alone loads it.
-globalThis.ImpeccableIssueCards = (() => {
+// This is Slop check's; `create(kind)` makes another check its own (Align check's: panel.js), with what is its own in `kind`:
+// `group(findings)`, a group with nothing found saying so (`none`), `words` by type, `heads` over the two drawings, `where` and `pick` over its places, each with its own
+// `label`. Such a check's cards have no page to read and can't be turned off.
+globalThis.ImpeccableIssueCards = ((create) => Object.assign(create(), { create }))((kind = null) => {
   const ICONS = {
     target: '<circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/>',
     dots: '<circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/>',
     out: '<path d="M8 6h10v10M18 6L6 18"/>',
     off: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
+    tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     chev: '<path d="M5 9l7 7 7-7"/>',
   };
-  const PICK = 'Pick one to see it on the page';
+  const PICK = kind?.pick ?? 'Pick one to see it on the page';
+  const wordsOf = (type) => (kind?.words ?? globalThis.ImpeccableIssueWords)[type] ?? {};
 
   function el(tag, attrs = {}, ...kids) {
     const made = document.createElement(tag);
@@ -52,6 +57,7 @@ globalThis.ImpeccableIssueCards = (() => {
   }
   /** Each place's name, numbered where several share one. */
   function namesOf(items) {
+    if (kind) return items.map((item) => item.label);
     const plain = items.map((item) => nameOf(item.selector));
     const seen = new Map();
     return plain.map((name, i) => {
@@ -81,20 +87,20 @@ globalThis.ImpeccableIssueCards = (() => {
   const copyWords = (c) => (c.rule.items.length > 1 ? `Copy these ${c.rule.items.length}` : 'Copy this issue');
   const face = (c) => [icon('copy'), el('span', { class: 'swap' }, el('span', { class: 'copy-words' }, copyWords(c)), el('span', {}, 'Copied'))];
   const link = (c, cls, ...kids) => {
-    const page = globalThis.ImpeccableReport.pageFor(c.rule.type);
+    const page = kind ? null : globalThis.ImpeccableReport.pageFor(c.rule.type);
     return page ? el('a', { class: cls, 'data-a': 'more', href: page, target: '_blank', rel: 'noopener noreferrer' }, ...kids) : null;
   };
 
   /** The two drawings side by side, or the rule's description in their place. */
   function difference(c) {
-    const { draw, now, gain } = globalThis.ImpeccableIssueWords[c.rule.type] ?? {};
+    const { draw, now, gain, box = '0 0 220 116' } = wordsOf(c.rule.type);
     if (!draw) {
       c.say = el('p', { class: 'say' });
       return c.say;
     }
     const own = (svg) => svg.replace(/(id="|url\(#)/g, `$1${c.key.replace(':', '-')}-`);
-    const side = (svg, head, text) => el('figure', {}, drawing('0 0 220 116', own(svg)), el('figcaption', {}, el('b', {}, head), text));
-    return el('div', { class: 'vs' }, side(draw[0], 'Instead of this', now), side(draw[1], 'Try this', gain));
+    const side = (svg, head, text) => el('figure', {}, drawing(box, own(svg)), el('figcaption', {}, el('b', {}, head), text));
+    return el('div', { class: 'vs' }, side(draw[0], kind?.heads[0] ?? 'Instead of this', now), side(draw[1], kind?.heads[1] ?? 'Try this', gain));
   }
 
   function make(key, page, rule) {
@@ -125,7 +131,7 @@ globalThis.ImpeccableIssueCards = (() => {
     const drawn = JSON.stringify(rule.items);
     const before = c.rule.items;
     c.rule = rule;
-    if (c.say) { const text = globalThis.ImpeccableIssueWords[rule.type]?.say ?? on.describe?.(rule.type) ?? ''; c.say.textContent = text; c.say.hidden = !text; }
+    if (c.say) { const text = wordsOf(rule.type).say ?? on.describe?.(rule.type) ?? ''; c.say.textContent = text; c.say.hidden = !text; }
     if (c.drawn === drawn) return;
     c.drawn = drawn;
     const { items } = rule;
@@ -146,7 +152,7 @@ globalThis.ImpeccableIssueCards = (() => {
     c.names = c.page ? [] : namesOf(items);
     c.nums = null;
     c.name = null;
-    const head = items.length > 1 ? el('p', { class: 'whr' }, el('b', {}, places(c))) : null;
+    const head = items.length > 1 || kind ? el('p', { class: 'whr' }, el('b', {}, kind?.where ?? places(c))) : null;
     if (c.page) {
       const rows = items.map((item) => globalThis.ImpeccableFindingsList.pageRow(item));
       // One alone, under drawings, only when it names its headings (`fl-say`).
@@ -155,9 +161,9 @@ globalThis.ImpeccableIssueCards = (() => {
     } else if (head) {
       c.name = el('span');
       head.append(c.name);
-      c.nums = items.map((_, i) => el('button', { type: 'button', 'data-a': 'num', 'data-i': i, 'aria-label': `${i + 1}, ${c.names[i]}`, 'aria-disabled': pointable(c, i) ? null : 'true' }, String(i + 1)));
-      c.where.replaceChildren(head, el('ul', { class: 'nums' }, ...c.nums.map((button) => el('li', {}, button))));
-      if (refocus >= 0) { restoring = true; try { c.nums[refocus].focus({ preventScroll: true }); } finally { restoring = false; } }
+      c.nums = items.length < 2 ? null : items.map((_, i) => el('button', { type: 'button', 'data-a': 'num', 'data-i': i, 'aria-label': `${i + 1}, ${c.names[i]}`, 'aria-disabled': pointable(c, i) ? null : 'true' }, String(i + 1)));
+      c.where.replaceChildren(...[head, c.nums && el('ul', { class: 'nums' }, ...c.nums.map((button) => el('li', {}, button)))].filter(Boolean));
+      if (refocus >= 0 && c.nums) { restoring = true; try { c.nums[refocus].focus({ preventScroll: true }); } finally { restoring = false; } }
     } else c.where.replaceChildren();
   }
 
@@ -177,7 +183,7 @@ globalThis.ImpeccableIssueCards = (() => {
       c.show.setAttribute('aria-pressed', String(at >= 0));
       c.show.dataset.tip = at >= 0 ? 'Stop showing' : 'Show on the page';
       c.nums?.forEach((button, i) => { button.setAttribute('aria-pressed', String(i === at)); button.classList.toggle('peek', i === c.peek); });
-      const shown = c.peek ?? (at >= 0 ? at : null);
+      const shown = c.peek ?? (at >= 0 ? at : c.nums ? null : 0);
       if (c.name) c.name.textContent = shown === null ? PICK : c.names[shown];
     }
   }
@@ -190,16 +196,18 @@ globalThis.ImpeccableIssueCards = (() => {
 
   /**
    * Draws `findings` into `container`. `turnedOff`: the rules off now; one still among the findings stands as off.
-   * `onLight(selector, 'peek' | 'held', name)` on the page (null: nothing), `onCopy(rule, wholePage)` answering whether it did,
+   * `onLight(selector, 'peek' | 'held', name)` on the page (null: nothing; the item itself comes last), `onCopy(rule, wholePage)` answering whether it did,
    * `onRule(rule, isOff)`, `describe(rule)`: its own description.
    */
   function render(container, findings, turnedOff, handlers) {
     on = handlers;
     off = new Set(turnedOff);
     if (container !== list) { list = container; listen(); }
-    const now = globalThis.ImpeccableFindingsList.group(findings);
+    const now = (kind?.group ?? globalThis.ImpeccableFindingsList.group)(findings);
+    // Another check's first card starts open.
+    if (kind && !cards.size && now.length) { open.clear(); open.add(now.find(({ rules }) => rules.length)?.rules[0].type); }
     const keep = new Set();
-    const sections = now.map(({ key: group, label, rules }) => {
+    const sections = now.map(({ key: group, label, count, none, rules }) => {
       if (!groups.has(group)) {
         const made = { title: el('h3', { class: 'fl-h' }), rules: el('ul', { class: 'fl-rules' }) };
         made.section = el('section', { class: 'fl-group', 'data-category': group }, made.title, made.rules);
@@ -207,6 +215,9 @@ globalThis.ImpeccableIssueCards = (() => {
       }
       const { section, title, rules: holder } = groups.get(group);
       title.textContent = container.dataset[`label${capital(group)}`] || label;
+      if (count) title.append(' ', el('em', {}, String(count)));
+      section.querySelector('.fl-none')?.remove();
+      if (none) section.append(el('p', { class: 'fl-none' }, icon('tick'), none));
       place(holder, rules.map((rule) => {
         const key = group === 'page' ? `page:${rule.type}` : rule.type;
         keep.add(key);
@@ -234,7 +245,7 @@ globalThis.ImpeccableIssueCards = (() => {
   let wait = null;
   let seen = null;
   let restoring = false;
-  const light = (c, i, as) => on.onLight(c.rule.items[i].selector, as, c.rule.name);
+  const light = (c, i, as) => on.onLight(c.rule.items[i].selector, as, c.rule.name, c.rule.items[i]);
   function aim(c, i) {
     clearTimeout(wait);
     const at = i ?? c.peek ?? (held?.c === c ? held.i : firstOf(c));
@@ -299,8 +310,8 @@ globalThis.ImpeccableIssueCards = (() => {
   }
   function openMenu(c, byKey) {
     const box = el('div', { class: 'menu', role: 'group', 'aria-label': `More for ${c.rule.name}` },
-      el('button', { type: 'button', 'data-a': 'copy' }, ...face(c)), link(c, undefined, icon('out'), 'Read more'), el('hr'),
-      el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site'))));
+      el('button', { type: 'button', 'data-a': 'copy' }, ...face(c)), link(c, undefined, icon('out'), 'Read more'), ...(kind ? [] : [el('hr'),
+      el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site')))]));
     // After the row, so Tab goes from the dots into it.
     c.fold.before(box);
     c.li.classList.add('menu-on');
@@ -383,4 +394,4 @@ globalThis.ImpeccableIssueCards = (() => {
   }
 
   return { render, leave, letGo };
-})();
+});

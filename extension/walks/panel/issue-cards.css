@@ -1,5 +1,5 @@
-/* Slop check's cards (issue-cards.js): one a rule, on the group's own ground. */
-.out-slop .fl-rules { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+/* The checks' cards (issue-cards.js): one a rule, on the group's own ground. */
+:is(.out-slop, .out-align) .fl-rules { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 
 /* Five states, one set: the ring darkens a step and the shadow under it gets longer; nothing moves. */
 @property --ring { syntax: "<number>"; inherits: false; initial-value: .12; }

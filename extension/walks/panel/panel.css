@@ -452,7 +452,7 @@ b { font-weight: 500; }
 /* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
 .out-hd, .out-line { text-align: center; }
-.out-hd:has(+ .out-body:not(.out-slop, .out-focus)):not(:has(+ .out-body .scan)) { text-align: left; }
+.out-hd:has(+ .out-body:not(.out-slop, .out-focus, .out-align)):not(:has(+ .out-body .scan)) { text-align: left; }
 .out-grp { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-grp h2 { font-family: var(--mono); font-weight: 400; font-size: 11px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .out-grp::before { content: ""; }
@@ -636,6 +636,26 @@ b { font-weight: 500; }
 }
 @media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
 @media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
+/* Align check: Focus check's question and box, then Slop check's cards in two groups. */
+.ac .fc-goal { max-width: none; }
+.ac .fc-next { margin-top: 23px; }
+.ac .fc-next.has { min-height: 0; }
+.ac-how { margin: 2px 0 12px; }
+.ac-how.bad { color: var(--vermilion); }
+.ac-ok { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: #fff; }
+.fc-idle .ac-ok svg { width: 18px; height: 18px; stroke-width: 2.6; }
+.ac > .btn { flex: none; }
+.ac .findings-list { margin-top: 28px; padding-top: 0; border-top: 0; }
+.ac .fl-group + .fl-group { margin-top: 24px; }
+.ac .fl-h { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-family: var(--font); font-size: 14.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.ac .fl-h::after { content: ""; flex: 1; height: 1px; margin-left: 4px; background: var(--rule); }
+.ac .fl-h em { font-style: normal; font-weight: 400; color: var(--muted); }
+.ac .fl-none { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 8px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 14.5px; color: var(--text); }
+.ac .fl-none .ic { width: 16px; height: 16px; stroke-width: 2.6; color: var(--ink); }
+.ac .fl-name { font-size: 14.5px; }
+.out-align .align[data-state="failed"] { text-align: center; }
+.out-align .align-acts { justify-content: center; }
+.out-align .align-acts .grow { display: none; }
 @media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,

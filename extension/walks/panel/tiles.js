@@ -139,3 +139,16 @@ export const PAIRS = {
   notan: pair('gray', bar(0, 0, 78, 72, '#E6F0DF', 0) + HEADS + bar(17, 38, 44, 17, '#1F5B3C'),
     `${bar(0, 0, 78, 72, '#5FA77A', 0)}${HEADS}${bar(17, 38, 44, 17, '#F07F5A')}<rect x="17" y="38" width="44" height="17" rx="8.5" stroke-width="1.2" stroke-dasharray="2.5 3" opacity=".55"/>`),
 };
+
+/* Align check's cards, Now and Better: a small page (76 by 70) with one thing a little off, then in place. */
+const dash = (d) => `<path d="${d}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+const bag = (x, y) => `<g transform="translate(${x} ${y})"><path d="M-7-4H7L8 8H-8z" fill="var(--gold)"/><path d="M-3.5-4v-1.5a3.5 3.5 0 0 1 7 0V-4"/></g>`;
+const ALIGNED = {
+  side: (off) => `${dash('M13 4v62')}${bar(13, 12, 40, 6, I, 1.5)}${bar(13, 23, 50, 2.4, '#77736b')}${bar(13, 29, 42, 2.4, '#77736b')}${off ? bar(13, 40, 7, 18, 'var(--gold)', 0) : ''}<rect x="${off ? 20 : 13}" y="40" width="42" height="18" rx="3" fill="#fff"/>${bar(off ? 27 : 20, 47.8, 24, 2.6)}`,
+  up: (off) => `${dash('M3 35h70')}${bar(8, 32, 14, 6, I, 1.5)}<rect x="30" y="${off ? 37 : 32}" width="14" height="6" rx="1.5" fill="var(--gold)" stroke-width="1"/>${bar(52, 32, 14, 6, I, 1.5)}`,
+  icon: (off) => `<rect x="6" y="18" width="64" height="34" rx="9" fill="#fff"/>${bag(21, off ? 39.5 : 34)}<text x="34" y="40" font-size="15" font-weight="700" fill="${I}" stroke="none" font-family="Albert Sans" letter-spacing="-.02em">Cart</text>${dash('M0 35h9M65 35h11')}`,
+  corner: (off) => `<rect x="11" y="10" width="120" height="100" rx="26" fill="var(--gold)"/><rect x="21" y="20" width="120" height="100" rx="${off ? 30 : 16}" fill="#fff"/>${bar(37, 38, 30, 3)}${bar(37, 46, 40, 3, '#77736b')}${bar(37, 54, 34, 3, '#77736b')}`,
+};
+export const ALIGN_BOX = '-21 -9 120 90';
+export const ALIGN_PAIRS = Object.fromEntries(Object.entries(ALIGNED).map(([card, inside]) => [card, [true, false].map((off) => `<clipPath id="${off}"><rect x="1" y="1" width="76" height="70" rx="6"/></clipPath>
+  ${bar(1, 1, 76, 70, '#fff', 6)}<g clip-path="url(#${off})"><g transform="translate(1 1)">${inside(off)}</g></g><rect x="1" y="1" width="76" height="70" rx="6"/>`)]));

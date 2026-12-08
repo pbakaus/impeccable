@@ -117,9 +117,36 @@ export const COPY = {
       ...(missed.length ? [`Not checked: ${and(missed)}.`] : []),
     ].join('\n'),
   },
-  /** Align check, signed out: Check's words, but for these, true of alignment and optical (an icon by its text, a corner in a corner). */
+  /** Align check, signed out. Its failures are Check's. `miss` is what is off, in the page's own words (content/align-overlay.js `missOf`). */
   alignCheck: {
-    clean: 'Edges, icons and corners all line up.',
+    question: ['Do your edges, icons', 'and corners ', 'line up?'],
+    found: (n) => (n === 1 ? '1 small thing to fix' : `${n} small things to fix`),
+    how: (n) => (n === 1 ? 'See it in the list below.' : 'One message covers all of them.'),
+    copy: (n) => (n === 1 ? 'Copy for your agent' : `Copy all ${n} for your agent`),
+    copied: 'Copied',
+    paste: 'Now paste it into your agent.',
+    uncopied: 'Couldn’t copy it. Try again.',
+    again: 'Check again',
+    /** The two groups, by the part of the check each is from. `clean`: that part ran and found nothing; `checked` when it ran alone. */
+    groups: {
+      alignment: { name: 'Edges', clean: 'Your edges line up', checked: 'We checked your edges.' },
+      optical: { name: 'Icons and corners', clean: 'Your icons and corners look right', checked: 'We checked your icons and corners.' },
+    },
+    clean: 'Everything lines up',
+    checked: 'We checked your edges, icons and corners.',
+    heads: ['Now', 'Better'],
+    where: 'On your page',
+    pick: 'Point at one to see it up close.',
+    cards: {
+      side: { part: 'alignment', name: 'A little too far left or right', now: 'Starts just past the line.', gain: 'Starts on the same line.' },
+      up: { part: 'alignment', name: 'A little too high or low', now: 'One sits off the row.', gain: 'All sit on one row.' },
+      icon: { part: 'optical', name: 'Icons a little high or low', now: 'The icon sinks below the word.', gain: 'The icon is level with the word.' },
+      corner: { part: 'optical', name: 'Corners too round for their box', now: 'The gap is wider at the corner.', gain: 'The gap is the same all the way round.' },
+    },
+    place: ({ name, say }) => `${say}: ${name}`,
+    /** What the agent gets: the page, then each fix in page order, in the instrument's own words too. */
+    forAgent: (url, rows) => [`Page: ${url}`, '', 'Small alignment fixes:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail}`), '',
+      'Keep the wording and the rest of the design as they are.'].join('\n'),
   },
   /** The Views lens: what is on screen, three ways. Hover one to see it on the page. */
   views: {

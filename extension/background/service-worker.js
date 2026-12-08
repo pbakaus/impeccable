@@ -362,7 +362,8 @@ function scanToEnd(tabId, { quiet = false } = {}) {
 // never puts its rows on the page.
 const checkTurns = new Map();
 const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
-// `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page.
+// `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page;
+// each row then has `miss: { card, name, say }`, what its card says.
 async function checkTab(tabId, { selector = '', design = true } = {}) {
   const turn = nextCheckTurn(tabId);
   // One deadline for the whole check: a scan that ran past it leaves the core busy, and align and optical would wait
@@ -405,7 +406,7 @@ async function checkTab(tabId, { selector = '', design = true } = {}) {
   // A pick the detector can't vouch for (a counted finding outside it may speak for elements inside): design is missed.
   const vouched = shown.unsure ? { checked: checked.filter((kind) => kind !== 'design'), missed: [...new Set([...missed, 'design'])] } : { checked, missed };
   if (!vouched.checked.length) return fail({ ok: false, why: 'page', ...vouched });
-  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box }) => ({ n, kind, what, fix, where, detail, box: box ?? null })), ...vouched };
+  return { ok: true, rows: shown.rows.map(({ n, kind, what, fix, where, detail, box, miss }) => ({ n, kind, what, fix, where, detail, box: box ?? null, ...(miss ? { miss } : {}) })), ...vouched };
 }
 
 // The Alignment lens's marks on a tab (REN-2750, content/align-overlay.js), asked for by the popup or side panel alone.
@@ -430,13 +431,15 @@ async function alignStep(msg) {
   if (action !== 'align-focus') return chrome.tabs.sendMessage(tabId, action === 'align-show' ? { action, measurement: msg.measurement } : { action });
   // The miss in view, then a capture of the tab as it is (its marks on, the dim not yet) for the loupe. Chrome takes
   // two captures a second: past that, the dim alone. `turn` lets the tab drop a focus a blur has overtaken.
-  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index });
-  if (!at) return null;
+  // `as`: Align check's, pointed at (`peek`) or selected (`held`); a row lit already only changes its frame (`done`).
+  const as = msg.as ? { as: msg.as } : {};
+  const at = await chrome.tabs.sendMessage(tabId, { action: 'align-prepare', index: msg.index, ...as });
+  if (!at || at.done) return null;
   const tab = await stillShowing(tabId);
   const shot = tab ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
   const dataUrl = shot && (await stillShowing(tabId)) ? shot : null;
   const { turn, ...view } = at;
-  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, capture: dataUrl ? { dataUrl, ...view } : null });
+  return chrome.tabs.sendMessage(tabId, { action, index: msg.index, turn, ...as, capture: dataUrl ? { dataUrl, ...view } : null });
 }
 
 // The Views lens (REN-2750): the three pixel views of what the tab shows, drawn by the core in the offscreen document
