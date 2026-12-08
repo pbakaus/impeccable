@@ -20,6 +20,7 @@ const ABSENT_MS = 30_000;
 /** A Loop that hasn't finished the handshake by then is let go. */
 const HANDSHAKE_MS = 10_000;
 const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
+const HASH = /^[0-9a-f]{64}$/;
 const KINDS = new Set(['version', 'steer', 'keep', 'letGo', 'mode', 'engine', 'place', 'remove', 'noteRead', 'transferred']);
 const MODES = ['pick', 'insert', 'remove', 'note'];
 const ENGINES = ['designer', 'instant'];
@@ -187,7 +188,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
     });
     port.onMessage.addListener((message) => { if (conn === mine) { mine.heard = true; void heard(mine, message); } });
     setTimeout(() => { if (conn === mine && mine.phase !== 'welcomed') close(ABSENT_MS); }, HANDSHAKE_MS).unref?.();
-    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO });
+    // keepEcho: a removal's or an apply's keep names the press it answers (cmdId, docId, selGen), so Loop may require it.
+    post({ type: 'hello', protoMin: PROTO, protoMax: PROTO, capabilities: ['keepEcho'] });
   }
 
   /** No Loop for server `at`: said, with the Loop that is installed when this build may switch to its server. */
@@ -389,19 +391,22 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       // A removal is a Keep transaction of its own (CHANNEL.md): the element as it leaves, and where it is in the source.
       if (outcome === 'done' && m.kind === 'remove') {
         const element = answer.element;
-        if (!element || typeof element.html !== 'string' || bytes(element) > DRAW_MAX) return 'refused';
+        if (!element || typeof element.html !== 'string' || !HASH.test(answer.hash ?? '') || bytes(element) > DRAW_MAX) return 'refused';
         const txId = uuid();
         keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'remove', selGen: snap.selGen });
         const source = snap.pick?.source ?? null;
-        queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, op: 'remove', drawId: null, variantId: null, element: { name: String(element.name ?? '').slice(0, 120), html: element.html, css: String(element.css ?? '') }, source }); });
+        // It names the press it answers (cmdId, docId, selGen) and the pick's hash, so Loop ties it to that press and those bytes.
+        queueMicrotask(() => { if (conn === mine) post({ type: 'keep', txId, op: 'remove', cmdId: m.cmdId, docId, selGen: m.selGen, hash: answer.hash, drawId: null, variantId: null, element: { name: String(element.name ?? '').slice(0, 120), html: element.html, css: String(element.css ?? '') }, source }); });
       }
       // Keep goes to the designer once the person's Keep is acknowledged: one transaction, for the draw it was asked for.
-      // Instant's version is the designer's to write (loop-mac: op apply): the version itself, capped as a draw is.
+      // Instant's version is the designer's to write (op apply): the version itself and the element it replaces, as it
+      // was, both capped together as a draw is.
       if (outcome === 'done' && m.kind === 'keep' && engine === 'instant') {
-        const element = answer.element;
+        const { element, original } = answer;
         const txId = uuid();
-        const keep = { type: 'keep', txId, op: 'apply', drawId: null, variantId: cmd.variantId, element: element && { name: String(element.name ?? '').slice(0, 120), html: String(element.html ?? ''), css: String(element.css ?? '') }, source: snap.pick?.source ?? null };
-        if (!element || bytes(keep) > DRAW_MAX) return 'refused';
+        const shape = (e) => e && { name: String(e.name ?? '').slice(0, 120), html: String(e.html ?? ''), css: String(e.css ?? '') };
+        const keep = { type: 'keep', txId, op: 'apply', cmdId: m.cmdId, docId, selGen: m.selGen, hash: answer.hash, drawId: null, variantId: cmd.variantId, element: shape(element), original: shape(original), source: snap.pick?.source ?? null };
+        if (!element || !original || !HASH.test(answer.hash ?? '') || bytes(keep) > DRAW_MAX) return 'refused';
         keeps.set(txId, { tabId, docId, ownerGen, drawId: null, op: 'apply' });
         queueMicrotask(() => { if (conn === mine) post(keep); });
         return outcome;
@@ -526,6 +531,8 @@ export function serveLoop({ session, chosen, issuer, live, start, notice = () =>
       origin: new URL(url).origin, tabId, docId, selGen: Number.isInteger(s.selGen) ? s.selGen : 0, tabLabel: String(title ?? '').slice(0, 200),
       mode: MODES.includes(s.mode) ? s.mode : 'pick',
       pick: s.pick ? { name: String(s.pick.name ?? '').slice(0, 120), ...(s.pick.source ? { source: String(s.pick.source).slice(0, 300) } : {}), ...(rectOf(s.pick.rect) ? { rect: rectOf(s.pick.rect) } : {}),
+        // sha256 hex of the pick as it would leave, html + '\n' + css: Loop pins it at a press (see the keeps below).
+        ...(HASH.test(s.pick.hash ?? '') ? { hash: s.pick.hash } : {}),
         ...(s.mode === 'insert' && PLACES.includes(s.pick.place) ? { place: s.pick.place } : {}) } : null,
       ...(str(s.working, 80) ? { working: s.working } : {}),
       // The pill's screen, for a note's picture alone: never sent to Loop.

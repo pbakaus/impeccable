@@ -104,7 +104,7 @@ describe('Live via Loop: the extension’s end', () => {
     await serve(w);
     await w.focusTo();
     await w.focusTo();
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
     assert.deepEqual([w.toPill.filter(([, , m]) => !m.report), w.started, w.assertions], [[], [], []]);
     assert.deepEqual(await w.fromPill({ ownerGen: 1, draw: { element: {}, steer: null } }), { ok: false });
   });
@@ -131,7 +131,7 @@ describe('Live via Loop: the extension’s end', () => {
     assert.deepEqual(other.whys, [{ loop: 'absent', found: 'staging' }]);
     const probes = other.ports.filter((p) => p.name !== 'style.impeccable.loop_live');
     assert.ok(probes.every((p) => p.name === 'style.impeccable.loop_live_staging' ? p.closed : true), 'a probe that answered is let go');
-    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }], 'nothing is said on a probe');
+    assert.deepEqual(other.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }], 'nothing is said on a probe');
     const closed = world({ loop: 'exits' });
     await serve(closed);
     assert.deepEqual(closed.whys, [{ loop: 'closed' }], 'installed, not running: its helper exits at once');
@@ -455,7 +455,7 @@ describe('Live via Loop: the extension’s end', () => {
     w.tab.url = 'http://localhost:5173/';
     for (const f of w.heard.updated) f(7, { url: w.tab.url }, { id: 7, active: true, url: w.tab.url });
     await tick(100);
-    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1 }]);
+    assert.deepEqual(w.toLoop, [{ type: 'hello', protoMin: 1, protoMax: 1, capabilities: ['keepEcho'] }]);
   });
 
   it('hears no page, no other site, no other document and no older ownership', async () => {
@@ -505,6 +505,14 @@ describe('Live via Loop: what leaves the extension', () => {
       assert.ok(html.includes(kept), `${kept} missing: ${html}`);
     }
     assert.ok(!/title="t{201,}"/.test(html), 'values capped at 200');
+  });
+
+  // The vector Loop's own tests hold too (CryptoKit agrees), so the two ends can't drift (REN-2916).
+  it('hashes a pick as Loop does: sha256 of html, a newline, then css', async () => {
+    const got = await page.evaluate(() => globalThis.ImpeccableLive.outbound.hash({ html: '<button>Café</button>', css: 'button{}' }));
+    assert.equal(got, 'e3673e91fade9c925e2a8e54d9f68809bfbbd8e7c0013fda80a1c9c2b871356d');
+    const big = 'x'.repeat(256 * 1024);
+    assert.equal(await page.evaluate((h) => globalThis.ImpeccableLive.outbound.hash({ html: h, css: 'é' }), big), createHash('sha256').update(`${big}\né`).digest('hex'));
   });
 
   it('keeps CSS that styles, minus attribute-value tests and URL queries', async () => {
@@ -737,15 +745,30 @@ describe('Live via Loop: the worker and the pill together', () => {
     await page.keyboard.press('Backspace');
     await tick(50);
     assert.deepEqual(now(), ['remove', 'Hero', picked]);
+    // A field the page marks secret after the pick changes what may leave: that press sends nothing, the pick is pinned
+    // again with its new bytes, and the next press, for the hash Loop now holds, sends those.
+    const before_secret = w.lastState().pick.hash;
+    assert.match(before_secret ?? '', /^[0-9a-f]{64}$/, 'the state carries the pick’s hash for Loop to pin');
+    await page.evaluate(() => document.querySelector('#hero').setAttribute('data-impeccable-secret-maybe', ''));
+    await cmd('remove', { cmdId: 'c-remove-stale' });
+    await tick(50);
+    const staleAck = w.toLoop.filter((m) => m.type === 'ack' && m.cmdId === 'c-remove-stale').at(-1);
+    assert.deepEqual([staleAck?.outcome, keeps()], ['stale', before], 'nothing leaves on bytes Loop didn’t pin');
     // Loop's Remove key is the confirm: the removal goes to the designer, and once sent the page is back to picking.
-    await cmd('remove');
+    const pressedAt = w.lastState().selGen;
+    const pinned = w.lastState().pick.hash;
+    assert.notEqual(pinned, before_secret, 'pinned again with the secret field’s bytes');
+    await cmd('remove', { cmdId: 'c-remove-press' });
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
     assert.deepEqual([keeps(), keep.op], [before + 1, 'remove']);
+    // It names the press it answers, so Loop ties it to that press and no later one, and the bytes it pinned.
+    assert.deepEqual([keep.cmdId, keep.docId, keep.selGen, keep.hash], ['c-remove-press', 'doc-7', pressedAt, pinned]);
+    assert.equal(createHash('sha256').update(`${keep.element.html}\n${keep.element.css}`).digest('hex'), pinned, 'the element hashes as Loop computes it');
     await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'sent' });
     await tick(50);
     assert.deepEqual([w.lastState().mode, w.lastState().pick, await page.evaluate(() => getComputedStyle(document.querySelector('#hero')).display)], ['pick', undefined, 'none']);
-    await page.evaluate(() => document.querySelector('#hero').style.removeProperty('display'));
+    await page.evaluate(() => { const hero = document.querySelector('#hero'); hero.style.removeProperty('display'); hero.removeAttribute('data-impeccable-secret-maybe'); });
     w.clock.pass(LEASE_MS + 100);
     await tick(700);
   });
@@ -799,11 +822,19 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.deepEqual(await page.evaluate(() => window.__asks), ['warmer']);
     const versions = w.lastState().versions;
     assert.equal(versions.length, 2);
-    await cmd('keep', { variantId: versions[1].id });
+    const pressedAt = w.lastState().selGen;
+    const pinned = w.lastState().pick.hash;
+    assert.match(pinned ?? '', /^[0-9a-f]{64}$/);
+    await cmd('keep', { variantId: versions[1].id, cmdId: 'c-apply-press' });
     await tick(50);
     const keep = w.toLoop.filter((m) => m.type === 'keep').at(-1);
     assert.deepEqual([keep.op, keep.drawId, keep.variantId], ['apply', null, versions[1].id]);
+    assert.deepEqual([keep.cmdId, keep.docId, keep.selGen, keep.hash], ['c-apply-press', 'doc-7', pressedAt, pinned]);
+    assert.equal(createHash('sha256').update(`${keep.original.html}\n${keep.original.css}`).digest('hex'), pinned, 'the original hashes as Loop computes it');
     assert.ok(keep.element.html.includes('Warmer'), keep.element.html);
+    // The element it replaces, as it was, so the agent can find it in the source.
+    assert.ok(keep.original.html && !keep.original.html.includes('Warmer'), keep.original.html);
+    assert.equal(keep.original.name, keep.element.name);
     await w.say({ type: 'keepAck', txId: keep.txId, outcome: 'applied' });
     await tick(50);
     assert.deepEqual(replies.filter(([m]) => m.keepAck?.op === 'apply').map(([m]) => m.keepAck.outcome), ['applied'], 'the pill hears it applied');
@@ -829,6 +860,16 @@ describe('Live via Loop: the worker and the pill together', () => {
     assert.deepEqual(await direct({ ownerGen: 7, renew: true, until: 3000 }), { ok: false, outcome: 'refused' });
     assert.deepEqual(await direct({ ownerGen: 7, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
     assert.equal(await barHidden(), false);
+    // A pick made while Loop doesn't own the tab is pinned once it does, so Remove and Instant's Keep work on it.
+    await page.keyboard.press('Escape');
+    await tick(50);
+    const hero = await (await page.$('#hero')).boundingBox();
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(50);
+    await direct({ ownerGen: 70, own: true, until: 60_000 });
+    const state = (await direct({ report: true })).state;
+    assert.deepEqual([state.pick?.name, /^[0-9a-f]{64}$/.test(state.pick?.hash ?? '')], ['Hero', true]);
   });
 
   it('ends Loop’s ownership when the pill closes', async () => {
