@@ -638,6 +638,11 @@ function Thumb({ url }: { url?: string }) {
       args: ['--rule', 'dark-glow', 'page.html'],
     },
     {
+      id: 'detect-fix-rendered-without-fix', verb: 'detect',
+      setup: stageDetectFixPage,
+      args: ['--rendered', 'dist', 'page.html'],
+    },
+    {
       id: 'detect-fix-url-error', verb: 'detect',
       args: ['--fix', 'https://example.com'],
     },
