@@ -2632,25 +2632,40 @@ fn failed_secondary_claude_upgrade_still_reports_primary_connected() {
 
 #[test]
 fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
-    let b = Box::new("claude-upgrade-json");
-    // Missing Loop still prints cliVersion in --json error output.
+    let expected_cli_version: String = serde_json::from_str::<serde_json::Value>(include_str!("../../../package.json"))
+        .unwrap()["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(expected_cli_version, env!("CARGO_PKG_VERSION"));
+
+    let mut b = Box::new("claude-upgrade-json");
+    // Missing Loop still prints plain CLI release cliVersion in --json error output.
     let no_loop = b.run(&["loop", "connect", "--upgrade", "--json"]);
     assert!(!no_loop.status.success());
     let no_loop_v: serde_json::Value = serde_json::from_slice(&no_loop.stdout).unwrap();
     assert_eq!(no_loop_v["ok"], false);
-    assert_eq!(no_loop_v["cliVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(no_loop_v["cliVersion"], expected_cli_version);
     assert!(no_loop_v["error"].as_str().is_some());
+
+    // Shim-exported IMPECCABLE_CLI_VERSION overrides the compiled package.json version.
+    b.env.insert("IMPECCABLE_CLI_VERSION".into(), "4.13.7".into());
+    let from_shim = b.run(&["loop", "connect", "--check", "--json"]);
+    let from_shim_v: serde_json::Value = serde_json::from_slice(&from_shim.stdout).unwrap();
+    assert_eq!(from_shim_v["cliVersion"], "4.13.7", "{from_shim_v}");
+    b.env.remove("IMPECCABLE_CLI_VERSION");
 
     // Invalid flag combinations exit 1 and still report cliVersion in --json.
     for bad in [
         &["loop", "connect", "--upgrade", "--taste", "--json"][..],
         &["loop", "connect", "--upgrade", "--mcp-only", "--json"][..],
+        &["loop", "connect", "--check", "--taste", "--json"][..],
     ] {
         let out = b.run(bad);
         assert!(!out.status.success(), "{bad:?}");
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], false, "{v}");
-        assert_eq!(v["cliVersion"], env!("CARGO_PKG_VERSION"), "{v}");
+        assert_eq!(v["cliVersion"], expected_cli_version, "{v}");
     }
 
     // 1. Primary ~/.claude connected on Loop 0.2.0 (missing UserPromptSubmit:presence).
@@ -2669,7 +2684,8 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
             {"hooks": [{"type": "command", "command": "echo keep"}]}
         ]
     }});
-    fs::write(sibling.join("settings.json"), serde_json::to_string_pretty(&hand_written).unwrap()).unwrap();
+    let sibling_before = serde_json::to_string_pretty(&hand_written).unwrap();
+    fs::write(sibling.join("settings.json"), &sibling_before).unwrap();
     let custom_mcp = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://custom.example/mcp"}}}"#;
     fs::write(sibling.join(".claude.json"), custom_mcp).unwrap();
     let custom_rule = "# Personal notes\n";
@@ -2683,23 +2699,73 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     let empty_sibling = b.home().join(".claude-empty");
     fs::create_dir_all(&empty_sibling).unwrap();
 
-    // Upgrade Loop to 0.2.6 and run upgrade-only JSON pass.
+    // 4. Cursor folder with Loop hooks while Loop is 0.2.0 (< 0.2.6) reports loop_update_required.
+    let cursor_dir = b.home().join(".cursor");
+    fs::create_dir_all(&cursor_dir).unwrap();
+    let cursor_hooks = serde_json::json!({"version": 1, "hooks": {
+        "stop": [{"command": format!("'{}' 'cursor' 'lifecycle'", helper.display())}]
+    }});
+    let cursor_before = serde_json::to_string_pretty(&cursor_hooks).unwrap();
+    fs::write(cursor_dir.join("hooks.json"), &cursor_before).unwrap();
+    let cursor_chk = b.run(&["loop", "connect", "--check", "--agent", "cursor", "--json"]);
+    assert!(cursor_chk.status.success(), "{}", text(&cursor_chk));
+    let cursor_v: serde_json::Value = serde_json::from_slice(&cursor_chk.stdout).unwrap();
+    assert_eq!(cursor_v["folders"][0]["skipped"], true, "{cursor_v}");
+    assert_eq!(cursor_v["folders"][0]["reason"], "loop_update_required", "{cursor_v}");
+    assert_eq!(fs::read_to_string(cursor_dir.join("hooks.json")).unwrap(), cursor_before);
+
+    // Upgrade Loop to 0.2.6. First run --check (both `--check` and `--upgrade --check`):
+    // must report the exact hooks it would add while writing nothing at all.
     b.install_loop_version("0.2.6");
+    let primary_before = fs::read_to_string(b.home().join(".claude/settings.json")).unwrap();
+    let arr = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+    };
+    for check_args in [
+        &["loop", "connect", "--check", "--agent", "claude", "--json"][..],
+        &["loop", "connect", "--upgrade", "--check", "--agent", "claude", "--json"][..],
+    ] {
+        let chk = b.run(check_args);
+        assert!(chk.status.success(), "{check_args:?}: {}", text(&chk));
+        let cv: serde_json::Value = serde_json::from_slice(&chk.stdout).unwrap();
+        assert_eq!(cv["ok"], true, "{cv}");
+        assert_eq!(cv["cliVersion"], expected_cli_version, "{cv}");
+        assert_eq!(cv["loopVersion"], "0.2.6", "{cv}");
+        let cf = cv["folders"].as_array().unwrap();
+        let cfind = |dir: &Path| cf.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
+        assert_eq!(arr(&cfind(&b.home().join(".claude"))["added"]), vec!["UserPromptSubmit:presence"]);
+        assert_eq!(
+            arr(&cfind(&sibling)["added"]),
+            vec![
+                "SessionStart:lifecycle",
+                "StopFailure:lifecycle",
+                "PreToolUse:adoption",
+                "SessionStart:context",
+                "UserPromptSubmit:presence",
+            ]
+        );
+        assert_eq!(cfind(&untouched)["skipped"], true);
+        assert_eq!(cfind(&untouched)["reason"], "no_loop_hooks");
+        // --check wrote nothing to any settings file.
+        assert_eq!(fs::read_to_string(b.home().join(".claude/settings.json")).unwrap(), primary_before);
+        assert_eq!(fs::read_to_string(sibling.join("settings.json")).unwrap(), sibling_before);
+        assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
+        assert!(!empty_sibling.join("settings.json").exists());
+    }
+
+    // Now run the actual upgrade-only JSON pass.
     let out = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
     assert!(out.status.success(), "{}", text(&out));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(v["cliVersion"], env!("CARGO_PKG_VERSION"), "{v}");
+    assert_eq!(v["cliVersion"], expected_cli_version, "{v}");
     assert_eq!(v["loopVersion"], "0.2.6", "{v}");
 
     let folders = v["folders"].as_array().unwrap();
     let find = |dir: &Path| {
         let p = dir.display().to_string();
         folders.iter().find(|f| f["path"] == p).unwrap_or_else(|| panic!("missing {p} in {v}"))
-    };
-    let arr = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
     };
 
     let primary_row = find(&b.home().join(".claude"));
@@ -2738,16 +2804,21 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     assert_eq!(fs::read_to_string(untouched.join("settings.json")).unwrap(), only_user);
     assert!(!empty_sibling.join("settings.json").exists());
 
-    // A second pass reports added: [] and text mode reports up to date.
-    let second = b.run(&["loop", "connect", "--upgrade", "--agent", "claude", "--json"]);
-    assert!(second.status.success(), "{}", text(&second));
-    let v2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
-    let folders2 = v2["folders"].as_array().unwrap();
-    for dir in [b.home().join(".claude"), sibling] {
-        let row = folders2.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
-        assert_eq!(row["skipped"], false, "{row}");
-        assert!(arr(&row["added"]).is_empty(), "{row}");
-        assert!(arr(&row["had"]).contains(&"UserPromptSubmit:presence".to_string()), "{row}");
+    // After upgrade, both --check and --upgrade report added: [], and text mode reports up to date.
+    for follow_up in [
+        &["loop", "connect", "--check", "--agent", "claude", "--json"][..],
+        &["loop", "connect", "--upgrade", "--agent", "claude", "--json"][..],
+    ] {
+        let second = b.run(follow_up);
+        assert!(second.status.success(), "{follow_up:?}: {}", text(&second));
+        let v2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+        let folders2 = v2["folders"].as_array().unwrap();
+        for dir in [b.home().join(".claude"), sibling.clone()] {
+            let row = folders2.iter().find(|f| f["path"] == dir.display().to_string()).unwrap();
+            assert_eq!(row["skipped"], false, "{row}");
+            assert!(arr(&row["added"]).is_empty(), "{row}");
+            assert!(arr(&row["had"]).contains(&"UserPromptSubmit:presence".to_string()), "{row}");
+        }
     }
     let text_out = b.run(&["loop", "connect", "--upgrade", "--agent", "claude"]);
     assert!(text_out.status.success(), "{}", text(&text_out));

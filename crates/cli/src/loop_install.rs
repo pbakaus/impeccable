@@ -13,7 +13,7 @@ use url::Url;
 const PINS: &str = include_str!("../loop-checksums.txt");
 const BASE: &str = "https://github.com/pbakaus/impeccable/releases/download";
 const APP: &str = "Impeccable Loop.app";
-const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
+const USAGE: &str = "Usage: impeccable loop install [--version X.Y.Z] [--no-open] [--connect|--no-connect] [--taste|--no-taste]\n       impeccable loop update [--no-open]\n       impeccable loop connect [--agent claude|codex|antigravity] [--taste|--no-taste] [--json]\n       impeccable loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]\n       impeccable loop connect --mcp-only [--agent claude|codex|cursor|copilot|opencode|antigravity] [--json]\n       impeccable loop status [--json]\n       impeccable loop disconnect\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -306,7 +306,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
 /// `run` on a given OS, so the commands people type are testable off macOS.
 fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     use crate::loop_connect::Taste;
-    if args.iter().any(|a| a == "--upgrade") {
+    if args.iter().any(|a| a == "--upgrade" || a == "--check") {
         return run_upgrade(args, io, os);
     }
     if args.iter().any(|a| a == "--mcp-only") {
@@ -394,29 +394,32 @@ fn run_on(args: &[String], io: &mut Io, os: &str) -> i32 {
     }
 }
 
-/// `loop connect --upgrade [--agent claude|codex|antigravity|cursor] [--json]`: upgrade-only
-/// pass over every config folder that already carries Loop hooks, reporting per folder what
-/// hooks it had, what hooks it added, and whether it was skipped, plus this CLI's version.
+/// `loop connect --upgrade|--check [--agent claude|codex|antigravity|cursor] [--json]`:
+/// upgrade-only pass (or read-only check when `--check` is present) over every config
+/// folder that already carries Loop hooks, reporting per folder what hooks it had, what
+/// hooks it added (or would add), and whether it was skipped, plus this CLI's version.
 fn run_upgrade(args: &[String], io: &mut Io, os: &str) -> i32 {
     let json = args.iter().any(|a| a == "--json");
+    let check_only = args.iter().any(|a| a == "--check");
+    let version = crate::loop_connect::cli_version(io);
     let rest: Vec<&str> = args
         .iter()
         .map(String::as_str)
-        .filter(|a| *a != "--upgrade" && *a != "--json")
+        .filter(|a| *a != "--upgrade" && *a != "--check" && *a != "--json")
         .collect();
     let only = match rest.as_slice() {
         ["connect"] => None,
         ["connect", "--agent", h] => Some(*h),
         _ => {
             let e = format!(
-                "--upgrade goes with loop connect [--agent claude|codex|antigravity|cursor] [--json], and nothing else.\n{USAGE}"
+                "--upgrade and --check go with loop connect [--agent claude|codex|antigravity|cursor] [--json], and nothing else.\n{USAGE}"
             );
             if json {
                 io.out(&format!(
                     "{}\n",
                     serde_json::json!({
                         "ok": false,
-                        "cliVersion": crate::loop_connect::CLI_VERSION,
+                        "cliVersion": version,
                         "error": e.trim_end(),
                     })
                 ));
@@ -432,7 +435,7 @@ fn run_upgrade(args: &[String], io: &mut Io, os: &str) -> i32 {
                 "{}\n",
                 serde_json::json!({
                     "ok": false,
-                    "cliVersion": crate::loop_connect::CLI_VERSION,
+                    "cliVersion": version,
                     "error": e,
                 })
             ));
@@ -442,11 +445,11 @@ fn run_upgrade(args: &[String], io: &mut Io, os: &str) -> i32 {
         return 1;
     }
     if json {
-        let (value, ok) = crate::loop_connect::upgrade_json(io, only);
+        let (value, ok) = crate::loop_connect::upgrade_json(io, only, check_only);
         io.out(&format!("{value}\n"));
         return if ok { 0 } else { 1 };
     }
-    match crate::loop_connect::upgrade_text(io, only) {
+    match crate::loop_connect::upgrade_text(io, only, check_only) {
         Ok(message) => {
             io.out(&message);
             0

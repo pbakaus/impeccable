@@ -80,16 +80,23 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
         assert_eq!(out["ok"], false, "{verb:?}");
         out["error"].as_str().unwrap().to_string()
     };
-    for verb in [vec!["connect", "--json"], vec!["connect", "--agent", "codex", "--json"], vec!["connect", "--upgrade", "--json"], vec!["status", "--json"]] {
+    for verb in [vec!["connect", "--json"], vec!["connect", "--agent", "codex", "--json"], vec!["connect", "--upgrade", "--json"], vec!["connect", "--check", "--json"], vec!["status", "--json"]] {
         assert!(json_error(&io, &home, &verb).contains("loop connect --mcp-only"), "{verb:?}");
     }
-    // `loop connect --upgrade --json` carries `cliVersion` even off macOS so Loop can check it.
-    let (mut up_io, up_cap) = Io::captured("", home.clone(), io.env.clone());
-    assert_eq!(run_on(&["connect".into(), "--upgrade".into(), "--json".into()], &mut up_io, "linux"), 1);
-    drop(up_io);
-    let up_out: serde_json::Value = serde_json::from_slice(&up_cap.stdout.borrow()).unwrap();
-    assert_eq!(up_out["ok"], false);
-    assert_eq!(up_out["cliVersion"], env!("CARGO_PKG_VERSION"));
+    // `loop connect --upgrade|--check --json` carries the plain CLI release `cliVersion` even off macOS.
+    let expected_cli_version: String = serde_json::from_str::<serde_json::Value>(include_str!("../../../../package.json"))
+        .unwrap()["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for flag in ["--upgrade", "--check"] {
+        let (mut up_io, up_cap) = Io::captured("", home.clone(), io.env.clone());
+        assert_eq!(run_on(&["connect".into(), flag.into(), "--json".into()], &mut up_io, "linux"), 1);
+        drop(up_io);
+        let up_out: serde_json::Value = serde_json::from_slice(&up_cap.stdout.borrow()).unwrap();
+        assert_eq!(up_out["ok"], false);
+        assert_eq!(up_out["cliVersion"], expected_cli_version);
+    }
     let _ = fs::remove_dir_all(&home);
     // Before sign-in opens, the --json form names the command too, and nothing about the account.
     let (closed, closed_home) = offer_io("closed-json", false);

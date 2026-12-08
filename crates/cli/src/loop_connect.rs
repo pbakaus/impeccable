@@ -217,9 +217,20 @@ exec "$best" "$@"
 const MCP_NAME: &str = "impeccable";
 /// The agents-engine owner id for everything this writes.
 const OWNER: &str = "impeccable-loop";
-/// This engine/CLI's own version, printed by `loop connect --upgrade --json` so Loop can
-/// verify the CLI is at least as new as itself before trusting the upgrade.
-pub(crate) const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+const PACKAGE_JSON: &str = include_str!("../../../package.json");
+
+/// Plain semver of the running CLI release (e.g. `"4.13.7"`), never the engine crate
+/// version (`0.1.x`). Prefers `IMPECCABLE_CLI_VERSION` exported by the npm shim, falling
+/// back to the `package.json` version compiled into this binary.
+pub(crate) fn cli_version(io: &Io) -> String {
+    if let Some(v) = io.env("IMPECCABLE_CLI_VERSION").map(str::trim).filter(|v| !v.is_empty()) {
+        return v.to_string();
+    }
+    serde_json::from_str::<Value>(PACKAGE_JSON)
+        .ok()
+        .and_then(|v| v["version"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
 const APP: &str = "Applications/Impeccable Loop.app";
 const HELPER: &str = "Contents/MacOS/loop-hook";
 /// Where Loop's helper keeps its state (the old name stays until Loop migrates it).
@@ -817,12 +828,15 @@ fn connect_agents(io: &Io, only: Option<&str>) -> Result<(String, usize, usize, 
     Ok((out, connected, failed, rows))
 }
 
-/// `loop connect --upgrade [--agent claude|codex|cursor|antigravity] --json`: upgrade-only
-/// pass over every config folder that already carries Loop hooks, reporting per folder the
-/// hooks it had, the hooks it added, and whether it was skipped, plus this CLI's own version.
+/// `loop connect --upgrade|--check [--agent claude|codex|cursor|antigravity] --json`:
+/// upgrade-only pass over every config folder that already carries Loop hooks, reporting
+/// per folder the hooks it had, the hooks it added (or would add when `check_only` is true),
+/// and whether it was skipped, plus this CLI's plain semver release version.
+/// When `check_only` is true, nothing is written and no lock is taken.
 /// Never wires a folder without Loop hooks, and never rewrites `mcpServers` or rule lines.
-pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
-    let err = |msg: String| (json!({ "ok": false, "cliVersion": CLI_VERSION, "error": msg }), false);
+pub(crate) fn upgrade_json(io: &Io, only: Option<&str>, check_only: bool) -> (Value, bool) {
+    let version_cli = cli_version(io);
+    let err = |msg: String| (json!({ "ok": false, "cliVersion": version_cli, "error": msg }), false);
     if let Some(h) = only {
         if description(h).is_none() {
             return err(format!("Unknown agent: {h}. Use {}.", offered_harnesses()));
@@ -831,7 +845,9 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
             return err(not_offered(h));
         }
     }
-    if let Err(e) = init_target(io) {
+    if check_only {
+        let _ = init_target(io);
+    } else if let Err(e) = init_target(io) {
         return err(e);
     }
     let home = match home(io) {
@@ -842,13 +858,21 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
     if !helper.is_file() {
         return err(missing_loop(&helper));
     }
-    let support = match support_dir(&home) {
-        Ok(s) => s,
-        Err(e) => return err(e),
+    let support = if check_only {
+        SUPPORT.iter().fold(home.join(SUPPORT_PARENT), |d, part| d.join(part))
+    } else {
+        match support_dir(&home) {
+            Ok(s) => s,
+            Err(e) => return err(e),
+        }
     };
-    let _lock = match lock(&support) {
-        Ok(l) => l,
-        Err(e) => return err(e),
+    let _lock = if check_only {
+        None
+    } else {
+        match lock(&support) {
+            Ok(l) => Some(l),
+            Err(e) => return err(e),
+        }
     };
     let version = bundle_version(&helper);
     let installed_loop = version.as_deref().and_then(loop_version);
@@ -881,6 +905,20 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
                     "added": [],
                     "skipped": true,
                     "reason": "loop_update_required",
+                }));
+                continue;
+            }
+            if check_only {
+                let added: Vec<String> = desired_loop_hooks(d, installed_loop.as_ref())
+                    .into_iter()
+                    .filter(|h| !had.contains(h))
+                    .collect();
+                folders.push(json!({
+                    "agent": d.harness,
+                    "path": path_str,
+                    "had": had,
+                    "added": added,
+                    "skipped": false,
                 }));
                 continue;
             }
@@ -919,7 +957,7 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
     (
         json!({
             "ok": ok,
-            "cliVersion": CLI_VERSION,
+            "cliVersion": version_cli,
             "loopVersion": version,
             "folders": folders,
         }),
@@ -927,14 +965,14 @@ pub(crate) fn upgrade_json(io: &Io, only: Option<&str>) -> (Value, bool) {
     )
 }
 
-/// Human-readable form of `loop connect --upgrade`.
-pub(crate) fn upgrade_text(io: &Io, only: Option<&str>) -> Result<String> {
-    let (value, ok) = upgrade_json(io, only);
+/// Human-readable form of `loop connect --upgrade` / `loop connect --check`.
+pub(crate) fn upgrade_text(io: &Io, only: Option<&str>, check_only: bool) -> Result<String> {
+    let (value, ok) = upgrade_json(io, only, check_only);
     if let Some(e) = value["error"].as_str() {
         return Err(e.to_string());
     }
     let home = home(io).unwrap_or_default();
-    let (upgraded, errors) = format_upgrade_folders(&home, &value);
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, check_only);
     if !ok {
         let mut out = upgraded;
         out.push_str(&errors);
@@ -950,16 +988,16 @@ pub(crate) fn upgrade_text(io: &Io, only: Option<&str>) -> Result<String> {
 /// Best-effort hook upgrade rerun by `impeccable loop update` so new hooks reach every
 /// already-hooked folder with no extra step. Silent when no folder changed.
 pub(crate) fn upgrade_after_update(io: &Io) -> (String, Option<String>) {
-    let (value, ok) = upgrade_json(io, None);
+    let (value, ok) = upgrade_json(io, None, false);
     if let Some(e) = value["error"].as_str() {
         return (String::new(), Some(e.to_string()));
     }
     let home = home(io).unwrap_or_default();
-    let (upgraded, errors) = format_upgrade_folders(&home, &value);
+    let (upgraded, errors) = format_upgrade_folders(&home, &value, false);
     (upgraded, (!ok && !errors.is_empty()).then_some(errors))
 }
 
-fn format_upgrade_folders(home: &Path, value: &Value) -> (String, String) {
+fn format_upgrade_folders(home: &Path, value: &Value, check_only: bool) -> (String, String) {
     let (mut upgraded, mut errors) = (String::new(), String::new());
     for f in value["folders"].as_array().into_iter().flatten() {
         let path = Path::new(f["path"].as_str().unwrap_or_default());
@@ -978,13 +1016,33 @@ fn format_upgrade_folders(home: &Path, value: &Value) -> (String, String) {
             .filter_map(Value::as_str)
             .collect();
         if !added.is_empty() {
-            upgraded.push_str(&format!(
-                "Upgraded Loop hooks in {display} (added {}).\n",
-                added.join(", ")
-            ));
+            if check_only {
+                upgraded.push_str(&format!(
+                    "Would upgrade Loop hooks in {display} (would add {}).\n",
+                    added.join(", ")
+                ));
+            } else {
+                upgraded.push_str(&format!(
+                    "Upgraded Loop hooks in {display} (added {}).\n",
+                    added.join(", ")
+                ));
+            }
         }
     }
     (upgraded, errors)
+}
+
+fn desired_loop_hooks(d: &AgentDescription, installed_loop: Option<&semver::Version>) -> Vec<String> {
+    let mut out = Vec::new();
+    for h in d.hooks {
+        if h.since.as_ref().is_none_or(|gate| installed_loop.is_some_and(|v| v >= gate)) {
+            let name = format!("{}:{}", h.event, h.kind);
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 /// `loop status [--json]`: what Loop and each agent look like right now, read only.

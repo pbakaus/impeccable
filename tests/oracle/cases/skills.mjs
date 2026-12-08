@@ -45,6 +45,51 @@ export default [
     args: ['connect', '--upgrade', '--mcp-only', '--json'],
     normalize: [['"cliVersion":"[^"]+"', 'g', '"cliVersion":"<VERSION>"']],
   },
+  {
+    id: 'loop-connect-check-json',
+    platforms: ['darwin'],
+    verb: 'loop',
+    args: ['connect', '--check', '--agent', 'claude', '--json'],
+    setup: (ws) => {
+      const home = path.join(ws, '.oracle-home');
+      const macos = path.join(home, 'Applications', 'Impeccable Loop.app', 'Contents', 'MacOS');
+      fs.mkdirSync(macos, { recursive: true });
+      const helper = path.join(macos, 'loop-hook');
+      fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(helper, 0o755);
+      fs.writeFileSync(
+        path.join(home, 'Applications', 'Impeccable Loop.app', 'Contents', 'Info.plist'),
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.2.6</string></dict></plist>\n',
+      );
+      const hooked = path.join(home, '.claude');
+      fs.mkdirSync(hooked, { recursive: true });
+      fs.writeFileSync(
+        path.join(hooked, 'settings.json'),
+        JSON.stringify({
+          hooks: {
+            Stop: [
+              { hooks: [{ type: 'command', command: `'${helper}' 'claude' 'lifecycle'` }] },
+              { hooks: [{ type: 'command', command: 'echo mine' }] },
+            ],
+          },
+        }, null, 2) + '\n',
+      );
+      const untouched = path.join(home, '.claude-other');
+      fs.mkdirSync(untouched, { recursive: true });
+      fs.writeFileSync(
+        path.join(untouched, 'settings.json'),
+        '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}\n',
+      );
+    },
+    env: {
+      IMPECCABLE_AGENTS_HOME: '<WS>/.oracle-home/.impeccable/agents',
+      IMPECCABLE_LOOP_SUPPORT: '<WS>/.oracle-home/Library/Application Support/Impeccable Loop',
+      IMPECCABLE_ALLOW_TEST_HOME: '1',
+      CLAUDE_CONFIG_DIR: '',
+    },
+    files: ['.oracle-home/.claude/settings.json', '.oracle-home/.claude-other/settings.json'],
+    normalize: [['"cliVersion":"[^"]+"', 'g', '"cliVersion":"<VERSION>"']],
+  },
   // Upgrade-only hook pass on macOS: upgrades folders that already carry Loop hooks, leaves
   // folders without Loop hooks untouched, and reports per-folder had/added/skipped + cliVersion.
   {
