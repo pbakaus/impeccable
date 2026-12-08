@@ -226,9 +226,23 @@ export function buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs =
     '--unshare-pid',
     '--tmpfs', '/tmp',
   ];
-  // Mask denied host directories before mounting the workspace and explicit
-  // caller-provided state dirs so a workspace or fixture can never expose
-  // sibling checkout files.
+  const overlapsDenied = (dir) => SANDBOX_DENIED_SUBPATHS.some(
+    (denied) => isInsideDir(dir, denied) || isInsideDir(denied, dir),
+  );
+  // Mount explicit caller-provided state dirs (e.g. an external IMPECCABLE_HOME
+  // in /tmp) after masking /tmp, but before masking protected paths, and reject
+  // any directory that overlaps SANDBOX_DENIED_SUBPATHS in either direction.
+  for (const dir of uniqueRealAndLogical(extraBindDirs)) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory() && !overlapsDenied(dir)) {
+        args.push('--bind', dir, dir);
+      }
+    } catch {
+      // Skip state directories that do not exist yet.
+    }
+  }
+  // Mask denied host directories (checkout + sensitive home dirs) after caller
+  // state binds so protected paths can never be re-exposed.
   for (const denied of SANDBOX_DENIED_SUBPATHS) {
     try {
       if (fs.existsSync(denied) && fs.statSync(denied).isDirectory()) {
@@ -240,15 +254,6 @@ export function buildBwrapArgs(workspace, stagedBinDir, command, extraBindDirs =
   }
   for (const ws of uniqueRealAndLogical([workspace])) {
     args.push('--bind', ws, ws);
-  }
-  for (const dir of uniqueRealAndLogical(extraBindDirs)) {
-    try {
-      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory() && !HOST_DENIED_ROOTS.some((root) => isInsideDir(dir, root))) {
-        args.push('--bind', dir, dir);
-      }
-    } catch {
-      // Skip state directories that do not exist yet.
-    }
   }
   if (stagedBinDir) {
     for (const dir of uniqueRealAndLogical([stagedBinDir])) {
@@ -563,9 +568,9 @@ export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEn
     forceNoOsSandbox = false,
   } = options;
   const workspacePaths = uniqueRealAndLogical([workspace]);
-  if (workspacePaths.some((ws) => HOST_DENIED_ROOTS.some((root) => isInsideDir(ws, root)))) {
+  if (workspacePaths.some((ws) => SANDBOX_DENIED_SUBPATHS.some((denied) => isInsideDir(ws, denied) || isInsideDir(denied, ws)))) {
     return Promise.reject(new Error(
-      'Refusing to run confined bash with a workspace inside the host repository or harness directory; set TMPDIR outside the checkout.',
+      'Refusing to run confined bash with a workspace overlapping a protected host directory; set TMPDIR outside the checkout and home.',
     ));
   }
   const effectiveSandbox = forceNoOsSandbox ? 'none' : OS_SANDBOX_KIND;

@@ -663,25 +663,32 @@ it('staged engine honors caller IMPECCABLE_BIN, stays read-only, and repo fixtur
   }
 });
 
-it('refuses workspaces inside the checkout and mounts caller state dirs after /tmp tmpfs in bwrap', async () => {
+it('refuses workspaces overlapping protected dirs and never lets caller state binds unmask denied paths in bwrap', async () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoParent = path.dirname(repoRoot);
   await assert.rejects(
     execConfinedBash(path.join(repoRoot, 'tests'), 'echo no', 20_000, {}, { allowUnconfinedBash: true }),
-    /Refusing to run confined bash with a workspace inside the host repository/,
+    /Refusing to run confined bash with a workspace overlapping a protected host directory/,
+  );
+  await assert.rejects(
+    execConfinedBash(repoParent, 'echo no', 20_000, {}, { allowUnconfinedBash: true }),
+    /Refusing to run confined bash with a workspace overlapping a protected host directory/,
   );
 
   const workspace = prepareWorkspace();
   const externalHome = prepareWorkspace();
   try {
-    const args = buildBwrapArgs(workspace, null, 'echo ok', [externalHome]);
+    const args = buildBwrapArgs(workspace, null, 'echo ok', [externalHome, repoParent, process.env.HOME || '/']);
     const repoMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === repoRoot);
     const tmpMaskIdx = args.findIndex((arg, i) => arg === '--tmpfs' && args[i + 1] === '/tmp');
     const wsBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === workspace);
     const homeBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === externalHome);
+    const parentBindIdx = args.findIndex((arg, i) => arg === '--bind' && args[i + 1] === repoParent);
     assert.ok(repoMaskIdx !== -1, 'bwrap args must mask REPO_ROOT with --tmpfs');
     assert.ok(tmpMaskIdx !== -1, 'bwrap args must mask /tmp with --tmpfs');
     assert.ok(wsBindIdx > repoMaskIdx && wsBindIdx > tmpMaskIdx, 'workspace bind must come after --tmpfs masks');
-    assert.ok(homeBindIdx > tmpMaskIdx, 'caller-provided state dir (e.g. S25 IMPECCABLE_HOME) must bind after /tmp tmpfs');
+    assert.ok(homeBindIdx > tmpMaskIdx && homeBindIdx < repoMaskIdx, 'external state dir must bind after /tmp tmpfs and before protected-path masks');
+    assert.equal(parentBindIdx, -1, 'parent directory containing REPO_ROOT must never be bind-mounted');
   } finally {
     cleanupWorkspace(workspace);
     cleanupWorkspace(externalHome);
