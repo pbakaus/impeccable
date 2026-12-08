@@ -1,7 +1,0 @@
-{
-  "stdout": "Foundations: 3 of 5 in place\n\nNext up: CI runs the tests\n  Tests that only run on one laptop stop running.\n  Ask your agent: /impeccable foundations ci-runs-tests\n\n✓ No secrets in the repository\n· HTTPS only  (not checked)\n· Certificate renewing  (not checked)\n✓ A README that runs\n· Only real packages  (not checked)\n✗ Dependency scanning  (dependency-scanning)\n· Security headers  (not checked)\n· Email can't be spoofed  (not checked)\n· A security contact  (not checked)\n✓ No giant files\n· Current dependencies  (not checked)\n\nNot applicable here (no interface files): Readable contrast, No generic AI patterns, Design tokens, Reduced motion respected\nNot applicable here (no web app): A real not-found page, App icons, Social previews, Legal pages, Error tracking\nNot applicable here (no database migrations): Reversible migrations\nNot applicable here (a library, with nothing of its own to deploy): Infrastructure as code\n",
-  "stderr": "",
-  "exit": 0,
-  "signal": null,
-  "files": {}
-}

@@ -13,7 +13,7 @@ mod test_fake;
 pub mod config;
 pub mod critiques;
 mod design_read;
-pub mod health;
+pub mod design_sync;
 pub mod http;
 pub mod journeys;
 pub mod oauth;
@@ -21,6 +21,7 @@ pub mod plan_hint;
 pub mod plans;
 pub mod prototypes;
 pub mod receipt;
+pub mod repo;
 pub mod pro;
 pub mod session;
 pub mod setup;
@@ -121,7 +122,6 @@ pub fn login(
         // A new sign-in may be another person: their taste is never the last one's.
         store.clear_taste(&lock);
         let state = State {
-            foundations: tokens.foundations,
             taste: tokens.taste,
             scopes: tokens.scopes.unwrap_or_default(),
             schema: 1,

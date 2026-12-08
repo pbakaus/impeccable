@@ -1,65 +1,26 @@
-//! DESIGN.md contents upload. Only called behind design health's gate.
-use super::*;
+//! DESIGN.md contents upload: after a full `impeccable detect` of a git work tree's top, a signed-in CLI whose
+//! `design` upload kind is on sends the repository's DESIGN.md and its sidecar when they changed. Its only switch is
+//! that kind (`impeccable uploads off design`), which a telemetry opt-out and `CI` beat. It never changes what detect
+//! printed or its exit code: it runs after the output, within one two-second budget.
+use crate::config::Account;
+use crate::http::Client;
+use crate::repo::{hash, hex, uuid, Repo, Was};
+use crate::session::Session;
+use impeccable_common::Io;
+use serde_json::{json, Map, Value};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// This is the single default for DESIGN.md contents sync.
-pub const DESIGN_SYNC_DEFAULT_ON: bool = true;
 const TEXT_BYTES: usize = 64 * 1024;
 const BODY_BYTES: usize = 160 * 1024;
 
-pub(super) fn run(args: &[String], io: &mut Io) -> i32 {
-    let on = match args.first().map(String::as_str) {
-        Some("on") if args.len() == 1 => true,
-        Some("off") if args.len() == 1 => false,
-        _ => {
-            io.err("Usage: impeccable health design on|off\n");
-            return 1;
-        }
-    };
-    let admission = impeccable_home(&io.env)
-        .ok_or_else(|| "no home directory; set IMPECCABLE_HOME".to_string())
-        .and_then(|home| crate::store::Store::design_lock_for(&home, Duration::from_secs(3)));
-    let _admission = match admission {
-        Ok(lock) => lock,
-        Err(e) => {
-            io.err(&format!(
-                "DESIGN.md sync: couldn't save the setting: {e}.\n"
-            ));
-            return 1;
-        }
-    };
-    match Local::update(&io.env, |l| {
-        l.design = Some(on);
-        if !on {
-            l.design_generation = l.design_generation.wrapping_add(1);
-        }
-    }) {
-        Ok(()) => {
-            io.out(if on {
-                "DESIGN.md sync: on. Your DESIGN.md uploads to your Impeccable account whenever it changes. To stop: impeccable health design off\n"
-            } else {
-                "DESIGN.md sync: off.\n"
-            });
-            if on {
-                if let Some(line) = crate::uploads::still_off(io, crate::uploads::Kind::Design) { io.out(&line); }
-            }
-            0
-        }
-        Err(e) => {
-            io.err(&format!(
-                "DESIGN.md sync: couldn't save the setting: {e}.\n"
-            ));
-            1
-        }
-    }
-}
-
-/// One elapsed-time budget for this contents upload, separate from health.
+/// One elapsed-time budget for this contents upload.
 const UPLOAD_BUDGET: Duration = Duration::from_secs(2);
 
 /// The budget contains git's answers, so a test that raises git's deadline
-/// raises it to match (`health::test_git_deadline`, REN-2117).
+/// raises it to match (`repo::test_git_deadline`, REN-2117).
 fn upload_budget() -> Duration {
-    super::test_git_deadline().map_or(UPLOAD_BUDGET, |git| git.max(UPLOAD_BUDGET))
+    crate::repo::test_git_deadline().map_or(UPLOAD_BUDGET, |git| git.max(UPLOAD_BUDGET))
 }
 
 fn remaining(started: std::time::Instant) -> Option<Duration> {
@@ -68,22 +29,29 @@ fn remaining(started: std::time::Instant) -> Option<Duration> {
         .filter(|d| !d.is_zero())
 }
 
-pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
-    // Its own switch (REN-2530), checked here as well as by the caller.
-    if !crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(std::path::Path::new(&scan.root))) {
+/// Whether a full scan could upload DESIGN.md at all, from the environment, the switches and the saved sign-in alone
+/// (no keychain, git or network), so a scan that can't upload doesn't pay for a report.
+pub fn wanted(io: &Io) -> bool {
+    io.env.get("CI").is_none_or(|v| v.is_empty())
+        && crate::uploads::signed_in(io)
+        && Account::from_env(&io.env).is_ok_and(|a| crate::uploads::on(&a).contains(&crate::uploads::Kind::Design))
+}
+
+/// Upload `root`'s DESIGN.md if it changed. The caller has checked [`wanted`]; `root` is the scanned folder, which
+/// uploads only when it is a git work tree's top. `quiet` keeps every line off stderr.
+pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
+    // A telemetry opt-out here or in the scanned root's own config wins over the switch, and says so once a day.
+    let opted_out = |dir: &Path| impeccable_context::telemetry::opt_out_reason(&io.env, &dir.to_string_lossy()).is_some();
+    if opted_out(root) || opted_out(&io.cwd) {
+        if !quiet {
+            if let Some(line) = crate::critiques::opt_out_nudge(io, root) { io.err(&line); }
+        }
+        return;
+    }
+    if !crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(root)) {
         return;
     }
     let started = std::time::Instant::now();
-    let env = io.env.clone();
-    let Some(local) =
-        crate::session::read_within(upload_budget(), move || Local::read(&env)).flatten()
-    else {
-        return;
-    };
-    if !local.sync() || !local.design.unwrap_or(DESIGN_SYNC_DEFAULT_ON) {
-        return;
-    }
-    let generation = local.design_generation;
     let Ok(account) = Account::from_env(&io.env) else {
         return;
     };
@@ -96,8 +64,8 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     // State and token came from one locked, generation-checked snapshot.
     let original = session.state.clone();
     let login = original.login;
-    let root = scan.root.clone();
-    let about = std::path::PathBuf::from(&scan.root);
+    let about = root.to_path_buf();
+    let root = root.to_string_lossy().into_owned();
     let env = io.env.clone();
     let Some(wait) = remaining(started) else {
         return;
@@ -110,18 +78,13 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         return;
     };
     let digest = hex(&hash(&[&text, &sidecar.to_string()]));
-    let marker = hex(&hash(&[
-        &account.issuer,
-        &login.to_string(),
-        &repo.key,
-        &generation.to_string(),
-    ]));
+    let marker = hex(&hash(&[&account.issuer, &login.to_string(), &repo.key]));
     let mut body = json!({
-        "version": 1, "uploadId": scan_id(), "repoKey": repo.key,
+        "version": 1, "uploadId": uuid(), "repoKey": repo.key,
         "changedAt": impeccable_context::util::iso_from_ms(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64),
         "text": text, "sidecar": sidecar,
     });
-    crate::health::name_body(&mut body, repo.label.as_deref());
+    crate::repo::name_body(&mut body, repo.label.as_deref());
     Was::put(repo.was.as_ref(), &mut body);
     if serde_json::to_vec(&body).map_or(true, |b| b.len() > BODY_BYTES) {
         return;
@@ -136,7 +99,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         else {
             return;
         };
-        if enabled_generation(&io.env, generation) {
+        if crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(&about)) {
             crate::stale_grant::emit(
                 io,
                 &account,
@@ -150,7 +113,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     }
     let session = if session.existing_access_token().is_none() {
         let Some(fresh) =
-            crate::session::renew_for_upload(io, &account, started, upload_budget(), "health-design-refresh")
+            crate::session::renew_for_upload(io, &account, started, upload_budget(), "design-refresh")
         else {
             return;
         };
@@ -171,7 +134,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
         else {
             return;
         };
-        if enabled_generation(&io.env, generation) {
+        if crate::uploads::allowed(io, crate::uploads::Kind::Design, Some(&about)) {
             crate::stale_grant::emit(
                 io,
                 &account,
@@ -195,6 +158,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     };
     let Some((path, cache_lock, admission, cached)) =
         crate::session::read_within(wait, move || {
+            // Beside the repositories' local ids, where these digests have always been kept.
             let path = home.join("health/repos").join(format!("{marker}.design"));
             std::fs::create_dir_all(path.parent()?).ok()?;
             let cache_lock = std::fs::OpenOptions::new()
@@ -208,7 +172,7 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
             let cached = std::fs::read_to_string(&path).ok().as_deref() == Some(&expected);
             let admission = crate::store::Store::design_lock_for(&home, Duration::ZERO).ok()?;
             // Under the lock `uploads off design` also takes, so a switch turned off meanwhile stops this upload.
-            if !enabled_generation(&env, generation) || !crate::uploads::allowed_in(&env, &here, crate::uploads::Kind::Design, Some(&about)) {
+            if !crate::uploads::allowed_in(&env, &here, crate::uploads::Kind::Design, Some(&about)) {
                 return None;
             }
             Some((path, cache_lock, admission, cached))
@@ -265,25 +229,17 @@ pub(super) fn after_scan(io: &mut Io, scan: &Scan, quiet: bool) {
     let Some(left) = remaining(started) else {
         return;
     };
-    let env = io.env.clone();
     // Only local cache persistence may outlive the caller here. It retains the
     // admission lock, so even a stalled filesystem cannot save after off succeeds.
     let _ = crate::session::read_within(left, move || {
         let (_cache_lock, _admission) = (cache_lock, admission);
-        if enabled_generation(&env, generation) {
-            let _ = crate::store::write_private(&path, digest.as_bytes());
-        }
+        let _ = crate::store::write_private(&path, digest.as_bytes());
     });
 }
 
-fn enabled_generation(env: &std::collections::HashMap<String, String>, generation: u64) -> bool {
-    Local::read(env).is_some_and(|l| {
-        l.sync() && l.design.unwrap_or(DESIGN_SYNC_DEFAULT_ON) && l.design_generation == generation
-    })
-}
-
-/// Hidden renewal-only verb, shared with critique uploads.
-pub(super) fn run_refresh(args: &[String], io: &mut Io) -> i32 {
+/// `impeccable design-refresh`: the hidden renewal-only verb an upload due a token refresh starts. It never receives
+/// file contents.
+pub fn run_refresh(args: &[String], io: &mut Io) -> i32 {
     crate::session::run_upload_refresh(args, io)
 }
 
@@ -360,21 +316,6 @@ fn metadata(v: &Value) -> Option<Value> {
     (serde_json::to_vec(&out).ok()?.len() <= 16 * 1024).then_some(out)
 }
 
-/// Forget removes hashes too, so a later explicit opt-in can republish.
-pub(super) fn forget(io: &Io) {
-    let Some(home) = impeccable_home(&io.env) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(home.join("health/repos")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.path().extension().is_some_and(|e| e == "design") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
 fn prepare(
     root: &str,
     env: &std::collections::HashMap<String, String>,
@@ -404,6 +345,7 @@ fn prepare(
 #[cfg(all(test, unix))]
 mod identity_tests {
     use super::*;
+    use std::path::PathBuf;
     fn replaced(ancestor: bool) {
         use std::os::unix::fs::symlink;
         let base =
@@ -431,7 +373,6 @@ mod identity_tests {
             }
             Some(Repo {
                 key: "00".repeat(32),
-                stream: "11".repeat(32),
                 label: None,
                 was: None,
             })
@@ -452,28 +393,9 @@ mod identity_tests {
 }
 
 #[cfg(test)]
-mod preference_tests {
-    use super::*;
-
-    #[test]
-    fn design_default_is_on_and_explicit_off_wins() {
-        let home =
-            std::env::temp_dir().join(format!("design-default-{}", crate::oauth::random_b64(12)));
-        let env = [(
-            "IMPECCABLE_HOME".into(),
-            home.to_string_lossy().into_owned(),
-        )]
-        .into();
-        assert!(enabled_generation(&env, 0));
-        Local::update(&env, |l| l.design = Some(false)).unwrap();
-        assert!(!enabled_generation(&env, 0));
-        std::fs::remove_dir_all(home).unwrap();
-    }
-}
-
-#[cfg(test)]
 mod notice_regressions {
     use super::*;
+    use std::process::Command;
     #[test]
     fn cached_machine_upload_owes_notice_on_next_human_scan() {
         let home =
@@ -507,7 +429,6 @@ mod notice_regressions {
         let store = crate::store::Store::new(&account);
         let state = crate::store::State {
             schema: 1,
-            foundations: false,
             taste: false,
             scopes: vec![crate::oauth::DESIGN_SCOPE.into()],
             issuer: account.issuer.clone(),
@@ -530,26 +451,17 @@ mod notice_regressions {
         drop(lock);
         crate::uploads::seed(&account, &[crate::uploads::Kind::Design]);
         let (repo, text, sidecar) = prepare(&root.to_string_lossy(), &env, Repo::of).unwrap();
-        let marker = hex(&hash(&[&account.issuer, "1", &repo.key, "0"]));
+        let marker = hex(&hash(&[&account.issuer, "1", &repo.key]));
         let path = home.join("health/repos").join(format!("{marker}.design"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, hex(&hash(&[&text, &sidecar.to_string()]))).unwrap();
-        let scan = Scan {
-            foundations: Default::default(),
-            root: root.to_string_lossy().into_owned(),
-            files_scanned: 1,
-            hits: vec![],
-            ruleset: vec![],
-            engine_version: "test".into(),
-            started: SystemTime::now(),
-        };
-        let (mut io, cap) = Io::captured("", root, env);
-        after_scan(&mut io, &scan, true);
+        let (mut io, cap) = Io::captured("", root.clone(), env);
+        after_scan(&mut io, &root, true);
         assert!(cap.stderr.borrow().is_empty());
-        after_scan(&mut io, &scan, false);
+        after_scan(&mut io, &root, false);
         assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("Saved your DESIGN.md"));
         let first = cap.stderr.borrow().clone();
-        after_scan(&mut io, &scan, false);
+        after_scan(&mut io, &root, false);
         assert_eq!(*cap.stderr.borrow(), first);
         std::fs::remove_dir_all(home).unwrap();
     }

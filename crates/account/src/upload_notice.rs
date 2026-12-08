@@ -14,7 +14,7 @@ pub(crate) fn emit(io: &mut Io, account: &Account, login: u64, kind: Kind, quiet
         return;
     }
     let (key, text) = match kind {
-        Kind::Design => ("design", "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: impeccable health design off\n"),
+        Kind::Design => ("design", "Saved your DESIGN.md to your account, and again whenever it changes.\nTo stop: impeccable uploads off design\n"),
         Kind::Critique => ("critique", "Saved this critique report to your account, and each one you save after it.\nTo stop: impeccable critiques off\n"),
         Kind::Audit => ("audit", "Saved this audit report to your account, and each one you save after it.\nTo stop: impeccable critiques off\n"),
     };

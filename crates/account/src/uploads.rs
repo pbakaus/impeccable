@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 /// One kind of upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Scan,
-    Health,
     Design,
     Critiques,
     Screenshots,
@@ -24,13 +22,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] =
-        [Kind::Scan, Kind::Health, Kind::Design, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
+    pub const ALL: [Kind; 5] = [Kind::Design, Kind::Critiques, Kind::Screenshots, Kind::Prototypes, Kind::Setup];
 
     pub fn id(self) -> &'static str {
         match self {
-            Kind::Scan => "scan",
-            Kind::Health => "health",
             Kind::Design => "design",
             Kind::Critiques => "critiques",
             Kind::Screenshots => "screenshots",
@@ -43,12 +38,10 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// What goes and when, as the requests build it (health.rs, design.rs, critiques.rs, critique_frames.rs,
+    /// What goes and when, as the requests build it (design_sync.rs, critiques.rs, critique_frames.rs,
     /// prototypes.rs, setup.rs). A change to a request's fields changes this text in the same commit.
     pub fn sends(self) -> &'static str {
         match self {
-            Kind::Scan => "When you sign in, one scan of the repository you're in: its name (from its git remote), a key for it, finding counts per rule, a fingerprint of each finding (a hash of its rule, file path and snippet), and the foundations checks.",
-            Kind::Health => "After each full scan (impeccable detect, and the scan after a saved critique): the repository's name and key, finding counts per rule, a fingerprint of each finding, and the foundations checks.",
             Kind::Design => "Your DESIGN.md and its sidecar, in full, with the repository's name and key, each time it changes.",
             Kind::Critiques => "Each critique or audit you save, in full: its title, target, scores, findings and report text, with the repository's name and key, the branch, the commit and the pull request number.",
             Kind::Screenshots => "After a saved critique of a web page: a desktop and a phone screenshot of that page, localhost included, taken by a browser on this machine.",
@@ -62,17 +55,73 @@ fn path(account: &Account) -> PathBuf {
     account.dir().join("uploads.json")
 }
 
+fn read_raw(account: &Account) -> Option<(Vec<Kind>, bool)> {
+    let bytes = crate::store::read_private(&path(account)).ok()??;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let kinds = v["on"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().and_then(Kind::from_id))
+        .collect();
+    let migrated = v.get("healthMigrated").and_then(Value::as_bool) == Some(true);
+    Some((kinds, migrated))
+}
+
+/// Whether a legacy `health.json` (`impeccable health off` or `impeccable health design off`)
+/// turned DESIGN.md uploads off before design health was removed. Missing file: false.
+/// Unreadable or corrupt file: true (fail closed, matching the old reader). Never turns anything on.
+fn legacy_health_design_off(home: &Path) -> bool {
+    let path = home.join("health.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return true;
+    };
+    let Some(obj) = v.as_object() else {
+        return true;
+    };
+    obj.get("sync").and_then(Value::as_bool) == Some(false)
+        || obj.get("design").and_then(Value::as_bool) == Some(false)
+}
+
 /// The kinds switched on for this account service. Missing or unreadable: none.
+/// If a legacy `health.json` recorded `sync: false` or `design: false` (or is unreadable)
+/// and this account's `uploads.json` has not yet migrated it, `design` is switched off
+/// and written once so the prior opt-out holds after upgrading. Never turns anything on.
 pub fn on(account: &Account) -> Vec<Kind> {
-    let Ok(Some(bytes)) = crate::store::read_private(&path(account)) else { return Vec::new() };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new() };
-    v["on"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(Kind::from_id)).collect()
+    let Some((mut kinds, migrated)) = read_raw(account) else {
+        return Vec::new();
+    };
+    if migrated || !kinds.contains(&Kind::Design) || !legacy_health_design_off(&account.home) {
+        return kinds;
+    }
+    kinds.retain(|k| *k != Kind::Design);
+    // Write once under a non-blocking uploads lock (avoids deadlocking callers that hold a
+    // per-kind upload lock). Re-read under the lock so concurrent edits are never overwritten.
+    if let Ok(_lock) = crate::store::Store::uploads_lock_for(&account.home, std::time::Duration::ZERO) {
+        if let Some((mut current, already)) = read_raw(account) {
+            if !already {
+                current.retain(|k| *k != Kind::Design);
+                let _ = save(account, &current);
+                return current;
+            }
+            return current;
+        }
+    }
+    kinds
 }
 
 fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
     crate::store::private_dir(&account.dir())?;
     let ids: Vec<&str> = Kind::ALL.into_iter().filter(|k| kinds.contains(k)).map(Kind::id).collect();
-    crate::store::write_private(&path(account), json!({ "on": ids }).to_string().as_bytes())
+    crate::store::write_private(
+        &path(account),
+        json!({ "on": ids, "healthMigrated": true }).to_string().as_bytes(),
+    )
 }
 
 /// What an older per-feature `on` or `status` adds while `kind`'s own switch is still off: nothing goes until then.
@@ -131,7 +180,16 @@ fn change(account: &Account, edit: impl FnOnce(Vec<Kind>) -> Vec<Kind>, turning_
         None
     };
     let _lock = crate::store::Store::uploads_lock_for(&account.home, wait)?;
-    save(account, &edit(on(account)))
+    let now = match read_raw(account) {
+        Some((mut kinds, migrated)) => {
+            if !migrated && kinds.contains(&Kind::Design) && legacy_health_design_off(&account.home) {
+                kinds.retain(|k| *k != Kind::Design);
+            }
+            kinds
+        }
+        None => Vec::new(),
+    };
+    save(account, &edit(now))
 }
 
 /// The line a signed-in person reads, at most once a day per kind, when `kind` didn't go because its switch is off.
@@ -311,7 +369,7 @@ mod tests {
         let account = Account::from_env(&env).unwrap();
         seed(&account, &Kind::ALL);
         let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(after_login(&io).starts_with("Sent to Impeccable from this machine: scan, "));
+        assert!(after_login(&io).starts_with("Sent to Impeccable from this machine: design, "));
         let jobs: Vec<_> = Kind::ALL.into_iter().map(|k| {
             let (env, dir) = (env.clone(), dir.clone());
             std::thread::spawn(move || {
@@ -353,7 +411,7 @@ mod tests {
         let account = Account::from_env(&env).unwrap();
         save(&account, &Kind::ALL).unwrap();
         let (io, _) = Io::captured("", dir.clone(), env.clone());
-        assert!(allowed(&io, Kind::Scan, None));
+        assert!(allowed(&io, Kind::Design, None));
         env.insert("DO_NOT_TRACK".to_string(), "1".to_string());
         let (io, _) = Io::captured("", dir.clone(), env.clone());
         assert!(Kind::ALL.iter().all(|k| !allowed(&io, *k, None)));
@@ -364,13 +422,13 @@ mod tests {
     fn switches_belong_to_one_account_service_and_a_sign_out_clears_them() {
         let (dir, env) = home();
         let staging = Account::from_env(&env).unwrap();
-        save(&staging, &[Kind::Health]).unwrap();
+        save(&staging, &[Kind::Design]).unwrap();
         let mut prod_env = env.clone();
         prod_env.remove("IMPECCABLE_ACCOUNT_URL");
         let production = Account::from_env(&prod_env).unwrap();
         assert!(on(&production).is_empty());
         let (io, _) = Io::captured("", dir.clone(), prod_env);
-        assert!(!allowed(&io, Kind::Health, None));
+        assert!(!allowed(&io, Kind::Design, None));
         clear(&staging);
         assert!(on(&staging).is_empty());
     }
@@ -392,5 +450,56 @@ mod tests {
         let v: Value = serde_json::from_slice(&cap.stdout.borrow()).unwrap();
         assert_eq!(v["uploads"]["design"], true);
         assert_eq!(v["uploads"]["critiques"], false);
+    }
+
+    #[test]
+    fn legacy_health_json_off_migrates_once_and_never_turns_anything_on() {
+        // 1. Legacy health.json with design: false turns off design in an unmigrated uploads.json,
+        //    preserves other kinds, writes healthMigrated once, and allows a later explicit opt-in.
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        crate::store::private_dir(&account.dir()).unwrap();
+        crate::store::write_private(&path(&account), br#"{"on":["design","critiques"]}"#).unwrap();
+        std::fs::write(account.home.join("health.json"), br#"{"design":false}"#).unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        let stored: Value = serde_json::from_slice(&std::fs::read(path(&account)).unwrap()).unwrap();
+        assert_eq!(stored["on"], json!(["critiques"]));
+        assert_eq!(stored["healthMigrated"], json!(true));
+        let (mut io, _) = Io::captured("", dir.clone(), env.clone());
+        assert_eq!(run_with(&args(&["on", "design"]), &mut io, true, &mut |_, _| true), 0);
+        assert_eq!(on(&account), vec![Kind::Design, Kind::Critiques]);
+
+        // 2. Legacy health.json with sync: false also migrates design off, keeping other kinds.
+        let (_dir2, env2) = home();
+        let account2 = Account::from_env(&env2).unwrap();
+        crate::store::private_dir(&account2.dir()).unwrap();
+        crate::store::write_private(&path(&account2), br#"{"on":["design","setup"]}"#).unwrap();
+        std::fs::write(account2.home.join("health.json"), br#"{"sync":false}"#).unwrap();
+        assert_eq!(on(&account2), vec![Kind::Setup]);
+
+        // 3. Unreadable / corrupt legacy health.json fails closed for design.
+        let (_dir3, env3) = home();
+        let account3 = Account::from_env(&env3).unwrap();
+        crate::store::private_dir(&account3.dir()).unwrap();
+        crate::store::write_private(&path(&account3), br#"{"on":["design"]}"#).unwrap();
+        std::fs::write(account3.home.join("health.json"), b"{not json").unwrap();
+        assert!(on(&account3).is_empty());
+
+        // 4. Turning on another kind before on() runs still migrates design off instead of keeping it.
+        let (dir4, env4) = home();
+        let account4 = Account::from_env(&env4).unwrap();
+        crate::store::private_dir(&account4.dir()).unwrap();
+        crate::store::write_private(&path(&account4), br#"{"on":["design"]}"#).unwrap();
+        std::fs::write(account4.home.join("health.json"), br#"{"design":false}"#).unwrap();
+        let (mut io4, _) = Io::captured("", dir4, env4);
+        assert_eq!(run_with(&args(&["on", "critiques"]), &mut io4, true, &mut |_, _| true), 0);
+        assert_eq!(on(&account4), vec![Kind::Critiques]);
+
+        // 5. Legacy health.json with sync/design true never turns uploads on.
+        let (_dir5, env5) = home();
+        let account5 = Account::from_env(&env5).unwrap();
+        std::fs::create_dir_all(&account5.home).unwrap();
+        std::fs::write(account5.home.join("health.json"), br#"{"sync":true,"design":true}"#).unwrap();
+        assert!(on(&account5).is_empty());
     }
 }
