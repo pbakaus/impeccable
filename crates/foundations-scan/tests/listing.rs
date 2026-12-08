@@ -213,3 +213,47 @@ fn many_workflows_are_asked_for_together_not_one_a_pass() {
     assert!(passes <= 4, "settled in {passes} passes");
     assert_eq!(out.items.get("ci-runs-tests"), Some(&State::Checked));
 }
+
+fn not_applicable(out: &Outcome) -> BTreeMap<String, String> {
+    out.not_applicable.iter().map(|n| (n.id.clone(), n.why.clone())).collect()
+}
+
+// Catches (REN-3206): a CLI or library repository showing seven "not checked yet" rows that can never apply (no web
+// app, no migrations, nothing to deploy, no interface), an item both checked and not applicable, and a web app's own
+// items marked not applicable.
+#[test]
+fn what_doesnt_apply_is_named_with_why_and_never_also_checked() {
+    let crate_tree: &[(&str, &str)] = &[
+        ("Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n"),
+        ("src/main.rs", "fn main() { println!(\"hi\"); }\n"),
+        ("README.md", "```\ncargo run\n```\n"),
+    ];
+    let (out, _) = settle(crate_tree, ListingOptions::default());
+    let na = not_applicable(&out);
+    for id in ["app-icons", "not-found-page", "social-previews", "legal-pages", "error-tracking"] {
+        assert_eq!(na.get(id).map(String::as_str), Some("no-web-app"), "{id}: {na:?}");
+    }
+    assert_eq!(na.get("reversible-migrations").map(String::as_str), Some("no-migrations"));
+    assert_eq!(na.get("infrastructure-as-code").map(String::as_str), Some("library"));
+    assert_eq!(na.get("design-tokens").map(String::as_str), Some("no-ui"));
+    assert_eq!(na.get("reduced-motion").map(String::as_str), Some("no-ui"));
+    assert!(na.keys().all(|id| !out.items.contains_key(id)), "overlap: {na:?} / {:?}", out.items);
+
+    // A web app: its own items apply (checked or couldn't-check, never not applicable).
+    let (out, _) = settle(TREE, ListingOptions::default());
+    let na = not_applicable(&out);
+    for id in ["app-icons", "not-found-page", "social-previews", "legal-pages", "error-tracking", "design-tokens", "reduced-motion"] {
+        assert!(!na.contains_key(id), "{id}: {na:?}");
+    }
+    assert!(na.keys().all(|id| !out.items.contains_key(id)));
+
+    // Notes only: no CI to run tests and nothing to deploy.
+    let (out, _) = settle(&[("README.md", "# Notes\n"), ("ideas.md", "- one\n")], ListingOptions::default());
+    let na = not_applicable(&out);
+    assert_eq!(na.get("ci-runs-tests").map(String::as_str), Some("notes-only"));
+    assert_eq!(na.get("infrastructure-as-code").map(String::as_str), Some("notes-only"));
+
+    // Applicability comes from the layout, so a capped listing still names it.
+    let (out, _) = settle(crate_tree, ListingOptions { capped: true, ..ListingOptions::default() });
+    assert_eq!(not_applicable(&out).get("app-icons").map(String::as_str), Some("no-web-app"));
+}

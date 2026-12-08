@@ -3160,11 +3160,22 @@ ci-runs-tests, design-tokens, reduced-motion, real-packages; paying:
 dependency-scanning, error-tracking, reversible-migrations, no-giant-files,
 current-dependencies; scale: infrastructure-as-code), a one-line reason and
 `Ask your agent: /impeccable foundations <id>`, then one line per other item
-(`✓` in place, `✗` to fix with its id, `·` not checked). When the next item is
+(`✓` in place, `✗` to fix with its id, `·` not checked), leaving out the items that
+don't apply. Those follow, after a blank line, as one line per reason in roadmap
+order: `Not applicable here (<reason>): <titles, comma-separated>`, where the reason
+is `no web app`, `no interface files`, `no database migrations`, `a library, with
+nothing of its own to deploy` or `notes only, no code` (REN-3206). Whether an item
+applies comes from the project's layout, never from a read: no web app at all (a
+web app whose layout isn't recognised stays not checked), no migrations folder, a
+package project with no app, a repository of notes alone, or no interface file
+(which covers the detector's readable-contrast and no-generic-ai-patterns too). When the next item is
 `secrets-out-of-repo` the terminal lists up to five `file:line (kind)`
 locations, never the value; for `no-giant-files`, up to five files with their
 line counts. A folder with no files prints `Nothing to check yet: ...`.
-`--json` prints `{"items": {id: state}, "next": id | null}` and nothing else.
+`--json` prints `{"items": {id: state}, "notApplicable": [{"id", "why"}], "next": id | null}`
+and nothing else, where `why` is `no-web-app`, `no-ui`, `no-migrations`, `library` or
+`notes-only`; an id is never in both. The scanner's listing pass (what a host scanning
+a repository's tree reads) carries the same `notApplicable` beside `items` and `wanted`.
 The deployed site's answers are kept for a day in `foundations-site.json`
 under the Impeccable home; `--recheck` asks the site again (REN-2729).
 Exit 0; 1 for an unknown option or a missing folder. After printing, a

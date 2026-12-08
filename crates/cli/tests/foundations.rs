@@ -395,7 +395,7 @@ fn an_empty_folder_claims_nothing() {
     std::fs::create_dir_all(&dir).unwrap();
     let got = foundations(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(got, serde_json::json!({ "items": {}, "next": null }));
+    assert_eq!(got, serde_json::json!({ "items": {}, "notApplicable": [], "next": null }));
 }
 
 #[test]

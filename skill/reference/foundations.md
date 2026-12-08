@@ -10,7 +10,7 @@ Run:
 {{scripts_path}}/impeccable foundations
 ```
 
-It checks the project's files (and runs the design detector), asks npm about the root `package.json`'s dependencies and the deployed site about HTTPS, headers, email DNS and `security.txt` (each once a day), and prints a count, the **Next up** item with why it matters, and every other item: `✓` in place, `✗` to fix, `·` not checked (it needs the network, or the project gives no evidence either way). Pass a path for one app in a monorepo.
+It checks the project's files (and runs the design detector), asks npm about the root `package.json`'s dependencies and the deployed site about HTTPS, headers, email DNS and `security.txt` (each once a day), and prints a count, the **Next up** item with why it matters, and every other item: `✓` in place, `✗` to fix, `·` not checked (it needs the network, or the project gives no evidence either way). Items that don't apply to this kind of project (no web app, no interface files, no migrations, a library with nothing to deploy) aren't listed; one line per reason names them. Never suggest work on those. Pass a path for one app in a monorepo.
 
 Relay the count and the Next up item in two or three sentences, and offer to fix it now. List the other `✗` items in one line by name. Do not explain the `·` items unless asked. If it prints `Nothing to check yet`, say so and stop. If the next item is `secrets-out-of-repo`, the output names the file and line of each key: never print, copy or quote the key itself.
 

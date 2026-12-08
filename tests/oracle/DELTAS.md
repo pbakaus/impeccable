@@ -7660,3 +7660,7 @@ From pristine-design-system's REN-3109 design-system study (verdict on REN-3109,
 ## Recorded 2026-12-08: Loop is offered in Cursor again (REN-2916)
 
 So Live works for Cursor users. Cursor's `stop` hook holds while Loop waits, and Loop's helper wakes the open conversation with Cursor's `followup_message`. `harnesses-catalog` is re-recorded: Cursor's `loop.offered` turns `true` and `wakes.since` is `0.2.6` (it was `0.2.0`), the Loop its lifecycle walk passes on. Nothing else moved.
+
+## Recorded 2026-12-08: Foundations names what doesn't apply (REN-3206)
+
+New cases `foundations-library` and `foundations-library-json`: a Rust CLI repository. Its web-app, interface, migrations and deploy items used to show as `· … (not checked)` rows that could never apply. They now print as one line per reason (`Not applicable here (no web app): …`), and `--json` carries them as `notApplicable: [{id, why}]`, never also in `items`. No existing golden changed.
