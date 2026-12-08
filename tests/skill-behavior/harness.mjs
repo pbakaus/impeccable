@@ -126,34 +126,83 @@ export const SANDBOX_EXEC_AVAILABLE = (() => {
   }
 })();
 
-let stagedEngineDir = null;
-let stagedEngineBinPath = null;
-
-function getStagedEngineBinary() {
-  if (!ENGINE_BIN) return null;
-  if (stagedEngineBinPath && fs.existsSync(stagedEngineBinPath)) return stagedEngineBinPath;
-  stagedEngineDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-harness-bin-'));
-  const ext = path.extname(ENGINE_BIN);
-  stagedEngineBinPath = path.join(stagedEngineDir, `impeccable${ext}`);
-  fs.copyFileSync(ENGINE_BIN, stagedEngineBinPath);
-  if (process.platform !== 'win32') {
-    fs.chmodSync(stagedEngineBinPath, 0o755);
+export const BWRAP_AVAILABLE = (() => {
+  if (process.platform !== 'linux') return false;
+  try {
+    execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', '/bin/echo', 'ok'], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
   }
+})();
+
+export const OS_SANDBOX_KIND = SANDBOX_EXEC_AVAILABLE ? 'sandbox-exec' : BWRAP_AVAILABLE ? 'bwrap' : 'none';
+
+const stagedEngineCache = new Map();
+let stagedEngineCleanupRegistered = false;
+
+function registerStagedEngineCleanup() {
+  if (stagedEngineCleanupRegistered) return;
+  stagedEngineCleanupRegistered = true;
   process.once('exit', () => {
-    try {
-      if (stagedEngineDir) fs.rmSync(stagedEngineDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup of temp engine binary copy.
+    for (const { dir, binPath } of stagedEngineCache.values()) {
+      try {
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(dir, 0o700); } catch {}
+          try { fs.chmodSync(binPath, 0o700); } catch {}
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temp engine binary copy.
+      }
     }
   });
-  return stagedEngineBinPath;
+}
+
+function getStagedEngineBinary(sourceBin = ENGINE_BIN) {
+  if (!sourceBin || !fs.existsSync(sourceBin)) return null;
+  const resolvedSource = path.resolve(sourceBin);
+  const sourceStat = fs.statSync(resolvedSource);
+  const cached = stagedEngineCache.get(resolvedSource);
+  if (cached && fs.existsSync(cached.binPath)) {
+    try {
+      const stat = fs.statSync(cached.binPath);
+      const readOnlyOk = process.platform === 'win32' || (stat.mode & 0o222) === 0;
+      if (
+        stat.size === cached.size
+        && sourceStat.size === cached.sourceSize
+        && sourceStat.mtimeMs === cached.sourceMtimeMs
+        && readOnlyOk
+      ) {
+        return cached;
+      }
+    } catch {
+      // Fall through and restage a clean read-only copy.
+    }
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-harness-bin-'));
+  const ext = path.extname(resolvedSource);
+  const binPath = path.join(dir, `impeccable${ext}`);
+  fs.copyFileSync(resolvedSource, binPath);
+  const size = fs.statSync(binPath).size;
+  if (process.platform !== 'win32') {
+    fs.chmodSync(binPath, 0o555);
+    fs.chmodSync(dir, 0o555);
+  }
+  const entry = { dir, binPath, size, sourceSize: sourceStat.size, sourceMtimeMs: sourceStat.mtimeMs };
+  stagedEngineCache.set(resolvedSource, entry);
+  registerStagedEngineCleanup();
+  return entry;
 }
 
 function escapeSeatbeltString(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function buildMacSandboxProfile(deniedSubpaths = SANDBOX_DENIED_SUBPATHS) {
+function buildMacSandboxProfile(deniedSubpaths = SANDBOX_DENIED_SUBPATHS, readOnlySubpaths = []) {
   const lines = [
     '(version 1)',
     '(allow default)',
@@ -163,7 +212,39 @@ function buildMacSandboxProfile(deniedSubpaths = SANDBOX_DENIED_SUBPATHS) {
   for (const subpath of deniedSubpaths) {
     lines.push(`(deny file-read* file-write* (subpath "${escapeSeatbeltString(subpath)}"))`);
   }
+  for (const subpath of uniqueRealAndLogical(readOnlySubpaths)) {
+    lines.push(`(deny file-write* (subpath "${escapeSeatbeltString(subpath)}"))`);
+  }
   return lines.join('\n');
+}
+
+function buildBwrapArgs(workspace, stagedBinDir, command) {
+  const args = [
+    '--ro-bind', '/', '/',
+    '--dev', '/dev',
+    '--proc', '/proc',
+    '--unshare-pid',
+    '--tmpfs', '/tmp',
+  ];
+  for (const ws of uniqueRealAndLogical([workspace])) {
+    args.push('--bind', ws, ws);
+  }
+  if (stagedBinDir) {
+    for (const dir of uniqueRealAndLogical([stagedBinDir])) {
+      args.push('--ro-bind', dir, dir);
+    }
+  }
+  for (const denied of SANDBOX_DENIED_SUBPATHS) {
+    try {
+      if (fs.existsSync(denied) && fs.statSync(denied).isDirectory() && !isInsideDir(workspace, denied)) {
+        args.push('--tmpfs', denied);
+      }
+    } catch {
+      // Skip paths that disappeared or cannot be stat'd.
+    }
+  }
+  args.push('--chdir', workspace, '--', '/bin/bash', '-lc', command);
+  return args;
 }
 
 function isInsideDir(target, dir) {
@@ -179,6 +260,20 @@ function defaultPlaywrightBrowsersPath() {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
+function stageFixtureIfHostDenied(workspace, key, rawValue) {
+  if (typeof rawValue !== 'string' || !path.isAbsolute(rawValue)) return rawValue;
+  if (!fs.existsSync(rawValue)) return rawValue;
+  const realValue = (() => { try { return fs.realpathSync(rawValue); } catch { return rawValue; } })();
+  const insideDenied = HOST_DENIED_ROOTS.some((root) => isInsideDir(rawValue, root) || isInsideDir(realValue, root));
+  if (!insideDenied) return rawValue;
+  const stagedPath = path.join(workspace, '.harness-fixtures', key);
+  if (!fs.existsSync(stagedPath)) {
+    fs.mkdirSync(path.dirname(stagedPath), { recursive: true });
+    fs.cpSync(realValue, stagedPath, { recursive: true, dereference: true });
+  }
+  return stagedPath;
+}
+
 function buildConfinementEnv(workspace, extraEnv = {}) {
   const scrubbed = withoutProviderKeys({ ...process.env });
   const extraKeys = new Set(Object.keys(extraEnv));
@@ -189,6 +284,10 @@ function buildConfinementEnv(workspace, extraEnv = {}) {
     }
   }
   const merged = withoutProviderKeys({ ...scrubbed, ...extraEnv });
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (key === 'IMPECCABLE_BIN' || !(key in merged)) continue;
+    merged[key] = stageFixtureIfHostDenied(workspace, key, value);
+  }
   const harnessHome = path.join(workspace, '.harness-home');
   const harnessTmp = path.join(workspace, '.harness-tmp');
   fs.mkdirSync(harnessTmp, { recursive: true });
@@ -207,15 +306,16 @@ function buildConfinementEnv(workspace, extraEnv = {}) {
     const pw = defaultPlaywrightBrowsersPath();
     if (pw) merged.PLAYWRIGHT_BROWSERS_PATH = pw;
   }
-  const stagedBin = getStagedEngineBinary();
-  if (stagedBin) {
-    merged.IMPECCABLE_BIN = stagedBin;
+  const requestedBin = extraEnv.IMPECCABLE_BIN || ENGINE_BIN;
+  const staged = getStagedEngineBinary(requestedBin);
+  if (staged) {
+    merged.IMPECCABLE_BIN = staged.binPath;
   } else {
     delete merged.IMPECCABLE_BIN;
   }
   merged.IMPECCABLE_QUESTION_DISABLED = '1';
   merged.IMPECCABLE_TELEMETRY_CHANNEL = 'test';
-  return merged;
+  return { env: merged, stagedBinDir: staged?.dir ?? null };
 }
 
 const PROCESS_INSPECTION_RE = /(?:(?:^|[;&|(\n`]\s*|\$\(\s*|\/(?:usr\/)?(?:s?bin)\/)(?:ps|lsof|pgrep|pkill|pstree|htop)(?=\s|$|[;&|)])|\b(?:lsof|pgrep|pkill|pstree|htop)\b|\/proc(?:\/|\b))/;
@@ -319,7 +419,7 @@ function snapshotWorkspaceFiles(root) {
   const walk = (dir, relDir = '') => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const rel = relDir ? path.join(relDir, entry.name) : entry.name;
-      if (!relDir && (entry.name === '.claude' || entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.harness-home' || entry.name === '.harness-tmp')) continue;
+      if (!relDir && (entry.name === '.claude' || entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.harness-home' || entry.name === '.harness-tmp' || entry.name === '.harness-fixtures')) continue;
       const absolute = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
@@ -435,12 +535,28 @@ function isContextOnlyCommand(workspace, command) {
   return target === undefined || (!target.startsWith('-') && typeof safeResolve(workspace, target) === 'string');
 }
 
-export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEnv = {}) {
+export function execConfinedBash(workspace, command, timeoutMs = 20_000, extraEnv = {}, options = {}) {
+  const {
+    contextOnly = false,
+    allowUnconfinedBash = false,
+    forceNoOsSandbox = false,
+  } = options;
+  const effectiveSandbox = forceNoOsSandbox ? 'none' : OS_SANDBOX_KIND;
+  const unconfinedOptIn = allowUnconfinedBash || process.env.IMPECCABLE_SKILL_BEHAVIOR_ALLOW_UNCONFINED_BASH === '1';
+  if (!contextOnly && effectiveSandbox === 'none' && !unconfinedOptIn) {
+    return Promise.reject(new Error(
+      'Refusing to run general bash without an OS sandbox (macOS sandbox-exec or Linux bwrap unavailable). '
+      + 'Use contextOnlyBash: true, run on a host with sandbox-exec/bwrap, or set '
+      + 'allowUnconfinedBash: true / IMPECCABLE_SKILL_BEHAVIOR_ALLOW_UNCONFINED_BASH=1 only inside an already-isolated container.',
+    ));
+  }
   return new Promise((resolve) => {
-    const env = buildConfinementEnv(workspace, extraEnv);
-    const [cmd, args] = SANDBOX_EXEC_AVAILABLE
-      ? ['/usr/bin/sandbox-exec', ['-p', buildMacSandboxProfile(), '/bin/bash', '-lc', command]]
-      : ['bash', ['-lc', command]];
+    const { env, stagedBinDir } = buildConfinementEnv(workspace, extraEnv);
+    const [cmd, args] = effectiveSandbox === 'sandbox-exec'
+      ? ['/usr/bin/sandbox-exec', ['-p', buildMacSandboxProfile(SANDBOX_DENIED_SUBPATHS, stagedBinDir ? [stagedBinDir] : []), '/bin/bash', '-lc', command]]
+      : effectiveSandbox === 'bwrap'
+        ? ['bwrap', buildBwrapArgs(workspace, stagedBinDir, command)]
+        : ['bash', ['-lc', command]];
     const proc = spawn(cmd, args, {
       cwd: workspace,
       env,
@@ -506,7 +622,7 @@ function defaultSimulatedAnswer(question) {
   return 'Use the brief, preserve real operational content, and make the primary decision obvious.';
 }
 
-export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contextOnlyBash = false, denyBash = false } = {}) {
+export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contextOnlyBash = false, denyBash = false, allowUnconfinedBash = false } = {}) {
   const referenceDir = path.join(workspace, '.claude/skills/impeccable/reference');
   const references = fs.readdirSync(referenceDir, { recursive: true })
     .filter((file) => file.endsWith('.md'))
@@ -568,7 +684,10 @@ export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contex
           }
         }
         const before = snapshotWorkspaceFiles(workspace);
-        const res = await execConfinedBash(workspace, command, 20_000, extraEnv);
+        const res = await execConfinedBash(workspace, command, 20_000, extraEnv, {
+          contextOnly: contextOnlyBash,
+          allowUnconfinedBash,
+        });
         call.mutatedPaths = changedPaths(before, snapshotWorkspaceFiles(workspace));
         call.loadedFiles = references.filter(({ content }) => content && res.stdout.includes(content))
           .map(({ file }) => `.claude/skills/impeccable/reference/${file}`);
@@ -694,8 +813,8 @@ export function makeTools(workspace, extraEnv = {}, simulatedUser = {}, { contex
 /** Files the read tool hands the model as images. */
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 const TURN_TIMEOUT_MS = Number(process.env.IMPECCABLE_SKILL_BEHAVIOR_TURN_TIMEOUT_MS) || 840_000;
-export async function runTurn({ workspace, model, userPrompt, priorMessages = [], maxSteps = 8, env = {}, simulatedUser = {}, timeoutMs = TURN_TIMEOUT_MS, contextOnlyBash = false, denyBash = false, enforceConfinement = true, stopAfter, additionalTools, environment = '' }) {
-  const { tools, trace } = makeTools(workspace, env, simulatedUser, { contextOnlyBash, denyBash });
+export async function runTurn({ workspace, model, userPrompt, priorMessages = [], maxSteps = 8, env = {}, simulatedUser = {}, timeoutMs = TURN_TIMEOUT_MS, contextOnlyBash = false, denyBash = false, allowUnconfinedBash = false, enforceConfinement = true, stopAfter, additionalTools, environment = '' }) {
+  const { tools, trace } = makeTools(workspace, env, simulatedUser, { contextOnlyBash, denyBash, allowUnconfinedBash });
   if (additionalTools) Object.assign(tools, additionalTools(trace));
   const messages = [
     ...priorMessages,
@@ -754,11 +873,22 @@ export async function runTurn({ workspace, model, userPrompt, priorMessages = []
     : result.finishReason === 'length' ? 'output-limit'
     : result.finishReason === 'tool-calls' && result.steps.length >= maxSteps ? 'step-budget'
     : result.finishReason === 'stop' ? 'complete' : result.finishReason;
-  saveTrace({ status: 'completed', responseMessages,
-    outcome, finishReason: result.finishReason, steps: result.steps.length, usage: result.totalUsage ?? result.usage });
+  const tracePayload = {
+    responseMessages,
+    outcome,
+    finishReason: result.finishReason,
+    steps: result.steps.length,
+    usage: result.totalUsage ?? result.usage,
+  };
   if (enforceConfinement) {
-    assertTraceConfined(trace, contextOnlyBash ? null : workspace);
+    try {
+      assertTraceConfined(trace, contextOnlyBash ? null : workspace);
+    } catch (err) {
+      saveTrace({ status: 'failed', error: String(err), ...tracePayload });
+      throw err;
+    }
   }
+  saveTrace({ status: 'completed', ...tracePayload });
   return {
     trace,
     outcome,
