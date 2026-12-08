@@ -1214,7 +1214,7 @@ mod imp {
     /// A request whose `next` was gone before it could hear it (the agent's shell timed the command out mid-wait):
     /// back at the front, unhanded, for the agent's next `next`, which checks it again as any other.
     fn requeue(shared: &Shared, item: Value) {
-        if !matches!(item["t"].as_str(), Some("draw" | "keep" | "remove" | "apply")) {
+        if !matches!(item["t"].as_str(), Some("draw" | "keep" | "remove" | "apply" | "critique" | "audit")) {
             return;
         }
         let mut st = shared.state.lock().unwrap();
@@ -1424,7 +1424,7 @@ mod imp {
             let keep = json!({ "t": "keep", "drawId": "d1", "txId": "t2" });
             {
                 let mut st = shared.state.lock().unwrap();
-                st.keeps.insert("t2".into(), Keep { draw: "d1".into(), handed: true });
+                st.keeps.insert("t2".into(), Keep { draw: "d1".into(), handed: true, op: "keep" });
                 st.queue.push_back(json!({ "t": "draw", "drawId": "d2", "txId": "t3" }));
             }
             // The agent's end is gone: each reply can't be written, so neither request is lost.
@@ -1453,15 +1453,17 @@ mod imp {
             drop(agent);
             {
                 let mut st = shared.state.lock().unwrap();
-                st.keeps.insert("r1".into(), Keep { draw: String::new(), handed: true });
-                st.keeps.insert("a1".into(), Keep { draw: String::new(), handed: true });
+                st.keeps.insert("r1".into(), Keep { draw: String::new(), handed: true, op: "remove" });
+                st.keeps.insert("a1".into(), Keep { draw: String::new(), handed: true, op: "apply" });
+                st.keeps.insert("c1".into(), Keep { draw: String::new(), handed: true, op: "critique" });
             }
+            hand_over(&shared, &mut serve, json!({ "t": "critique", "txId": "c1", "element": {} }));
             hand_over(&shared, &mut serve, json!({ "t": "apply", "txId": "a1", "element": {}, "version": {} }));
             hand_over(&shared, &mut serve, json!({ "t": "remove", "txId": "r1", "element": {} }));
             let st = shared.state.lock().unwrap();
             let order: Vec<_> = st.queue.iter().map(|i| i["txId"].clone()).collect();
-            assert_eq!(order, [json!("r1"), json!("a1")]);
-            assert!(!st.keeps["r1"].handed && !st.keeps["a1"].handed, "a removal or apply no agent heard reads as handed");
+            assert_eq!(order, [json!("r1"), json!("a1"), json!("c1")]);
+            assert!(["r1", "a1", "c1"].iter().all(|tx| !st.keeps[*tx].handed), "a request no agent heard reads as handed");
         }
 
         // Catches (REN-2916) Loop sending a removal or an apply to a designer that never said it takes them.
