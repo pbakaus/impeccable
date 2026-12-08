@@ -225,5 +225,5 @@
   /** What Loop pins for a pick and checks a keep against: sha256 hex of html + '\n' + css, as they leave. */
   const hash = ({ html: h, css: c }) => sha256(`${h}\n${c}`);
 
-  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash };
+  (globalThis.ImpeccableLive ??= {}).outbound = { html, css, element, isSecret, hash, unescape };
 })();

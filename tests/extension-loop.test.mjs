@@ -66,14 +66,16 @@ function world({ url = 'http://localhost:5173/', loop = 'there', installed = nul
   };
   const focusTo = async (windowId = 1) => { for (const f of heard.focus) f(windowId); await tick(80); };
   const lastState = () => toLoop.filter((m) => m.type === 'state').at(-1);
-  return { crops: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports };
+  return { crops: [], checks: [], clears: [], whys: [], notices: [], heard, toPill, started, toLoop, assertions, say, fromPill, clock, session, win, tab, pill, focusTo, lastState, setReady: (v) => { ready = v; }, live: async () => (ready === true ? 'ready' : ready || null), port: () => ports.at(-1), ports };
 }
 
 async function serve(w, issuer = () => 'https://api.impeccable-staging.style', { probe = false } = {}) {
   const { serveLoop } = await import(`../extension/account/live/loop.js?${Math.random()}`);
   // The note's picture: the visible tab's part under the pick, here 600 bytes counting up, 30×20.
   const crop = async (shot, rect, viewport) => (w.crops.push([shot, rect, viewport]), { data: Uint8Array.from({ length: 600 }, (_, i) => i % 256), w: 30, h: 20 });
-  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, live: w.live, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, notice: (front, why) => { w.notices.push([front, why]); w.whys.push(why); }, probe, now: w.clock.now, crop });
+  // Check (background/service-worker.js `checkTab`): what it was asked, and an answer as checkTab gives one.
+  const checkPick = async (tabId, options) => { w.checks.push([tabId, options]); return { ok: true, rows: [], checked: ['design', 'alignment', 'optical'], missed: [] }; };
+  const served = serveLoop({ session: w.session, chosen: Promise.resolve(), issuer, live: w.live, start: async (tabId) => { w.started.push(tabId); return `doc-${tabId}`; }, notice: (front, why) => { w.notices.push([front, why]); w.whys.push(why); }, probe, now: w.clock.now, crop, checkPick, clearPick: (tabId, turn) => { w.clears.push([tabId, turn]); }, checkTurn: () => 41 });
   await tick(20);
   return served;
 }
@@ -447,6 +449,22 @@ describe('Live via Loop: the extension’s end', () => {
     assert.equal(u.toLoop.filter((m) => m.type === 'cancel').length, 1, 'the old ownership’s draw is cancelled');
   });
 
+  it('checks a pick only for the pill Loop owns, scoped to the selector it names', async () => {
+    const w = world();
+    await serve(w);
+    await owned(w);
+    assert.deepEqual((await w.fromPill({ ownerGen: 1, check: { selector: '#hero' } })).checked, ['design', 'alignment', 'optical']);
+    assert.deepEqual(await w.fromPill({ ownerGen: 2, check: { selector: '#hero' } }), { ok: false }, 'an older ownership');
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, check: { selector: '#hero' } }, { documentId: 'doc-other' }), { ok: false }, 'another document');
+    assert.deepEqual(await w.fromPill({ ownerGen: 1, check: {} }), { ok: false, why: 'page' }, 'no selector, no check');
+    assert.deepEqual(w.checks, [[7, { selector: '#hero' }]]);
+    // Letting go clears what the check left on the page, once: its quiet and marks, and any late answer.
+    assert.deepEqual(w.clears, [], 'nothing is cleared while Loop owns the tab');
+    await w.fromPill({ ownerGen: 1, closed: true });
+    await tick(20);
+    assert.deepEqual(w.clears, [[7, 41]], "only the check Live started");
+  });
+
   it('notices the active tab arriving at the person’s app', async () => {
     const w = world({ url: 'https://example.com/' });
     await serve(w);
@@ -627,6 +645,8 @@ describe('Live via Loop: the worker and the pill together', () => {
     const keep = w.toLoop.filter((m) => m.type === 'keep');
     assert.deepEqual(keep.map((k) => [k.drawId, k.variantId]), [[draw.drawId, 'v2']]);
     await w.say({ type: 'keepAck', txId: keep[0].txId, outcome: 'applied' });
+    // The pill's reply crosses the page: give it the same beat as every other step here, or a loaded runner misses it.
+    await tick(50);
     assert.deepEqual(replies.filter(([m]) => m.keepAck).map(([, r]) => r), [{}], 'the pill took the ack');
     // Loop stops showing: past the lease the bar is back, the designer's versions gone with Loop.
     w.clock.pass(LEASE_MS + 100);
@@ -878,6 +898,87 @@ describe('Live via Loop: the worker and the pill together', () => {
     await tick(50);
     assert.deepEqual((await page.evaluate(() => window.__sent)).filter((m) => m.closed), [{ ownerGen: 8, closed: true }]);
     assert.deepEqual(await direct({ ownerGen: 8, cmd: { kind: 'letGo' }, selGen: 2 }), { ok: false, outcome: 'refused' });
+  });
+
+  // Paul's pick A (REN-3145): Check is a key on the pick's tag; it runs once a pick settles, then on each press.
+  it('checks a pick once it settles, numbers its misses, says what wasn’t checked, and never shows a stale or partial run as clean', async () => {
+    await page.evaluate(() => {
+      window.__sent = [];
+      window.__check = [];
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) return window.__check.shift() ?? { ok: true, rows: [], checked: ['design', 'alignment', 'optical'], missed: [] };
+        return m.liveLoop.draw ? { ok: true, drawId: 'dc' } : { ok: true };
+      };
+      window.__check.push({ ok: true, checked: ['alignment', 'optical'], missed: ['design'], rows: [
+        { n: 1, kind: 'alignment', what: 'Top edge is off', fix: '6px ↓', where: '#hero > h1', box: { x: 104, y: 104, w: 300, h: 40 } }] });
+    });
+    await direct({ ownerGen: 10, own: true, until: 60_000 });
+    const hero = await (await page.$('#hero')).boundingBox();
+    const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
+    // Two quick picks check only the last.
+    await page.mouse.move(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await page.mouse.click(hero.x + 10, hero.y + 10);
+    await tick(450);
+    const checks = (await page.evaluate(() => window.__sent)).filter((m) => m.check);
+    assert.deepEqual(checks, [{ ownerGen: 10, check: { selector: '#hero' } }]);
+    assert.deepEqual(await ui('.chk'), ['Check1']);
+    const cells = () => page.evaluate(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .row')].map((r) => [...r.children].map((c) => c.textContent.trim()).filter(Boolean).join(' ')));
+    assert.deepEqual(await cells(), ['1 Top edge is off 6px ↓ Alignment', 'Optical fine', 'Design wasn’t checked']);
+    assert.deepEqual(await ui('.mn'), ['1'], 'the miss is numbered on its part');
+    assert.ok((await page.evaluate(() => window.__sent)).filter((m) => m.state).every((m) => !JSON.stringify(m.state).includes('Top edge')), 'rows stay in the page');
+    // A press that the page made up (isTrusted false) does nothing; the person's own does.
+    await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.chk').click());
+    await tick(20);
+    assert.equal((await page.evaluate(() => window.__sent)).filter((m) => m.check).length, 1);
+    const key = await page.evaluate(() => { const r = ImpeccableLive.pill.root().querySelector('.chk').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.evaluate(() => window.__check.push({ ok: false, why: 'timeout', checked: [], missed: ['design', 'alignment', 'optical'] }));
+    await page.mouse.click(key.x, key.y);
+    await tick(20);
+    assert.deepEqual(await ui('.checks .say'), ['Check couldn’t finish: the page took too long to measure.']);
+    assert.deepEqual(await ui('.checks .foot button'), ['Check again']);
+    assert.deepEqual(await ui('.mn'), [], 'no marks from an older run');
+    assert.deepEqual(await ui('.chk'), ['Check']);
+    // Another check of the tab took over: nothing is said.
+    await page.evaluate(() => window.__check.push({ ok: false, why: 'replaced', checked: [], missed: [] }));
+    await page.mouse.click(key.x, key.y);
+    await tick(20);
+    assert.equal(await page.evaluate(() => ImpeccableLive.pill.root().querySelector('.checks').hidden), true);
+    assert.deepEqual(await ui('.chk'), ['Check']);
+    await page.evaluate(() => ImpeccableLive.pill.close());
+  });
+
+  // Catches (Greptile on #1976) a secret field's name reaching the agent through Copy when the check's selector escapes it,
+  // and misses past the 60th dropped, so a kind whose misses all came late read as fine.
+  it('copies no secret field name however its selector is escaped, and counts every miss', async () => {
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<div data-impeccable-secret-field id="otp:551177" style="margin:0 80px"><b class="pk2" style="display:block;width:120px;height:30px">x</b></div>');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } });
+      window.__sent = [];
+      const rows = Array.from({ length: 70 }, (_, i) => ({ n: i + 1, kind: i < 64 ? 'alignment' : 'optical', what: `Miss ${i + 1}`, fix: '2px', where: '#otp\\:551177 > b', box: null }));
+      window.__check = [{ ok: true, checked: ['alignment', 'optical'], missed: [], rows }];
+      window.chrome.runtime.sendMessage = async (m) => {
+        window.__sent.push(m.liveLoop);
+        if (m.liveLoop.check) return window.__check.shift() ?? { ok: true, rows: [], checked: [], missed: [] };
+        return m.liveLoop.draw ? { ok: true, drawId: 'dz' } : { ok: true };
+      };
+    });
+    await direct({ ownerGen: 12, own: true, until: 60_000 });
+    const b = await (await page.$('b.pk2')).boundingBox();
+    await page.mouse.move(b.x + 5, b.y + 5);
+    await page.mouse.click(b.x + 5, b.y + 5);
+    await tick(450);
+    const ui = (sel) => page.evaluate((s) => [...ImpeccableLive.pill.root().querySelectorAll(s)].filter((e) => !e.closest('[hidden]') && !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()), sel);
+    assert.deepEqual(await ui('.chk'), ['Check70'], 'every miss counts');
+    assert.ok(!(await ui('.checks .row.still')).some((t) => t.startsWith('Optical')), 'a kind with late misses is not fine');
+    const copyKey = await page.evaluateHandle(() => [...ImpeccableLive.pill.root().querySelectorAll('.checks .foot button')].find((x) => x.textContent.trim() === 'Copy'));
+    await copyKey.click();
+    await tick(50);
+    const copied = await page.evaluate(() => window.__copied);
+    assert.ok(copied.includes('Miss 70'), 'Copy carries every miss');
+    assert.ok(!copied.includes('551177'), copied.slice(0, 300));
+    await page.evaluate(() => { ImpeccableLive.pill.close(); document.getElementById('otp:551177').remove(); });
   });
 
   it('keeps every name in the secret field around the pick out of what leaves', async () => {

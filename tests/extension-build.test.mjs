@@ -882,6 +882,20 @@ describe('extension instruments', () => {
     h.context.Date = real;
   });
 
+  // Catches (Greptile on #1976) Live letting go of its pick's check and cancelling a newer one the side panel started.
+  it('clears only the check Live started, never a newer one', async () => {
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [] } });
+    await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const lives = h.context.impeccableLooks.checkTurn(7);
+    await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const clears = () => h.tabMessages.filter((m) => m.action === 'align-clear').length;
+    const before = clears();
+    assert.equal(await h.context.impeccableLooks.clearCheck(7, lives), null, 'a newer check owns the page');
+    assert.equal(clears(), before, 'its marks stay');
+    await h.context.impeccableLooks.clearCheck(7, h.context.impeccableLooks.checkTurn(7));
+    assert.equal(clears(), before + 1, 'the newest check is cleared when it is the one named');
+  });
+
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
     const h = checkHarness({ shown: { rows: [], unsure: false, gone: true } });
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });

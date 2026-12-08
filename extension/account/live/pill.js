@@ -171,6 +171,32 @@
       .pill .strip .k { flex: 1 1 auto; }
       .key { padding: 0 10px; }
     }
+    /* Check on the pick (REN-3145, Paul's pick A): a key on the pick's tag, its misses numbered on their parts, and one
+       list beside the pick, clear of Loop's line. */
+    .chk { position: fixed; pointer-events: auto; height: 20px; padding: 0 6px; border-radius: 2px; background: var(--float);
+      color: var(--text-2); box-shadow: var(--raised); font: 500 11px/20px var(--mono); letter-spacing: .08em; text-transform: uppercase; gap: 5px; }
+    .chk:hover { color: var(--text); }
+    .chk[aria-expanded="true"] { background: var(--inset); color: var(--text); box-shadow: var(--well); }
+    .chk[aria-busy="true"] { color: var(--muted); }
+    .chk b, .num { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--text); color: var(--paper);
+      font: 600 10px/16px var(--mono); letter-spacing: 0; text-align: center; font-variant-numeric: tabular-nums; }
+    .mk { position: fixed; border: 1.5px dashed var(--text); border-radius: 3px; box-shadow: 0 0 0 1px var(--paper); }
+    .mk.on { border: 2px solid var(--text); }
+    .mn { position: fixed; box-shadow: 0 0 0 1px var(--paper); }
+    .checks { position: fixed; pointer-events: auto; width: min(440px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto;
+      background: var(--float); border: 1px solid var(--rule-strong); border-radius: 12px; box-shadow: var(--overlay); padding: 4px 6px 6px; }
+    .lhead { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px 8px; }
+    .lhead b { font-weight: 600; }
+    .lhead span { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lhead .quiet { height: 28px; min-width: 28px; }
+    .row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; min-height: 34px;
+      padding: 6px 8px; border-radius: 6px; text-align: left; color: var(--text); font-weight: 400; cursor: default; }
+    button.row:hover, button.row:focus-visible, button.row.on { background: var(--hover); }
+    .row .m { font: 500 12px/20px var(--mono); font-variant-numeric: tabular-nums; }
+    .row .w, .row.still { color: var(--muted); }
+    .row.still .m { font-family: var(--sans); font-weight: 400; }
+    .say { padding: 4px 8px 8px; color: var(--text); }
+    .foot { display: flex; gap: 8px; justify-content: space-between; padding: 6px 0 0; margin-top: 4px; border-top: 1px solid var(--rule-strong); }
     @media (pointer: coarse) { .k, .go { min-width: 44px; min-height: 44px; } .inp { height: 44px; } }
     @media (prefers-reduced-motion: reduce) { .run .l { animation: none; stroke-dasharray: none; opacity: .85; } }`;
 
@@ -180,7 +206,7 @@
    * (the versions), and kept (the line after Keep, while the next pick may start).
    */
   const S = { mode: 'off', hover: null, el: null, pick: null, action: null, versions: [], cur: 0, cmp: false,
-    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false };
+    cx: 0.5, streaming: false, line: '', snap: null, fresh: 0, draw: 0, notice: null, copied: false, chk: null, hot: 0 };
 
   const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const ours = (e) => e.target === host;
@@ -330,6 +356,10 @@
     S.pick = L.capture.capture(el);
     S.hover = null; S.line = ''; S.snap = null;
     if (LP) pinPick(S.pick);
+    // With Loop, Check runs by itself once the pick settles (a quick run of picks checks only the last).
+    S.chk = null;
+    clearTimeout(checkTimer);
+    if (LP) checkTimer = setTimeout(checkNow, CHECK_SOON_MS);
     set('asking');
   }
 
@@ -552,6 +582,7 @@
     $.run.toggleAttribute('hidden', !(busy && (S.mode === 'working' || S.mode === 'ready')));
     $.ring.classList.toggle('rm', Boolean(LP?.removing));
     $.cmpL.textContent = `Version ${S.cur}`;
+    drawCheck();
     place();
     if (LP) report();
   }
@@ -603,6 +634,7 @@
       const blocked = bar && bar.bottom > above && bar.top < above + th && bar.right > left && bar.left < left + tw;
       box(tag, left, above >= 4 && !blocked ? above : Math.min(Math.max(r.top + 4, 4), r.bottom - th));
     }
+    placeCheck(r);
     // Compare: the original's pixels over the version, clipped at the handle, which stops above the pill. The picture
     // stays inside the version's box: a version shorter or narrower than the original never has it hanging past its edge.
     // A taller version gets the original's side filled to its full height with paper, so none of the version shows
@@ -632,6 +664,171 @@
   function tick() {
     place();
     loop = requestAnimationFrame(tick);
+  }
+
+  /* --------------------------- Check on the pick (REN-3145) --------------------------- */
+
+  // Paul's pick A (pristine docs/picks/ren-3145-element-critique, Loop answer 01a24f31-0665-7c7b-aac1-ad89e63a2ce5): Check
+  // is a key on the pick's own tag, never on Loop's line. It runs by itself once a pick settles, then again on each press,
+  // and measures what is on view: the pick, or the version showing. Its result names what it measured and keeps that
+  // name; the numbered marks show only while that same thing is on view. Rows stay in this closed root: nothing of them
+  // goes to Loop.
+  const CHECK_SOON_MS = 300;
+  const KINDS = { design: 'Design', alignment: 'Alignment', optical: 'Optical' };
+  const FAILED = {
+    timeout: 'Check couldn’t finish: the page took too long to measure.',
+    gone: 'Check couldn’t find the pick on the page.',
+    moved: 'What’s on view changed while Check measured.',
+    page: 'Check couldn’t measure this page.',
+  };
+  let checkTimer = 0;
+  /** S.chk: { gen, on: the version's number or 0, draw, state: measuring | done | failed, rows, checked, missed, why, open } */
+  const onView = () => (S.cur ? { on: S.cur, draw: S.draw } : { on: 0, draw: 0 });
+  const sameView = (c) => c.on === onView().on && c.draw === onView().draw;
+  const checkable = () => Boolean(LP && LP.mode === 'pick' && !LP.removing && S.el && S.pick && !picking());
+
+  /** What Check measures, as a selector naming exactly that element on the page, or null. */
+  function checkTarget() {
+    const selector = S.cur ? '[data-live-variant] > .v-root' : S.pick?.selector;
+    const node = S.cur ? shownRoot() : S.el;
+    if (!selector || !node?.isConnected) return null;
+    try {
+      const all = document.querySelectorAll(selector);
+      return all.length === 1 && all[0] === node ? { node, selector } : null;
+    } catch { return null; }
+  }
+
+  function checkNow() {
+    clearTimeout(checkTimer);
+    if (!checkable()) return;
+    const base = { gen: selGen, ...onView(), open: true };
+    const target = checkTarget();
+    if (!target) { S.chk = { ...base, state: 'failed', why: 'gone' }; draw(); return; }
+    const mine = { ...base, state: 'measuring' };
+    S.chk = mine;
+    draw();
+    const done = (a) => answered(mine, target, a);
+    chrome.runtime.sendMessage({ liveLoop: { ownerGen: LP.ownerGen, check: { selector: target.selector } } }).then(done, () => done(null));
+  }
+
+  function answered(mine, target, a) {
+    // A newer check, a new pick, or Loop gone: this answer is no one's.
+    if (S.chk !== mine) return;
+    // Another check of the tab took over (the side panel's): nothing is said, and the key is there to press again.
+    if (a?.why === 'replaced') { S.chk = null; draw(); return; }
+    // A result only for what was measured: a version shown, or the pick gone, while it measured is said, never shown.
+    if (!sameView(mine) || checkTarget()?.node !== target.node) { S.chk = { ...mine, state: 'failed', why: 'moved' }; draw(); return; }
+    if (!a?.ok) { S.chk = { ...mine, state: 'failed', why: a?.why === 'timeout' || a?.why === 'gone' ? a.why : 'page' }; draw(); return; }
+    const rows = (Array.isArray(a.rows) ? a.rows : []).map((r) => ({ n: r.n, kind: r.kind, what: String(r.what ?? ''), fix: String(r.fix ?? ''), where: String(r.where ?? ''), box: r.box ?? null }));
+    const known = (list) => (Array.isArray(list) ? list.filter((k) => k in KINDS) : []);
+    S.chk = { ...mine, state: 'done', rows, checked: known(a.checked), missed: known(a.missed) };
+    draw();
+  }
+
+  /** What was measured, in the list's head and what's copied: the pick by its name, or the version by its number. */
+  const checkedWhat = (c) => (c.on ? `Version ${c.on}` : inSecret() ? S.el.localName : S.pick.label);
+
+  /** The list for the agent: each miss with where it is on the pick, then what wasn't checked. */
+  function checkText() {
+    const c = S.chk;
+    const hidden = secretNames();
+    const named = (where) => where && !c.on && ![...hidden].some((name) => O().unescape(where).includes(name));
+    return [`Check of ${checkedWhat(c)}, measured in the browser:`,
+      ...c.rows.map((r) => `${r.n}. ${r.what}${r.fix ? ` (${r.fix})` : ''}, ${KINDS[r.kind] ?? r.kind}${named(r.where) ? `: ${r.where}` : ''}`),
+      ...c.missed.map((k) => `${KINDS[k]} wasn't checked.`)].join('\n');
+  }
+
+  /** Fix: the designer draws again from the pick, steered by what Check measured (its words and amounts, no selectors). */
+  function fixChecked() {
+    const c = S.chk;
+    if (!c || c.on || !c.rows.length) return;
+    const steer = `Fix what Check measured: ${c.rows.map((r) => `${r.what}${r.fix ? ` (${r.fix})` : ''}`).join('; ')}`.slice(0, 1800);
+    c.open = false;
+    if (LP.engine === 'instant') { LP.drewWith = 'instant'; void go(null, steer); } else loopDraw(steer);
+  }
+
+  function drawCheck() {
+    const show = checkable();
+    if (!show || (S.chk && S.chk.gen !== selGen)) { S.chk = null; S.hot = 0; }
+    const c = S.chk;
+    $.chk.hidden = !show;
+    const count = c?.state === 'done' && c.rows.length ? c.rows.length : 0;
+    const keyKey = `${c?.state}|${count}|${Boolean(c?.open)}`;
+    if ($.chk.dataset.key !== keyKey) {
+      $.chk.dataset.key = keyKey;
+      $.chk.innerHTML = `Check${count ? `<b>${count}</b>` : ''}`;
+      $.chk.setAttribute('aria-label', count ? `Check, ${count} found` : 'Check');
+      $.chk.setAttribute('aria-expanded', String(Boolean(c?.open && c.state !== 'measuring')));
+      $.chk.setAttribute('aria-busy', String(c?.state === 'measuring'));
+    }
+    const listKey = c?.open ? `${c.gen}|${c.on}|${c.draw}|${c.state}|${c.why}|${count}|${Boolean(c.copied)}` : '';
+    if ($.list.dataset.key !== listKey) {
+      $.list.dataset.key = listKey;
+      $.list.innerHTML = c?.open ? checkList(c) : '';
+      $.list.hidden = !c?.open;
+      $.marks.innerHTML = c?.state === 'done' ? c.rows.filter((r) => r.box).map((r) => `<div class="mk" data-m="${r.n}"></div><span class="num mn" data-m="${r.n}">${r.n}</span>`).join('') : '';
+      S.hot = 0;
+    }
+  }
+
+  function checkList(c) {
+    const head = (status) => `<div class="lhead"><b>Check</b><span>${esc(checkedWhat(c))}${status ? ` · ${status}` : ''}</span>
+      <button type="button" class="k quiet" data-c="close" aria-label="Close">${ICON.x}</button></div>`;
+    if (c.state === 'measuring') return `${head('measuring')}`;
+    if (c.state === 'failed') return `${head('')}<div class="say" role="status">${esc(FAILED[c.why] ?? FAILED.page)}</div>
+      <div class="foot"><span></span><button type="button" class="k key" data-c="again">Check again</button></div>`;
+    const rows = c.rows.map((r) => `<button type="button" class="k row" data-n="${r.n}"><span class="num">${r.n}</span><span>${esc(r.what)}</span>
+      <span class="m">${esc(r.fix)}</span><span class="w">${esc(KINDS[r.kind] ?? r.kind)}</span></button>`).join('');
+    // Each kind that ran and found nothing says so in one row; each that couldn't run says that, plainly.
+    const fine = c.checked.filter((k) => !c.rows.some((r) => r.kind === k));
+    const still = (fine.length ? `<div class="row still"><span></span><span>${fine.map((k, i) => (i ? KINDS[k].toLowerCase() : KINDS[k])).join(', ')}</span><span class="m">fine</span><span></span></div>` : '')
+      + c.missed.map((k) => `<div class="row still"><span></span><span>${KINDS[k]} wasn’t checked</span><span></span><span></span></div>`).join('');
+    const foot = c.rows.length
+      ? `<div class="foot"><button type="button" class="k key" data-c="copy">${c.copied ? 'Copied' : 'Copy'}</button>${c.on ? '' : '<button type="button" class="k key" data-c="fix">Fix</button>'}</div>`
+      : c.missed.length ? '<div class="foot"><span></span><button type="button" class="k key" data-c="again">Check again</button></div>' : '';
+    return `${head('measured')}<div role="list">${rows}</div>${still}${foot}`;
+  }
+
+  function markHot() {
+    for (const el of $.marks.children) el.classList.toggle('on', Number(el.dataset.m) === S.hot);
+    for (const el of $.list.querySelectorAll('.row[data-n]')) el.classList.toggle('on', Number(el.dataset.n) === S.hot);
+  }
+
+  /** The key just after the tag; the list beside the pick (left, else right, else under or over it); the marks on their parts. */
+  function placeCheck(r) {
+    const { chk, list, marks, tag } = $;
+    if (!chk.hidden) {
+      if (!r || tag.hidden) chk.style.visibility = 'hidden';
+      else {
+        chk.style.visibility = '';
+        const t = tag.getBoundingClientRect();
+        box(chk, Math.min(t.right + 4, innerWidth - chk.offsetWidth - 4), t.top);
+      }
+    }
+    if (!list.hidden && r) {
+      const lw = list.offsetWidth, lh = list.offsetHeight, gap = 12, edge = 8;
+      const side = r.left - gap - lw >= edge ? r.left - gap - lw : r.right + gap + lw <= innerWidth - edge ? r.right + gap : null;
+      if (side !== null) box(list, side, Math.max(edge, Math.min(innerHeight - lh - edge, r.top)));
+      else {
+        const top = r.bottom + gap + lh <= innerHeight - edge ? r.bottom + gap : r.top - gap - lh >= edge ? r.top - gap - lh : innerHeight - lh - edge;
+        box(list, Math.max(edge, Math.min(innerWidth - lw - edge, r.left)), Math.max(edge, top));
+      }
+    }
+    const c = S.chk;
+    const marking = Boolean(r && c?.state === 'done' && c.open && sameView(c));
+    marks.hidden = !marking;
+    if (!marking) return;
+    for (const el of marks.querySelectorAll('.mk')) {
+      const b = c.rows.find((row) => row.n === Number(el.dataset.m))?.box;
+      if (b) box(el, b.x - scrollX - 3, b.y - scrollY - 3, b.w + 6, b.h + 6);
+    }
+    for (const el of marks.querySelectorAll('.mn')) {
+      const b = c.rows.find((row) => row.n === Number(el.dataset.m))?.box;
+      if (!b) continue;
+      // On the whole pick, the number takes its top-right corner: the top-left holds the tag and Check.
+      const whole = Math.abs(b.x - scrollX - r.left) < 6 && Math.abs(b.y - scrollY - r.top) < 6;
+      box(el, whole ? b.x - scrollX + b.w - el.offsetWidth + 3 : b.x - scrollX - 3, b.y - scrollY - el.offsetHeight / 2 - 3);
+    }
   }
 
   /* ------------------------------- Loop (REN-2916) ------------------------------- */
@@ -904,10 +1101,28 @@
       <svg class="run" hidden aria-hidden="true"><rect class="b" rx="4"/><rect class="l" rx="4" pathLength="100"/></svg>
       <div class="cmp-h" hidden><span class="grip">${ICON.grip}</span></div>
       <span class="cmp-l o" hidden>Original</span><span class="cmp-l v" hidden></span>
+      <div class="marks"></div>
       <div class="tag" hidden></div>
+      <button type="button" class="k chk" hidden></button>
+      <div class="checks" role="region" aria-label="Check" hidden></div>
       <div class="pa" hidden></div></div>`;
     const q = (s) => root.querySelector(s);
-    $ = { root, ring: q('.ring'), run: q('.run'), tag: q('.tag'), pa: q('.pa'), was: q('.was'), cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v') };
+    $ = { root, ring: q('.ring'), run: q('.run'), tag: q('.tag'), pa: q('.pa'), was: q('.was'), cmpH: q('.cmp-h'), cmpO: q('.cmp-l.o'), cmpL: q('.cmp-l.v'),
+      chk: q('.chk'), list: q('.checks'), marks: q('.marks') };
+    $.chk.addEventListener('click', (e) => { if (e.isTrusted) checkNow(); });
+    $.list.addEventListener('click', (e) => {
+      const t = e.isTrusted && e.target.closest('button');
+      if (!t || !S.chk) return;
+      if (t.dataset.c === 'close') { S.chk.open = false; draw(); }
+      else if (t.dataset.c === 'again') checkNow();
+      else if (t.dataset.c === 'copy') { const c = S.chk; void copy(checkText()).then((how) => { if (S.chk === c) { c.copied = how === 'copied'; draw(); } }); }
+      else if (t.dataset.c === 'fix') fixChecked();
+    });
+    // A row in hand outlines its own mark more firmly.
+    const hot = (e) => { const n = Number(e.target.closest?.('[data-n]')?.dataset.n) || 0; if (S.hot !== n) { S.hot = n; markHot(); } };
+    $.list.addEventListener('pointerover', hot);
+    $.list.addEventListener('focusin', hot);
+    $.list.addEventListener('pointerleave', () => { S.hot = 0; markHot(); });
     $.pa.addEventListener('click', (e) => {
       if (!e.isTrusted) return;
       const t = e.target.closest('button');
@@ -957,7 +1172,8 @@
     host = null;
     port?.disconnect();
     port = null;
-    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false });
+    clearTimeout(checkTimer);
+    Object.assign(S, { mode: 'off', hover: null, el: null, pick: null, versions: [], cur: 0, cmp: false, streaming: false, line: '', snap: null, draw: S.draw + 1, notice: null, copied: false, chk: null, hot: 0 });
   }
 
   function start() {
