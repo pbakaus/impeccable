@@ -131,6 +131,7 @@ const cfg = {
   ...COMPONENTS[component],
   ...(noWalks
     ? {
+        // Requires the walks-held build in scripts/build-extension.js (#1966).
         artifacts: ['dist/extension-no-walks.zip'],
         postReleaseHint: 'Upload `dist/extension-no-walks.zip` to the Chrome Web Store dashboard to publish.',
       }
@@ -296,12 +297,26 @@ const status = run('git status --porcelain');
 if (status) fail(`Working tree is dirty. Commit or stash first:\n${status}`);
 ok('clean');
 
+if (noWalks) {
+  const buildScript = path.join(repoRoot, 'scripts/build-extension.js');
+  if (existsSync(buildScript) && !readFileSync(buildScript, 'utf8').includes('extension-no-walks.zip')) {
+    fail('scripts/build-extension.js does not produce dist/extension-no-walks.zip yet; merge the walks-held extension build before releasing with --no-walks.');
+  }
+}
+
 if (cfg.buildCmd) {
   step(`Rebuilding outputs (${cfg.buildCmd})`);
   if (dryRun) {
     console.log(`  [dry-run] ${cfg.buildCmd}`);
   } else {
+    if (noWalks) {
+      const noWalksZip = path.join(repoRoot, 'dist/extension-no-walks.zip');
+      if (existsSync(noWalksZip)) unlinkSync(noWalksZip);
+    }
     execSync(cfg.buildCmd, { cwd: repoRoot, stdio: 'inherit' });
+    if (noWalks && !existsSync(path.join(repoRoot, 'dist/extension-no-walks.zip'))) {
+      fail(`\`${cfg.buildCmd}\` did not produce dist/extension-no-walks.zip; refusing to release without a freshly built archive.`);
+    }
     const postBuild = run('git status --porcelain');
     if (postBuild) {
       fail(`Build produced uncommitted changes. Run \`${cfg.buildCmd}\`, commit the result, then re-run.\n${postBuild}`);
