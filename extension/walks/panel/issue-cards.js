@@ -204,7 +204,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
    * Draws `findings` into `container`. `turnedOff`: the rules off now; one still among the findings stands as off.
    * `onLight(selector, 'peek' | 'held', item)` on the page (null: nothing), `onCopy(rule, wholePage)` answering whether it did,
    * `onRule(rule, isOff)`, `describe(rule)`: its own description.
-   * `remove`, when findings can be taken off the list: `{ words, run(items), rest() }`, `run` drawing the list again without them and `rest` answering where the focus goes once none is left.
+   * `remove`, when findings can be taken off the list: `{ words, run(items, type), rest() }`, `run` drawing the list again without them and `rest` answering where the focus goes once none is left.
    */
   function render(container, findings, turnedOff, handlers) {
     on = handlers;
@@ -363,7 +363,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     if (!on.remove) return null;
     const { words } = on.remove;
     const n = c.rule.items.length;
-    const i = n === 1 ? 0 : !open.has(c.key) ? -1 : c.peek ?? (held?.c === c ? held.i : firstOf(c));
+    const i = n === 1 ? 0 : !open.has(c.key) ? -1 : c.peek ?? c.told ?? (held?.c === c ? held.i : firstOf(c));
     if (n > 1 && i >= 0 && c.peek === null) aim(c, i); // the card says which it is
     const button = (text, which) => el('button', { type: 'button', 'data-a': 'remove', 'data-i': which }, icon('minus'), text);
     return el('div', { class: 'wrong', role: 'group', 'aria-labelledby': 'issue-wrong' }, el('p', { id: 'issue-wrong' }, words.ask),
@@ -376,7 +376,7 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
     const items = which === 'all' ? c.rule.items : [c.rule.items[which]];
     shut();
     letGo();
-    await on.remove.run(items);
+    await on.remove.run(items, c.rule.type);
     const next = c.li.isConnected ? c : cards.get([...all.slice(at), ...all.slice(0, at).reverse()].find((li) => li.isConnected)?.dataset.card);
     const to = next === c && c.nums ? c.nums[Math.min(which, c.nums.length - 1)] : next ? next.toggle : on.remove.rest();
     to?.focus({ preventScroll: true });
@@ -384,8 +384,8 @@ globalThis.ImpeccableIssueCards = ((create, removed) => Object.assign(create(), 
   }
   function openMenu(c, byKey) {
     const box = el('div', { class: 'menu', role: 'group', 'aria-label': `More for ${c.rule.name}` },
-      el('button', { type: 'button', 'data-a': 'copy' }, ...face(c)), link(c, undefined, icon('out'), 'Read more'), ...(kind ? [] : [el('hr'),
-      el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site')))]), ...[removing(c)].filter(Boolean));
+      ...[el('button', { type: 'button', 'data-a': 'copy' }, ...face(c)), link(c, undefined, icon('out'), 'Read more'), removing(c)].filter(Boolean),
+      ...(kind ? [] : [el('hr'), el('button', { class: 'offb', type: 'button', 'data-a': 'off' }, icon('off'), el('span', {}, 'Turn this rule off', el('small', {}, 'Stops looking for it on every site')))]));
     // After the row, so Tab goes from the dots into it.
     c.fold.before(box);
     c.li.classList.add('menu-on');

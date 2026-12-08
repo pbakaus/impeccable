@@ -467,6 +467,8 @@ function lightMiss(index, as) {
 }
 /** The findings taken off the list, kept for the page (issue-cards.js `removed`). `kept`: the rows still on it. */
 const removed = globalThis.ImpeccableIssueCards?.removed;
+// Slop check's are said in the same words (popup/popup.js, which can't import them).
+if (removed) Object.assign(removed, { words: COPY.removed, left: COPY.alignCheck.left });
 const isRemoved = ({ miss }) => removed?.has('align', checked.url, miss) === true;
 const kept = () => checked.rows.filter((row) => !isRemoved(row));
 /** The page's marks are of what is on the list. */

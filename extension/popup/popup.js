@@ -123,7 +123,7 @@ function show() {
   if (blocked === LOADING) lookAgain = setTimeout(() => loadState(), 1000);
   loadingSince = blocked === LOADING ? loadingSince || Date.now() : 0;
   const held = auto() && Date.now() - loadingSince < LOADING_MS;
-  const count = shownFindings.reduce((sum, item) => sum + item.findings.length, 0);
+  const count = kept(shownFindings).reduce((sum, item) => sum + item.findings.length, 0);
   const shown = blocked === LOADING ? (held ? 'scanning' : 'loading') : blocked ? 'blocked' : tooBig ? 'too-big' : failed ? 'failed' : count > 0 ? 'found' : scanning ? 'scanning' : currentScan ? 'clean' : auto() ? 'scanning' : 'rest';
   root.dataset.state = shown;
   btnScan.setAttribute('aria-busy', scanning || shown === 'scanning' ? 'true' : 'false');
@@ -175,13 +175,57 @@ const reveal = (selector) => {
  * findings are still here, left out of the count and of what is copied.
  */
 const cards = () => (auto() ? globalThis.ImpeccableIssueCards : undefined);
-const withoutOff = (findings) => (cards() ? findings.map((item) => ({ ...item, findings: item.findings.filter(({ type }) => !settings.disabledRules.includes(type)) })).filter((item) => item.findings.length) : findings);
+const withoutOff = (findings) => (cards() ? pick(findings, (_, { type }) => !settings.disabledRules.includes(type)) : findings);
+/**
+ * The findings taken off the cards' list (issue-cards.js `removed`, its words from walks/panel/panel.js), kept for the page:
+ * left out of the count, the list, what is copied, the toolbar's number and the page's outlines, whole-page ones too. A
+ * finding is the same one while its rule, its place and its words are, and its px within 1.
+ */
+const removed = globalThis.ImpeccableIssueCards?.removed;
+const scanned = () => currentScan?.url ?? tabUrl;
+const marksOf = (place, type) => {
+  let off = 0;
+  const detail = String(place.detail ?? '').replace(/ \(and \d+ more\)/, '').replace(/(\d+(?:\.\d+)?)px/g, (_, px) => { off += Number(px); return 'px'; });
+  return { id: [type, place.isPageLevel === true ? '' : place.selector, detail], off };
+};
+const isRemoved = (item, { type, detail }) => !!cards() && removed?.has('slop', scanned(), marksOf({ ...item, detail }, type)) === true;
+const pick = (findings, which) => findings.map((item) => ({ ...item, findings: item.findings.filter((finding) => which(item, finding)) })).filter((item) => item.findings.length);
+const kept = (findings) => (cards() ? pick(findings, (item, finding) => !isRemoved(item, finding)) : findings);
+async function takeOff(found, back = false) {
+  await removed.set('slop', scanned(), found, back);
+  updateFindings(shownFindings);
+}
+let removedLine = null;
+/** Under the list, or under Nothing left to fix: how many were taken off, and Put back. */
+function showRemoved(away) {
+  const n = away.reduce((sum, item) => sum + item.findings.length, 0);
+  if (String(n) !== (removedLine?.dataset.n ?? '0')) {
+    removedLine?.remove();
+    removedLine = n ? removed.line(n, removed.words, async () => {
+      const gone = pick(shownFindings, isRemoved); // a rescan may have changed which, at the same number
+      if (!gone.length) return;
+      const [{ isPageLevel, findings: [{ type }] }] = gone;
+      await takeOff(gone.flatMap((item) => item.findings.map((finding) => marksOf({ ...item, detail: finding.detail }, finding.type))), true);
+      cards()?.focus(isPageLevel ? `page:${type}` : type);
+    }) : null;
+    if (removedLine) { removedLine.dataset.n = String(n); findingsList.after(removedLine); }
+  }
+  const clean = root.querySelector?.('.scan-clean');
+  if (!clean || !removed?.left) return;
+  cleanWords ??= clean.textContent;
+  const words = n ? removed.left : cleanWords;
+  if (clean.textContent !== words) clean.textContent = words;
+}
+let cleanWords;
 const cardActions = {
+  get remove() {
+    return removed?.words && { words: removed.words, run: (items, type) => takeOff(items.map((item) => marksOf(item, type))), rest: () => removedLine?.querySelector('button') };
+  },
   onLight(selector, as) {
     if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
   },
   async onCopy(rule, wholePage) {
-    const found = shownFindings.filter((item) => (item.isPageLevel === true) === wholePage).map((item) => ({ ...item, findings: item.findings.filter(({ type }) => type === rule) })).filter((item) => item.findings.length);
+    const found = pick(kept(shownFindings), (item, { type }) => type === rule && (item.isPageLevel === true) === wholePage);
     try {
       await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(found, currentScan?.url ?? tabUrl));
       showCopyStatus('');
@@ -203,7 +247,7 @@ const cardActions = {
 /** The page scanned has its cards open: a finding pointed at there opens its card here (`page-pointed`, content/content-script.js). */
 function tellPage(findings) {
   if (!cards() || activeTabId == null || !findings.length) return;
-  Promise.resolve(chrome.runtime.sendMessage({ action: 'slop-cards', tabId: activeTabId, without: [] })).catch(() => {});
+  Promise.resolve(chrome.runtime.sendMessage({ action: 'slop-cards', tabId: activeTabId, without: pick(findings, isRemoved).flatMap(({ selector, findings: off }) => off.map(({ type, detail }) => [selector, type, detail])) })).catch(() => {});
 }
 /** Which list the findings are drawn in now: the cards are put away whole, as they let go of the page. */
 let carded = false;
@@ -221,8 +265,9 @@ function drawFindings(findings) {
 
 const muteRule = (id) => changeSettings(({ disabledRules }) => ({ disabledRules: [...new Set([...disabledRules, id])] }));
 
-function updateFindings(findings) {
-  shownFindings = findings;
+function updateFindings(all) {
+  shownFindings = all;
+  const findings = kept(all);
   const count = withoutOff(findings).reduce((sum, item) => sum + item.findings.length, 0);
   countNumber.textContent = String(count);
   countDisplay.classList.toggle('has-findings', count > 0);
@@ -231,7 +276,8 @@ function updateFindings(findings) {
   // Findings about the whole page alone: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = count > 0 && findings.every((item) => item.isPageLevel === true);
   drawFindings(findings);
-  tellPage(findings);
+  showRemoved(cards() ? pick(all, isRemoved) : []);
+  tellPage(all);
   show();
 }
 
@@ -422,7 +468,7 @@ btnCopyAll.addEventListener('click', async () => {
       else showCopyStatus('Page changed. Scan this page before copying.');
       return;
     }
-    await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(withoutOff(scan.findings), scan.url));
+    await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(withoutOff(kept(scan.findings)), scan.url));
     if (scan === currentScan) showCopyStatus('', true);
   } catch {
     if (scan === currentScan) showCopyStatus('Couldn’t copy findings. Try again.');
@@ -457,7 +503,7 @@ function showSettings() {
 /** The rules turned off, each with Turn on. On Slop check a card still standing as off says so itself, until the next scan. */
 let rulesOffShown = null;
 function showRulesOff() {
-  const standing = new Set(cards() ? shownFindings.flatMap((item) => item.findings.map(({ type }) => type)) : []);
+  const standing = new Set(cards() ? kept(shownFindings).flatMap((item) => item.findings.map(({ type }) => type)) : []);
   const away = settings.disabledRules.filter((id) => !standing.has(id));
   const shown = JSON.stringify(away.map((id) => ruleNames.get(id) || id));
   if (shown === rulesOffShown) return; // redrawn as results arrive: one with the focus keeps it
@@ -532,7 +578,7 @@ async function loadRules() {
     if (!Array.isArray(rules)) return;
     ruleNames = new Map(rules.map((rule) => [rule.id, rule.name]));
     ruleSays = new Map(rules.map((rule) => [rule.id, rule.description]));
-    if (cards()) drawFindings(shownFindings);
+    if (cards()) drawFindings(kept(shownFindings));
     showSettings();
     const names = CHIPS.map((id) => rules.find((rule) => rule.id === id)?.name).filter(Boolean);
     const chips = names.map((name) => { const chip = document.createElement('li'); chip.textContent = name; return chip; });
@@ -556,4 +602,5 @@ show();
 showSettings();
 void loadSettings();
 void loadRules();
+void removed?.load?.().then(() => { if (cards() && shownFindings.length) updateFindings(shownFindings); });
 loadState();
