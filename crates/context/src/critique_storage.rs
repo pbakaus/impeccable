@@ -300,12 +300,13 @@ fn resolve_target_identity(target: &str, cwd: &str) -> Option<String> {
 }
 
 /// JS #660: fingerprintTarget(target, { cwd }).
+///
+/// An element target, `<file>#<selector>` (a Live pick, reference/element-scope.md), is fingerprinted by its file: the
+/// selector stays in its identity, so its snapshots keep apart from the page's, while an edit to the file still closes
+/// them. A file whose own name holds `#` is taken as named first.
 fn fingerprint_target(target: &str, cwd: &str) -> Option<String> {
-    let file_path = resolve_local_target_path(target, cwd)?;
-    let md = std::fs::metadata(&file_path).ok()?;
-    if !md.is_file() {
-        return None;
-    }
+    let file = |t: &str| resolve_local_target_path(t, cwd).filter(|p| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false));
+    let file_path = file(target).or_else(|| target.split_once('#').and_then(|(f, _)| file(f)))?;
     let bytes = std::fs::read(&file_path).ok()?;
     Some(format!("sha256:{}", hex_lower(&Sha256::digest(&bytes))))
 }
@@ -1133,6 +1134,26 @@ mod tests_660 {
         let (code, _, _) = run_capture(&cwd, &["latest", "App.tsx"]);
         assert_eq!(code, 2);
 
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    // Catches (Greptile on #1978) an element snapshot, `book.html#.reserve`, closed by the very next `latest`: its target
+    // was fingerprinted as a file named with the selector, which never exists.
+    #[test]
+    fn an_element_target_stays_open_until_its_file_changes() {
+        let cwd = tmp();
+        let page = jsp::join(&[&cwd, "book.html"]);
+        std::fs::write(&page, "<section class=\"reserve\"></section>").unwrap();
+        let body = jsp::join(&[&cwd, "body.md"]);
+        std::fs::write(&body, "# Critique\n").unwrap();
+        assert_eq!(run_capture(&cwd, &["write", "book.html#.reserve", &body]).0, 0);
+        assert_eq!(run_capture(&cwd, &["latest", "book.html#.reserve"]).0, 0, "open after writing");
+        assert_eq!(run_capture(&cwd, &["latest", "book.html#.reserve"]).0, 0, "still open");
+        // Its own trend: the page's target has no snapshot.
+        assert_eq!(run_capture(&cwd, &["latest", "book.html"]).0, 2);
+        // An edit to the file closes it, as for a page.
+        std::fs::write(&page, "<section class=\"reserve\">changed</section>").unwrap();
+        assert_eq!(run_capture(&cwd, &["latest", "book.html#.reserve"]).0, 2);
         let _ = std::fs::remove_dir_all(&cwd);
     }
 

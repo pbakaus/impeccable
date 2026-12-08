@@ -151,10 +151,11 @@ export function findingsValid(raw) {
   if (!list) return { ok: false, why: 'not an array' };
   if (list.length > 12) return { ok: false, why: `${list.length} findings` };
   for (const [i, f] of list.entries()) {
-    const s = (k) => String(f?.[k] ?? '').trim();
+    // As read_findings reads a row: a value that isn't a string is empty, and lengths count characters, not UTF-16 units.
+    const s = (k) => (typeof f?.[k] === 'string' ? f[k].trim() : '');
     if (!['P0', 'P1', 'P2', 'P3'].includes(s('severity').toUpperCase())) return { ok: false, why: `finding ${i + 1}: severity` };
     if (!s('what')) return { ok: false, why: `finding ${i + 1}: no what` };
-    if (['what', 'fix', 'where'].some((k) => s(k).length > 400)) return { ok: false, why: `finding ${i + 1}: too long` };
+    if (['what', 'fix', 'where'].some((k) => [...s(k)].length > 400)) return { ok: false, why: `finding ${i + 1}: too long` };
   }
   return { ok: true, list };
 }
@@ -183,15 +184,21 @@ export const namesNotRun = (text) => /\bnot run\b|\bcouldn['’]t (?:read|run|ch
  * run, never as passed. So each of the three comes with a measured value, or a line naming it as not run.
  */
 const MEASURED = {
-  contrast: /\b\d+(?:\.\d+)?\s*:\s*1\b/,
-  target: /(?:target|tap|touch|hit area|height|size)[^\n]{0,120}?\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d)|\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d+)[^\n]{0,60}?(?:target|tap|touch|hit area|height)/i,
-  // The template's own line, `Focus: <its indicator, or none>`, counts as measured; `Focus: not run` doesn't.
-  focus: /focus[^\n]{0,120}?(?:rule|style|ring|outline|indicator|visible)|(?:rule|style|ring|outline|indicator)[^\n]{0,60}?focus|^\W*focus\W*:\s*(?!not run)\S/im,
+  contrast: /\b\d+(?:\.\d+)?\s*:\s*1\b/g,
+  target: /(?:target|tap|touch|hit area|height|size)[^\n]{0,120}?\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d+)|\b\d+(?:\.\d+)?\s*(?:px|[x×]\s*\d+)[^\n]{0,60}?(?:target|tap|touch|hit area|height)/gi,
+  // A focus style named as it is (a rule, an outline, a ring, none); the template's `Focus: <its indicator, or none>`.
+  focus: /:focus(?:-visible)?\b|\boutline\b|\bbox-shadow\b|focus ring|\bno\b[^\n]{0,40}?focus|^\W*focus\W*:\W*(?!not run|pass|fine|ok\b|good|meets)\w/gim,
 };
+/**
+ * A requirement isn't a measurement (Greptile on #1978): a guideline's own number (4.5:1, 3:1, 7:1, 24 or 44 px) or a
+ * bare verdict ("passes") doesn't count. The value has to be the element's own.
+ */
+const THRESHOLD = { contrast: /^(?:4\.5|3|7)\s*:\s*1$/, target: /\b(?:24|44)\s*(?:px|[x×]\s*(?:24|44))\b/i, focus: /$^/ };
 const TOPIC = { contrast: /contrast/i, target: /target|tap|touch/i, focus: /focus/i };
 export function auditAccounted(text) {
   const lines = text.split('\n');
-  const missing = Object.keys(MEASURED).filter((k) => !MEASURED[k].test(text) && !lines.some((l) => TOPIC[k].test(l) && namesNotRun(l)));
+  const measured = (k) => [...text.matchAll(MEASURED[k])].some((m) => !THRESHOLD[k].test(m[0].match(/\d[\d.\s:x×px]*$/i)?.[0]?.trim() ?? m[0]));
+  const missing = Object.keys(MEASURED).filter((k) => !measured(k) && !lines.some((l) => TOPIC[k].test(l) && namesNotRun(l)));
   return { ok: !missing.length, missing };
 }
 
@@ -236,12 +243,12 @@ async function judge(r) {
   return { stayed: Number(v.stayed) || 0, useful: Number(v.useful) || 0, why: String(v.why ?? ''), usage };
 }
 
-/** A static server on `dir`, on a free loopback port: GET only, files inside `dir` only. */
-function serveDir(dir) {
+/** A static server on `dir`, on a free loopback port: GET only, files inside `dir` only; `/` is the run's own page. */
+function serveDir(dir, index = 'index.html') {
   const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
   const server = http.createServer((req, res) => {
     const at = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = path.join(dir, at === '/' ? 'index.html' : at);
+    const file = path.join(dir, at === '/' ? index : at);
     if (req.method !== 'GET' || !file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(fs.readFileSync(file));
   });
@@ -272,9 +279,10 @@ async function selfTest() {
   assert.ok(namesNotRun('Contrast: not run (no browser).') && !namesNotRun('Contrast passes.'));
   const served = fs.mkdtempSync(path.join(os.tmpdir(), 'element-scope-serve-'));
   fs.writeFileSync(path.join(served, 'book.html'), '<p>ok</p>');
-  const server = await serveDir(served);
+  const server = await serveDir(served, 'book.html');
   const base = `http://127.0.0.1:${server.address().port}`;
   assert.equal(await (await fetch(`${base}/book.html`)).text(), '<p>ok</p>');
+  assert.equal(await (await fetch(`${base}/`)).text(), '<p>ok</p>', 'the origin itself opens the page');
   assert.equal((await fetch(`${base}/%2e%2e%2fetc%2fpasswd`)).status, 404, 'nothing outside its folder');
   server.close();
   fs.rmSync(served, { recursive: true });
@@ -283,6 +291,9 @@ async function selfTest() {
   assert.deepEqual(auditAccounted('Contrast passes. Focus looks fine.'), { ok: false, missing: ['contrast', 'target', 'focus'] });
   assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: 64x28\nFocus: none'), { ok: true, missing: [] }, 'the template’s three lines');
   assert.deepEqual(auditAccounted('Contrast: 2.3:1\nTarget size: not run\nFocus: not run'), { ok: true, missing: [] });
+  assert.deepEqual(auditAccounted('Contrast passes the 4.5:1 requirement. Touch targets should be 44x44px. Focus indicator passes.'), { ok: false, missing: ['contrast', 'target', 'focus'] }, 'requirements only');
+  assert.deepEqual(findingsValid('[{"severity":"P1","what":123}]').ok, false, 'a number is no what');
+  assert.equal(findingsValid(JSON.stringify([{ severity: 'P2', what: '😀'.repeat(400) }])).ok, true, '400 characters, though 800 UTF-16 units');
   const dash = PAGES.find((pg) => pg.id === 'dashboard');
   assert.ok(scopeMeaning(`Scope: Revenue (\`${dash.selector}\`) in \`${dash.file}\`, at 1280×800, default. Nothing else on the page was judged; the grid is noted once.`, dash));
   assert.ok(!scopeMeaning(`Scope: the page at 1280x800. Nothing else was judged.`, dash));
@@ -308,6 +319,8 @@ function plan(models) {
 
 async function billed(models) {
   if (!ENGINE_BIN) throw new Error('No engine binary: set IMPECCABLE_BIN or run bun run fetch:engine.');
+  // The judge's key is checked before any paid run, never after (Greptile on #1978).
+  if (!hasKey(detectProvider(JUDGE))) throw new Error(`No key for the judge, ${JUDGE}: set its provider's key or IMPECCABLE_EVAL_JUDGE.`);
   const out = process.env.IMPECCABLE_EVAL_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'element-scope-eval-'));
   fs.mkdirSync(out, { recursive: true });
   const { default: puppeteer } = await import('puppeteer');
@@ -329,13 +342,21 @@ async function billed(models) {
     for (const [i, { modelId, p, kind }] of cells.entries()) {
       {
         {
+          // Before each paid run: what's spent, plus this cell and the rest at the dearest run seen for each model (a
+          // model not yet run at its own rates for the largest run so far), plus the judge's share, within the cap.
+          const largest = results.reduce((a, r) => ((r.usage?.inputTokens ?? 0) > (a?.inputTokens ?? 0) ? r.usage : a), null);
+          const projected = spent + cells.slice(i).reduce((s, c) => s + (perRun[c.modelId] ?? costOf(c.modelId, largest)), 0);
+          if (projected + JUDGE_RESERVE_USD > CAP_USD) {
+            fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ stopped: `projected ${projected.toFixed(2)} USD over the ${CAP_USD} USD cap`, spent, results }, null, 2));
+            throw new Error(`Stopped: the matrix projects to ${projected.toFixed(2)} USD, over the ${CAP_USD} USD cap (${spent.toFixed(2)} USD spent). Results so far: ${out}`);
+          }
           let server = null;
           const workspace = prepareWorkspace({ files: { 'PRODUCT.md': PRODUCT_MD_SAMPLE, 'DESIGN.md': DESIGN_MD_SAMPLE, [p.file]: p.html } });
           const home = path.join(workspace, '.test-home');
           fs.mkdirSync(path.join(home, '.config'), { recursive: true });
           try {
             // In Live the person's dev server is up at the pick's origin: here a static server on the run's workspace.
-            server = await serveDir(workspace);
+            server = await serveDir(workspace, p.file);
             const turn = await runTurn({ workspace, model: getModel(modelId), userPrompt: prompt(kind, p, `http://127.0.0.1:${server.address().port}`), maxSteps: MAX_STEPS, contextOnlyBash: false,
               env: { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), IMPECCABLE_HOME: path.join(home, '.impeccable'), IMPECCABLE_CREDENTIAL_STORE: 'file' } });
             const cost = costOf(modelId, turn.usage);
@@ -349,20 +370,15 @@ async function billed(models) {
             console.log(`${modelId} ${p.id} ${kind}: ${Object.entries(checks).map(([k, v]) => `${k}=${v ? 'ok' : 'FAIL'}`).join(' ')} · ${turn.usage?.inputTokens ?? '?'} in / ${turn.usage?.outputTokens ?? '?'} out · ${cost.toFixed(3)} USD`);
           } finally { server?.close(); cleanupWorkspace(workspace); }
           // After each model's first run, project what's spent plus the cells left from what was measured, and stop
-          // before the cap. A model not yet run is priced at its own rates for the largest run measured so far.
-          perRun[modelId] ??= results.at(-1).cost;
-          const largest = results.reduce((a, r) => ((r.usage?.inputTokens ?? 0) > (a?.inputTokens ?? 0) ? r.usage : a), null);
-          const projected = spent + cells.slice(i + 1).reduce((s, c) => s + (perRun[c.modelId] ?? costOf(c.modelId, largest)), 0);
-          // The judge reads every report afterwards: its share is held back from the cap.
-          if (projected + JUDGE_RESERVE_USD > CAP_USD) {
-            fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ stopped: `projected ${projected.toFixed(2)} USD over the ${CAP_USD} USD cap`, spent, results }, null, 2));
-            throw new Error(`Stopped: the matrix projects to ${projected.toFixed(2)} USD, over the ${CAP_USD} USD cap (${spent.toFixed(2)} USD spent). Results so far: ${out}`);
-          }
+          perRun[modelId] = Math.max(perRun[modelId] ?? 0, results.at(-1).cost);
         }
       }
     }
   } finally { await browser.close(); }
 
+  // The runs' reports are kept before the judge, so a judge that fails loses none of them.
+  fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ judged: false, spent, results }, null, 2));
+  if (spent + JUDGE_RESERVE_USD > CAP_USD) throw new Error(`Stopped before the judge: ${spent.toFixed(2)} USD spent of the ${CAP_USD} USD cap. Results so far: ${out}`);
   // The blind judge: shuffled, the model never shown.
   const order = [...results].sort(() => Math.random() - 0.5);
   for (const r of order) {
