@@ -58,6 +58,7 @@ pub use concept_seed::run as run_concept_seed;
 pub mod generate_image;
 pub use generate_image::run as run_generate_image;
 pub mod question_page;
+pub mod world_refs;
 pub mod serve_question;
 pub use serve_question::run as run_serve_question;
 
