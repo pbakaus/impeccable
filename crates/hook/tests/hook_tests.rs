@@ -4650,7 +4650,7 @@ fn ren_2921_capped_findings_are_not_marked_reported_until_shown() {
     // Tight maxChars (500) with maxFindings allowing all: findings dropped by
     // budget clamp must NOT be marked reported either.
     t.write(".impeccable/config.json", r#"{"hook":{"perEditRules":"all","limits":{"maxFindings":5,"maxChars":500}}}"#);
-    let font = ".b { font-family: 'Inter', sans-serif; }\n";
+    let font = ".b { font-family: 'Montserrat', sans-serif; }\n";
     let three = format!("{grad}{SIDE_TAB_CSS}{font}");
     let c = t.write("src/clamp.css", &three);
     let c1 = hook::run_hook(&r, &edit_event(&cwd, &c, "cap-chars"));
@@ -4918,7 +4918,7 @@ fn ren_3039_post_tool_use_suppresses_pre_existing_slop_and_reports_new_slop() {
     assert!(!e2.stdout.contains("[side-tab]"), "pre-existing side-tab must stay suppressed: {}", e2.stdout);
 
     // Edit 3: fix L3 gradient-text and introduce a new deferred overused-font on line 4 -> Stop reports ONLY L4 overused-font.
-    let new_font = ".copy { font-family: 'Inter', sans-serif; }\n";
+    let new_font = ".copy { font-family: 'Montserrat', sans-serif; }\n";
     let after3 = format!("{old_color}{SIDE_TAB_CSS}.note {{ padding: 12px; }}\n{new_font}");
     t.write("src/hero.css", &after3);
     let e3 = hook::run_hook(

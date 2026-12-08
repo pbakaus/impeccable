@@ -389,7 +389,7 @@ const CURATED_CATEGORIES = [
       'Cap body line length at 65–75ch. Wider is fatiguing.',
     ],
     dont: [
-      'Inter, Roboto, Plex, Fraunces, or any other reflex default. Look further.',
+      'Roboto, Plex, Fraunces, or any other reflex default. Look further.',
       'Monospace as lazy shorthand for "technical."',
       'Long passages in uppercase. Reserve all-caps for short labels.',
     ],

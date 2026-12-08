@@ -78,7 +78,7 @@ Prefer the narrowest exception:
 Example value-specific exception:
 
 ```bash
-{{scripts_path}}/impeccable hooks ignore-value overused-font Inter --shared --reason "User confirmed Inter is intentional"
+{{scripts_path}}/impeccable hooks ignore-value overused-font Roboto --shared --reason "User confirmed Roboto is intentional"
 ```
 
 Example self-served exception, with the evidence named:

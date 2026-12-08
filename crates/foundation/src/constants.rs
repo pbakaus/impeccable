@@ -81,10 +81,14 @@ pub const BORDER_SAFE_TAGS: &[&str] = &[
     "use",
 ];
 
-/// JS `OVERUSED_FONTS`.
+/// The one list of overused faces. The static, browser and regex engines all
+/// read it. The skill text names the same faces in `new-work.md`, and
+/// `tests/skill-reference.test.mjs` fails when the two differ. Entries are
+/// lowercase family names.
+/// The static and browser engines match a family whole; the regex engine
+/// matches a declaration that starts with one.
 pub const OVERUSED_FONTS: &[&str] = &[
     // Older monoculture (still ubiquitous):
-    "inter",
     "roboto",
     "open sans",
     "lato",
@@ -102,6 +106,23 @@ pub const OVERUSED_FONTS: &[&str] = &[
     "plus jakarta sans",
     "space grotesk",
     "recoleta",
+    // Training-data defaults (the faces generated pages reach for first):
+    "playfair display",
+    "cormorant",
+    "cormorant garamond",
+    "lora",
+    "crimson text",
+    "crimson pro",
+    "newsreader",
+    "syne",
+    "space mono",
+    "ibm plex sans",
+    "ibm plex serif",
+    "ibm plex mono",
+    "dm sans",
+    "dm serif display",
+    "dm serif text",
+    "outfit",
 ];
 
 /// The [`OVERUSED_FONTS`] entry a lowercased face name spells, ignoring
@@ -260,6 +281,20 @@ mod tests {
     }
 
     #[test]
+    fn overused_fonts_is_the_one_list() {
+        assert!(!OVERUSED_FONTS.contains(&"inter"));
+        assert!(OVERUSED_FONTS.contains(&"newsreader"));
+        assert!(OVERUSED_FONTS.contains(&"instrument sans"));
+        for f in OVERUSED_FONTS {
+            assert_eq!(*f, f.to_lowercase());
+        }
+        let mut sorted = OVERUSED_FONTS.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), OVERUSED_FONTS.len());
+    }
+
+    #[test]
     fn brand_font_domains() {
         assert!(is_brand_font_on_own_domain(
             "roboto",
@@ -278,8 +313,8 @@ mod tests {
         assert_eq!(overused_font_name("geist-mono"), Some("geist mono"));
         assert_eq!(overused_font_name("space_grotesk"), Some("space grotesk"));
         assert_eq!(overused_font_name("plusjakartasans"), Some("plus jakarta sans"));
-        assert_eq!(overused_font_name("inter"), Some("inter"));
-        assert_eq!(overused_font_name("intertight"), None);
+        assert_eq!(overused_font_name("roboto"), Some("roboto"));
+        assert_eq!(overused_font_name("montserratalt"), None);
         assert_eq!(overused_font_name("geistsans fallback"), None);
         assert_eq!(overused_font_name(""), None);
     }

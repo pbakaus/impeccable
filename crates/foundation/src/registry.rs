@@ -56,9 +56,9 @@ pub static ANTIPATTERNS: &[Antipattern] = &[
         scopes: Some(&["type"]),
         severity: None,
         name: "Overused font",
-        description: "Inter, Roboto, Fraunces, Geist, Plus Jakarta Sans, and Space Grotesk are used on so many sites they no longer feel distinctive. Each new wave of AI-generated UIs converges on the same handful of faces. Choose a face that gives your interface personality.",
+        description: "Roboto, Fraunces, Geist, Plus Jakarta Sans, and Space Grotesk are used on so many sites they no longer feel distinctive. Each new wave of AI-generated UIs converges on the same handful of faces. Choose a face that gives your interface personality.",
         skill_section: Some("Typography"),
-        skill_guideline: Some("overused fonts like Inter"),
+        skill_guideline: Some("overused fonts like Roboto"),
     },
     Antipattern {
         id: "flat-type-hierarchy",

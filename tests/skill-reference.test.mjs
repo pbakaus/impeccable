@@ -228,6 +228,28 @@ describe('skill reference authoring contracts', () => {
       assert.deepEqual(scores, sections, filename);
     }
   });
+
+  it('new-work names exactly the faces in OVERUSED_FONTS, and typeset points at them (#1720)', () => {
+    const rust = readFileSync(join(ROOT, 'crates/foundation/src/constants.rs'), 'utf-8');
+    const block = rust.match(/pub const OVERUSED_FONTS: &\[&str\] = &\[([\s\S]*?)\];/)?.[1] ?? '';
+    const engine = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    assert.ok(engine.length > 0, 'OVERUSED_FONTS not found in constants.rs');
+    // A name in the skill text that stands for several families in the list.
+    const umbrella = {
+      geist: ['geist', 'geist sans', 'geist mono'],
+      cormorant: ['cormorant', 'cormorant garamond'],
+      crimson: ['crimson text', 'crimson pro'],
+      'ibm plex': ['ibm plex sans', 'ibm plex serif', 'ibm plex mono'],
+      'dm serif': ['dm serif display', 'dm serif text'],
+    };
+    const newWork = readFileSync(join(ROOT, 'skill/reference/new-work.md'), 'utf-8');
+    const named = newWork.match(/you stopped looking: ([^.]+)\./)?.[1] ?? '';
+    const skill = named.split(', ').map((n) => n.toLowerCase()).flatMap((n) => umbrella[n] ?? [n]).sort();
+    assert.deepEqual(skill, engine, 'new-work.md and OVERUSED_FONTS name different faces');
+    const typeset = readFileSync(join(ROOT, 'skill/reference/typeset.md'), 'utf-8');
+    assert.match(typeset, /"Choose faces like objects" in \[new-work\.md\]/);
+    assert.ok(newWork.includes('Choose faces like objects'));
+  });
 });
 
 describe('mode rule files', () => {

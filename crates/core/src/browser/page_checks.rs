@@ -5717,7 +5717,7 @@ mod tests {
         for i in 0..20 {
             let p = d.add(Some(body), "p");
             d.add_text(p, "text");
-            d.set_style(p, "fontFamily", "\"Inter\", sans-serif");
+            d.set_style(p, "fontFamily", "\"Montserrat\", sans-serif");
             d.set_style(p, "fontSize", if i % 2 == 0 { "16px" } else { "18px" });
         }
         let s = d.add(Some(body), "span");
@@ -5729,7 +5729,7 @@ mod tests {
         // rule abstains and only the font finding stands (#702).
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].type_, "overused-font");
-        assert_eq!(f[0].detail, "Primary font: inter (95% of text)");
+        assert_eq!(f[0].detail, "Primary font: montserrat (95% of text)");
     }
 
     fn typeset(d: &mut FakeDom, parent: ElId, tag: &str, text: &str, family: &str) -> ElId {
@@ -5765,13 +5765,13 @@ mod tests {
         let mut d = FakeDom::new();
         let (_h, body) = d.with_page();
         for _ in 0..20 {
-            typeset(&mut d, body, "p", "Copy", "\"Inter Tight\", sans-serif");
+            typeset(&mut d, body, "p", "Copy", "\"Montserrat Alternates\", sans-serif");
         }
         assert_eq!(font_finding(&d), None);
     }
 
     /// Taste call r12-t2 (looot.ai run 1010, felixowolf.com run 1006): a
-    /// page that names Inter in a stack nothing supplies sets its text in a
+    /// page that names a listed face in a stack nothing supplies sets its text in a
     /// fallback. Where the capture listed `document.fonts` and no face of
     /// the family is loaded, loading or waiting, the finding stands down.
     /// A loaded subset, a face still on its way, a system face and a
@@ -5790,19 +5790,19 @@ mod tests {
             d.rendered_faces = Some(vec![(face, false)]);
             d
         };
-        let inter = "Inter, sans-serif";
-        let reported = Some("Primary font: inter (100% of text)".to_string());
+        let montserrat = "Montserrat, sans-serif";
+        let reported = Some("Primary font: montserrat (100% of text)".to_string());
         // Never declared, or declared and failed.
-        assert_eq!(font_finding(&build(Some(vec![]), inter)), None);
-        assert_eq!(font_finding(&build(Some(vec![("Noto Sans", "loaded")]), inter)), None);
-        assert_eq!(font_finding(&build(Some(vec![("Inter", "error")]), inter)), None);
+        assert_eq!(font_finding(&build(Some(vec![]), montserrat)), None);
+        assert_eq!(font_finding(&build(Some(vec![("Noto Sans", "loaded")]), montserrat)), None);
+        assert_eq!(font_finding(&build(Some(vec![("Montserrat", "error")]), montserrat)), None);
         // Should-flag twins.
-        assert_eq!(font_finding(&build(None, inter)), reported);
-        assert_eq!(font_finding(&build(Some(vec![("Inter", "loaded")]), inter)), reported);
-        assert_eq!(font_finding(&build(Some(vec![("\"Inter\"", "loaded")]), inter)), reported);
-        assert_eq!(font_finding(&build(Some(vec![("Inter", "error"), ("Inter", "loaded")]), inter)), reported);
-        assert_eq!(font_finding(&build(Some(vec![("Inter", "loading")]), inter)), reported);
-        assert_eq!(font_finding(&build(Some(vec![("Inter", "unloaded")]), inter)), reported);
+        assert_eq!(font_finding(&build(None, montserrat)), reported);
+        assert_eq!(font_finding(&build(Some(vec![("Montserrat", "loaded")]), montserrat)), reported);
+        assert_eq!(font_finding(&build(Some(vec![("\"Montserrat\"", "loaded")]), montserrat)), reported);
+        assert_eq!(font_finding(&build(Some(vec![("Montserrat", "error"), ("Montserrat", "loaded")]), montserrat)), reported);
+        assert_eq!(font_finding(&build(Some(vec![("Montserrat", "loading")]), montserrat)), reported);
+        assert_eq!(font_finding(&build(Some(vec![("Montserrat", "unloaded")]), montserrat)), reported);
         assert_eq!(
             font_finding(&build(Some(vec![]), "Arial, sans-serif")),
             Some("Primary font: arial (100% of text)".to_string())
@@ -5810,13 +5810,13 @@ mod tests {
         // A face installed on the capture machine is drawn and keeps the
         // finding with no `@font-face`, and so does a capture that did not
         // measure.
-        let mut installed = build(Some(vec![]), inter);
-        installed.rendered_faces = Some(vec![("Inter".to_string(), true)]);
+        let mut installed = build(Some(vec![]), montserrat);
+        installed.rendered_faces = Some(vec![("Montserrat".to_string(), true)]);
         assert_eq!(font_finding(&installed), reported);
-        let mut unmeasured = build(Some(vec![]), inter);
+        let mut unmeasured = build(Some(vec![]), montserrat);
         unmeasured.rendered_faces = None;
         assert_eq!(font_finding(&unmeasured), reported);
-        let mut other = build(Some(vec![]), inter);
+        let mut other = build(Some(vec![]), montserrat);
         other.rendered_faces = Some(vec![("Lora".to_string(), false)]);
         assert_eq!(font_finding(&other), reported);
         // One face under another spelling (`GeistSans` from the package).
@@ -5835,7 +5835,7 @@ mod tests {
             let mut d = FakeDom::new();
             let (_h, body) = d.with_page();
             for _ in 0..20 {
-                typeset(&mut d, body, "span", label, "Inter, sans-serif");
+                typeset(&mut d, body, "span", label, "Montserrat, sans-serif");
             }
             for _ in 0..5 {
                 typeset(&mut d, body, "p", &"w".repeat(200), "Georgia, serif");
@@ -5845,7 +5845,7 @@ mod tests {
         // 40 of 1,040 characters: 3.8%.
         assert_eq!(font_finding(&build("Go")), None);
         // 100 of 1,100: 9.1%, and the snippet is the element share.
-        assert_eq!(font_finding(&build("Label")).as_deref(), Some("Primary font: inter (80% of text)"));
+        assert_eq!(font_finding(&build("Label")).as_deref(), Some("Primary font: montserrat (80% of text)"));
     }
 
     /// weathernews.jp: Arial heads a Japanese page's stack, and the CJK
@@ -5881,12 +5881,12 @@ mod tests {
             let mut d = FakeDom::new();
             let (_h, body) = d.with_page();
             for _ in 0..20 {
-                typeset(&mut d, body, "span", "Go", "Inter, sans-serif");
+                typeset(&mut d, body, "span", "Go", "Montserrat, sans-serif");
             }
             let drawer = d.add(Some(body), "div");
             d.set_style(drawer, hide.0, hide.1);
             for _ in 0..30 {
-                typeset(&mut d, drawer, "p", &"w".repeat(200), "Inter, sans-serif");
+                typeset(&mut d, drawer, "p", &"w".repeat(200), "Montserrat, sans-serif");
             }
             for _ in 0..5 {
                 typeset(&mut d, body, "p", &"w".repeat(200), "Georgia, serif");
@@ -5897,7 +5897,7 @@ mod tests {
         assert_eq!(font_finding(&build(("visibility", "hidden"))), None);
         assert_eq!(
             font_finding(&build(("opacity", "0"))).as_deref(),
-            Some("Primary font: inter (91% of text)")
+            Some("Primary font: montserrat (91% of text)")
         );
 
         // With no text that has a box there is nothing to weigh, and the
@@ -5907,9 +5907,9 @@ mod tests {
         let hidden = d.add(Some(body), "div");
         d.set_style(hidden, "display", "none");
         for _ in 0..25 {
-            typeset(&mut d, hidden, "p", "hidden", "Inter, sans-serif");
+            typeset(&mut d, hidden, "p", "hidden", "Montserrat, sans-serif");
         }
-        assert_eq!(font_finding(&d).as_deref(), Some("Primary font: inter (100% of text)"));
+        assert_eq!(font_finding(&d).as_deref(), Some("Primary font: montserrat (100% of text)"));
     }
 
     /// observations-1006 row 15, hardyn.com.br: size swatches of one or two
