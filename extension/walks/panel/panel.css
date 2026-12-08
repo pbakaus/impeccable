@@ -583,7 +583,7 @@ b { font-weight: 500; }
 @media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on { animation: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
-   the quiet row, and the findings grouped like the home's groups, each group's rules on one card with the tiles' edge. */
+   the quiet row, and the findings grouped like the home's groups, each rule a card (issue-cards.css). */
 /* Every state: the tool's name above says what this is, so the detector's own headline goes. */
 .out-slop .scan .scan-hd { display: none !important; }
 .out-slop .scan:is([data-state="loading"], [data-state="too-big"]) .scan-line { margin-top: 0; }
@@ -641,9 +641,4 @@ b { font-weight: 500; }
 .out-slop .fl-group + .fl-group { margin-top: 20px; }
 .out-slop .findings-list .fl-h { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .out-slop .findings-list .fl-h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
-.out-slop .fl-rules { border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); overflow: hidden; }
-.out-slop .fl-rule + .fl-rule { border-top: 1px solid var(--rule); }
-.out-slop .fl-head { min-height: 46px; padding: 10px 16px 10px 18px; border-radius: 0; }
 .out-slop .fl-name { font-size: 14.5px; }
-.out-slop .fl-els { padding: 6px 10px 10px; }
-.out-slop button.fl-el:is(:hover, :focus-visible) { background: var(--paper-deep); }

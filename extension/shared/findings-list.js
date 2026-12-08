@@ -149,5 +149,5 @@ globalThis.ImpeccableFindingsList = (() => {
     }
   }
 
-  return { group, render };
+  return { group, pageRow, render };
 })();

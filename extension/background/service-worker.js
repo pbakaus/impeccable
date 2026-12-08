@@ -604,7 +604,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The side panel's and the popup's findings list (shared/findings-list.js): outline an element on hover, bring it
   // into view on a click.
   else if ((msg.action === 'highlight' || msg.action === 'reveal') && tabId) {
-    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: msg.action, selector: msg.selector, ...(msg.as ? { as: msg.as } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 
@@ -615,7 +615,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'page-pointer-active' && tabId) {
     // The cursor back on the page takes the findings list's outline off.
-    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId }).catch(() => {});
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', tabId, ...(msg.pressed ? { pressed: true } : {}) }).catch(() => {});
     sendResponse({ ok: true });
   }
 

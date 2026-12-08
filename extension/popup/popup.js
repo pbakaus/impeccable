@@ -5,7 +5,7 @@
  * `#panel-scan`'s `data-state` says what shows:
  *   rest      the headline, Scan this page, and a few of the rules it checks (every open, every time)
  *   scanning  the same, the button working
- *   found     the count, the findings list (shared/findings-list.js), Copy for your agent, Hide outlines, Settings
+ *   found     the count, the findings list (shared/findings-list.js; on Slop check, walks/panel/issue-cards.js), Copy for your agent, Hide outlines, Settings
  *   clean     nothing found, in one line, Scan again, and Settings
  *   loading   the page is still loading: one line saying so
  *   blocked   no extension can read this page (a browser page, the Web Store): Open a web page
@@ -94,6 +94,7 @@ const pressedHere = () => pressed?.id === activeTabId && samePage(pressed.url, t
 const DEFAULTS = { disabledRules: [], lineLengthMode: 'strict', spotlightBlur: true };
 let settings = DEFAULTS;
 let ruleNames = new Map();
+let ruleSays = new Map();
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -168,18 +169,63 @@ const reveal = (selector) => {
   if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage({ action: 'reveal', tabId: activeTabId, selector })).catch(() => {});
 };
 
+/**
+ * Slop check's cards (walks/panel/issue-cards.js, Chrome's side panel alone), in the list's place while it is open. One
+ * turns a rule off without a new scan: its card stands, off, with Undo, until the next one. Until then that rule's
+ * findings are still here, left out of the count and of what is copied.
+ */
+const cards = () => (auto() ? globalThis.ImpeccableIssueCards : undefined);
+const withoutOff = (findings) => (cards() ? findings.map((item) => ({ ...item, findings: item.findings.filter(({ type }) => !settings.disabledRules.includes(type)) })).filter((item) => item.findings.length) : findings);
+const cardActions = {
+  onLight(selector, as) {
+    if (activeTabId != null) Promise.resolve(chrome.runtime.sendMessage(selector ? { action: 'highlight', tabId: activeTabId, selector, as } : { action: 'unhighlight', tabId: activeTabId })).catch(() => {});
+  },
+  async onCopy(rule, wholePage) {
+    const found = shownFindings.filter((item) => (item.isPageLevel === true) === wholePage).map((item) => ({ ...item, findings: item.findings.filter(({ type }) => type === rule) })).filter((item) => item.findings.length);
+    try {
+      await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(found, currentScan?.url ?? tabUrl));
+      showCopyStatus('');
+      return true;
+    } catch {
+      showCopyStatus('Couldn’t copy findings. Try again.');
+      return false;
+    }
+  },
+  onRule(id, off) {
+    const change = ({ disabledRules }) => ({ disabledRules: off ? [...new Set([...disabledRules, id])] : disabledRules.filter((other) => other !== id) });
+    settings = { ...settings, ...change(settings) };
+    showSettings();
+    updateFindings(shownFindings);
+    void changeSettings(change, { rescan: false });
+  },
+  describe: (id) => ruleSays.get(id),
+};
+/** Which list the findings are drawn in now: the cards are put away whole, as they let go of the page. */
+let carded = false;
+function drawFindings(findings) {
+  if (cards()) {
+    carded = true;
+    cards().render(findingsList, findings, settings.disabledRules, cardActions);
+    showRulesOff();
+    return;
+  }
+  if (carded) globalThis.ImpeccableIssueCards.render(findingsList, [], [], cardActions);
+  carded = false;
+  ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
+}
+
 const muteRule = (id) => changeSettings(({ disabledRules }) => ({ disabledRules: [...new Set([...disabledRules, id])] }));
 
 function updateFindings(findings) {
   shownFindings = findings;
-  const count = findings.reduce((sum, item) => sum + item.findings.length, 0);
+  const count = withoutOff(findings).reduce((sum, item) => sum + item.findings.length, 0);
   countNumber.textContent = String(count);
   countDisplay.classList.toggle('has-findings', count > 0);
   countLabel.textContent = count === 1 ? 'issue' : 'issues';
   btnToggle.disabled = count === 0;
   // Findings about the whole page alone: nothing is outlined, so there is nothing to hide.
   btnToggle.hidden = count > 0 && findings.every((item) => item.isPageLevel === true);
-  ImpeccableFindingsList.render(findingsList, findings, { onHover: hover, onReveal: reveal, onMute: muteRule });
+  drawFindings(findings);
   show();
 }
 
@@ -293,7 +339,8 @@ chrome.runtime.onMessage.addListener((msg) => {
     show();
   }
   // The cursor back on the page (a fast exit the list never heard): the outline comes off.
-  if (msg.action === 'page-pointer-active') hover(null);
+  // A press there lets go of what Show selected too (the page has already).
+  if (msg.action === 'page-pointer-active') { hover(null); if (msg.pressed) cards()?.letGo(true); else cards()?.leave(true); }
   if (msg.action === 'overlays-toggled-broadcast') {
     showOverlays(msg.visible);
   }
@@ -317,6 +364,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 
 // The side panel stays open as the person moves from tab to tab (walks/panel/panel.html): it shows the front tab's scan.
 chrome.tabs.onActivated?.addListener(() => {
+  cards()?.letGo(); // while the tab left is still the one it speaks to
   activeTabId = pressed = null;
   asked = false;
   movedAt = 0;
@@ -343,6 +391,7 @@ btnScan.addEventListener('click', async () => {
 // Slop check opened or left (walks/panel/panel.js): what it would have scanned by itself goes with it.
 root.addEventListener('auto', () => {
   outlines(auto());
+  updateFindings(shownFindings); // in the list that goes with the screen
   if (auto()) void loadState();
   else if (pressed?.auto) {
     pressed = null;
@@ -366,7 +415,7 @@ btnCopyAll.addEventListener('click', async () => {
       else showCopyStatus('Page changed. Scan this page before copying.');
       return;
     }
-    await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(scan.findings, scan.url));
+    await navigator.clipboard.writeText(ImpeccableReport.formatFindingsForCopy(withoutOff(scan.findings), scan.url));
     if (scan === currentScan) showCopyStatus('', true);
   } catch {
     if (scan === currentScan) showCopyStatus('Couldn’t copy findings. Try again.');
@@ -395,8 +444,19 @@ function showSettings() {
   line120.setAttribute('aria-checked', String(lax));
   line120.setAttribute('tabindex', lax ? '0' : '-1');
   blurSwitch.setAttribute('aria-checked', String(settings.spotlightBlur !== false));
-  rulesOff.hidden = settings.disabledRules.length === 0;
-  rulesOffList.replaceChildren(...settings.disabledRules.map((id) => {
+  showRulesOff();
+}
+
+/** The rules turned off, each with Turn on. On Slop check a card still standing as off says so itself, until the next scan. */
+let rulesOffShown = null;
+function showRulesOff() {
+  const standing = new Set(cards() ? shownFindings.flatMap((item) => item.findings.map(({ type }) => type)) : []);
+  const away = settings.disabledRules.filter((id) => !standing.has(id));
+  const shown = JSON.stringify(away.map((id) => ruleNames.get(id) || id));
+  if (shown === rulesOffShown) return; // redrawn as results arrive: one with the focus keeps it
+  rulesOffShown = shown;
+  rulesOff.hidden = away.length === 0;
+  rulesOffList.replaceChildren(...away.map((id) => {
     const row = document.createElement('li');
     const name = document.createElement('span');
     name.textContent = ruleNames.get(id) || id;
@@ -412,10 +472,10 @@ function showSettings() {
 
 /**
  * Saves what `change` makes of the saved settings, then the tab shown (and every other scanned tab) scans again with
- * them. Changes save one after another, so a quick second one reads what the first saved.
+ * them (`rescan: false`: at the next scan). Changes save one after another, so a quick second one reads what the first saved.
  */
 let saving = Promise.resolve();
-function changeSettings(change) {
+function changeSettings(change, { rescan = true } = {}) {
   const tabId = activeTabId;
   saving = saving.then(async () => {
     try {
@@ -423,8 +483,12 @@ function changeSettings(change) {
       const update = change(saved);
       await chrome.storage.sync.set(update);
       settings = { ...saved, ...update };
-    } catch { return; }
+    } catch {
+      if (!rescan) { await loadSettings(); updateFindings(shownFindings); } // shown before it was saved
+      return;
+    }
     showSettings();
+    if (!rescan) return;
     const message = tabId == null ? { action: 'disabled-rules-changed' } : { action: 'disabled-rules-changed', tabId };
     Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => {});
   });
@@ -460,6 +524,8 @@ async function loadRules() {
     const rules = await (await fetch(chrome.runtime.getURL('detector/antipatterns.json'))).json();
     if (!Array.isArray(rules)) return;
     ruleNames = new Map(rules.map((rule) => [rule.id, rule.name]));
+    ruleSays = new Map(rules.map((rule) => [rule.id, rule.description]));
+    if (cards()) drawFindings(shownFindings);
     showSettings();
     const names = CHIPS.map((id) => rules.find((rule) => rule.id === id)?.name).filter(Boolean);
     const chips = names.map((name) => { const chip = document.createElement('li'); chip.textContent = name; return chip; });

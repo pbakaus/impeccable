@@ -233,6 +233,8 @@
     if (generation !== scanGeneration) return;
     disconnectLazy();
     ui.clearOverlays();
+    // The spotlight's own cut-out, left on it since the last highlight, would count as the page's clip-path.
+    for (const own of document.querySelectorAll?.('.impeccable-spotlight-backdrop') ?? []) own.style.clipPath = '';
     const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
     capture = cap;
@@ -349,10 +351,44 @@
     return { ok: true, at };
   }
 
+  // Slop check's cards (walks/panel/issue-cards.js) light a place in two strengths: `peek` while it is pointed at in the
+  // panel, `held` once Show has selected it, until the page is pressed. The spotlight is overlay.js's own, a class on the
+  // body (as its `impeccable-hidden`) saying which; the findings list's plain highlight has neither.
+  const LIGHTS = ['impeccable-peek', 'impeccable-held'];
+  let lightStyle = null;
+  let goingUntil = 0;
+  function unlight() {
+    ui?.unspotlight();
+    document.body?.classList.remove(...LIGHTS);
+  }
+  function light(selector, as) {
+    let el = null;
+    try { el = snapshot.queryAll(selector)[0]; } catch { /* invalid selector */ }
+    if (!ui || !el) { unlight(); return; }
+    if (!lightStyle?.isConnected) {
+      lightStyle = document.createElement('style');
+      lightStyle.textContent = `
+        .impeccable-peek .impeccable-spotlight-backdrop { -webkit-backdrop-filter: brightness(0.84); backdrop-filter: brightness(0.84); }
+        .impeccable-peek .impeccable-overlay.impeccable-spotlight { outline-width: 2px; }
+        .impeccable-held .impeccable-overlay.impeccable-spotlight { outline-width: 3px; }`;
+      (document.head || document.documentElement).append(lightStyle);
+    }
+    for (const name of LIGHTS) document.body.classList.toggle(name, name === `impeccable-${as}`);
+    // To the middle of the view, if it is not in view already or the page is still on its way to another.
+    const r = el.getBoundingClientRect();
+    if (performance.now() < goingUntil || r.top < 12 || r.left < 0 || r.bottom > innerHeight - 12 || r.right > innerWidth) {
+      goingUntil = performance.now() + 500;
+      el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center', inline: 'nearest' });
+    }
+    // overlay.js would jump there; this script's view of the element says it needn't (the page's own never sees it).
+    el.scrollIntoView = () => {};
+    try { ui.highlightSelector(selector); } finally { delete el.scrollIntoView; }
+  }
+
   // The scan's outlines shown or put away, whatever they were (overlay.js only switches them).
   function setOutlines(visible) {
     if (!ui && !scanId) return;
-    if (!visible) ui?.unspotlight();
+    if (!visible) unlight();
     document.body?.classList.toggle('impeccable-hidden', !visible);
     chrome.runtime.sendMessage({ action: 'overlays-toggled', visible }).catch(() => {});
   }
@@ -383,7 +419,8 @@
       }
       sendResponse({ ok: true });
     } else if (msg.action === 'highlight') {
-      if (ui) ui.highlightSelector(msg.selector);
+      if (msg.as) light(msg.selector, msg.as);
+      else if (ui) ui.highlightSelector(msg.selector);
       sendResponse({ ok: true });
     } else if (msg.action === 'reveal') {
       // A click in the findings list: the element to the middle of the view, then outlined.
@@ -391,7 +428,7 @@
       if (ui) ui.highlightSelector(msg.selector);
       sendResponse({ ok: true });
     } else if (msg.action === 'unhighlight') {
-      if (ui) ui.unspotlight();
+      unlight();
       sendResponse({ ok: true });
     }
     return true;
@@ -406,6 +443,13 @@
     if (now - lastPageActive < 150) return; // throttle
     lastPageActive = now;
     chrome.runtime.sendMessage({ action: 'page-pointer-active' }).catch(() => {});
+  }, { passive: true, capture: true });
+
+  // Pressing the page lets go of the place Show selected.
+  document.addEventListener('pointerdown', () => {
+    if (!document.body?.classList.contains('impeccable-held')) return;
+    unlight();
+    chrome.runtime.sendMessage({ action: 'page-pointer-active', pressed: true }).catch(() => {});
   }, { passive: true, capture: true });
 
   // SPA navigation detection (pushState/replaceState don't fire events, but
