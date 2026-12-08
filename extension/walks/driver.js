@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -137,6 +137,8 @@ export async function guardReady() {
     // refused, never let through (cross-model read); the walk's own op tries again once the tab is back.
     if (tab.attaching) { await tab.attaching; continue; }
     if (tab.lost) throw fail('Paused', 'the journey lost its tab for a moment; try again');
+    // A frame being guarded: its hold and its host's rules first.
+    if (tab.arming?.size) { await Promise.allSettled([...tab.arming]); continue; }
     return;
   }
 }
@@ -199,7 +201,7 @@ export function grant(origins) { granted = Array.isArray(origins) ? origins : []
  * The origins one `open` may walk: what the hand-off granted, less whatever the op's own list leaves out. The server
  * names the walk's one origin on `open`; it can hold a walk to fewer origins than its hand-off allowed, never to one more.
  */
-const allowedFor = (allow) => (Array.isArray(allow) ? granted.filter((origin) => allow.includes(origin)) : granted);
+const allowedFor = (allow) => (Array.isArray(allow) ? granted.filter((origin) => allow.includes(origin)) : granted).filter((origin) => !isOwnPage(`${origin}/`));
 
 /** The window a walk opens in: the one its hand-off came from, so the tab appears beside the page that started it. */
 let home = null;
@@ -247,6 +249,9 @@ async function mayGo(url) {
   if (said === 'no') { for (const one of siteOrigins(origin)) tab.refused.add(one); return false; }
   tab.sites += 1;
   tab.allowed.push(...siteOrigins(origin));
+  // The network rules hold what the new site starts (its workers, its tabs) before its page loads (cross-model read).
+  await heldMayChange();
+  if (walk !== tab) return false;
   // The move goes on from the Yes: a redirect it makes to yet another site may still be asked about.
   tab.lastInputAt = Date.now();
   return true;
@@ -333,9 +338,18 @@ async function unhook(tab) {
  * walk's sites, and held as the walk's are), a sign-in page it goes to pauses the walk, and frames inside it come the
  * same way. One the guard can't be put on is left waiting: it never runs.
  */
-async function frameAttached({ sessionId, targetInfo, waitingForDebugger }) {
+function frameAttached(params) {
   const tab = walk;
-  if (!tab || typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
+  if (!tab) return Promise.resolve();
+  // Until the guard is on it, nothing the walk does goes ahead (`guardReady`): a frame already running on an adopted or
+  // re-armed tab has no hold before then (cross-model read).
+  const arming = armFrame(tab, params);
+  (tab.arming ??= new Set()).add(arming);
+  void arming.finally(() => tab.arming.delete(arming));
+  return arming;
+}
+async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
+  if (typeof sessionId !== 'string' || targetInfo?.type !== 'iframe') return;
   const to = sendTo(tab.tabId, sessionId);
   // Known from its first moment, before any await: frames it already holds, which its own auto-attach hands over as it
   // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
@@ -894,7 +908,7 @@ function boxFrames(covered) {
     for (const el of Array.from(root.querySelectorAll('*'))) {
       const own = shadow(el);
       if (own) visit(own);
-      if (el.localName !== 'iframe' && el.localName !== 'frame') continue;
+      if (!['iframe', 'frame', 'object', 'embed'].includes(el.localName)) continue;
       let place = -1;
       for (let at = 0; at < window.length; at++) if (window[at] === el.contentWindow) place = at;
       if (covered.includes(place)) continue;
@@ -973,7 +987,7 @@ function blankFields(on, forMs) {
     for (const el of root.querySelectorAll('*')) {
       const own = shadow(el);
       if (own) visit(own, on, Made);
-      if (el.localName !== 'iframe' && el.localName !== 'frame') continue;
+      if (!['iframe', 'frame', 'object', 'embed'].includes(el.localName)) continue;
       // A frame of this one's site, as a frame Chrome gives no script of its own (`about:blank`) is: from here.
       let inner = null;
       try { inner = el.contentDocument ?? null; } catch { inner = null; }
@@ -1084,14 +1098,18 @@ function submitsAt(at, enter, start) {
   // submitIn), never what the page's elementFromPoint stops at. Tags by name in either case (an XHTML page's are lower).
   const UNREAD = '\u0000unread';
   const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
-  let el = start ?? (at ? document.elementFromPoint(at.x, at.y) : document.activeElement);
+  // Up through the composed tree: past a shadow root (open, closed or Chrome's own, as a button's) to its host, so a
+  // press on an icon inside a component inside a form's button is that button's (cross-model read).
+  const up = (e) => e?.parentElement ?? e?.getRootNode?.()?.host ?? null;
+  const formOf = (e) => { if (e?.form) return e.form; for (let f = e; f; f = up(f)) if (tag(f) === 'form') return f; return null; };
+  let el = start ? (start.nodeType === 1 ? start : up(start)) : (at ? document.elementFromPoint(at.x, at.y) : document.activeElement);
   for (; at && !start && el?.shadowRoot;) { const inner = el.shadowRoot.elementFromPoint(at.x, at.y); if (!inner || inner === el) break; el = inner; }
   if (at && el && ['iframe', 'frame', 'embed', 'object'].includes(tag(el))) return UNREAD;
   // A key goes to the control focus is on, through shadow roots and same-site frames, as signin.js `lookInPage` follows
   // it; in another site's frame it can't be named, as a button with none can't: the server asks about that one.
   for (; !at;) {
     if (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
-    if (el && (tag(el) === 'iframe' || tag(el) === 'frame')) {
+    if (el && ['iframe', 'frame', 'object', 'embed'].includes(tag(el))) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
       if (!inner) return UNREAD;
@@ -1110,7 +1128,7 @@ function submitsAt(at, enter, start) {
     if (el.getAttribute('role') === 'switch' || el.getAttribute('aria-pressed') !== null) return said[0] ?? 'the switch';
     const editable = el.getAttribute('contenteditable');
     if (enter && (tag === 'textarea' || (editable !== null && editable !== 'false'))) return said[0] ?? 'the text box';
-    const form = el.closest('form');
+    const form = formOf(el);
     if (form) {
       const method = (el.getAttribute('formmethod') ?? form.getAttribute('method') ?? '').toLowerCase();
       const reads = method === 'get' || method === 'dialog' || (!method && (form.getAttribute('role') === 'search' || !!form.querySelector('input[type="search"]')));
@@ -1118,7 +1136,7 @@ function submitsAt(at, enter, start) {
       if (!reads && sends) return said[0] ?? 'the form’s submit button';
     }
     if (el.closest(control) === el) break;
-    el = el.parentElement;
+    el = up(el);
   }
   return null;
 }
@@ -1188,38 +1206,73 @@ async function nodeAt(x, y) {
 
 /**
  * Where a frame is now, by its frame id: one of this process by Chrome's frame tree, one in a process of its own by its
- * guarded target's latest address (`frameEvent`), never by the address its element was opened on (a frame can move
- * since). `'null'` for one that can't be named now.
+ * own target's frame tree (its security origin: a sandboxed frame's is opaque, whatever its address), never by the
+ * address its element was opened on (a frame can move since). `'null'` for one that can't be named now.
  */
 async function framesNow() {
-  const { frameTree } = await cmd('Page.getFrameTree');
   const origins = new Map();
   const note = (tree) => { origins.set(tree.frame.id, tree.frame.securityOrigin || webOrigin(tree.frame.url) || 'null'); for (const child of tree.childFrames ?? []) note(child); };
-  note(frameTree);
-  return (frameId) => {
-    if (!frameId) return 'null';
-    if (origins.has(frameId)) return origins.get(frameId);
-    for (const own of walk?.frameTargets?.values() ?? []) if (own.targetId === frameId) return webOrigin(own.url) || 'null';
-    return 'null';
-  };
+  note((await cmd('Page.getFrameTree')).frameTree);
+  // A frame's own tree lists only the frames of its process (measured on Chrome for Testing 158): each in a process of
+  // its own is read on its own target.
+  for (const sessionId of walk?.frameTargets?.keys() ?? []) {
+    try { note((await sendTo(walk.tabId, sessionId)('Page.getFrameTree')).frameTree); } catch { /* unread: 'null' */ }
+  }
+  return (frameId) => (frameId && origins.has(frameId) ? origins.get(frameId) : 'null');
 }
+/** The guarded target of a frame in a process of its own, by its frame id (its target id), else null. */
+const sessionOfFrame = (frameId) => {
+  for (const [sessionId, own] of walk?.frameTargets ?? []) if (own.targetId === frameId) return sessionId;
+  return null;
+};
 
 /**
  * What is at (x, y) of the walked page, as Chrome itself hit-tests it (REN-3192): through closed shadow roots and CSS
- * transforms, down into frames of this process. `off`: `null` when it is the page or a frame on the walk's own sites,
- * else the origin of the frame on another site it is in or over (`'null'` when that can't be named now: refused).
- * `node`: what Chrome hit, so a press can be checked against it again just before it is made.
+ * transforms, down into frames of this process, and on into frames in processes of their own on their own targets, so
+ * a frame on another site inside one on the walk's sites is seen (cross-model read). `off`: `null` when it is the page or
+ * a frame on the walk's own sites, else the origin of the frame on another site it is in or over (`'null'` when that
+ * can't be named now: refused). `node`: what Chrome hit at each level, so a press can be checked against it again just
+ * before it is made.
  */
 async function frameAt(x, y) {
-  const at = await nodeAt(x, y);
   const originOf = await framesNow();
-  const here = originOf(at.frameId);
-  if (!walk.allowed.includes(here)) return { off: here, node: at.backendNodeId };
-  const { node } = await cmd('DOM.describeNode', { backendNodeId: at.backendNodeId });
-  if (!holdsFrame(node)) return { off: null, node: at.backendNodeId };
-  const inner = originOf(node.frameId);
-  return { off: walk.allowed.includes(inner) ? null : inner, node: at.backendNodeId };
+  const path = [];
+  const off = await hitIn(cmd, await nodeAt(x, y), x, y, originOf, path);
+  return { off, node: path.join('/') };
 }
+/** How deep frames in processes of their own are followed: one deeper is refused. */
+const FRAME_DEPTH = 4;
+/** `frameAt` at one level: `at` is what `to`'s document hit at its viewport point (x, y). */
+async function hitIn(to, at, x, y, originOf, path) {
+  path.push(at.backendNodeId);
+  const here = originOf(at.frameId);
+  if (!walk.allowed.includes(here)) return here;
+  const { node } = await to('DOM.describeNode', { backendNodeId: at.backendNodeId });
+  if (!holdsFrame(node)) return null;
+  const inner = originOf(node.frameId);
+  if (!walk.allowed.includes(inner)) return inner;
+  // A frame of this process: Chrome's hit test already went into it, so this is its border or nothing drawn.
+  const session = sessionOfFrame(node.frameId);
+  if (!session) return null;
+  if (path.length > FRAME_DEPTH) return 'null';
+  // Measured on Chrome for Testing 158: a frame element's box is in its own document's viewport, and a frame's hit test
+  // takes its document's coordinates. Only a frame drawn upright and unscaled is followed in; any other is refused.
+  const q = (await to('DOM.getBoxModel', { backendNodeId: at.backendNodeId })).model.content;
+  const sub = sendTo(walk.tabId, session);
+  const metrics = await sub('Page.getLayoutMetrics');
+  const [w, h] = [Number(metrics?.cssLayoutViewport?.clientWidth), Number(metrics?.cssLayoutViewport?.clientHeight)];
+  const upright = q[1] === q[3] && q[5] === q[7] && q[0] === q[6] && q[2] === q[4];
+  // A scrollbar takes some of the frame's box from its layout viewport: up to that much apart, no more.
+  const unscaled = Math.abs(q[2] - q[0] - w) <= SCROLLBAR_PX && Math.abs(q[5] - q[1] - h) <= SCROLLBAR_PX;
+  if (!upright || !unscaled) return 'null';
+  const [ix, iy] = [x - q[0], y - q[1]];
+  await sub('DOM.getDocument', { depth: 0 });
+  const [sx, sy] = [Number(metrics?.cssVisualViewport?.pageX) || 0, Number(metrics?.cssVisualViewport?.pageY) || 0];
+  const hit = await sub('DOM.getNodeForLocation', { x: Math.round(ix + sx), y: Math.round(iy + sy), includeUserAgentShadowDOM: true });
+  return hitIn(sub, hit, ix, iy, originOf, path);
+}
+/** The widest scrollbar a frame's layout viewport leaves out of its box, in CSS pixels. */
+const SCROLLBAR_PX = 20;
 
 /**
  * Whether a key would go somewhere the walk can't see: the deepest element focus is on (through open shadow roots) holds
@@ -1235,7 +1288,7 @@ async function focusHidden() {
     const deepest = `(() => { let el = document.activeElement; for (;;) {
       if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
       const tag = String(el?.localName ?? '').toLowerCase();
-      if (tag === 'iframe' || tag === 'frame') { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
+      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
       return el; } })()`;
     ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
     if (!objectId) return false;
@@ -1580,6 +1633,11 @@ export async function regain(tab = walk) {
  * against its site afresh, as the guard was off meanwhile.
  */
 async function rearm(tab) {
+  // Which frame is the top one before anything is held: a request the hold judges meanwhile is never taken for a
+  // frame's (cross-model read: the tab may have been replaced while the debugger was off).
+  const { frameTree: first } = await cmd('Page.getFrameTree');
+  tab.mainFrame = first.frame.id;
+  tab.loader = first.frame.loaderId;
   await arm(cmd);
   await cmd('Page.enable');
   await watchNetwork();

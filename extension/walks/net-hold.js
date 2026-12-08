@@ -215,7 +215,10 @@ export function sync() {
   return chain;
 }
 
-hooks.opened.push(async (tab) => {
+hooks.opened.push(async (tab, again) => {
+  // The debugger back on the same walk: whose tabs are whose is as it was, kept by Chrome's tab events meanwhile, never
+  // asked afresh, which would take a tab the walk opened for the person's (cross-model read).
+  if (again) { await sync(); return; }
   // Asked twice. Still unknown, the person's tabs are not left out: ELSEWHERE is all that holds a form the walk posts
   // into a new tab, and the site's workers, and a rule cannot leave out tabs it is not told of without letting those
   // through too. Their tabs on the walk's site then cannot write either while the walk's writes are held.

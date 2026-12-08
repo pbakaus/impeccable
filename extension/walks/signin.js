@@ -62,7 +62,7 @@ export function lookInPage() {
     for (const el of roots[at].querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
       // By name in either case: an XHTML document names its elements in lower case (cross-model read).
-      if (['iframe', 'frame'].includes(String(el.localName ?? el.tagName).toLowerCase())) {
+      if (['iframe', 'frame', 'object', 'embed'].includes(String(el.localName ?? el.tagName).toLowerCase())) {
         try { if (el.contentDocument) roots.push(el.contentDocument); } catch { /* another origin's */ }
       }
     }
@@ -155,7 +155,7 @@ export function lookInPage() {
   let el = document.activeElement;
   for (;;) {
     if (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement; continue; }
-    if (el && ['iframe', 'frame'].includes(String(el.localName ?? el.tagName).toLowerCase())) {
+    if (el && ['iframe', 'frame', 'object', 'embed'].includes(String(el.localName ?? el.tagName).toLowerCase())) {
       let inner = null;
       try { inner = el.contentDocument; } catch { /* another origin's */ }
       if (!inner) { focus = 'frame'; break; }

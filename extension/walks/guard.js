@@ -234,7 +234,9 @@ export function admit(url, allow = [], agent = false) {
   const origin = webOrigin(url);
   if (!origin) throw refuse('a journey opens http and https addresses only');
   if (isOwnPage(url, agent)) throw refuse(`a journey never opens ${origin}${new URL(url).pathname}`);
-  const listed = allow.filter((entry) => typeof entry === 'string' && webOrigin(entry) === entry);
+  // Never our own app's origins, though a hand-off lists them (cross-model read): the guard's own pages stay refused, and
+  // the network rules never let a write through to them. The person's own agent keeps the staging app it may use.
+  const listed = allow.filter((entry) => typeof entry === 'string' && webOrigin(entry) === entry && !isOwnPage(`${entry}/`, agent));
   if (!listed.includes(origin) && !isLoopback(new URL(url).hostname)) throw refuse(`${origin} is not on this machine and not on the journey's allow-list`);
   return { origin, allowed: [...new Set([origin, ...listed])] };
 }
